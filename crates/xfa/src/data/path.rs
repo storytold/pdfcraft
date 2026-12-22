@@ -112,9 +112,9 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
 /// the data path, `None` for any other path. Each page made from a page area has its own SOM
 /// index, so the master content repeated on each page (a page number, an office-use box) binds
 /// apart on every page. A field whose bind shares one data node (`match="global"`, or an
-/// explicit data reference) binds as instance 0 on each page instead, so it shows the same value
-/// on all of them (XFA 3.3, "Page Background": a page-background field binds only through an
-/// explicit data reference).
+/// explicit data reference, which is not resolved) binds as instance 0 on each page instead, so
+/// it shows the same value on all of them (XFA 3.3, "Page Background": a page-background field
+/// binds only through an explicit data reference).
 fn page_area_index(tpl: &Template, segments: &[(String, usize)]) -> Option<usize> {
     let (_, instance) = segments.first()?;
     let target = page_area_object(tpl, segments)?;
@@ -163,18 +163,31 @@ pub fn has_shared_bindings(tpl: &Template) -> bool {
     any(&tpl.root.children, 0) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| any(&a.items, 0)))
 }
 
-/// Whether the field at `som` binds to a data node it shares with the other fields bound to it
-/// (`match="global"`, or an explicit data reference), rather than one of its own. Every field
-/// whose [`data_path`] is the same then shows one value, and an edit to any of them is an edit to
-/// all (XFA 3.3 p. 87, p. 176): the copies of a global field on each page a master page lays out.
-/// A field of the form's own content or of a page area; `false` for anything else.
+/// Whether the field at `som` is bound to a data node that its copies may share (`match="global"`,
+/// or an explicit data reference), rather than to one of its own. Only the field's own
+/// [`data_path`] is used: an explicit reference is not resolved, so two fields count as sharing a
+/// node only when they have the same data path and [`shared_bind`] gives both the same reference
+/// (the copies of a global field on each page a master page lays out). Two global fields in
+/// different subforms, or fields with the same name and different references, stay separate. A
+/// field of the form's own content or of a page area; `false` for anything else.
 pub fn binds_shared_data(tpl: &Template, som: &str) -> bool {
+    shared_bind(tpl, som).is_some()
+}
+
+/// What the field at `som` binds shared, as [`binds_shared_data`] finds it: `None` when it does
+/// not; else `Some(reference)`, the text of its explicit data reference (`None` for a bind that
+/// is only `match="global"`, kept as written and not resolved). Fields share a data node only
+/// when their data paths and these references are equal.
+pub fn shared_bind(tpl: &Template, som: &str) -> Option<Option<String>> {
     let segments = som_to_path(som);
     let field = match page_area_object(tpl, &segments) {
         Some(target) => target,
         None => template_object(tpl, som),
     };
-    matches!(field, Some(Node::Field(f)) if f.data_shared)
+    match field {
+        Some(Node::Field(f)) if f.data_shared => Some(f.data_ref.clone()),
+        _ => None,
+    }
 }
 
 enum Container<'a> {

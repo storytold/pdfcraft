@@ -17700,3 +17700,91 @@ fn xfa_import_then_edit_batch_keeps_refusing_copy_excluded() {
     assert_eq!(shown(&s, again, &wide), ["C"]);
     assert_eq!(shown(&s, again, &also_wide), ["C"]);
 }
+
+/// Three text copies named `limited` in separate areas of one subform, binding `match="global"`
+/// with the data references given, on top of [`master_round_trip_review_template`].
+fn bound_text_copies_template(binds: [&str; 3], value: &str) -> String {
+    let field = |area: &str, bind: &str| {
+        format!(r#"<area name="{area}"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"{bind}/></field></area>"#)
+    };
+    let copies = format!("{}\n{}\n{}", field("first", binds[0]), field("second", binds[1]), field("third", binds[2]));
+    master_round_trip_review_template()
+        .replace(r#"<subform name="page1" layout="tb">"#, &format!(r#"<subform name="page1" layout="tb">{copies}"#))
+        .replace(
+            "<shared>GLOBAL_VALUE</shared>",
+            &format!("<shared>GLOBAL_VALUE</shared></master><form><page1><limited>{value}</limited></page1></form><master>"),
+        )
+}
+
+/// Fields with the same data path whose binds name different data references are not copies of one
+/// value: typing into one reaches only the fields whose bind has the same reference.
+#[test]
+fn xfa_global_fields_with_different_data_references_do_not_overwrite_each_other() {
+    let template = bound_text_copies_template([r#" ref="$record.a""#, r#" ref="$record.b""#, r#" ref="$record.a""#], "BBB");
+    for javascript in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        s.set_javascript(javascript);
+        let id = s.open("refs.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+        let [first, second, third] =
+            ["first", "second", "third"].map(|area| by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap().clone());
+        let shown = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+        assert_eq!([&first, &second, &third].map(|n| shown(&s, n)), [["BBB"], ["BBB"], ["BBB"]], "javascript {javascript}: opened");
+        s.apply(id, Edit::SetFieldValue { name: first.clone(), value: FieldValue::Text("AAA".into()) }).unwrap();
+        assert_eq!(shown(&s, &first), ["AAA"], "javascript {javascript}");
+        assert_eq!(shown(&s, &third), ["AAA"], "javascript {javascript}: same reference");
+        assert_eq!(shown(&s, &second), ["BBB"], "javascript {javascript}: another reference keeps its value");
+    }
+}
+
+/// A script change that names a field object among same-named fields (a file whose copies were
+/// given one name) is shared from that object, not from the first field of the name.
+#[test]
+fn xfa_global_copies_share_a_script_change_to_one_of_several_same_named_fields() {
+    let template = bound_text_copies_template(["", "", ""], "A");
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&template))).unwrap();
+    crate::xfa_form::xfa_layout(&mut cos).unwrap();
+    let tpl = pdfcraft_xfa::template_of(&cos).unwrap();
+    let by_som = pdfcraft_xfa::fields_by_som(&cos);
+    let objs: Vec<pdfcraft_cos::ObjRef> = ["first", "second", "third"]
+        .iter()
+        .map(|area| {
+            let name = by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap();
+            pdfcraft_forms::fields(&cos).into_iter().find(|f| &f.name == name).unwrap().obj
+        })
+        .collect();
+    for obj in &objs {
+        cos.update_dict(*obj, |d| d.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("dup"))).unwrap();
+    }
+    let value_of = |cos: &pdfcraft_cos::Document, obj| pdfcraft_forms::fields(cos).into_iter().find(|f| f.obj == obj).unwrap().value;
+    let change = pdfcraft_forms::FieldChange { name: "dup".into(), object: Some(objs[1]), value: Some(vec!["SECOND".into()]), ..Default::default() };
+    pdfcraft_forms::apply_script_changes(&mut cos, &[change], &mut pdfcraft_forms::NoScripts).unwrap();
+    assert_eq!(value_of(&cos, objs[0]), ["A"]);
+    assert_eq!(value_of(&cos, objs[1]), ["SECOND"]);
+    let shared = crate::xfa_form::xfa_share_bound_values(&mut cos, &tpl, &[("dup".into(), Some(objs[1]))], &mut None).unwrap();
+    assert!(shared.warnings.is_empty() && shared.skipped.is_empty(), "{:?}", shared.warnings);
+    for obj in &objs {
+        assert_eq!(value_of(&cos, *obj), ["SECOND"], "{obj:?}");
+    }
+}
+
+/// An option's export value is read before another option's shown text: with options (export A,
+/// shown B) and (export B, shown C), choosing export B in one copy gives every copy B, not A.
+#[test]
+fn xfa_global_copies_read_an_export_value_before_another_options_shown_text() {
+    let template = master_round_trip_review_template()
+        .replace(
+            r#"<ui><textEdit/></ui><bind match="global"/>"#,
+            r#"<ui><choiceList/></ui><items><text>B</text><text>C</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("export-first.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = shared_master_names(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["B".into()]) }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("B"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("B"));
+    let again = s.open("again-export-first.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("B"));
+}

@@ -326,21 +326,55 @@ pub(crate) fn xfa_updates_from_datasets(
     tpl: Option<&pdfcraft_xfa::model::Template>,
     data: &[pdfcraft_xfa::FieldDatum],
 ) -> Vec<(String, FieldValue)> {
+    xfa_updates(doc, tpl, data, false).into_iter().map(|(name, _, v)| (name, v)).collect()
+}
+
+/// [`xfa_updates_from_datasets`] for the field objects of `data` themselves, each given with its
+/// object: a field is compared with the data as its own, even when another field has its name.
+fn xfa_updates_for_objects(
+    doc: &pdfcraft_cos::Document,
+    tpl: Option<&pdfcraft_xfa::model::Template>,
+    data: &[pdfcraft_xfa::FieldDatum],
+) -> Vec<(pdfcraft_cos::ObjRef, FieldValue)> {
+    xfa_updates(doc, tpl, data, true).into_iter().map(|(_, obj, v)| (obj, v)).collect()
+}
+
+/// `by_object`: each datum is read against its own field; else against the first field of its
+/// name, as a lookup by name finds it (what an import sets).
+fn xfa_updates(
+    doc: &pdfcraft_cos::Document,
+    tpl: Option<&pdfcraft_xfa::model::Template>,
+    data: &[pdfcraft_xfa::FieldDatum],
+    by_object: bool,
+) -> Vec<(String, pdfcraft_cos::ObjRef, FieldValue)> {
     let fields = pdfcraft_forms::fields(doc);
     // The first field of each name, as a lookup by name would find it.
     let mut by_name = std::collections::HashMap::new();
+    let mut by_obj = std::collections::HashMap::new();
     for f in &fields {
         by_name.entry(f.name.as_str()).or_insert(f);
+        by_obj.insert(f.obj, f);
     }
+    let datum_of: std::collections::HashMap<pdfcraft_cos::ObjRef, &pdfcraft_xfa::FieldDatum> = data.iter().map(|d| (d.obj, d)).collect();
     let mut updates = Vec::new();
-    for (name, value) in pdfcraft_xfa::read_values_with(doc, tpl, data) {
-        let Some(f) = by_name.get(name.as_str()) else { continue };
+    for (obj, value) in pdfcraft_xfa::read_field_values_with(doc, tpl, data) {
+        let Some(datum) = datum_of.get(&obj).copied() else { continue };
+        let name = datum.name.clone();
+        let found = if by_object { by_obj.get(&obj) } else { by_name.get(name.as_str()) };
+        let Some(f) = found else { continue };
         let new = match value {
             pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {
                 // Saved values, one per line for a multi-select list; shown text stands for
                 // its saved value (an older viewer may have written it). Empty data means no
                 // selection, distinct from a selected option whose export value is empty.
-                let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
+                // An export value is taken before shown text, whichever option comes first.
+                let saved = |v: &str| {
+                    f.options
+                        .iter()
+                        .find(|(e, _)| e == v)
+                        .or_else(|| f.options.iter().find(|(_, s)| s == v))
+                        .map_or(v.to_string(), |(e, _)| e.clone())
+                };
                 let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
                     t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
                 } else {
@@ -354,14 +388,14 @@ pub(crate) fn xfa_updates_from_datasets(
             // The data holds the item; the field takes the on state of the button saving writes it
             // for ([`radio_button`]), which with `/Opt` may be a position (`1` is the state `/0`).
             pdfcraft_xfa::FieldData::Radio(sel) => {
-                let datum = data.iter().find(|d| d.name == name);
+                let datum = if by_object { Some(datum) } else { data.iter().find(|d| d.name == name) };
                 let state = sel.map(|v| radio_button(doc, f, datum, &v));
                 (f.value.first() != state.as_ref()).then_some(FieldValue::Radio(state))
             }
             pdfcraft_xfa::FieldData::None => None,
         };
         if let Some(v) = new {
-            updates.push((name, v));
+            updates.push((name, obj, v));
         }
     }
     updates
@@ -383,13 +417,14 @@ pub(crate) fn unchanged_shared_copies(
     doc: &pdfcraft_cos::Document,
     tpl: &pdfcraft_xfa::model::Template,
     before: &[pdfcraft_forms::Field],
-    written: &[String],
+    written: &[WrittenField],
 ) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {
     use std::collections::{HashMap, HashSet};
     if !pdfcraft_xfa::has_shared_bindings(tpl) {
         return HashSet::new();
     }
     let fields = pdfcraft_forms::fields(doc);
+    let written_objs = written_objects(&fields, written);
     let mut path_counts: HashMap<pdfcraft_xfa::DataPath, usize> = HashMap::new();
     let entries: Vec<(&pdfcraft_forms::Field, String, pdfcraft_xfa::DataPath)> = fields
         .iter()
@@ -404,18 +439,41 @@ pub(crate) fn unchanged_shared_copies(
             Some((f, som, path))
         })
         .collect();
-    let before_by_obj: HashMap<pdfcraft_cos::ObjRef, &pdfcraft_forms::Field> = before.iter().map(|f| (f.obj, f)).collect();
-    let written_names: HashSet<&str> = written.iter().map(String::as_str).collect();
-    entries
+    // Only fields whose data path others have are looked up in the template; they are copies when
+    // their binds name the same node too.
+    let mut node_counts: HashMap<(pdfcraft_xfa::DataPath, Option<String>), usize> = HashMap::new();
+    let nodes: Vec<(&pdfcraft_forms::Field, (pdfcraft_xfa::DataPath, Option<String>))> = entries
         .into_iter()
-        .filter(|(f, som, path)| {
-            path_counts.get(path).copied().unwrap_or(0) >= 2
-                && !written_names.contains(f.name.as_str())
-                && before_by_obj.get(&f.obj).is_some_and(|p| p.name == f.name && p.value == f.value && p.selected == f.selected)
-                && pdfcraft_xfa::binds_shared_data(tpl, som)
+        .filter(|(_, _, path)| path_counts.get(path).copied().unwrap_or(0) >= 2)
+        .filter_map(|(f, som, path)| {
+            let key = (path, pdfcraft_xfa::shared_bind(tpl, &som)?);
+            *node_counts.entry(key.clone()).or_insert(0) += 1;
+            Some((f, key))
         })
-        .map(|(f, _, _)| f.obj)
+        .collect();
+    let before_by_obj: HashMap<pdfcraft_cos::ObjRef, &pdfcraft_forms::Field> = before.iter().map(|f| (f.obj, f)).collect();
+    nodes
+        .into_iter()
+        .filter(|(f, key)| {
+            node_counts.get(key).copied().unwrap_or(0) >= 2
+                && !written_objs.contains(&f.obj)
+                && before_by_obj.get(&f.obj).is_some_and(|p| p.name == f.name && p.value == f.value && p.selected == f.selected)
+        })
+        .map(|(f, _)| f.obj)
         .collect()
+}
+
+/// A field an edit gave a value: its name, and its object when the edit named one (a script
+/// change can); else the first field of that name, as a lookup by name finds it.
+pub(crate) type WrittenField = (String, Option<pdfcraft_cos::ObjRef>);
+
+/// The field object each of `written` names.
+fn written_objects(fields: &[pdfcraft_forms::Field], written: &[WrittenField]) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {
+    let mut first: std::collections::HashMap<&str, pdfcraft_cos::ObjRef> = std::collections::HashMap::new();
+    for f in fields {
+        first.entry(f.name.as_str()).or_insert(f.obj);
+    }
+    written.iter().filter_map(|(name, obj)| obj.or_else(|| first.get(name.as_str()).copied())).collect()
 }
 
 /// What [`xfa_share_bound_values`] reported and which copies could not take the new value.
@@ -429,9 +487,11 @@ pub(crate) struct SharedWrite {
 
 /// Give every copy of a field that shares its data node (`match="global"`, as on each page a
 /// master page lays out) the value the edit gave one of them. `changed`: the fields the edit gave
-/// values, in order. XFA 3.3 p. 87: a change to one bound field goes to the data node, and from
-/// there to every other field bound to it. So the value the edit gave goes into that node, and
-/// each other copy takes it from there, through its own picture, items or states.
+/// values, in order, each by name and by object when the edit named one. XFA 3.3 p. 87: a change
+/// to one bound field goes to the data node, and from there to every other field bound to it. So
+/// the value the edit gave goes into that node, and each other copy takes it from there, through
+/// its own picture, items or states. Copies are the fields with the same data path whose binds
+/// carry the same data reference ([`pdfcraft_xfa::shared_bind`]); references are not resolved.
 ///
 /// Without this, the other copies kept their old value, and the write of every field's value
 /// into the data that follows let an unchanged copy put the old value back over the edit (#5485).
@@ -445,49 +505,57 @@ pub(crate) struct SharedWrite {
 pub(crate) fn xfa_share_bound_values(
     doc: &mut pdfcraft_cos::Document,
     tpl: &pdfcraft_xfa::model::Template,
-    changed: &[String],
+    changed: &[WrittenField],
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
 ) -> Result<SharedWrite, String> {
     use std::collections::{HashMap, HashSet};
+    /// A data node a field shares: its data path and the data reference of its bind.
+    type Node = (pdfcraft_xfa::DataPath, Option<String>);
     if changed.is_empty() || !pdfcraft_xfa::has_shared_bindings(tpl) {
         return Ok(SharedWrite::default());
     }
     let data = xfa_field_data(doc);
     // The data node a field shares with others, if it does (buttons and signatures hold no value).
-    let shared_path = |f: &pdfcraft_xfa::FieldDatum| {
+    let shared_node = |f: &pdfcraft_xfa::FieldDatum| -> Option<Node> {
         if matches!(f.data, pdfcraft_xfa::FieldData::None) {
             return None;
         }
         let som = field_som(doc, f.obj, &f.name);
-        if !pdfcraft_xfa::binds_shared_data(tpl, &som) {
-            return None;
-        }
+        let bind = pdfcraft_xfa::shared_bind(tpl, &som)?;
         let path = pdfcraft_xfa::data_path(tpl, &som);
-        (!path.is_empty()).then_some(path)
+        (!path.is_empty()).then_some((path, bind))
     };
-    // The first field of each name, as the edit found it.
+    // The field of each object, and the first field of each name as a lookup by name finds it.
     let mut by_name: HashMap<&str, &pdfcraft_xfa::FieldDatum> = HashMap::new();
+    let mut by_obj: HashMap<pdfcraft_cos::ObjRef, &pdfcraft_xfa::FieldDatum> = HashMap::new();
     for f in &data {
         by_name.entry(f.name.as_str()).or_insert(f);
+        by_obj.insert(f.obj, f);
     }
     // The fields the edit changed that share a node: the last edit to each node wins.
     let mut winners: Vec<pdfcraft_xfa::FieldDatum> = Vec::new();
-    let mut winner_paths: Vec<(pdfcraft_xfa::DataPath, pdfcraft_cos::ObjRef)> = Vec::new();
-    let mut nodes: HashSet<pdfcraft_xfa::DataPath> = HashSet::new();
-    for name in changed.iter().rev() {
-        let Some(f) = by_name.get(name.as_str()) else { continue };
-        let Some(path) = shared_path(f) else { continue };
-        if nodes.insert(path.clone()) {
-            winner_paths.push((path, f.obj));
-            winners.push((*f).clone());
+    let mut winner_nodes: Vec<(Node, pdfcraft_cos::ObjRef)> = Vec::new();
+    let mut nodes: HashSet<Node> = HashSet::new();
+    for (name, obj) in changed.iter().rev() {
+        let found = match obj {
+            Some(obj) => by_obj.get(obj).copied().filter(|f| f.name == *name),
+            None => by_name.get(name.as_str()).copied(),
+        };
+        let Some(f) = found else { continue };
+        let Some(node) = shared_node(f) else { continue };
+        if nodes.insert(node.clone()) {
+            winner_nodes.push((node, f.obj));
+            winners.push(f.clone());
         }
     }
     if winners.is_empty() {
         return Ok(SharedWrite::default());
     }
     let won: HashSet<pdfcraft_cos::ObjRef> = winners.iter().map(|f| f.obj).collect();
-    // Compare the cheaper data_path first so binds_shared_data only runs on fields that match.
-    let peers_with_paths: Vec<(pdfcraft_xfa::FieldDatum, pdfcraft_xfa::DataPath)> = data
+    let node_paths: HashSet<&pdfcraft_xfa::DataPath> = nodes.iter().map(|(path, _)| path).collect();
+    // Compare the cheaper data_path first so the template is only searched for the bind of fields
+    // that match.
+    let peers_with_nodes: Vec<(pdfcraft_xfa::FieldDatum, Node)> = data
         .iter()
         .filter_map(|f| {
             if won.contains(&f.obj) || matches!(f.data, pdfcraft_xfa::FieldData::None) {
@@ -495,13 +563,17 @@ pub(crate) fn xfa_share_bound_values(
             }
             let som = field_som(doc, f.obj, &f.name);
             let path = pdfcraft_xfa::data_path(tpl, &som);
-            (!path.is_empty() && nodes.contains(&path) && pdfcraft_xfa::binds_shared_data(tpl, &som)).then(|| (f.clone(), path))
+            if path.is_empty() || !node_paths.contains(&path) {
+                return None;
+            }
+            let node = (path, pdfcraft_xfa::shared_bind(tpl, &som)?);
+            nodes.contains(&node).then(|| (f.clone(), node))
         })
         .collect();
-    if peers_with_paths.is_empty() {
+    if peers_with_nodes.is_empty() {
         return Ok(SharedWrite::default());
     }
-    let peers: Vec<pdfcraft_xfa::FieldDatum> = peers_with_paths.iter().map(|(f, _)| f.clone()).collect();
+    let peers: Vec<pdfcraft_xfa::FieldDatum> = peers_with_nodes.iter().map(|(f, _)| f.clone()).collect();
     let report = pdfcraft_xfa::write_datasets_with(doc, Some(tpl), &winners, *datasets).map_err(|e| e.to_string())?;
     if report.stream.is_some() {
         *datasets = report.stream;
@@ -514,29 +586,26 @@ pub(crate) fn xfa_share_bound_values(
     let is_single_choice = |f: &pdfcraft_forms::Field| {
         f.kind == pdfcraft_forms::FieldKind::Combo || (f.kind == pdfcraft_forms::FieldKind::List && !f.has(pdfcraft_forms::flags::MULTI_SELECT))
     };
-    let mut empty_choice: HashMap<pdfcraft_xfa::DataPath, bool> = HashMap::new();
-    for (path, obj) in &winner_paths {
+    let mut empty_choice: HashMap<&Node, bool> = HashMap::new();
+    for (node, obj) in &winner_nodes {
         if let Some(wf) = form_by_obj.get(obj)
             && is_single_choice(wf)
         {
             if wf.value.len() == 1 && wf.value[0].is_empty() {
-                empty_choice.insert(path.clone(), true);
+                empty_choice.insert(node, true);
             } else if wf.value.is_empty() {
-                empty_choice.insert(path.clone(), false);
+                empty_choice.insert(node, false);
             }
         }
     }
-    let mut on_states: HashMap<&str, String> = HashMap::new();
-    for f in &form_fields {
-        if let Some(state) = f.widgets.iter().find_map(|w| w.on_state.clone()) {
-            on_states.entry(f.name.as_str()).or_insert(state);
-        }
-    }
-    let by_name_update: HashMap<String, FieldValue> = xfa_updates_from_datasets(doc, Some(tpl), &peers).into_iter().collect();
-    let changes: Vec<pdfcraft_forms::FieldChange> = peers_with_paths
+    // Each copy's own check-box on state.
+    let on_states: HashMap<pdfcraft_cos::ObjRef, String> =
+        form_fields.iter().filter_map(|f| Some((f.obj, f.widgets.iter().find_map(|w| w.on_state.clone())?))).collect();
+    let update_of: HashMap<pdfcraft_cos::ObjRef, FieldValue> = xfa_updates_for_objects(doc, Some(tpl), &peers).into_iter().collect();
+    let changes: Vec<pdfcraft_forms::FieldChange> = peers_with_nodes
         .iter()
-        .filter_map(|(peer, path)| {
-            if let Some(&selected_empty) = empty_choice.get(path)
+        .filter_map(|(peer, node)| {
+            if let Some(&selected_empty) = empty_choice.get(node)
                 && let Some(pf) = form_by_obj.get(&peer.obj)
                 && is_single_choice(pf)
             {
@@ -549,11 +618,11 @@ pub(crate) fn xfa_share_bound_values(
                     ..Default::default()
                 });
             }
-            let value = match by_name_update.get(&peer.name)? {
+            let value = match update_of.get(&peer.obj)? {
                 FieldValue::Text(t) => vec![t.clone()],
                 FieldValue::Choice(v) => v.clone(),
                 FieldValue::Radio(v) => v.clone().into_iter().collect(),
-                FieldValue::Check(true) => vec![on_states.get(peer.name.as_str()).cloned().unwrap_or_else(|| "1".into())],
+                FieldValue::Check(true) => vec![on_states.get(&peer.obj).cloned().unwrap_or_else(|| "1".into())],
                 FieldValue::Check(false) => Vec::new(),
                 // The datasets give only the values above.
                 FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) => return None,

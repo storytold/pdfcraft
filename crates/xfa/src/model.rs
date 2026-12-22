@@ -676,10 +676,15 @@ pub struct Field {
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
     /// shows when not being edited, and what scripts read as `formattedValue`.
     pub display_picture: Option<String>,
-    /// Its bind shares one data node among every field that names it: `match="global"`, or an
-    /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
-    /// page made from it (XFA 3.3, "Page Background").
+    /// Its bind is `match="global"` or has an explicit data reference (`ref`): the copies of the
+    /// field that have its data path share one data node. The reference is not resolved. On a
+    /// page area, such a field shows the same value on each page made from it (XFA 3.3, "Page
+    /// Background").
     pub data_shared: bool,
+    /// The text of an explicit data reference (`<bind ref="…"/>`), trimmed; `None` for a bind
+    /// without one (`match="global"` alone). Two fields share a node only when their binds name
+    /// the same one. The reference is kept as written, not resolved.
+    pub data_ref: Option<String>,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,

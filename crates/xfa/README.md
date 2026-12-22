@@ -136,8 +136,11 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
 
 ## Deliberately not done (yet)
 
-- **Data binding** is the default one only: explicit `bind ref` expressions, global binding and
-  data descriptions are not followed (a data description is kept as written, not checked).
+- **Data binding** is the default one only: explicit `bind ref` expressions are not resolved
+  and `match="global"` binding finds no value elsewhere in the data; a data description is kept
+  as written, not checked. The one sharing there is: fields with the same data path (the copies
+  a master page repeats on each page) whose binds are global or carry the same `ref` text show
+  and keep one value. Global fields in different subforms keep separate nodes.
 - **Scripting.** JavaScript (boa) and FormCalc (a native interpreter, `pdfcraft_js::formcalc`)
   share one object model, one set of effects and one set of budgets. FormCalc covers the
   language and the common built-ins (arithmetic, logical, string, date/time, financial, unit);

@@ -8779,6 +8779,13 @@ fn binds_shared_data_tells_global_and_referenced_fields_from_the_rest() {
     ] {
         assert_eq!(binds_shared_data(&tpl, som), shared, "{som}");
     }
+    // What a shared bind names: its reference as written, trimmed, never resolved; a global bind
+    // without one names none.
+    assert_eq!(shared_bind(&tpl, "master[1].box[0].office[0]"), Some(Some("$record.office".to_string())));
+    assert_eq!(shared_bind(&tpl, "master[1].client[0]"), Some(None));
+    assert_eq!(shared_bind(&tpl, "master[1].stamp[0]"), None);
+    let padded = xml.replace(r#"ref="$record.office""#, r#"ref="  $record.other ""#);
+    assert_eq!(shared_bind(&parse(&padded).unwrap().0, "master[0].box[0].office[0]"), Some(Some("$record.other".to_string())));
     // The copies of a master page's global field bind to one node; a page-local one doesn't.
     assert_eq!(data_path(&tpl, "master[0].client[0]"), data_path(&tpl, "master[2].client[0]"));
     assert_ne!(data_path(&tpl, "master[0].stamp[0]"), data_path(&tpl, "master[2].stamp[0]"));

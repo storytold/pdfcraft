@@ -300,22 +300,23 @@ impl Session {
         /// The fields edit `e` (and the edits it batches) gives new values, and whether it
         /// resets the form. `changed`: the fields typed into, whose scripts run. `written`: every
         /// field given a value, typed or set by a script change, in the order the edit applies
-        /// them, for sharing among copies; kept apart so script changes run no extra scripts.
-        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<String>, reset: &mut bool) {
+        /// them, for sharing among copies, each with the field object a script change named (a
+        /// form with duplicate field names); kept apart so script changes run no extra scripts.
+        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<crate::xfa_form::WrittenField>, reset: &mut bool) {
             match e {
                 Edit::SetFieldValue { name, .. } => {
                     changed.push(name.clone());
-                    written.push(name.clone());
+                    written.push((name.clone(), None));
                 }
                 Edit::ApplyScriptChanges { changes } => {
-                    written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| c.name.clone()));
+                    written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| (c.name.clone(), c.object)));
                 }
                 // A reset gives its fields their defaults, in batch order: a named one shares the
                 // default it gave; a whole-form one undoes every value the batch gave before it.
                 Edit::ResetForm { names } => {
                     *reset = true;
                     match names {
-                        Some(names) => written.extend(names.iter().cloned()),
+                        Some(names) => written.extend(names.iter().map(|n| (n.clone(), None))),
                         None => written.clear(),
                     }
                 }
@@ -324,7 +325,7 @@ impl Session {
             }
         }
         let mut changed: Vec<String> = Vec::new();
-        let mut written: Vec<String> = Vec::new();
+        let mut written: Vec<crate::xfa_form::WrittenField> = Vec::new();
         let mut reset = false;
         collect(&edit, &mut changed, &mut written, &mut reset);
         // Copies of a field that share one data node (`match="global"`) take the value the edit
