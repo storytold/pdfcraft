@@ -428,7 +428,7 @@ impl Session {
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
-                if run.relaid {
+                if run.relaid && ran.is_ok() {
                     cx.xfa_needs_relayout = false;
                 }
                 // The next edit of a batch reads the highlight this one's scripts set.

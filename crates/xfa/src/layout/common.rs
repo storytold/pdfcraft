@@ -345,19 +345,6 @@ fn is_whole_form_reset(one: &str) -> bool {
     args.is_empty() || args == "\"\"" || args == "''"
 }
 
-/// Whether `s` contains a `resetData(` call (with optional whitespace before `(`).
-fn contains_reset_data_call(s: &str) -> bool {
-    let mut rest = s;
-    while let Some(i) = rest.find("resetData") {
-        let after = &rest[i + "resetData".len()..];
-        if after.trim_start().starts_with('(') {
-            return true;
-        }
-        rest = after;
-    }
-    false
-}
-
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),
 /// else the script itself to run; `None` without a click script.
 pub(super) fn button_action(scripts: &[Script]) -> Option<Action> {
@@ -372,7 +359,7 @@ pub(super) fn button_action(scripts: &[Script]) -> Option<Action> {
     }
     if is_whole_form_reset(one) {
         Some(Action::Reset)
-    } else if contains_reset_data_call(one) {
+    } else if one.contains("resetData") {
         Some(Action::Script(t.clone()))
     } else if t.contains("host.print") || t.contains("execMenuItem(\"Print\")") {
         Some(Action::Print)
@@ -416,5 +403,6 @@ mod tests {
         assert!(matches!(click(r#"xfa.host.resetData("host.print");"#), Some(Action::Script(_))));
         assert!(matches!(click(r#"xfa.host.resetData("launchURL('https://example.test')");"#), Some(Action::Script(_))));
         assert!(matches!(click(r#"xfa.host.resetData ("SaveAs");"#), Some(Action::Script(_))));
+        assert!(matches!(click(r#"xfa.host.resetData/**/("SaveAs");"#), Some(Action::Script(_))));
     }
 }

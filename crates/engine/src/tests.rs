@@ -14919,8 +14919,8 @@ fn reset_form_after_import_data_in_batch_relays_out() {
 }
 
 /// On an encrypted all-drawn XFA form that allows only filling forms (no comment/modify
-/// permission), both standalone and batched `Edit::ResetForm` are refused with
-/// `EditError::NotPermitted` when resetting would drop a comment annotation, leaving it intact.
+/// permission), both standalone and batched `Edit::ResetForm` preserve existing comment
+/// annotations across the reset-triggered relayout while restoring drawn fields.
 #[test]
 fn reset_form_refuses_to_drop_protected_comments() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -14941,6 +14941,19 @@ fn reset_form_refuses_to_drop_protected_comments() {
     s0.apply(id0, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "Keep me".into(), author: "Reviewer".into() }))
         .expect("adds comment");
     let commented_bytes = s0.save_bytes(id0).expect("saves");
+
+    // Unrestricted document: reset preserves the comment and restores the drawn field.
+    let mut su = Session::new();
+    let idu = su.open("unrestricted-drawn.pdf", None, commented_bytes.clone(), None).expect("opens unrestricted");
+    su.apply(idu, Edit::ResetForm { names: None }).expect("unrestricted reset succeeds");
+    assert_eq!(
+        su.get(idu).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count(),
+        1,
+        "comment kept on unrestricted reset"
+    );
+    let after_u = page_texts(&su, idu).join("\n");
+    assert!(after_u.contains("DEFAULT") && !after_u.contains("OLD"), "expected default after unrestricted reset: {after_u}");
+
     let mut doc = pdfcraft_cos::Document::open(commented_bytes).expect("opens cos");
     let protection = Protection { permissions_password: Some("boss".into()), changes: Changes::FillSign, ..Protection::default() };
     doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
@@ -14959,14 +14972,39 @@ fn reset_form_refuses_to_drop_protected_comments() {
     let notes = |s: &Session| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count();
     assert_eq!(notes(&s), 1, "comment annotation present");
 
-    assert!(matches!(s.apply(id, Edit::ResetForm { names: None }), Err(EditError::NotPermitted(_))));
+    s.apply(id, Edit::ResetForm { names: None }).expect("standalone reset preserves comment");
     assert_eq!(notes(&s), 1, "comment kept after standalone reset");
+    let after = page_texts(&s, id).join("\n");
+    assert!(after.contains("DEFAULT") && !after.contains("OLD"), "expected default after standalone reset: {after}");
 
-    assert!(matches!(
-        s.apply(id, Edit::Batch { label: "batched reset".into(), edits: vec![Edit::ResetForm { names: None }] }),
-        Err(EditError::NotPermitted(_))
-    ));
+    s.apply(id, Edit::Batch { label: "batched reset".into(), edits: vec![Edit::ResetForm { names: None }] })
+        .expect("batched reset preserves comment");
     assert_eq!(notes(&s), 1, "comment kept after batched reset");
+}
+
+/// Resetting an ancestor container name (such as `form`) expands to both its widget descendants
+/// and its unshown drawn descendants, matching the script `resetData("form")` path.
+#[test]
+fn reset_form_expands_ancestor_target_to_widgets_and_drawn_fields() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFTXT</text></value></field>
+ <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEFEDIT</text></value></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLDTXT</T><E>OLDEDIT</E></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("ancestor.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(id, Edit::ResetForm { names: Some(vec!["form".into()]) }).expect("ancestor reset succeeds");
+    let after = page_texts(&s, id).join("\n");
+    assert!(after.contains("DEFTXT") && !after.contains("OLDTXT"), "drawn field T should reset: {after}");
+    let edit_val = s.get(id).unwrap().form.iter().find(|f| f.name == "E").and_then(|f| f.value.first()).cloned();
+    assert_eq!(edit_val.as_deref(), Some("DEFEDIT"), "widget field E should reset");
 }
 
 /// When `reset_unshown` refuses to write datasets (e.g. a non-stream datasets entry), it logs

@@ -1380,6 +1380,13 @@ fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Op
     out
 }
 
+/// Widget field names in `doc` whose XFA SOM path matches `names` (including descendants of an
+/// ancestor target such as `form`).
+pub(crate) fn matching_widget_names(doc: &pdfcraft_cos::Document, names: &[String]) -> Vec<String> {
+    let targets = ResetTargets::new(names);
+    pdfcraft_xfa::fields_by_som(doc).into_iter().filter(|(som, _)| targets.matches(som)).map(|(_, name)| name).collect()
+}
+
 /// Returns the first name in `names` that matches neither any unshown field or exclusion group
 /// in the live form nor any embedded field in `tpl`.
 pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template, names: &[String]) -> Option<String> {
@@ -1466,13 +1473,69 @@ pub(crate) fn reset_unshown(
     Ok(needs_relayout)
 }
 
-/// Lay out a laid-out XFA form again from its current data and redraw its widget appearances.
+/// Non-widget, non-link annotations on each page, indexed by 0-based page position.
+fn non_widget_annots(doc: &pdfcraft_cos::Document) -> Vec<(usize, pdfcraft_cos::ObjRef)> {
+    let mut out = Vec::new();
+    for (page_index, page) in pdfcraft_model::pages(doc).into_iter().enumerate() {
+        let Some(annots) = page.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+        for a in annots.as_array().map(Vec::as_slice).unwrap_or_default() {
+            let pdfcraft_cos::Object::Ref(r) = a else { continue };
+            let subtype = doc.get(*r).as_dict().and_then(|d| d.name(b"Subtype").map(<[u8]>::to_vec));
+            if !matches!(subtype.as_deref(), Some(b"Widget" | b"Link")) {
+                out.push((page_index, *r));
+            }
+        }
+    }
+    out
+}
+
+/// Lay out a laid-out XFA form again from its current data, preserving non-widget page
+/// annotations where their page still exists, and redraw its widget appearances.
 pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Template>) -> Result<Vec<String>, String> {
     let template = match cached {
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
     };
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let kept_annots = non_widget_annots(doc);
+    let mut report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    if !kept_annots.is_empty() {
+        let pages = pdfcraft_model::pages(doc);
+        let mut by_page: std::collections::HashMap<usize, Vec<pdfcraft_cos::ObjRef>> = std::collections::HashMap::new();
+        let mut dropped = 0usize;
+        for (page_index, annot_ref) in kept_annots {
+            if page_index < pages.len() {
+                by_page.entry(page_index).or_default().push(annot_ref);
+            } else {
+                dropped += 1;
+            }
+        }
+        for (page_index, refs) in by_page {
+            let page_ref = pages[page_index].obj;
+            let Some(mut page_dict) = doc.get(page_ref).as_dict().cloned() else { continue };
+            let mut annots = page_dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+            let mut changed = false;
+            for annot_ref in refs {
+                if !annots.iter().any(|o| o.as_ref() == Some(annot_ref)) {
+                    annots.push(pdfcraft_cos::Object::Ref(annot_ref));
+                    changed = true;
+                }
+                if let Some(mut ad) = doc.get(annot_ref).as_dict().cloned()
+                    && ad.contains(b"P")
+                    && ad.get(b"P").and_then(pdfcraft_cos::Object::as_ref) != Some(page_ref)
+                {
+                    ad.set(b"P".to_vec(), pdfcraft_cos::Object::Ref(page_ref));
+                    doc.set(annot_ref, pdfcraft_cos::Object::Dict(ad));
+                }
+            }
+            if changed {
+                page_dict.set(b"Annots".to_vec(), pdfcraft_cos::Object::Array(annots));
+                doc.set(page_ref, pdfcraft_cos::Object::Dict(page_dict));
+            }
+        }
+        if dropped > 0 {
+            report.warnings.push(format!("{dropped} comment(s) on removed page(s) were not kept after resetting the form"));
+        }
+    }
     crate::xfa_redraw(doc)?;
     Ok(report.warnings)
 }

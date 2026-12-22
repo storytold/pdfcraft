@@ -683,8 +683,30 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
     let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
     let parsed_tpl;
     let (widget_names, tpl) = if xfa_laid_out && let Some(requested) = names {
-        let fields = pdfcraft_forms::fields(doc);
-        let (widgets, other): (Vec<String>, Vec<String>) = requested.iter().cloned().partition(|n| fields.iter().any(|f| f.name == *n));
+        let fields: std::collections::HashSet<String> = pdfcraft_forms::fields(doc).into_iter().map(|f| f.name).collect();
+        let mut widgets = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut other = Vec::new();
+        for name in requested {
+            let mut matched_widget = false;
+            if fields.contains(name) {
+                matched_widget = true;
+                if seen.insert(name.clone()) {
+                    widgets.push(name.clone());
+                }
+            }
+            for expanded in xfa::matching_widget_names(doc, std::slice::from_ref(name)) {
+                if fields.contains(&expanded) {
+                    matched_widget = true;
+                    if seen.insert(expanded.clone()) {
+                        widgets.push(expanded);
+                    }
+                }
+            }
+            if !matched_widget {
+                other.push(name.clone());
+            }
+        }
         let tpl = if !other.is_empty() {
             let tpl = match cx.xfa.as_deref() {
                 Some(t) => t,
