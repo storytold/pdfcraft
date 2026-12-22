@@ -50,7 +50,7 @@ pub struct Reference {
 const MAX_HEADING_CHARS: usize = 200;
 
 /// A page has at most this many references.
-const MAX_REFERENCES: usize = 4096;
+pub(super) const MAX_REFERENCES: usize = 4096;
 
 /// A heading's text compared with an outline title: lowercase, its spaces collapsed, without the
 /// punctuation that ends it.
@@ -116,8 +116,9 @@ pub(super) fn headings(pages: &[Page], structures: &[PageStructure], outline: &[
 
 /// Each page's references ([`PageStructure::references`]): the mentions of a figure or table
 /// in its blocks that are not running, each pointing to the first caption with its kind and
-/// number. A caption's own label is not a mention.
-pub(super) fn references(pages: &[Page], structures: &[PageStructure]) -> Vec<Vec<Reference>> {
+/// number. A caption's own label is not a mention. With each page's, whether it has more of them
+/// than [`MAX_REFERENCES`].
+pub(super) fn references(pages: &[Page], structures: &[PageStructure]) -> Vec<(Vec<Reference>, bool)> {
     let mut first: HashMap<(CaptionKind, &str), (usize, usize)> = HashMap::new();
     for (pi, s) in structures.iter().enumerate() {
         for (ci, c) in s.captions.iter().enumerate() {
@@ -137,21 +138,21 @@ pub(super) fn references(pages: &[Page], structures: &[PageStructure]) -> Vec<Ve
                 let mut after_word = true;
                 let mut skip_to = 0;
                 for (i, c) in b.text.char_indices() {
-                    if out.len() >= MAX_REFERENCES {
-                        break;
-                    }
                     let starts = after_word && i >= skip_to;
                     after_word = !c.is_alphanumeric();
                     if !starts || Some(i) == label_end {
                         continue;
                     }
                     let Some((kind, len, number)) = b.text.get(i..).and_then(mention) else { continue };
+                    if out.len() >= MAX_REFERENCES {
+                        return (out, true);
+                    }
                     let target = first.get(&(kind, number)).copied();
                     out.push(Reference { block: bi, range: i..i + len, kind, number: number.to_owned(), target });
                     skip_to = i + len;
                 }
             }
-            out
+            (out, false)
         })
         .collect()
 }

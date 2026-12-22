@@ -44,6 +44,30 @@ pub struct PageStructure {
     pub headings: Vec<Heading>,
     /// The mentions of figures and tables in the page's text, in block and text order.
     pub references: Vec<Reference>,
+    /// Whether a limit that bounds the work on a hostile page left out some of its `figures`,
+    /// `references`, or its tables' captions or notes. An empty list then does not mean that the
+    /// page has none.
+    pub incomplete: bool,
+}
+
+/// The comparisons a page may still spend, and whether something was left out for want of more.
+struct Budget {
+    left: usize,
+    ran_out: bool,
+}
+
+impl Budget {
+    fn new(left: usize) -> Self {
+        Self { left, ran_out: false }
+    }
+
+    /// Takes `n` comparisons, or `None` when fewer are left.
+    fn spend(&mut self, n: usize) -> Option<()> {
+        let left = self.left.checked_sub(n);
+        self.ran_out |= left.is_none();
+        self.left = left?;
+        Some(())
+    }
 }
 
 /// The structure of each page of `pages`, in order, for a document without an outline: see
@@ -99,9 +123,18 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
             let captions = figures::captions(p, &running, &mut seen);
             let (found, consumed) = crate::tables(&p.blocks, &p.rules);
             let figures = figures::figures(p, &captions, &running, &found, &consumed);
-            let tables = tables::page_tables(p, found, &captions, &running, &consumed);
+            let (tables, tables_cut) = tables::page_tables(p, found, &captions, &running, &consumed);
             ends.push(tables::page_ends(p, &tables, &running, &consumed));
-            PageStructure { scripts: scripts(&p.runs), running, captions, figures, tables, headings: Vec::new(), references: Vec::new() }
+            PageStructure {
+                scripts: scripts(&p.runs),
+                running,
+                captions,
+                incomplete: figures.is_none() || tables_cut,
+                figures: figures.unwrap_or_default(),
+                tables,
+                headings: Vec::new(),
+                references: Vec::new(),
+            }
         })
         .collect();
     for (pi, pair) in ends.windows(2).enumerate() {
@@ -123,9 +156,10 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
     }
     let headings = sections::headings(pages, &out, outline);
     let references = sections::references(pages, &out);
-    for ((s, h), r) in out.iter_mut().zip(headings).zip(references) {
+    for ((s, h), (r, cut)) in out.iter_mut().zip(headings).zip(references) {
         s.headings = h;
         s.references = r;
+        s.incomplete |= cut;
     }
     out
 }

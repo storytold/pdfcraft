@@ -299,7 +299,8 @@ fn a_page_of_scattered_paths_gives_up_on_figures_within_its_budget() {
     let dot = |i: usize| [(i % 100) as f64 * 13.0, (i / 100) as f64 * 13.0];
     let drawings = (0..6000).map(dot).map(|[x, y]| drawing([x, y, x + 0.5, y + 0.5])).collect();
     let pages = [Page { drawings, ..page(vec![at("Figure 9. Dots", [100.0, 780.0, 300.0, 790.0])]) }];
-    assert!(structure(&pages)[0].figures.is_empty());
+    let s = &structure(&pages)[0];
+    assert!(s.figures.is_empty() && s.incomplete, "it says so");
 }
 
 /// The blocks of a table whose rows start at `top`, one row every 14 points, its columns at
@@ -444,6 +445,26 @@ fn a_page_of_many_tables_with_notes_stays_within_its_budget() {
     let s = &structure(&[page(blocks)])[0];
     assert_eq!(s.tables.len(), 400);
     assert!(s.tables[0].notes.len() == 1 && s.tables[399].notes.is_empty(), "the first tables have their notes, the last ones none");
+    assert!(s.incomplete, "it says so");
+}
+
+#[test]
+fn notes_and_references_past_their_limit_leave_the_page_incomplete() {
+    for (extra, incomplete) in [(0, false), (1, true)] {
+        // Notes under the table, and notes aligned with its first column, which read as its last rows.
+        for x in [110.0, 100.0] {
+            let mut blocks = grid(&[&["Pin", "Name", "Function"], &["1", "VCC", "Supply"], &["2", "GND", "Ground"]], 700.0, 1);
+            for n in 0..tables::MAX_NOTES + extra {
+                let y = 656.0 - 12.0 * n as f64;
+                blocks.push(at(&format!("* Note {n}"), [x, y - 10.0, x + 160.0, y]));
+            }
+            let s = &structure(&[page(blocks)])[0];
+            assert_eq!((s.tables[0].notes.len(), s.incomplete), (tables::MAX_NOTES, incomplete), "notes at x = {x}");
+        }
+        let text = "See Figure 1. ".repeat(sections::MAX_REFERENCES + extra);
+        let s = &structure(&[page(vec![block(&text, 400.0, 500.0)])])[0];
+        assert_eq!((s.references.len(), s.incomplete), (sections::MAX_REFERENCES, incomplete));
+    }
 }
 
 fn entry(title: &str, level: usize, page: usize, top: Option<f64>) -> OutlineEntry {

@@ -1,6 +1,7 @@
 //! What the export's tables hold beyond their cells: their header rows, the cells that span
 //! rows, their captions and footnotes, and the table on an earlier page each continues.
 
+use super::Budget;
 use super::figures::{Caption, CaptionKind, pair_captions};
 use crate::{Cell, Page, Table};
 
@@ -29,7 +30,7 @@ pub struct TableStructure {
 const NOTE_GAP: f64 = 1.5;
 
 /// A table has at most this many notes.
-const MAX_NOTES: usize = 32;
+pub(super) const MAX_NOTES: usize = 32;
 
 /// Column edges of a table and of the one it continues differ by at most this much (points).
 const EDGE_TOL: f64 = 8.0;
@@ -40,9 +41,16 @@ const MAX_TABLE_WORK: usize = 1 << 20;
 
 /// The structure of a page's `tables`: their header rows and row spans, the table captions and
 /// the notes under them. `consumed` and `running` say per block whether a table holds it and
-/// whether it is a running header or footer.
-pub(super) fn page_tables(page: &Page, mut tables: Vec<Table>, captions: &[Caption], running: &[bool], consumed: &[bool]) -> Vec<TableStructure> {
-    let mut budget = MAX_TABLE_WORK;
+/// whether it is a running header or footer. Also whether [`MAX_TABLE_WORK`] or [`MAX_NOTES`]
+/// left a caption or a note out.
+pub(super) fn page_tables(
+    page: &Page,
+    mut tables: Vec<Table>,
+    captions: &[Caption],
+    running: &[bool],
+    consumed: &[bool],
+) -> (Vec<TableStructure>, bool) {
+    let mut budget = Budget::new(MAX_TABLE_WORK);
     let inner: Vec<Option<usize>> = tables.iter_mut().map(|t| caption_row(page, t, captions, &mut budget)).collect();
     let inner_notes: Vec<Vec<usize>> = tables.iter_mut().map(|t| note_rows(page, t, &mut budget)).collect();
     let rects: Vec<[f64; 4]> = tables.iter().map(|t| t.rect).collect();
@@ -55,7 +63,7 @@ pub(super) fn page_tables(page: &Page, mut tables: Vec<Table>, captions: &[Capti
         }
     }
     let mut noted = vec![false; page.blocks.len()];
-    tables
+    let out = tables
         .into_iter()
         .enumerate()
         .map(|(k, table)| {
@@ -75,13 +83,14 @@ pub(super) fn page_tables(page: &Page, mut tables: Vec<Table>, captions: &[Capti
             }
             TableStructure { table, header_rows, row_spans, caption, notes, continues: None, repeats_header: false }
         })
-        .collect()
+        .collect();
+    (out, budget.ran_out)
 }
 
 /// The table caption that the detection took into `table` as its first or last row (a caption
 /// aligned with the first column, as wide as two, reads as a band over the table): that row is
 /// taken out, and the table's box ends at the caption.
-fn caption_row(page: &Page, table: &mut Table, captions: &[Caption], budget: &mut usize) -> Option<usize> {
+fn caption_row(page: &Page, table: &mut Table, captions: &[Caption], budget: &mut Budget) -> Option<usize> {
     let only_text = |row: &Vec<Cell>| {
         let mut texts = row.iter().filter(|c| !c.text.is_empty());
         texts.next().filter(|_| texts.next().is_none()).map(|c| c.text.clone())
@@ -89,7 +98,7 @@ fn caption_row(page: &Page, table: &mut Table, captions: &[Caption], budget: &mu
     let ends = [(0, true), (table.rows.len().checked_sub(1)?, false)];
     for (r, first) in ends {
         let Some(text) = table.rows.get(r).and_then(only_text) else { continue };
-        *budget = budget.checked_sub(captions.len())?;
+        budget.spend(captions.len())?;
         let found = captions.iter().enumerate().find(|(_, c)| {
             c.kind == CaptionKind::Table
                 && page
@@ -116,19 +125,24 @@ fn caption_row(page: &Page, table: &mut Table, captions: &[Caption], budget: &mu
 /// The notes that the detection took into `table` as its last rows (a note aligned with the
 /// first column, as wide as two): those rows are taken out, and the table's box ends above
 /// them. Their blocks, top to bottom.
-fn note_rows(page: &Page, table: &mut Table, budget: &mut usize) -> Vec<usize> {
+fn note_rows(page: &Page, table: &mut Table, budget: &mut Budget) -> Vec<usize> {
     let mut out = Vec::new();
-    while table.rows.len() > 2 && out.len() < MAX_NOTES {
+    while table.rows.len() > 2 {
         let Some(row) = table.rows.last() else { break };
         let mut texts = row.iter().filter(|c| !c.text.is_empty());
         let (Some(cell), None) = (texts.next(), texts.next()) else { break };
-        let Some(left) = budget.checked_sub(page.blocks.len()) else { break };
-        *budget = left;
+        if budget.spend(page.blocks.len()).is_none() {
+            break;
+        }
         let found =
             page.blocks.iter().enumerate().find(|(bi, b)| {
                 !out.contains(bi) && b.text.trim() == cell.text && b.rect[1] >= table.rect[1] - 1.0 && b.rect[3] <= table.rect[3] + 1.0
             });
         let Some((bi, b)) = found.filter(|(_, b)| is_note(&b.text)) else { break };
+        if out.len() >= MAX_NOTES {
+            budget.ran_out = true;
+            break;
+        }
         table.rect[1] = b.rect[3];
         table.rows.pop();
         out.insert(0, bi);
@@ -200,13 +214,11 @@ pub(super) fn row_spans(table: &Table, header_rows: usize) -> Vec<Vec<usize>> {
 
 /// At most `max` notes under a table at `rect`: the blocks `free` allows that start with a note
 /// mark, each at most [`NOTE_GAP`] lines below the table or the note before it and starting
-/// across it.
-fn notes_under(page: &Page, rect: &[f64; 4], free: impl Fn(usize) -> bool, max: usize, budget: &mut usize) -> Vec<usize> {
+/// across it. One more than that counts as `budget` running out.
+fn notes_under(page: &Page, rect: &[f64; 4], free: impl Fn(usize) -> bool, max: usize, budget: &mut Budget) -> Vec<usize> {
     let mut out = Vec::new();
     let mut bottom = rect[1];
-    while out.len() < max {
-        let Some(left) = budget.checked_sub(page.blocks.len()) else { break };
-        *budget = left;
+    while budget.spend(page.blocks.len()).is_some() {
         let next = page
             .blocks
             .iter()
@@ -222,6 +234,10 @@ fn notes_under(page: &Page, rect: &[f64; 4], free: impl Fn(usize) -> bool, max: 
             .min_by(|a, b| (bottom - a.1.rect[3]).total_cmp(&(bottom - b.1.rect[3])));
         match next {
             Some((bi, b)) if is_note(&b.text) => {
+                if out.len() >= max {
+                    budget.ran_out = true;
+                    break;
+                }
                 out.push(bi);
                 bottom = b.rect[1];
             }

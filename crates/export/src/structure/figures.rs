@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::upright;
+use super::{Budget, upright};
 use crate::{Page, Table};
 
 /// What a caption names.
@@ -178,15 +178,16 @@ struct Cluster {
 /// The figures of a page with these `captions`: each figure caption takes the group of drawings,
 /// images and labels closest to it, above or below it within [`CAPTION_GAP`] and overlapping it
 /// across, nearest first. Paths that reach into one of the page's `tables`, backgrounds and
-/// frames are not part of any, nor are the blocks running or `consumed` by a table.
-pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], tables: &[Table], consumed: &[bool]) -> Vec<Figure> {
+/// frames are not part of any, nor are the blocks running or `consumed` by a table. `None` when
+/// finding them takes more than [`MAX_FIGURE_WORK`].
+pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], tables: &[Table], consumed: &[bool]) -> Option<Vec<Figure>> {
     if !captions.iter().any(|c| c.kind == CaptionKind::Figure) {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let mut budget = MAX_FIGURE_WORK;
+    let mut budget = Budget::new(MAX_FIGURE_WORK);
     // Paths that reach into a table are its grid, not a figure.
     let table_rects: Vec<[f64; 4]> = tables.iter().map(|t| t.rect).collect();
-    let Some(mut clusters) = clusters(page, &table_rects, &mut budget) else { return Vec::new() };
+    let mut clusters = clusters(page, &table_rects, &mut budget)?;
     let caption_blocks: HashSet<usize> = captions.iter().map(|c| c.block).collect();
     let flag = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
     let label_like: Vec<usize> = (0..page.blocks.len())
@@ -206,8 +207,7 @@ pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], table
         for _ in 0..LABEL_ROUNDS {
             let around = c.rect;
             for &bi in &label_like {
-                let Some(spent) = budget.checked_sub(1) else { return Vec::new() };
-                budget = spent;
+                budget.spend(1)?;
                 let Some(b) = page.blocks.get(bi) else { continue };
                 if !flag(&taken, bi) && touches(&around, &b.rect, LABEL_GAP) {
                     c.rect = union(c.rect, b.rect);
@@ -221,7 +221,7 @@ pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], table
     }
 
     let boxes: Vec<[f64; 4]> = clusters.iter().map(|c| c.rect).collect();
-    let Some(pairs) = pair_captions(page, captions, |_, c| c.kind == CaptionKind::Figure, &boxes, true, &mut budget) else { return Vec::new() };
+    let pairs = pair_captions(page, captions, |_, c| c.kind == CaptionKind::Figure, &boxes, true, &mut budget)?;
     let mut out = Vec::new();
     for (ci, k) in pairs {
         let Some(c) = clusters.get_mut(k) else { continue };
@@ -236,7 +236,7 @@ pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], table
         c.labels.sort_unstable();
         out.push(Figure { caption: ci, rect: c.rect, drawings, images, labels: std::mem::take(&mut c.labels) });
     }
-    out
+    Some(out)
 }
 
 /// Pairs the page's `captions` that are `wanted` with `boxes`: every caption in reach of a box (above or
@@ -250,14 +250,14 @@ pub(super) fn pair_captions(
     wanted: impl Fn(usize, &Caption) -> bool,
     boxes: &[[f64; 4]],
     above_first: bool,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Option<Vec<(usize, usize)>> {
     let mut pairs: Vec<(f64, bool, usize, usize)> = Vec::new();
     for (ci, cap) in captions.iter().enumerate().filter(|(ci, c)| wanted(*ci, c)) {
         let Some(b) = page.blocks.get(cap.block).filter(|b| upright(b.rotation)) else { continue };
         let reach = (b.size * CAPTION_GAP.0).clamp(CAPTION_GAP.1, CAPTION_GAP.2);
         for (k, r) in boxes.iter().enumerate() {
-            *budget = budget.checked_sub(1)?;
+            budget.spend(1)?;
             if r[2].min(b.rect[2]) <= r[0].max(b.rect[0]) {
                 continue;
             }
@@ -291,7 +291,7 @@ pub(super) fn pair_captions(
 /// The page's paths and pictures, but for backgrounds, frames and what reaches into `tables`, in
 /// groups that lie within [`CLUSTER_GAP`] of each other, or `None` when that takes more than
 /// `budget` comparisons.
-fn clusters(page: &Page, tables: &[[f64; 4]], budget: &mut usize) -> Option<Vec<Cluster>> {
+fn clusters(page: &Page, tables: &[[f64; 4]], budget: &mut Budget) -> Option<Vec<Cluster>> {
     let page_area = page.width * page.height;
     let small = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && (r[2] - r[0]) * (r[3] - r[1]) < page_area * BACKGROUND_SHARE;
     let parts = page
@@ -303,14 +303,14 @@ fn clusters(page: &Page, tables: &[[f64; 4]], budget: &mut usize) -> Option<Vec<
         .filter(|(_, r)| small(r));
     let mut out: Vec<Cluster> = Vec::new();
     for (part, rect) in parts {
-        *budget = budget.checked_sub(tables.len())?;
+        budget.spend(tables.len())?;
         if tables.iter().any(|t| touches(&rect, t, TABLE_PADDING)) {
             continue;
         }
         let mut c = Cluster { rect, parts: vec![part], labels: Vec::new() };
         // Merging can bring the group near another, so look again until none is.
         loop {
-            *budget = budget.checked_sub(out.len().max(1))?;
+            budget.spend(out.len().max(1))?;
             let Some(k) = out.iter().position(|o| touches(&o.rect, &c.rect, CLUSTER_GAP)) else { break };
             let o = out.swap_remove(k);
             c.rect = union(c.rect, o.rect);
