@@ -561,6 +561,12 @@ fn pdfe_identification_rejects_same_node_attribute_conflict() {
 }
 
 #[test]
+fn pdfe_identification_accepts_identical_same_node_attribute_and_element() {
+    let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion pdfe:ISO_PDFEVersion="PDF/E-1">PDF/E-1</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(xml)).pdfe, Some(1));
+}
+
+#[test]
 fn pdfe_identification_rejects_element_children_despite_attribute() {
     let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion pdfe:ISO_PDFEVersion="PDF/E-1">PDF/<x/>E-1</pdfe:ISO_PDFEVersion></root>"#;
     assert_eq!(declared(&with_xmp(xml)).pdfe, None);
