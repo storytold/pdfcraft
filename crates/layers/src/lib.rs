@@ -13,10 +13,9 @@
 //!   which apply only to groups listed in a matching `/AS` usage application of the default
 //!   configuration (§8.11.4.4), so both are written together.
 
-/// Most `/AS` usage applications, and categories in each, read for the view auto state; the
-/// renderer reads the same number.
-const MAX_AUTO_STATE_APPLICATIONS: usize = 256;
-const MAX_AUTO_STATE_CATEGORIES: usize = 16;
+mod auto;
+mod outputs;
+mod slot;
 mod write;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -88,23 +87,30 @@ pub enum LayerError {
 /// The properties of `layer`, which must be listed in the catalog's `/OCProperties /OCGs`.
 pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, LayerError> {
     let group = require_layer(doc, layer)?;
+    // A group with no usable name is listed as "Layer", as the renderer's inspector lists it.
     let name = match &*doc.resolve(group.get(b"Name").unwrap_or(&Object::Null)) {
         Object::String(s) => s.to_text(),
-        _ => String::new(),
+        _ => "Layer".to_string(),
     };
     let config = default_config(doc);
     let listed = |key: &[u8]| config.as_ref().is_some_and(|d| lists(doc, d.get(key), layer));
     let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));
     let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
     let usage = usage.as_dict();
-    let by_lists = if base_off { listed(b"ON") } else { !listed(b"OFF") };
+    // `/OFF` is read before `/ON`, as the renderer reads them; `/BaseState` speaks only for a
+    // layer in neither.
+    let by_lists = if listed(b"OFF") { false } else { listed(b"ON") || !base_off };
     let visible = config.as_ref().and_then(|d| view_auto_state(doc, d, usage, layer)).unwrap_or(by_lists);
+    let output = |event: &[u8], key: &[u8]| match &config {
+        Some(d) if auto::applies(doc, d, event, event, layer, &auto::OUTPUT) => output_state(doc, usage, event, key),
+        _ => OutputState::WhenVisible,
+    };
     Ok(LayerProperties {
         name,
         visible,
         locked: listed(b"Locked"),
-        print: output_state(doc, usage, b"Print", b"PrintState"),
-        export: output_state(doc, usage, b"Export", b"ExportState"),
+        print: output(b"Print", b"PrintState"),
+        export: output(b"Export", b"ExportState"),
     })
 }
 
@@ -118,18 +124,7 @@ fn view_auto_state(doc: &Document, config: &Dict, usage: Option<&Dict>, layer: O
         OutputState::Never => false,
         OutputState::WhenVisible => return None,
     };
-    let applications = doc.resolve(config.get(b"AS")?);
-    let applies = applications.as_array()?.iter().take(MAX_AUTO_STATE_APPLICATIONS).any(|application| {
-        let application = doc.resolve(application);
-        let Some(application) = application.as_dict() else { return false };
-        let named = |key: &[u8]| doc.resolve(application.get(key).unwrap_or(&Object::Null)).as_name() == Some(b"View");
-        let views = doc
-            .resolve(application.get(b"Category").unwrap_or(&Object::Null))
-            .as_array()
-            .is_some_and(|c| c.iter().take(MAX_AUTO_STATE_CATEGORIES).any(|n| doc.resolve(n).as_name() == Some(b"View")));
-        named(b"Event") && views && lists(doc, application.get(b"OCGs"), layer)
-    });
-    applies.then_some(state)
+    auto::applies(doc, config, b"View", b"View", layer, &auto::VIEW).then_some(state)
 }
 
 /// The catalog's `/OCProperties` dictionary, if the file has one.

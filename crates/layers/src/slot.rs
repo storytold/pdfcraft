@@ -1,0 +1,177 @@
+//! Editing values that may be direct or indirect. [`Slot`] edits either in place and writes an
+//! indirect one back only when it changed, unless another owner shares it ([`Shared`]).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+use crate::LayerError;
+
+/// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
+const MAX_REF_HOPS: usize = 32;
+
+/// The object an entry's value lives in, following a chain of references to the last one.
+/// `None` for a dangling reference or a chain that does not end.
+pub(crate) fn chase(doc: &Document, head: ObjRef) -> Option<(ObjRef, Arc<Object>)> {
+    let mut at = head;
+    let mut object = doc.get(at);
+    for _ in 0..MAX_REF_HOPS {
+        match &*object {
+            Object::Ref(next) => {
+                at = *next;
+                object = doc.get(at);
+            }
+            Object::Null => return None,
+            _ => return Some((at, object)),
+        }
+    }
+    None
+}
+
+/// The objects that hold the values of more than one of the entries describing a configuration
+/// (`/OCGs`, `/Order`, `/ON`, `/OFF`, `/Locked`, `/AS` and the usage applications in it), so a
+/// change to one of them must not show through the others. Everything is shared in
+/// [`Self::everything`].
+pub(crate) struct Shared {
+    all: bool,
+    objects: HashSet<ObjRef>,
+}
+
+impl Shared {
+    pub(crate) fn nothing() -> Self {
+        Self { all: false, objects: HashSet::new() }
+    }
+
+    /// Nothing is written in place: for dictionaries that describe one layer, where an object
+    /// that looks private may be another layer's too.
+    pub(crate) fn everything() -> Self {
+        Self { all: true, objects: HashSet::new() }
+    }
+
+    /// The objects named more than once by `ocp` (the catalog's `/OCProperties`) and `config`
+    /// (its default configuration).
+    pub(crate) fn of(doc: &Document, ocp: &Dict, config: &Dict) -> Self {
+        let mut seen = HashSet::new();
+        let mut shared = HashSet::new();
+        let mut note = |entry: Option<&Object>| {
+            if let Some(Object::Ref(head)) = entry
+                && let Some((at, _)) = chase(doc, *head)
+                && !seen.insert(at)
+            {
+                shared.insert(at);
+            }
+        };
+        note(ocp.get(b"OCGs"));
+        for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS"] {
+            note(config.get(key));
+        }
+        let applications = config.get(b"AS").map(|a| doc.resolve(a));
+        for application in applications.as_deref().and_then(Object::as_array).into_iter().flatten() {
+            note(Some(application));
+            if let Some(application) = doc.resolve(application).as_dict() {
+                note(application.get(b"OCGs"));
+                note(application.get(b"Category"));
+            }
+        }
+        Self { all: false, objects: shared }
+    }
+
+    fn holds(&self, object: ObjRef) -> bool {
+        self.all || self.objects.contains(&object)
+    }
+}
+
+/// Where an indirect entry's value lives: `head` is the reference the entry holds, `at` the
+/// object at the end of its chain, `before` what that object held.
+struct Target {
+    head: ObjRef,
+    at: ObjRef,
+    before: Arc<Object>,
+    shared: bool,
+}
+
+impl Target {
+    /// Whether `value` goes into the parent directly instead of into the object: it is not the
+    /// kind of thing the object holds (the object is left alone), or the object is shared and
+    /// the value differs from it.
+    fn detaches(&self, value: &Object) -> bool {
+        std::mem::discriminant(&*self.before) != std::mem::discriminant(value) || (self.shared && *self.before != *value)
+    }
+}
+
+/// A value taken out of a dictionary entry for editing.
+pub(crate) struct Slot {
+    target: Option<Target>,
+    pub(crate) value: Object,
+}
+
+impl Slot {
+    /// A dangling reference counts as absent, so the edit puts a direct value in its place.
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
+        match entry {
+            Some(Object::Ref(head)) => match chase(doc, *head) {
+                Some((at, before)) => {
+                    let target = Target { head: *head, at, shared: shared.holds(at), before: before.clone() };
+                    Self { value: Object::clone(&before), target: Some(target) }
+                }
+                None => Self { target: None, value: Object::Null },
+            },
+            Some(o) => Self { target: None, value: o.clone() },
+            None => Self { target: None, value: Object::Null },
+        }
+    }
+
+    /// The value as a dictionary to edit; anything else is replaced by an empty one.
+    pub(crate) fn into_dict(self) -> DictSlot {
+        let dict = match self.value {
+            Object::Dict(d) => d,
+            _ => Dict::new(),
+        };
+        DictSlot { target: self.target, dict }
+    }
+
+    /// What the parent entry should hold afterwards: the reference it held (its object written
+    /// back if the value changed), or the edited direct value.
+    pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
+        let Some(target) = self.target else { return Ok(self.value) };
+        if target.detaches(&self.value) {
+            return Ok(self.value);
+        }
+        if *target.before != self.value {
+            doc.set_existing(target.at, self.value).map_err(|e| LayerError::Damaged(e.to_string()))?;
+        }
+        Ok(Object::Ref(target.head))
+    }
+
+    /// Whether the entry is a reference to an object of the kind it holds.
+    pub(crate) fn is_indirect(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| !t.detaches(&self.value))
+    }
+}
+
+/// A [`Slot`] known to hold a dictionary.
+pub(crate) struct DictSlot {
+    target: Option<Target>,
+    pub(crate) dict: Dict,
+}
+
+impl DictSlot {
+    pub(crate) fn open(doc: &Document, entry: Option<&Object>, shared: &Shared) -> Self {
+        Slot::open(doc, entry, shared).into_dict()
+    }
+
+    pub(crate) fn indirect(doc: &Document, r: ObjRef) -> Self {
+        Slot::open(doc, Some(&Object::Ref(r)), &Shared::nothing()).into_dict()
+    }
+
+    pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
+        Slot { target: self.target, value: Object::Dict(self.dict) }.close(doc)
+    }
+
+    /// Whether this is a dictionary that ends up direct and empty, which its parent can drop.
+    pub(crate) fn empty_direct(&self) -> bool {
+        let value = Object::Dict(self.dict.clone());
+        self.dict.is_empty() && self.target.as_ref().is_none_or(|t| t.detaches(&value))
+    }
+}

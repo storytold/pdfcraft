@@ -930,6 +930,12 @@ impl Session {
                     l.visible = old.visible;
                 }
             }
+            // An edit may have moved a layer's default away from the view the user has: the
+            // renderer then needs that view as overrides, or it would draw the new default while
+            // `info` (and the next `layer_set`) say otherwise.
+            if info.layers.iter().any(|l| l.visible != l.initial) {
+                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
+            }
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
         // As in `build_document`: the inspection reads only `/Info`, so fields stated only in XMP

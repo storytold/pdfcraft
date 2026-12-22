@@ -1,90 +1,14 @@
 //! Writing layer properties. Every dictionary and array on the way may be direct or indirect;
-//! [`Slot`] edits either in place and writes an indirect one back only when it changed.
+//! [`Slot`] edits either in place and writes an indirect one back only when it changed, and not at
+//! all when another entry of the configuration shares it.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
+use crate::outputs::set_applied;
+use crate::slot::{DictSlot, Shared, Slot};
 use crate::{LayerEdit, LayerError, OutputState, require_layer};
-
-/// A value taken out of a dictionary entry for editing: `at` is the object it came from when the
-/// entry was a reference to an existing object, and `before` what that object held.
-struct Slot {
-    at: Option<(ObjRef, Arc<Object>)>,
-    value: Object,
-}
-
-impl Slot {
-    /// A dangling reference counts as absent, so the edit puts a direct value in its place.
-    fn open(doc: &Document, entry: Option<&Object>) -> Self {
-        match entry {
-            Some(Object::Ref(r)) => {
-                let before = doc.get(*r);
-                if matches!(*before, Object::Null) {
-                    Self { at: None, value: Object::Null }
-                } else {
-                    Self { value: Object::clone(&before), at: Some((*r, before)) }
-                }
-            }
-            Some(o) => Self { at: None, value: o.clone() },
-            None => Self { at: None, value: Object::Null },
-        }
-    }
-
-    /// The value as a dictionary to edit; anything else is replaced by an empty one.
-    fn into_dict(self) -> DictSlot {
-        let dict = match self.value {
-            Object::Dict(d) => d,
-            _ => Dict::new(),
-        };
-        DictSlot { at: self.at, dict }
-    }
-
-    /// What the parent entry should hold afterwards: the same reference (its object written back
-    /// if it changed), or the edited direct value. A referenced object of the wrong kind (an
-    /// array where a dictionary belongs) is left alone and the new value put in directly.
-    fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
-        match self.at {
-            Some((_, before)) if std::mem::discriminant(&*before) != std::mem::discriminant(&self.value) => Ok(self.value),
-            Some((r, before)) => {
-                if *before != self.value {
-                    doc.set_existing(r, self.value).map_err(|e| LayerError::Damaged(e.to_string()))?;
-                }
-                Ok(Object::Ref(r))
-            }
-            None => Ok(self.value),
-        }
-    }
-
-    fn is_direct(&self) -> bool {
-        self.at.is_none()
-    }
-}
-
-/// A [`Slot`] known to hold a dictionary.
-struct DictSlot {
-    at: Option<(ObjRef, Arc<Object>)>,
-    dict: Dict,
-}
-
-impl DictSlot {
-    fn open(doc: &Document, entry: Option<&Object>) -> Self {
-        Slot::open(doc, entry).into_dict()
-    }
-
-    fn indirect(doc: &Document, r: ObjRef) -> Self {
-        Slot::open(doc, Some(&Object::Ref(r))).into_dict()
-    }
-
-    fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
-        Slot { at: self.at, value: Object::Dict(self.dict) }.close(doc)
-    }
-
-    /// Whether this is a direct dictionary left empty, which its parent can drop.
-    fn empty_direct(&self) -> bool {
-        self.at.is_none() && self.dict.is_empty()
-    }
-}
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs` or a new name is empty; a property already as asked leaves the file as
@@ -102,9 +26,10 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
     }
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"));
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"));
-    edit_default_config(doc, &mut config.dict, layer, edit)?;
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &Shared::nothing());
+    let shared = Shared::of(doc, &ocp.dict, &config.dict);
+    edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
         return Ok(());
     }
@@ -144,24 +69,23 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
 fn register(doc: &mut Document, root: ObjRef, layer: ObjRef) -> Result<(), LayerError> {
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"));
-    let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"));
-    let earlier: Vec<Object> = match &ocgs.value {
-        Object::Array(a) => a.iter().filter(|o| o.as_ref().is_some()).cloned().collect(),
-        _ => Vec::new(),
-    };
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &Shared::nothing());
+    let shared = Shared::of(doc, &ocp.dict, &config.dict);
+    let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared);
+    let earlier = earlier_layers(&ocgs.value);
     push(&mut ocgs.value, me.clone());
     let ocgs = ocgs.close(doc)?;
     ocp.dict.set("OCGs", ocgs);
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"));
-    let order = match config.dict.get(b"Order") {
-        Some(entry) => {
-            let mut order = Slot::open(doc, Some(entry));
-            push(&mut order.value, me);
-            order.close(doc)?
-        }
-        None => Object::Array(earlier.into_iter().chain([me]).collect()),
-    };
+    // An `/Order` that is missing, empty or not an array lists no layer, so one is made listing
+    // them all; otherwise the new layer is the only one a reader building its list from it shows.
+    let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared);
+    if matches!(&order.value, Object::Array(a) if !a.is_empty()) {
+        push(&mut order.value, me);
+    } else {
+        order.value = Object::Array(earlier.into_iter().chain([me]).collect());
+    }
+    let order = order.close(doc)?;
     config.dict.set("Order", order);
     let config = config.close(doc)?;
     ocp.dict.set("D", config);
@@ -169,6 +93,15 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef) -> Result<(), Layer
     catalog.dict.set("OCProperties", ocp);
     catalog.close(doc)?;
     Ok(())
+}
+
+/// The layers `/OCGs` lists, each once.
+fn earlier_layers(ocgs: &Object) -> Vec<Object> {
+    let mut seen = HashSet::new();
+    match ocgs {
+        Object::Array(a) => a.iter().filter(|o| o.as_ref().is_some_and(|r| seen.insert(r))).cloned().collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Append to an array, replacing anything that is not one.
@@ -211,8 +144,10 @@ fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, st
     if state_name.is_none() && group.get(b"Usage").is_none() {
         return Ok(());
     }
-    let mut usage = DictSlot::open(doc, group.get(b"Usage"));
-    let mut sub = DictSlot::open(doc, usage.dict.get(category.as_bytes()));
+    // The group's own copy: a usage dictionary another layer points at is not changed with it.
+    let own = Shared::everything();
+    let mut usage = DictSlot::open(doc, group.get(b"Usage"), &own);
+    let mut sub = DictSlot::open(doc, usage.dict.get(category.as_bytes()), &own);
     match state_name {
         Some(v) => sub.dict.set(key, Object::name(v)),
         None => {
@@ -238,121 +173,45 @@ fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, st
 
 /// The default configuration's part of an edit: `/ON`, `/OFF`, `/Locked` and the print and
 /// export usage applications in `/AS`.
-fn edit_default_config(doc: &mut Document, config: &mut Dict, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
+fn edit_default_config(doc: &mut Document, config: &mut Dict, layer: ObjRef, edit: &LayerEdit, shared: &Shared) -> Result<(), LayerError> {
     if let Some(visible) = edit.visible {
         let base_off = doc.resolve(config.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF");
-        set_member(doc, config, "ON", layer, visible && base_off)?;
-        set_member(doc, config, "OFF", layer, !visible && !base_off)?;
+        set_member(doc, config, "ON", layer, visible && base_off, shared)?;
+        set_member(doc, config, "OFF", layer, !visible && !base_off, shared)?;
     }
     if let Some(locked) = edit.locked {
-        set_member(doc, config, "Locked", layer, locked)?;
+        set_member(doc, config, "Locked", layer, locked, shared)?;
     }
     for (state, event) in [(edit.print, "Print"), (edit.export, "Export")] {
         if let Some(state) = state {
-            set_auto_state(doc, config, event, layer, state.state_name().is_some())?;
+            set_applied(doc, config, event, layer, state.state_name().is_some(), shared)?;
         }
     }
     Ok(())
 }
 
 /// Put `layer` in the array at `key` once, or take it out; an absent array is created only to
-/// add to it.
-fn set_member(doc: &mut Document, config: &mut Dict, key: &str, layer: ObjRef, member: bool) -> Result<(), LayerError> {
+/// add to it, and an array already as asked is left as it is.
+fn set_member(doc: &mut Document, config: &mut Dict, key: &str, layer: ObjRef, member: bool, shared: &Shared) -> Result<(), LayerError> {
     let Some(entry) = config.get(key.as_bytes()) else {
         if member {
             config.set(key, Object::Array(vec![Object::Ref(layer)]));
         }
         return Ok(());
     };
-    let mut list = Slot::open(doc, Some(entry));
+    let mut list = Slot::open(doc, Some(entry), shared);
     match &mut list.value {
-        Object::Array(a) => {
-            a.retain(|o| o.as_ref() != Some(layer));
-            if member {
+        Object::Array(a) if member => {
+            if !a.iter().any(|o| o.as_ref() == Some(layer)) {
                 a.push(Object::Ref(layer));
             }
         }
+        Object::Array(a) => a.retain(|o| o.as_ref() != Some(layer)),
         other if member => *other = Object::Array(vec![Object::Ref(layer)]),
+        Object::Null => return Ok(()),
         _ => {}
     }
     let list = list.close(doc)?;
     config.set(key, list);
     Ok(())
-}
-
-/// List `layer` in each `/AS` usage application for `event` (creating one if there is none), or
-/// take it out of each, dropping a direct application left with no groups and an `/AS` left empty.
-fn set_auto_state(doc: &mut Document, config: &mut Dict, event: &str, layer: ObjRef, listed: bool) -> Result<(), LayerError> {
-    let Some(entry) = config.get(b"AS") else {
-        if listed {
-            config.set("AS", Object::Array(vec![usage_application(event, layer)]));
-        }
-        return Ok(());
-    };
-    let mut list = Slot::open(doc, Some(entry));
-    let Object::Array(entries) = &mut list.value else {
-        if listed {
-            list.value = Object::Array(vec![usage_application(event, layer)]);
-            let list = list.close(doc)?;
-            config.set("AS", list);
-        }
-        return Ok(());
-    };
-    let mut found = false;
-    let mut kept = Vec::with_capacity(entries.len().saturating_add(1));
-    for entry in std::mem::take(entries) {
-        let mut app = Slot::open(doc, Some(&entry));
-        let keep = match &mut app.value {
-            Object::Dict(d) if doc.resolve(d.get(b"Event").unwrap_or(&Object::Null)).as_name() == Some(event.as_bytes()) => {
-                found = true;
-                let mut groups = Slot::open(doc, d.get(b"OCGs"));
-                let empty = match &mut groups.value {
-                    Object::Array(a) => {
-                        let present = a.iter().any(|o| o.as_ref() == Some(layer));
-                        if !listed {
-                            a.retain(|o| o.as_ref() != Some(layer));
-                        } else if !present {
-                            a.push(Object::Ref(layer));
-                        }
-                        a.is_empty()
-                    }
-                    other if listed => {
-                        *other = Object::Array(vec![Object::Ref(layer)]);
-                        false
-                    }
-                    _ => false,
-                };
-                let groups = groups.close(doc)?;
-                d.set("OCGs", groups);
-                !empty
-            }
-            _ => true,
-        };
-        let indirect = !app.is_direct();
-        let app = app.close(doc)?;
-        if keep || indirect {
-            kept.push(app);
-        }
-    }
-    if listed && !found {
-        kept.push(usage_application(event, layer));
-    }
-    *entries = kept;
-    let drop_list = list.is_direct() && matches!(&list.value, Object::Array(a) if a.is_empty());
-    let list = list.close(doc)?;
-    if drop_list {
-        config.remove(b"AS");
-    } else {
-        config.set("AS", list);
-    }
-    Ok(())
-}
-
-/// A usage application (§8.11.4.4) applying `event`'s usage entry to `layer`.
-fn usage_application(event: &str, layer: ObjRef) -> Object {
-    let mut d = Dict::new();
-    d.set("Event", Object::name(event));
-    d.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
-    d.set("Category", Object::Array(vec![Object::name(event)]));
-    Object::Dict(d)
 }

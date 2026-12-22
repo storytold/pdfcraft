@@ -1,0 +1,69 @@
+//! Usage applications (`/AS`) of the default configuration (ISO 32000-2 §8.11.4.4), read within
+//! the limits of the code that applies them.
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+/// How much of `/AS` a reader looks at: applications, categories in each, and items (groups,
+/// and categories too when `spend_categories`) over all applications together.
+pub(crate) struct Caps {
+    applications: usize,
+    categories: usize,
+    items: usize,
+    spend_categories: bool,
+    single_name: bool,
+}
+
+/// The View event as the renderer's layer inspector reads it.
+pub(crate) const VIEW: Caps = Caps { applications: 256, categories: 16, items: 4096, spend_categories: false, single_name: false };
+
+/// The Print and Export events as the engine reads them when printing: groups and category names
+/// share one budget, and a lone category name stands for an array of one.
+pub(crate) const OUTPUT: Caps = Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true };
+
+/// The category names of `application`, within `caps` and the `left` items of its budget.
+pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: &mut usize) -> Vec<Vec<u8>> {
+    let value = doc.resolve(application.get(b"Category").unwrap_or(&Object::Null));
+    match &*value {
+        Object::Array(names) => {
+            let mut count = names.len().min(caps.categories);
+            if caps.spend_categories {
+                count = count.min(*left);
+                *left -= count;
+            }
+            names.iter().take(count).filter_map(|n| doc.resolve(n).as_name().map(<[u8]>::to_vec)).collect()
+        }
+        Object::Name(n) if caps.single_name => vec![n.to_vec()],
+        _ => Vec::new(),
+    }
+}
+
+/// The name in `application`'s `/Event`.
+pub(crate) fn event_of(doc: &Document, application: &Dict) -> Option<Vec<u8>> {
+    doc.resolve(application.get(b"Event").unwrap_or(&Object::Null)).as_name().map(<[u8]>::to_vec)
+}
+
+/// Whether an application in `config`'s `/AS` for `event` with `category` among its categories
+/// lists `layer`, so the group's usage for that category applies to it.
+pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u8], layer: ObjRef, caps: &Caps) -> bool {
+    let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return false };
+    let mut left = caps.items;
+    for application in list.as_array().into_iter().flatten().take(caps.applications) {
+        let application = doc.resolve(application);
+        let Some(application) = application.as_dict() else { continue };
+        if event_of(doc, application).as_deref() != Some(event) {
+            continue;
+        }
+        if !categories(doc, application, caps, &mut left).iter().any(|c| c == category) {
+            continue;
+        }
+        let groups = doc.resolve(application.get(b"OCGs").unwrap_or(&Object::Null));
+        for group in groups.as_array().into_iter().flatten() {
+            let Some(rest) = left.checked_sub(1) else { return false };
+            left = rest;
+            if group.as_ref() == Some(layer) {
+                return true;
+            }
+        }
+    }
+    false
+}
