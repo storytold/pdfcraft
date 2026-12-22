@@ -294,7 +294,7 @@ fn keep_toolbar_beside_the_page_edge(app: &mut PdfCraftApp, columns: &[(PanelId,
     let beside = placed >= before - 1.0 && placed < before + rect.width();
     // A toolbar dragged further into the page than one toolbar width stays put while the edge is still left of it, but one
     // the moving edge has passed would end up over the pane: it goes just past the new edge, as `settle_a_restored_toolbar` does.
-    let passed = placed >= before - 1.0 && placed < edge;
+    let passed = placed >= before - 1.0 && placed < edge && rect.left() < edge;
     let target = if beside {
         placed + moved
     } else if passed {
@@ -1596,6 +1596,22 @@ mod tests {
         let tools = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(322.0, 80.0), egui::pos2(594.0, 900.0)))];
         keep_toolbar_beside_the_page_edge(h.state_mut(), &tools, Some(area), false);
         assert!(toolbar_x(&h) >= 594.0, "the edge moved to 594 and the toolbar is at {}", toolbar_x(&h));
+    }
+
+    /// Closing and reopening Tools preserves a toolbar dragged farther into the page than its edge-following strip.
+    #[test]
+    fn closing_and_reopening_start_tools_preserves_a_dragged_toolbar() {
+        let mut h = harness(|_| {});
+        let rect = toolbar_rect(&h.state().dock).expect("a floating toolbar");
+        move_toolbar(h.state_mut(), rect.translate(egui::vec2(rect.width() * 2.0, 0.0)));
+        h.run_steps(4);
+        let placed = toolbar_x(&h);
+        h.state_mut().set_left_open(false);
+        h.run_steps(4);
+        assert!(toolbar_x(&h) < placed - 0.5, "closing Start Tools moves the toolbar with the page edge");
+        h.state_mut().set_left_open(true);
+        h.run_steps(4);
+        assert!((toolbar_x(&h) - placed).abs() < 0.5, "reopening Tools moved the dragged toolbar from {placed} to {}", toolbar_x(&h));
     }
 
     /// Closing and opening a Tools pane docked at the end edge does not move the page area's left edge, so it leaves
