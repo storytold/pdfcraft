@@ -308,6 +308,7 @@ impl PdfCraftApp {
             typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
+            read_mode_override: None,
             view_defaults: Default::default(),
             show_form_field_reminder: true,
             highlight_fields: true,

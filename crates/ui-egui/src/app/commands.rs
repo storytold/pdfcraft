@@ -168,6 +168,10 @@ impl PdfCraftApp {
     /// Read mode hides the quick toolbar, so entering it also puts the current tool down.
     pub(crate) fn switch_mode(&mut self, ctx: &egui::Context, mode: Mode, select_tools: bool) {
         let was_read = self.mode == Mode::Read;
+        let is_read = mode == Mode::Read;
+        if was_read != is_read {
+            self.read_mode_override = Some(is_read);
+        }
         if select_tools {
             self.select_mode(ctx, mode);
         } else {
@@ -222,5 +226,59 @@ impl PdfCraftApp {
     /// F4: closes the side panel, or reopens the one open last.
     pub(crate) fn toggle_side_panel(&mut self) {
         self.choose_right_panel(if self.right().is_some() { None } else { Some(self.last_right) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_mode_choice_survives_document_reopen_and_settings() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 200.0, 1).unwrap();
+        let open = |app: &mut PdfCraftApp, name: &str| app.open_bytes(&ctx, name, None, bytes.as_ref().clone()).unwrap();
+        open(&mut app, "first.pdf");
+        app.set_option(&ctx, "panel", "bookmarks").unwrap();
+        assert!(app.execute(&ctx, "view.read_mode"));
+        assert_eq!(app.mode, Mode::Read);
+        assert_eq!(app.right(), None);
+        app.close_tab(0);
+        open(&mut app, "reopened.pdf");
+        assert_eq!(app.mode, Mode::Read);
+        assert_eq!(app.right(), None);
+
+        let mut restarted = PdfCraftApp::for_unit_tests();
+        restarted.apply_settings(&app.settings_snapshot());
+        open(&mut restarted, "after-restart.pdf");
+        assert_eq!(restarted.mode, Mode::Read);
+        assert_eq!(restarted.default_mode, Mode::AllTools);
+        assert!(restarted.execute(&ctx, "view.read_mode"));
+        open(&mut restarted, "next.pdf");
+        assert_eq!(restarted.mode, Mode::AllTools);
+    }
+
+    #[test]
+    fn leaving_read_mode_is_remembered_even_when_read_is_the_default() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 200.0, 1).unwrap();
+        let open = |app: &mut PdfCraftApp, name: &str| app.open_bytes(&ctx, name, None, bytes.as_ref().clone()).unwrap();
+        app.set_option(&ctx, "default-mode", "read").unwrap();
+        open(&mut app, "first.pdf");
+        assert_eq!(app.mode, Mode::Read);
+        assert!(app.execute(&ctx, "view.read_mode"));
+        open(&mut app, "next.pdf");
+        assert_eq!(app.mode, Mode::AllTools);
+
+        let mut restarted = PdfCraftApp::for_unit_tests();
+        restarted.apply_settings(&app.settings_snapshot());
+        open(&mut restarted, "after-restart.pdf");
+        assert_eq!(restarted.mode, Mode::AllTools);
+        assert_eq!(restarted.default_mode, Mode::Read);
+        restarted.set_option(&ctx, "default-mode", "read").unwrap();
+        open(&mut restarted, "default-chosen-again.pdf");
+        assert_eq!(restarted.mode, Mode::Read);
     }
 }
