@@ -131,13 +131,13 @@ fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
 }
 
 /// `doc_optimize`'s `jpeg_similarity`: `{ target: number in (0, 1], when_missed: keep_image |
-/// write_at_quality }`.
+/// write_at_quality, min_quality: 1 to 100 }`.
 fn jpeg_similarity(v: &Value) -> Result<pdfcraft_engine::optimize::JpegSimilarity> {
     use pdfcraft_engine::optimize::{JpegSimilarity, WhenMissed};
-    const KEYS: [&str; 2] = ["target", "when_missed"];
-    let o = v
-        .as_object()
-        .ok_or_else(|| ToolError::InvalidArgs("jpeg_similarity must be an object: { target, when_missed: keep_image|write_at_quality }".into()))?;
+    const KEYS: [&str; 3] = ["target", "when_missed", "min_quality"];
+    let o = v.as_object().ok_or_else(|| {
+        ToolError::InvalidArgs("jpeg_similarity must be an object: { target, when_missed: keep_image|write_at_quality, min_quality }".into())
+    })?;
     if let Some(key) = o.keys().find(|k| !KEYS.contains(&k.as_str())) {
         return Err(ToolError::InvalidArgs(format!("unknown jpeg_similarity key {key:?} ({})", KEYS.join(", "))));
     }
@@ -154,7 +154,15 @@ fn jpeg_similarity(v: &Value) -> Result<pdfcraft_engine::optimize::JpegSimilarit
             _ => return Err(ToolError::InvalidArgs(format!("unknown jpeg_similarity when_missed {w} (keep_image, write_at_quality)"))),
         },
     };
-    Ok(JpegSimilarity { target, when_missed })
+    let min_quality = match o.get("min_quality") {
+        None => JpegSimilarity::new(target, when_missed).min_quality,
+        Some(q) => q
+            .as_u64()
+            .and_then(|q| u8::try_from(q).ok())
+            .filter(|q| (1..=100).contains(q))
+            .ok_or_else(|| ToolError::InvalidArgs(format!("jpeg_similarity min_quality must be a whole number from 1 to 100, not {q}")))?,
+    };
+    Ok(JpegSimilarity { target, when_missed, min_quality })
 }
 
 impl Automation {

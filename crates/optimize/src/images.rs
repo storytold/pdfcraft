@@ -2546,7 +2546,7 @@ mod dimension_tests {
 
     fn similar_settings(target: f64, when_missed: crate::WhenMissed) -> Settings {
         let jpeg = ImageSettings { downsample: false, compression: Compression::Jpeg(60), ..ImageSettings::REDUCE };
-        Settings { color: jpeg, gray: jpeg, jpeg_similarity: Some(JpegSimilarity { target, when_missed }), ..Settings::default() }
+        Settings { color: jpeg, gray: jpeg, jpeg_similarity: Some(JpegSimilarity::new(target, when_missed)), ..Settings::default() }
     }
 
     /// A similarity search the allowance cuts short has no verdict: the image stays as it was and

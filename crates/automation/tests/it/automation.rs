@@ -10252,9 +10252,23 @@ fn detail_jpeg_would_smear_stays_under_a_similarity_target_through_tools() {
     let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf", "jpeg_similarity": target }));
     assert!(!jpeg("kept.pdf"), "{kept}");
     assert_eq!((kept["images_dissimilar"].as_u64(), kept["images_recompressed"].as_u64()), (Some(1), Some(0)), "{kept}");
-    for bad in
-        [json!(0), json!(null), json!({ "target": 1.5 }), json!({ "target": 0.9, "when_missed": "drop" }), json!({ "target": 0.9, "threshold": 1 })]
-    {
+    let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
+    let easy = |floor: u64| json!({ "target": 0.01, "min_quality": floor });
+    ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "floor_low.pdf", "jpeg_similarity": easy(1) }));
+    ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "floor_high.pdf", "jpeg_similarity": easy(100) }));
+    assert!(jpeg("floor_low.pdf") && jpeg("floor_high.pdf"));
+    assert!(size("floor_low.pdf") < size("floor_high.pdf"), "a floor of 1 lets the search go lower than a floor of 100");
+    assert_eq!(size("floor_high.pdf"), size("plain.pdf"), "a floor at the ceiling writes the setting's own quality");
+    for bad in [
+        json!(0),
+        json!(null),
+        json!({ "target": 1.5 }),
+        json!({ "target": 0.9, "when_missed": "drop" }),
+        json!({ "target": 0.9, "threshold": 1 }),
+        json!({ "target": 0.9, "min_quality": 0 }),
+        json!({ "target": 0.9, "min_quality": 101 }),
+        json!({ "target": 0.9, "min_quality": 1.5 }),
+    ] {
         let refused = err(&mut a, "doc_optimize", json!({ "doc": doc, "path": "x.pdf", "jpeg_similarity": bad }));
         assert!(matches!(refused, ToolError::InvalidArgs(_)), "{bad}: {refused:?}");
     }

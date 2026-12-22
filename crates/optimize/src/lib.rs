@@ -154,11 +154,34 @@ pub enum Compression {
 /// written at the lowest quality, up to its setting's, whose decoded samples still have at least
 /// `target` structural similarity (SSIM, Wang et al. 2004, on BT.601 luma for RGB) to the samples
 /// being written.
+///
+/// The score is held over the parts of the image where the original has detail (strokes, edges),
+/// by their mean and by their worst 5%: a mostly blank scan scores near 1 over its paper at any
+/// quality, which would pick quality 1 and smear its text. An image with no detail anywhere is
+/// scored as a whole.
+///
+/// Detailed images (photographs, drawings) are held to the same worst-5% tail, which a whole-image
+/// mean never was, so more of them stay as they were or report a miss; and the default floor
+/// applies to every use of the search.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JpegSimilarity {
     /// Above 0 and at most 1; anything else turns the search off.
     pub target: f64,
     pub when_missed: WhenMissed,
+    /// The lowest quality the search may pick, 1 to 100 ([`DEFAULT_MIN_QUALITY`] from
+    /// [`JpegSimilarity::new`]); an image's own quality below it lowers the floor to that.
+    pub min_quality: u8,
+}
+
+/// The quality below which [`JpegSimilarity::new`] never writes a picture, however similar the
+/// score says it still is: JPEG blocks show in text well before the score notices.
+pub const DEFAULT_MIN_QUALITY: u8 = 20;
+
+impl JpegSimilarity {
+    /// `target` and `when_missed` with the default quality floor.
+    pub const fn new(target: f64, when_missed: WhenMissed) -> Self {
+        JpegSimilarity { target, when_missed, min_quality: DEFAULT_MIN_QUALITY }
+    }
 }
 
 /// What happens to an image whose JPEG at the setting's quality is less similar than the target.
