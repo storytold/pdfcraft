@@ -100,7 +100,8 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
         let scope = parent.child(el);
         if strict {
             for (name, uri) in el.ns_decls() {
-                if name == "xmlns" || (name == "xml" && uri != "http://www.w3.org/XML/1998/namespace") {
+                let reserved_uri = matches!(uri, "http://www.w3.org/XML/1998/namespace" | "http://www.w3.org/2000/xmlns/");
+                if name == "xmlns" || (name == "xml" && uri != "http://www.w3.org/XML/1998/namespace") || (name != "xml" && reserved_uri) {
                     return Err(());
                 }
             }
