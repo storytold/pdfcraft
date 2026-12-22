@@ -79,6 +79,26 @@ fn printed(s: &Session, id: DocId, page: usize, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
+fn page_actions_close_annotations_before_the_page_and_then_open_the_next_page() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        r"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /AA << /O << /S /JavaScript /JS (console.println\('page open'\);) >> /C << /S /JavaScript /JS (console.println\('page close'\);) >> >> >>".into(),
+        widget("button", 4, r"/AA << /PO << /S /JavaScript /JS (console.println\('widget open'\);) >> /PC << /S /JavaScript /JS (console.println\('widget close'\);) >> >>"),
+        r"<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (console.println\('next open'\);) >> >> >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("page-events.pdf", None, Arc::new(bytes), None).unwrap();
+    let opened = s.show_page(id, 0, 0.0);
+    assert!(opened.output.errors.is_empty(), "{opened:?}");
+    assert_eq!(opened.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["page open", "widget open"]);
+    assert!(s.show_page(id, 0, 1.0).is_empty());
+    let changed = s.show_page(id, 1, 2.0);
+    assert!(changed.output.errors.is_empty(), "{changed:?}");
+    assert_eq!(changed.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["widget close", "page close", "next open"]);
+}
+
+#[test]
 fn page_actions_start_timers_that_turn_an_animations_frames_without_changing_the_document() {
     let mut s = Session::new();
     let id = s.open("animation.pdf", None, Arc::new(animation_pdf()), None).unwrap();
