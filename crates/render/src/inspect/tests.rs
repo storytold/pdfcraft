@@ -3505,3 +3505,33 @@ mod javascript_links_tests {
         }
     }
 }
+
+/// A link, a comment and a form widget, their `/Rect`s as `{link}`, `{comment}` and `{widget}`.
+#[test]
+fn links_comments_and_widgets_read_a_rect_of_indirect_numbers_as_a_direct_one() {
+    let read = |link: &str, comment: &str, widget: &str| {
+        let pdf = format!(
+            "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Link /Rect {link} /A << /S /URI /URI (https://example.com/) >> >> endobj
+5 0 obj << /Type /Annot /Subtype /Square /Rect {comment} >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect {widget} /P 3 0 R >> endobj
+10 0 obj 10 endobj
+11 0 obj 20.5 endobj
+12 0 obj 110 endobj
+13 0 obj 220 endobj
+14 0 obj [10 0 R 11 0 R 12 0 R 13 0 R] endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+        );
+        let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+        (info.links[0].rect, info.annotations[0].rect, info.fields[0].rect)
+    };
+    let want = [10.0, 20.5, 110.0, 220.0];
+    let direct = read("[10 20.5 110 220]", "[10 20.5 110 220]", "[10 20.5 110 220]");
+    assert_eq!(direct, (want, want, Some(want)));
+    // Each number indirect, given in the other order of corners, and the array itself indirect.
+    assert_eq!(read("[10 0 R 11 0 R 12 0 R 13 0 R]", "[12 0 R 13 0 R 10 0 R 11 0 R]", "14 0 R"), direct);
+}
