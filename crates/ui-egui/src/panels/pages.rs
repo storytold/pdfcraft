@@ -3,7 +3,7 @@ use super::{Nav, PdfCraftApp};
 use craft::behavior::GesturePhase;
 use craft::keymap::CommandRef;
 use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
-use craft::ui::contract::{Props, Show, ShowContainer};
+use craft::ui::contract::{Props, Show, ShowContainer, Sizing};
 use craft::ui::display::Text;
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::style::DataColor;
@@ -44,16 +44,21 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // A view rotation turns the cards, which moves the rows, so it brings the current page back into view like a zoom.
     let turned = view.panel_followed != Some(current) || view.panel_zoom_followed != before || view.panel_rotation_followed != view.view.rotation;
     let reveal = (!dragging && turned).then_some(current);
-    view.panel_followed = Some(current);
-    view.panel_zoom_followed = before;
-    view.panel_rotation_followed = view.view.rotation;
     let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
         .id(grid_id)
         .picks_beside_current(true)
         .editable(editable)
         .reveal(reveal)
         .size(&mut zoom)
+        .size_row_sizing(Sizing::FillWidth)
         .show(ui);
+    // The dock also runs the body to measure the header. Only the visible pass consumes a pending reveal or updates the drop target.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return result;
+    }
+    view.panel_followed = Some(current);
+    view.panel_zoom_followed = before;
+    view.panel_rotation_followed = view.view.rotation;
     let zoom = zoom as f32;
     if zoom != before {
         view.set_thumbnail_zoom(zoom);
