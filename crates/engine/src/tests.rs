@@ -4146,6 +4146,28 @@ fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
     s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
 }
 
+/// On a page a million points wide, the inner part of a long, narrow mark holds no whole pixel of
+/// the page's drawing, and a tile of it at most 4000 pixels long would be finer than the renderer
+/// draws a tile (0.01 pixel a point). Read at the finer scale, its pixels would be taken for the
+/// wrong part of the page: a Type 3 glyph's paint under the mark, 500 points above the glyph's
+/// box, would be missed. The apply is refused and the document is left as it was.
+#[test]
+fn a_mark_too_long_for_a_fine_enough_tile_refuses_the_apply() {
+    let glyph = "100 0 d0 0 5000 100 1000 re f";
+    let font = [
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ];
+    let body = "BT /T3 10 Tf 1000 100 Td (a) Tj ET";
+    let page = page_with_mark([1_000_000.0, 1000.0], "/Font << /T3 6 0 R >>", body, &font, [10.0, 513.0, 900_034.0, 987.0]);
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(page), None).unwrap();
+    let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+    let changed = s.get(id).unwrap().dirty;
+    let refused = matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Unreadable(1) | pdfcraft_redact::RedactError::Residue(_))));
+    assert!(refused && !changed, "the paint under the mark was not caught: {applied:?}, document changed: {changed}");
+}
+
 /// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
 /// and a mark over words on a page whose CropBox was cut after marking: nothing past the edge is
 /// drawn, so the drawn-page check passes each apply and the marked words are gone.

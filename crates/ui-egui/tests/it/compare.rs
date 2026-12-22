@@ -225,11 +225,25 @@ fn pdfa_dialog_keeps_a_finding_the_conversion_cannot_fix() {
     let mut h = pdfa_dialog("wide.pdf", one_page("[0 0 20000 300]", ""));
     h.get_by_label("Save as PDF/A").click();
     h.run_steps(3);
-    h.get_by_label("Declared conformance: PDF/A-2b");
+    // Something remains, so the file is not identified as PDF/A (#6845).
+    h.get_by_label("Declared conformance: none");
     let row = "Page 1 has a boundary smaller than 3 or larger than 14400 units";
     assert!(h.query_all_by_label_contains(row).next().is_some(), "the oversized page is still a finding");
     assert!(h.query_all_by_label_contains("not fixable here").next().is_some(), "and says it is not fixable here");
     assert!(h.query_all_by_label_contains("found no problems").next().is_none(), "the no-problems message is not shown");
+}
+
+/// Converting a file whose font can't be embedded leaves a finding the dialog shows
+/// as not fixable, and the file is not identified as PDF/A (#6845).
+#[test]
+fn pdfa_dialog_shows_what_conversion_cannot_fix() {
+    let mut h = pdfa_dialog("keep.pdf", with_an_unembeddable_font());
+    h.get_by_label("Save as PDF/A").click();
+    h.run_steps(3);
+    // The issues are the dialog's findings: the one left over is shown as not fixable here.
+    assert!(!h.query_all_by_label_contains("not fixable here").collect::<Vec<_>>().is_empty(), "the remaining finding says it is not fixable");
+    h.get_by_label("Declared conformance: none");
+    assert!(h.query_by_label("Remove PDF/A identification").is_none(), "no identification was added");
 }
 
 /// A one-page PDF whose XMP declares the given `pdfaid`/`pdfuaid` attributes.
@@ -239,16 +253,30 @@ fn declaring(ids: &str) -> Vec<u8> {
 
 /// A one-page PDF with the given `/MediaBox` whose XMP declares the given `pdfaid`/`pdfuaid` attributes.
 fn one_page(media_box: &str, ids: &str) -> Vec<u8> {
+    page_with(media_box, "<< >>", "", ids, None)
+}
+
+/// A one-page PDF drawing with a font that is neither embedded nor one conversion has a substitute for.
+fn with_an_unembeddable_font() -> Vec<u8> {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Garamond >>";
+    page_with("[0 0 200 300]", "<< /Font << /F1 6 0 R >> >>", "BT /F1 12 Tf 20 150 Td (Keep forever) Tj ET", "", Some(font))
+}
+
+/// A one-page PDF with the given `/MediaBox`, `/Resources` and content whose XMP declares the given attributes;
+/// `extra` is its object 6.
+fn page_with(media_box: &str, resources: &str, content: &str, ids: &str, extra: Option<&str>) -> Vec<u8> {
     let xmp = format!(
         "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" \
          xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" {ids}/></rdf:RDF>"
     );
-    let objects = [
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources << >> >>"),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources {resources} /Contents 5 0 R >>"),
         format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len()),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
     ];
+    objects.extend(extra.map(str::to_string));
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -256,11 +284,11 @@ fn one_page(media_box: &str, ids: &str) -> Vec<u8> {
         pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
     }
     let xref = pdf.len();
-    pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
     for o in offsets {
         pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
-    pdf.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
     pdf
 }
 
