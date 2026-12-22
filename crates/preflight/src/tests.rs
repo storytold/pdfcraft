@@ -533,6 +533,28 @@ fn pdfe_identification_rejects_element_children() {
 }
 
 #[test]
+fn pdfe_identification_rejects_conflicting_declarations() {
+    for (first, second) in [("PDF/E-1", "PDF/E-2"), ("PDF/E-2", "PDF/E-1"), ("", "PDF/E-1"), ("PDF/E-1", "")] {
+        let xml = format!(
+            r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>{first}</pdfe:ISO_PDFEVersion><pdfe:ISO_PDFEVersion>{second}</pdfe:ISO_PDFEVersion></root>"#
+        );
+        assert_eq!(declared(&with_xmp(&xml)).pdfe, None, "declarations {first:?} then {second:?}");
+    }
+
+    let attribute_then_element = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><pdfe:ISO_PDFEVersion>PDF/E-2</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(attribute_then_element)).pdfe, None);
+
+    let identical = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(identical)).pdfe, Some(1));
+}
+
+#[test]
+fn pdfe_identification_rejects_later_element_children() {
+    let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><pdfe:ISO_PDFEVersion>PDF/<x/>E-1</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(xml)).pdfe, None);
+}
+
+#[test]
 fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
     fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
         let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
