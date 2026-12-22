@@ -137,16 +137,23 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
             }
         })
         .collect();
+    // The last table that continues another and has no caption of its own (its page and index), and
+    // the caption of the table it continues (its page and index).
+    let mut carried: Option<((usize, usize), (usize, usize))> = None;
     for (pi, pair) in ends.windows(2).enumerate() {
         let ([_, Some((last, ends_page))], [Some((first, starts_page)), _]) = (pair[0], pair[1]) else { continue };
         let (before, after) = out.split_at_mut(pi + 1);
         let (Some(prev_page), Some(page)) = (before.last(), after.first_mut()) else { continue };
         let Some(prev) = prev_page.tables.get(last) else { continue };
-        let number = prev.caption.and_then(|c| prev_page.captions.get(c)).map(|c| c.number.as_str());
+        let caption = prev.caption.map(|c| (pi, c)).or(carried.filter(|(table, _)| *table == (pi, last)).map(|(_, c)| c));
+        let number = caption.and_then(|(p, c)| before.get(p)?.captions.get(c)).map(|c| c.number.as_str());
         let open = tables::Open { page: pi, table: prev, number, ends_page };
         let found = page.tables.get(first).and_then(|t| tables::continues(&open, pi + 1, t, &page.captions, starts_page));
         if let (Some(repeats), Some(t)) = (found, page.tables.get_mut(first)) {
             t.continues = Some((pi, last));
+            if t.caption.is_none() {
+                carried = caption.map(|c| ((pi + 1, first), c));
+            }
             t.repeats_header = repeats;
             if repeats {
                 t.header_rows = prev.header_rows;

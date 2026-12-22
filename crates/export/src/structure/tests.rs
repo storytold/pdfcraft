@@ -429,6 +429,18 @@ fn a_table_continues_the_table_that_ends_the_page_before() {
     assert_eq!(t.iter().map(|t| t.continues).collect::<Vec<_>>(), [Some((0, 0))], "its caption continues the one before");
     let t = &tables_of(&pages("Table 5. Other pins"))[1];
     assert_eq!(t.iter().map(|t| t.continues).collect::<Vec<_>>(), [None]);
+    // Its header repeats on every page, and a page between the two may have no caption.
+    let same_header = || grid(&[head, &["3", "EN", "Enable"], &["4", "NC", "Not connected"]], 700.0, 1);
+    for between in [0, 1, 2] {
+        let last = |label: &str| {
+            let mut pages = vec![before.clone()];
+            pages.extend(vec![page(same_header()); between]);
+            pages.push(page([vec![at(label, [150.0, 706.0, 350.0, 716.0])], same_header()].concat()));
+            tables_of(&pages)[between + 1].iter().map(|t| (t.continues, t.repeats_header)).collect::<Vec<_>>()
+        };
+        assert_eq!(last("Table 4. Pins"), [(Some((between, 0)), true)], "{between} pages between");
+        assert_eq!(last("Table 5. Other pins"), [(None, false)], "another table with the same header, {between} pages between");
+    }
     let earlier = page(vec![at("Table 3. Timing", [150.0, 500.0, 350.0, 510.0])]);
     let t = &tables_of(&[earlier, before.clone(), page(captioned("Table 3. Timing (continued)"))])[2];
     assert_eq!(t.iter().map(|t| t.continues).collect::<Vec<_>>(), [None], "it continues another table than the one before");

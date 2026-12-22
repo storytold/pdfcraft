@@ -294,7 +294,7 @@ fn is_note(text: &str) -> bool {
 pub(super) struct Open<'a> {
     pub(super) page: usize,
     pub(super) table: &'a TableStructure,
-    /// Its caption's number, when it has one.
+    /// The number of its caption, or of the caption of the table it continues, when there is one.
     pub(super) number: Option<&'a str>,
     /// Whether nothing but running blocks and its notes lies under it on its page.
     pub(super) ends_page: bool,
@@ -303,15 +303,19 @@ pub(super) struct Open<'a> {
 /// Whether `t`, the first table of page `page`, continues `prev`, the last table of the page
 /// before; and if so whether its first rows repeat that table's header. It does when their
 /// column edges match and its caption continues `prev`'s, its first rows repeat `prev`'s header,
-/// or, with no caption, `prev` ends its page and nothing but running blocks lies above `t`.
+/// or, with no caption, `prev` ends its page and nothing but running blocks lies above `t`. A
+/// table whose caption has another number than `prev`'s is another table.
 pub(super) fn continues(prev: &Open, page: usize, t: &TableStructure, captions: &[Caption], starts_page: bool) -> Option<bool> {
     let (a, b) = (&prev.table.table.cols, &t.table.cols);
     if prev.page.checked_add(1) != Some(page) || a.len() != b.len() || a.iter().zip(b).any(|(x, y)| (x - y).abs() > EDGE_TOL) {
         return None;
     }
+    let caption = t.caption.and_then(|c| captions.get(c));
+    if caption.zip(prev.number).is_some_and(|(c, number)| c.number != number) {
+        return None;
+    }
     let header = prev.table.header_rows;
     let repeats = header > 0 && t.table.rows.len() > header && same_text(t.table.rows.get(..header)?, prev.table.table.rows.get(..header)?);
-    let caption = t.caption.and_then(|c| captions.get(c));
     let continued = caption.is_some_and(|c| c.continued && Some(c.number.as_str()) == prev.number);
     (repeats || continued || (caption.is_none() && prev.ends_page && starts_page)).then_some(repeats)
 }
