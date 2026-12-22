@@ -192,6 +192,8 @@ type Leaf = (usize, usize, f64, f64, (u32, u32));
 
 struct Layouter<'t> {
     tpl: &'t Template,
+    /// The copy of `tpl.root` being laid out: the nodes the flow visits are its.
+    root: &'t Subform,
     data: Option<&'t DataNode>,
     /// Shared so a page's master items keep their addresses (the measurement cache keys on them).
     areas: Rc<Vec<PageArea>>,
@@ -257,7 +259,12 @@ struct Layouter<'t> {
     /// first; only those that assert any have one.
     levels: Vec<leaders::Level<'t>>,
     /// Leader and trailer lookups made so far ([`Self::find_subform`]).
-    found: HashMap<String, Option<&'t Node>>,
+    found: HashMap<(String, usize), Option<&'t Node>>,
+    /// Each subform of the template (by address) with the subform holding it, built when the
+    /// first leader or trailer name is looked up.
+    parents: Option<HashMap<usize, (&'t Subform, Option<&'t Subform>)>>,
+    /// Nodes the lookups may still walk, all of them together.
+    walk_left: usize,
     /// The bookends being laid out, innermost last, so one inside itself is skipped.
     bookends: Vec<usize>,
     /// The leader and trailer of the break being made ([`Self::break_frames_into`]).
@@ -351,7 +358,7 @@ impl<'t> Layouter<'t> {
         tpl: &'t Template,
         data: Option<&'t DataNode>,
         areas: Vec<PageArea>,
-        root_node: &Node,
+        root_node: &'t Node,
         overrides: Option<&'t crate::script::Overrides>,
         options: LayoutOptions,
     ) -> Self {
@@ -360,6 +367,10 @@ impl<'t> Layouter<'t> {
         collect_names(std::slice::from_ref(root_node), &mut template_names, 0);
         Layouter {
             tpl,
+            root: match root_node {
+                Node::Subform(s) => s,
+                _ => &tpl.root,
+            },
             data,
             uses: vec![0; areas.len()],
             areas: Rc::new(areas),
@@ -393,6 +404,8 @@ impl<'t> Layouter<'t> {
             options,
             levels: Vec::new(),
             found: HashMap::new(),
+            parents: None,
+            walk_left: leaders::MAX_WALK,
             bookends: Vec::new(),
             break_extras: None,
             reserving: true,

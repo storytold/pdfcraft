@@ -326,7 +326,7 @@ impl Layouter<'_> {
         (mut cur_rect, mut inner_x, mut inner_w): (Rect, f64, f64),
         framed: bool,
     ) -> Result<(), XfaError> {
-        self.lay_bookend(sf.bookend_leader.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
+        self.lay_bookend(sf.bookend_leader.as_deref(), sf, (inner_x, inner_w), ctx, depth + 1)?;
         if sf.layout == Layout::Table {
             // The leader may have moved the table to a content area of another width.
             let (r, _, _) = self.cursor();
@@ -366,7 +366,7 @@ impl Layouter<'_> {
         if framed && let Some(f) = self.frames.last() {
             (inner_x, inner_w) = f.inner_width();
         }
-        self.lay_bookend(sf.bookend_trailer.as_deref(), (inner_x, inner_w), ctx, depth + 1)
+        self.lay_bookend(sf.bookend_trailer.as_deref(), sf, (inner_x, inner_w), ctx, depth + 1)
     }
 
     pub(super) fn columns(&self, sf: &Subform, inner_w: f64) -> Vec<f64> {
