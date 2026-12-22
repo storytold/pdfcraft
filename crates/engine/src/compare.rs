@@ -109,6 +109,27 @@ impl crate::Document {
         Ok(pdfcraft_preflight::verify(&editor.cos, level))
     }
 
+    /// Verifies the implemented PDF/E-1 structural rules without modifying the document.
+    ///
+    /// The report is explicitly partial: passing its checks does not establish overall PDF/E-1
+    /// conformance.
+    ///
+    /// # Returns
+    ///
+    /// A report with one status for each implemented check and every violation found.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::Invalid`] when the document's objects could not be read, including
+    /// the reason it was opened read-only when available.
+    pub fn pdfe_verify(&self) -> Result<pdfcraft_preflight::pdfe::Report, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| {
+            let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
+            EditError::Invalid(format!("the document's objects could not be read ({why}), so it was not checked for PDF/E-1"))
+        })?;
+        Ok(pdfcraft_preflight::pdfe::verify(&editor.cos))
+    }
+
     /// The standards the document declares (Standards panel).
     pub fn standards(&self) -> pdfcraft_preflight::Declared {
         self.editor.as_ref().map(|e| pdfcraft_preflight::declared(&e.cos)).unwrap_or_default()
