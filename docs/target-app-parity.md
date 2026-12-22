@@ -67,12 +67,13 @@ never been measured side by side with Acrobat, and the first public releases (0.
   `Contents/Frameworks/` (AdobeJP2K, Adobe3D, AdobeCoolType, AdobeLinguistic, the OCR-capable
   `OnDeviceIntelligence_SDK`, …) and the `PDF Optimizer` and `Sequences` (Action Wizard) folders.
   Names and listings only.
-- **Feature breadth from the checklist.** `parity/acrobat-features.toml` tracks 831 Acrobat Pro
-  features (808 in scope). `cargo xtask parity` (in `xtask ci`) rejects any `shipped` claim whose
-  command, automation tool or cited test does not exist. The numbers here were computed from the
-  file on `origin/main` at 5d590604 (2026-10-10) with the same arithmetic as the tool (partial
-  counts half). The checklist itself was written from Acrobat's public documentation, not diffed
-  against a menu dump, so it can miss features; that risk is one of the gaps.
+- **Feature breadth from the checklist.** `parity/acrobat-features.toml` on `feature/pdfe1-verification`
+  tracks 869 Acrobat Pro features (846 in scope). `cargo xtask parity` (in `xtask ci`) rejects any
+  `shipped` claim whose command, automation tool or cited test does not exist. The current numbers
+  here were measured from that branch's checklist with `cargo xtask parity` on 2026-12-22, using
+  the same arithmetic as the tool (partial counts half). The checklist itself was written from
+  Acrobat's public documentation, not diffed against a menu dump, so it can miss features; that
+  risk is one of the gaps.
 - **Ready for real work by judgement, from evidence:** the code (152k lines of Rust in `crates/`,
   `apps/` and `xtask`, 1,765 tests, 184 registered commands, 141 automation tools); the vendored
   renderer's patch list (`vendor/README.md`); user reports on GitHub (245 open, 107 closed issues on
