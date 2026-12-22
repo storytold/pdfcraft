@@ -2248,3 +2248,17 @@ fn format_text_size_field_keeps_room_for_its_value() {
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
 }
+
+#[test]
+fn a_refused_picker_request_leaves_save_as_waiting_for_the_person() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, control) = harness_with_files(1, files.clone());
+    let refused = call(&mut h, &control, "ui.pick", json!({"cancel": true})).expect_err("queueing must be refused");
+    assert!(refused.contains("picker answers cannot be queued"), "{refused}");
+    assert!(files.requests().is_empty());
+
+    assert!(h.execute("file.save_as"));
+    h.run_steps(3);
+    assert_eq!(files.open(), 1, "Save As still waits for the person's answer");
+    assert!(matches!(files.requests().as_slice(), [request] if request.kind == craft::host::PickKind::Save));
+}
