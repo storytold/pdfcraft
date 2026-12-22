@@ -41,6 +41,14 @@ impl ObjectSelection {
         self.selected.len()
     }
 
+    /// The page and index of the one picture selected as an object, the way a single picture is selected.
+    pub(crate) fn single_image(&self) -> Option<(usize, usize)> {
+        match (self.page, self.selected.as_slice()) {
+            (Some(page), [only]) if only.target.kind == ObjectKind::Image => Some((page, only.target.index)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn target_at(&self, index: usize) -> Option<ObjectTarget> {
         self.selected.get(index).map(|o| o.target)
     }
