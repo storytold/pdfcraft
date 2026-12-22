@@ -113,6 +113,8 @@ fn reduce(name: &'static str, bytes: Vec<u8>) -> (Harness<'static, PdfCraftApp>,
     h.run_steps(2);
     assert!(h.execute("optimize.reduce"));
     h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(2);
     jobs.run_all();
     h.run_steps(3);
     assert!(h.state().optimize_run.is_none(), "the run finished");
@@ -291,7 +293,7 @@ fn separate_batch_command_picks_files_and_writes_to_the_chosen_folder() {
 #[test]
 fn multiple_files_open_as_one_document_in_the_page_grid() {
     let path = PathBuf::from("/saved/combined.pdf");
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: path.clone(), file_type: None }]));
     let jobs = Arc::new(ManualJobs::new());
     let mut h = scripted(files.clone(), jobs, egui::vec2(1000.0, 720.0), |app| {
         let sources = mixed_files(app);

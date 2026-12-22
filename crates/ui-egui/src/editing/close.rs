@@ -1,5 +1,5 @@
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
-use craft::ui::dialog::UnsavedChangesDialog;
+use craft::ui::dialog::{HostedUnsavedChangesDialog, UnsavedChangesDialog};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::CloseDecision;
 use pdfcraft_engine::DocId;
@@ -89,20 +89,23 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         match self.session.revert(id) {
             Ok(()) => {
+                // Revert discards uncommitted typing in every view of the reverted document.
+                // Clear focus without an exit script, which could change the just-reverted document.
+                for view in self.views.iter_mut().filter(|view| view.id == id) {
+                    view.session.forms.focus = None;
+                    view.session.forms.focused = None;
+                    view.session.forms.committed = None;
+                    view.session.forms.unbaked.clear();
+                    view.session.pending_edit = None;
+                    view.session.fill_signature = None;
+                    view.session.forms.scroll_commit = None;
+                    view.session.forms.refused_off_screen = None;
+                }
                 if let Some(i) = self.active
                     && let Some(d) = self.session.get(id)
                 {
                     let view = &mut self.views[i];
                     view.document_changed(ctx, &d.info);
-                    // Revert discards this source's uncommitted typing as well as model edits.
-                    // Otherwise a later Save could write a rejected draft back into the file.
-                    view.session.forms.focus = None;
-                    // The focus goes with them, running no exit: a script changing the document
-                    // just reverted would only make it unsaved again.
-                    view.session.forms.focused = None;
-                    view.session.forms.committed = None;
-                    view.session.forms.unbaked.clear();
-                    view.session.pending_edit = None;
                     // The redactions applied since the last save are discarded too. Those in the
                     // last web download stay, so later downloads keep the `_Redacted` name.
                     let delivered_retained = d.redaction_lineage().starts_with(&view.redactions_delivered_lineage);
@@ -200,7 +203,7 @@ impl PdfCraftApp {
     /// Takes the answer of the unsaved-changes dialog and runs what follows. Called once per
     /// frame with the dialogs' other results.
     pub(crate) fn close_guard_pass(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.dialogs.take::<UnsavedChangesDialog>() else { return };
+        let Some(result) = self.dialogs.take::<HostedUnsavedChangesDialog>() else { return };
         let (answer, all) = result.ok().map_or((CloseAnswer::Cancel, false), |a| (a.answer, a.apply_to_all));
         self.answer_close(ctx, answer, all);
         ctx.request_repaint();
@@ -274,14 +277,11 @@ impl PdfCraftApp {
                 CloseScope::Quit => tl!("Save changes to “{name}” before quitting?"),
                 _ => tl!("Save changes to “{name}” before closing?"),
             };
-            dialog
-                .document_wording(true)
-                .title(crate::i18n::fmt(template, &[("name", &shown)]))
-                .message(tl!("Your changes will be lost if you don't save them."))
-                .icon(craft::behavior::IconId::new("save"))
-                .dont_save_label(tl!("Don't save"))
+            // craft-libs now fixes the buttons' words, order and keys on every platform, so the app
+            // sets only the title and the message.
+            dialog.title(crate::i18n::fmt(template, &[("name", &shown)])).message(tl!("Your changes will be lost if you don't save them."))
         };
-        self.close_guard_dialog = Some(self.dialogs.open(dialog));
+        self.close_guard_dialog = Some(self.dialogs.open(HostedUnsavedChangesDialog::new(dialog)));
     }
 
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
@@ -382,7 +382,7 @@ mod tests {
     use std::sync::Arc;
 
     use craft::host::{AppInfo, Host, ManualJobs, ScriptedFiles};
-    use craft::ui::dialog::UnsavedChangesDialog;
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::shell::embed::CloseDecision;
 
     use crate::PdfCraftApp;
@@ -405,10 +405,10 @@ mod tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(&egui::Context::default(), "a.pdf", None, bytes.to_vec()).unwrap();
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Close, "nothing to lose");
-        assert!(!app.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(!app.dialogs.is_open::<HostedUnsavedChangesDialog>());
         assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
-        assert!(app.dialogs.is_open::<UnsavedChangesDialog>(), "and the question is asked");
+        assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
     }
 }

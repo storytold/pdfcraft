@@ -101,8 +101,17 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         JsArray::from_iter(vals, c).into()
     });
     let indices = getter!(ctx, n, |f, c| {
+        if f.kind == FieldType::ComboBox {
+            // A cleared value may be stored as no strings on load or one empty string in a script.
+            let current = f.value.first().map_or("", String::as_str);
+            let index = f.options.iter().position(|(export, _)| export == current);
+            return Ok(JsValue::from(index.map_or(-1.0, |i| i as f64)));
+        }
         let idx: Vec<JsValue> = f.options.iter().enumerate().filter(|(_, o)| f.value.contains(&o.0)).map(|(i, _)| JsValue::from(i as f64)).collect();
-        if idx.len() == 1 { idx[0].clone() } else { JsArray::from_iter(idx, c).into() }
+        match idx.as_slice() {
+            [one] => one.clone(),
+            _ => JsArray::from_iter(idx, c).into(),
+        }
     });
     let text_color_get = getter!(ctx, n, |f, c| colour(f.text_color.as_deref(), c));
     let text_color_set = {
