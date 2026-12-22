@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use pdfcraft_ui_egui::PdfCraftApp;
 
 use crate::support;
@@ -34,6 +35,8 @@ fn a_second_run_is_refused_while_one_is_going() {
     let (_jobs, mut h) = held();
     assert!(h.execute("optimize.reduce"));
     h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(2);
     // The queue holds the pages' own jobs too, so the run is told by the app's record of it, not by counting jobs.
     let first = Arc::clone(&h.state().optimize_run.as_ref().expect("the first run is going").progress);
     assert!(h.execute("optimize.reduce"));
@@ -60,6 +63,8 @@ fn enhancing_scans_refuses_optimizing() {
 fn optimizing_refuses_enhancing_scans() {
     let (_jobs, mut h) = held();
     assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
     h.run_steps(2);
     assert!(h.state().optimize_run.is_some(), "the run is going");
     let ctx_h = h.ctx.clone();
