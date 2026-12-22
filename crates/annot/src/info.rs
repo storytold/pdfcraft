@@ -142,9 +142,13 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
+/// Bytes of comment text and geometry [`summaries`] keeps in all.
+const MAX_SUMMARY_BYTES: usize = 64 << 20;
+
 /// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
+    let mut left = MAX_SUMMARY_BYTES;
     let Ok(pages) = page_refs(doc) else { return out };
     let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
     // Where each annotation is first listed, so a reply's `/IRT` finds its parent by reference.
@@ -221,7 +225,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             let grouped = d.name(b"RT") == Some(b"Group");
             let cross_page = grouped && parent.is_some_and(|(p, _)| p != page);
             let (parent, in_reply_to) = if cross_page { (None, None) } else { (parent, in_reply_to) };
-            out.push(Summary {
+            let mut summary = Summary {
                 page,
                 index,
                 subtype,
@@ -251,7 +255,32 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 points,
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
-            });
+            };
+            // The text and geometry copied out of the file are charged to one allowance: many
+            // comments sharing one large string (or one shared quad list) would otherwise each
+            // keep a copy. Past it a comment is still listed, but without them.
+            let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state]
+                .iter()
+                .map(|s| s.as_ref().map_or(0, String::len))
+                .sum::<usize>()
+                .saturating_add(summary.quads.len().saturating_mul(32))
+                .saturating_add(summary.points.len().saturating_mul(8))
+                .saturating_add(std::mem::size_of::<Summary>());
+            match left.checked_sub(cost) {
+                Some(rest) => left = rest,
+                None => {
+                    left = 0;
+                    summary.author = None;
+                    summary.contents = None;
+                    summary.modified = None;
+                    summary.name = None;
+                    summary.in_reply_to = None;
+                    summary.state = None;
+                    summary.quads = Vec::new();
+                    summary.points = Vec::new();
+                }
+            }
+            out.push(summary);
         }
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));

@@ -595,11 +595,16 @@ pub(crate) fn find_urls_with_scan_observer(chars: &[char], mut observe: impl FnM
     out
 }
 
+/// Bytes of web address one [`add_many`] batch writes in all, a copy for each link.
+const MAX_ADDRESS_BYTES: usize = 64 << 20;
+
 /// Create links for found URLs: `(page, quads, uri)` with quads in user space (one link per
 /// line rectangle). Returns how many links were added.
 pub fn add_many(doc: &mut Document, links: &[(usize, Vec<[f64; 4]>, String)], style: &LinkStyle) -> Result<usize, AnnotError> {
     let pages = page_refs(doc)?;
     // Check the whole batch first, so a bad entry fails it before any link object is created.
+    // Each link carries its own copy of the address, so the copies are bounded in all.
+    let mut address_bytes = 0usize;
     for (page, rects, uri) in links {
         pages.get(*page).ok_or(AnnotError::NoSuchPage(*page))?;
         if uri.trim().is_empty() {
@@ -607,6 +612,10 @@ pub fn add_many(doc: &mut Document, links: &[(usize, Vec<[f64; 4]>, String)], st
         }
         for r in rects {
             checked_rect(*r)?;
+        }
+        address_bytes = address_bytes.saturating_add(rects.len().saturating_mul(uri.len()));
+        if address_bytes > MAX_ADDRESS_BYTES {
+            return Err(AnnotError::Invalid("these links hold more address text than one batch takes".into()));
         }
     }
     // Each page's `/Annots` is extended once, with its new links in the order given.
