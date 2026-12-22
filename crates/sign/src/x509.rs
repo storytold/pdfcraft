@@ -624,7 +624,7 @@ pub fn build_chain_noted<'a>(
             } else if c.path_len.is_some_and(|n| below > n as usize) {
                 Some("The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.")
             } else if at.is_some_and(|t| !c.valid_at(t)) {
-                Some("The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.")
+                Some("The certificate of {} is not valid at the time used to check the signature, so it is not used to vouch for {}.")
             } else {
                 None
             };

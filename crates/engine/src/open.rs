@@ -16,6 +16,7 @@ use crate::{
 #[derive(Clone)]
 pub struct OpenContext {
     now: Option<i64>,
+    clock: Option<fn() -> i64>,
     js_off: bool,
     trust: Arc<TrustStore>,
     highlight: bool,
@@ -71,6 +72,7 @@ impl Session {
     pub fn open_context(&self) -> OpenContext {
         OpenContext {
             now: self.now(),
+            clock: self.clock(),
             js_off: self.js_off,
             trust: self.trust.clone(),
             highlight: self.field_highlight,
@@ -96,9 +98,11 @@ impl Session {
         let id = DocId(self.next_id);
         let mut document = prepared.document;
         document.id = id;
-        // Trust or the interface language may have changed while it was prepared on another
-        // thread.
-        if !Arc::ptr_eq(&document.trust, &self.trust) {
+        // Trust, the clock or the interface language may have changed while it was prepared on
+        // another thread.
+        let clock_changed = !Self::same_clock(document.clock, self.clock());
+        document.clock = self.clock();
+        if !Arc::ptr_eq(&document.trust, &self.trust) || clock_changed {
             document.captions = self.captions.clone();
             Self::revalidate(&mut document, self.trust.clone());
         } else if *document.captions != *self.captions {
@@ -346,7 +350,7 @@ impl Session {
             Err(_) => (None, Some("the document structure could not be read for editing".into())),
         };
         let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
-        let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache)).unwrap_or_default();
+        let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache, context.clock)).unwrap_or_default();
         // Only a signed file needs keeping as it was read.
         if !signatures.iter().any(|s| s.signed)
             && let Some(e) = editor.as_mut()
@@ -408,6 +412,7 @@ impl Session {
             trust: context.trust.clone(),
             captions: context.captions.clone(),
             sig_cache,
+            clock: context.clock,
             editor,
             config,
             js_output: Default::default(),

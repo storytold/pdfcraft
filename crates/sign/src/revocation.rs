@@ -492,25 +492,7 @@ impl OcspResponse {
     /// `crls` is not complete, such a responder cannot be shown unrevoked, so its answer
     /// counts for nothing.
     pub fn check_with_crls(&self, cert: &Certificate, issuer: &Certificate, at: Time, crls: &ResponderCrls) -> RevocationStatus {
-        // Who signed the response? The issuer identified by responderID, or a delegated,
-        // embedded responder identified the same way. Which of the two it is comes from that
-        // choice, never from the embedded certificate's names, which anyone can copy.
-        let (responder, delegated): (Option<&Certificate>, bool) = match &self.responder_id {
-            ResponderId::ByName(name) => {
-                if *name == issuer.subject.raw {
-                    (Some(issuer), false)
-                } else {
-                    (self.responder_cert.as_ref().filter(|c| *name == c.subject.raw), true)
-                }
-            }
-            ResponderId::ByKey(hash) => {
-                if *hash == DigestAlg::Sha1.digest(&[&issuer.public_key.key_bits()]) {
-                    (Some(issuer), false)
-                } else {
-                    (self.responder_cert.as_ref().filter(|c| *hash == DigestAlg::Sha1.digest(&[&c.public_key.key_bits()])), true)
-                }
-            }
-        };
+        let (responder, delegated) = self.responder(issuer);
         let Some(responder) = responder else { return RevocationStatus::Unknown };
         // A delegated responder must carry the OCSP-signing EKU and be issued by the issuer.
         if delegated {
@@ -535,13 +517,7 @@ impl OcspResponse {
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &responder.public_key) {
             return RevocationStatus::Unknown;
         }
-        // Find the SingleResponse for this certificate: the CertID hashes must recompute.
-        let single = self.responses.iter().find(|r| {
-            let name_hash = r.cert_id.hash_alg.digest(&[&cert.issuer.raw]);
-            let key_hash = r.cert_id.hash_alg.digest(&[&issuer.public_key.key_bits()]);
-            name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
-        });
-        let Some(single) = single else { return RevocationStatus::Unknown };
+        let Some(single) = self.single_for(cert, issuer) else { return RevocationStatus::Unknown };
         // A response produced after `at`, as long-term validation evidence is, still proves a
         // revocation it dates at or before `at`, unless it is a hold or a removal, neither of
         // which is permanent.
@@ -559,6 +535,52 @@ impl OcspResponse {
             CertStatus::Revoked(at) => RevocationStatus::Revoked { at },
             CertStatus::Unknown => RevocationStatus::Unknown,
         }
+    }
+
+    /// Whether this response states a permanent revocation of `cert` (issued by `issuer`), dated
+    /// at or before `at`, that [`check_with_crls`](Self::check_with_crls) can't use only because
+    /// its delegated responder's certificate is not valid at `at`: at the response's `producedAt`
+    /// the responder was valid and not revoked by `crls`, and the answer verifies. A responder that
+    /// has expired since proves nothing (#7927), but its answer is no evidence that `cert` is
+    /// unrevoked either, so a caller judging at `at` can't call `cert` unrevoked.
+    pub fn states_a_revocation_its_responder_cannot_prove(&self, cert: &Certificate, issuer: &Certificate, at: Time, crls: &ResponderCrls) -> bool {
+        let (Some(responder), true) = self.responder(issuer) else { return false };
+        let Some(produced) = self.produced_at else { return false };
+        !responder.valid_at(at)
+            && matches!(self.check_with_crls(cert, issuer, produced, crls), RevocationStatus::Revoked { at: t } if t <= at)
+            && self.single_for(cert, issuer).is_some_and(|s| !s.may_be_lifted)
+    }
+
+    /// Who signed the response, and whether it is a delegate: the issuer identified by
+    /// responderID, or a delegated, embedded responder identified the same way. Which of the two
+    /// it is comes from that choice, never from the embedded certificate's names, which anyone
+    /// can copy.
+    fn responder<'a>(&'a self, issuer: &'a Certificate) -> (Option<&'a Certificate>, bool) {
+        match &self.responder_id {
+            ResponderId::ByName(name) => {
+                if *name == issuer.subject.raw {
+                    (Some(issuer), false)
+                } else {
+                    (self.responder_cert.as_ref().filter(|c| *name == c.subject.raw), true)
+                }
+            }
+            ResponderId::ByKey(hash) => {
+                if *hash == DigestAlg::Sha1.digest(&[&issuer.public_key.key_bits()]) {
+                    (Some(issuer), false)
+                } else {
+                    (self.responder_cert.as_ref().filter(|c| *hash == DigestAlg::Sha1.digest(&[&c.public_key.key_bits()])), true)
+                }
+            }
+        }
+    }
+
+    /// The SingleResponse for `cert`, issued by `issuer`: the CertID hashes must recompute.
+    fn single_for(&self, cert: &Certificate, issuer: &Certificate) -> Option<&SingleResponse> {
+        self.responses.iter().find(|r| {
+            let name_hash = r.cert_id.hash_alg.digest(&[&cert.issuer.raw]);
+            let key_hash = r.cert_id.hash_alg.digest(&[&issuer.public_key.key_bits()]);
+            name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
+        })
     }
 }
 

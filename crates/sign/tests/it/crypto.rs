@@ -332,12 +332,12 @@ fn crl(issuer: &pkcs12::DigitalId, revoked_serial: Option<(&[u8], Time)>, this: 
 }
 
 /// A CRL entry revoking `serial` at `at` with CRLReason `reason` in its reasonCode extension.
-fn crl_entry_with_reason(serial: &[u8], at: Time, reason: u8) -> Vec<u8> {
+pub(crate) fn crl_entry_with_reason(serial: &[u8], at: Time, reason: u8) -> Vec<u8> {
     let reason_code = der::seq(&[&der::oid("2.5.29.21"), &der::octets(&der::tlv(tag::ENUMERATED, &[reason]))]);
     der::seq(&[&der::uint(serial), &at.encode(), &der::seq(&[&reason_code])])
 }
 
-fn crl_with_entry(issuer: &pkcs12::DigitalId, entry: Option<Vec<u8>>, this: Time, next: Time) -> Vec<u8> {
+pub(crate) fn crl_with_entry(issuer: &pkcs12::DigitalId, entry: Option<Vec<u8>>, this: Time, next: Time) -> Vec<u8> {
     let alg = issuer.key.signature_algorithm(DigestAlg::Sha256);
     let mut tbs = vec![der::int(1), alg.clone(), issuer.certificate.subject.raw.clone(), this.encode(), next.encode()];
     if let Some(entry) = entry {
@@ -350,7 +350,7 @@ fn crl_with_entry(issuer: &pkcs12::DigitalId, entry: Option<Vec<u8>>, this: Time
 }
 
 /// A self-issued OCSP response from `issuer` answering for its own serial.
-fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: Time, next: Time) -> Vec<u8> {
+pub(crate) fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: Time, next: Time) -> Vec<u8> {
     // RFC 6960's real encodings: good [0] IMPLICIT NULL, revoked [1] IMPLICIT RevokedInfo,
     // unknown [2] IMPLICIT; nextUpdate [0] EXPLICIT GeneralizedTime.
     let status = match status {
@@ -381,7 +381,7 @@ fn ocsp_with_status(issuer: &pkcs12::DigitalId, status: &[u8], this: Time, next:
 
 /// A successful OCSP response holding `single`, signed with `key` and naming its responder by
 /// `responder_id`, with `certs` (the encoded `[0]` field) if given.
-fn signed_ocsp(key: &pdfcraft_sign::PrivateKey, responder_id: &[u8], certs: Option<&[u8]>, single: &[u8], at: Time) -> Vec<u8> {
+pub(crate) fn signed_ocsp(key: &pdfcraft_sign::PrivateKey, responder_id: &[u8], certs: Option<&[u8]>, single: &[u8], at: Time) -> Vec<u8> {
     let tbs = der::seq(&[responder_id, &at.encode(), &der::seq(&[single])]);
     let alg = key.signature_algorithm(DigestAlg::Sha256);
     let sig = key.sign(DigestAlg::Sha256, &tbs).unwrap();

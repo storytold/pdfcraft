@@ -325,7 +325,7 @@ impl Session {
             return;
         }
         let Some(editor) = doc.editor.as_mut() else { return };
-        let mut signatures = editor_signatures(editor, &doc.bytes, &doc.trust, &doc.sig_cache);
+        let mut signatures = editor_signatures(editor, &doc.bytes, &doc.trust, &doc.sig_cache, doc.clock);
         doc.display = display_bytes(Some(editor), &doc.bytes, &mut signatures, &doc.captions);
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));

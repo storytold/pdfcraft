@@ -34,9 +34,15 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   the caller's (`TimestampAuthority` — this crate never opens a socket). Validation verifies
   embedded tokens; when the TSA chains to the trust store it reports the trusted time in
   `SignatureInfo::timestamp_time`, which then anchors certificate-validity and revocation
-  checks. An untrusted TSA's time is reported as an unverified timestamp and never used as the
-  validation time (the signer's claimed time is). `timestamp::respond` is the TSA-side signer behind the
-  deterministic test authority.
+  checks. Without one, they run at the earliest trusted document timestamp that covers the
+  signature, else at the current time (`list_cached_at` takes the caller's clock): an untrusted
+  TSA's time is reported as an unverified timestamp, and the signer's own claimed time (CMS
+  signingTime, else `/M`) is kept in `SignatureInfo::signing_time` for display only; neither is
+  used as the validation time. Judged at a document timestamp or now, a signature is often
+  checked after the `/DSS` evidence's window has closed; the evidence still proves a permanent
+  revocation it dates by the judging time, but not a certificate hold or a removal (see
+  `revocation`). `timestamp::respond` is the TSA-side signer behind the deterministic test
+  authority.
 - **Document timestamps and LTV:** `timestamp_document` appends a standalone RFC 3161
   document timestamp (`/ETSI.RFC3161`) covering the whole file; validation discovers and
   verifies these dictionaries (imprint over the signed bytes, token signature, TSA cert
@@ -49,7 +55,9 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   `revocation` parses and verifies RFC 5280 CRLs and
   RFC 6960 OCSP responses (responder identity, OCSP-signing EKU for delegated responders,
   CertID hash matching, validity windows); validation checks embedded evidence against the
-  signer's chain and a verified revocation invalidates the signature.
+  signer's chain and a verified revocation invalidates the signature. A revocation from a
+  delegated responder whose certificate has expired by the time the signature is checked at
+  proves nothing, but leaves the signature Unknown rather than Valid.
 - **Status layers:** `show_status_layers` draws each signature's validated state (icon, and a
   caption in the caller's words) into named-layer appearances, whose `/N` draws one layer form
   that holds and draws `n1` and `n3`; `has_status_layers` says whether a document has any. It

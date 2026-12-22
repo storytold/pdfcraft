@@ -232,6 +232,8 @@ pub const WORDINGS: &[&str] = &[
     "The document has been altered since this signature was applied in ways it does not permit ({}).",
     // Who signed, and when.
     "The signer's certificate was not valid at the time of signing.",
+    "The signer's certificate is not valid now, and no timestamp from a trusted authority shows that it was valid when the document was signed.",
+    "The signer's certificate was not valid at {}, the time of the earliest trusted document timestamp that covers the signature.",
     "The signing time could not be read, so the signer's certificate could not be checked against it.",
     "The signer's certificate does not allow digital signatures (its key usage has neither digital signature nor non-repudiation).",
     "The signer's certificate is not issued for signing documents (its extended key usage has no document-signing purpose).",
@@ -240,7 +242,7 @@ pub const WORDINGS: &[&str] = &[
     "The certificate of {} is not a CA certificate that may issue certificates, so it is not used to vouch for {}.",
     "The certificate of {} has critical extensions PdfCraft does not recognize, so it is not used to vouch for {}.",
     "The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.",
-    "The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.",
+    "The certificate of {} is not valid at the time used to check the signature, so it is not used to vouch for {}.",
     "The signer's identity is unknown because it has not been included in your list of trusted certificates and none of its parent certificates are trusted certificates.",
     "The signer's identity is valid.",
     "Its certificate chains to {} in the trust list “{}”.",
@@ -250,7 +252,9 @@ pub const WORDINGS: &[&str] = &[
     "The signature's timestamp token does not cover the signature value.",
     "The signature's timestamp token could not be verified ({}).",
     "The embedded timestamp token is valid and its authority is trusted; trusted time is {}.",
-    "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.",
+    "The certificates are checked at {}, the time of the earliest trusted document timestamp that covers the signature.",
+    "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the certificates are checked at the current time instead.",
+    "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so it is not relied on.",
     // What the document's own revocation evidence says about the signer.
     "The signer's certificate has been revoked ({}).",
     "The document's embedded revocation information shows that the signer's certificate has not been revoked.",
