@@ -1,6 +1,4 @@
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +45,14 @@ struct DeliverySnapshot {
     bytes: Arc<Vec<u8>>,
     redactions: usize,
     redaction_lineage: Arc<Vec<u64>>,
+}
+
+/// What Save says, in the UI language, as it opens the picker for an email attachment's temporary
+/// copy ([`craft::dialogs::save::is_mail_temp_copy`]), so asking where to save is not mistaken
+/// for Save As (#10241).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mail_copy_notice() -> String {
+    tl!("This file is a temporary copy of an email attachment and could be lost. Choose where to save it.").to_string()
 }
 
 /// What runs once a save has ended one way or the other, given the context of the pass it ends on.
@@ -169,7 +175,8 @@ impl PdfCraftApp {
         let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
         // A path read back from a recovery sidecar is not written until a save confirms it:
         // anyone who can write the recovery folder can name any file there (#3923). An email
-        // attachment's temporary copy asks too: that is the flow's own rule.
+        // attachment's temporary copy asks too: that is the flow's own rule, and
+        // `start_save` says why (#10241).
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
         let pending = PendingSave {
             key: id,
@@ -196,14 +203,20 @@ impl PdfCraftApp {
         saved: Arc<Vec<u8>>,
         target: SaveTarget,
     ) -> bool {
+        let path = path.map(PathBuf::from);
+        // The flow sends Save of an email attachment's temporary copy to the picker without
+        // saying why (its own rule): say it here, or it looks like Save As for no reason (#10241).
+        let mail_copy = target == SaveTarget::InPlace && path.as_deref().is_some_and(craft::dialogs::save::is_mail_temp_copy);
         let document = SaveDocument {
             key: pending.key,
             name,
-            path: path.map(PathBuf::from),
+            path,
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
             purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
             saved: Some(saved),
+            // The picker starts where the save flow's rule puts it, as before.
+            directory: None,
         };
         let step = self.save_flow.start(self.host.files(), &self.watch, document, target);
         if step == SaveStep::Busy {
@@ -212,6 +225,9 @@ impl PdfCraftApp {
                 failed(self, ctx);
             }
             return false;
+        }
+        if mail_copy && step == SaveStep::Picking {
+            self.notify(mail_copy_notice());
         }
         self.pending_save = Some(pending);
         self.run_save_step(ctx, step)
@@ -309,16 +325,13 @@ impl PdfCraftApp {
         let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
         let saved = match picked {
             // The picker wrote the file the user chose; the document takes its name.
-            Picked::Paths(paths) => match paths.first() {
-                Some(path) => {
-                    let saved = self.finish_delivery(ctx, browser.snapshot, Some(path.to_string_lossy().into_owned()));
-                    if saved {
-                        self.notify_fmt("Saved {name}", &[("name", &short_name(path))]);
-                    }
-                    saved
+            Picked::Saved { path, .. } => {
+                let saved = self.finish_delivery(ctx, browser.snapshot, Some(path.to_string_lossy().into_owned()));
+                if saved {
+                    self.notify_fmt("Saved {name}", &[("name", &short_name(&path))]);
                 }
-                None => false,
-            },
+                saved
+            }
             // A download names no file the app could write again: the document keeps its own.
             Picked::Downloaded(file) => {
                 let saved = self.finish_delivery(ctx, browser.snapshot, None);
@@ -331,7 +344,8 @@ impl PdfCraftApp {
                 self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]);
                 false
             }
-            Picked::Cancelled | Picked::Unavailable(_) | Picked::Contents(_) => false,
+            // Open answers never come to a save.
+            Picked::Cancelled | Picked::Unavailable(_) | Picked::Paths(_) | Picked::Contents(_) => false,
         };
         let then = if saved { pending.after.take() } else { pending.failed.take() };
         if let Some(then) = then {
@@ -369,7 +383,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn run_save_step(&mut self, ctx: &egui::Context, step: SaveStep<DocId>) -> bool {
         match step {
-            SaveStep::Write { key, path, target } => self.write_step(ctx, key, &path, target),
+            SaveStep::Write { key, path, target, .. } => self.write_step(ctx, key, &path, target),
             SaveStep::AskChangedOnDisk { key, .. } => {
                 // The file on disk is another version than the document came from (#2166).
                 let name = self.session.get(key).map(|d| d.name.clone()).unwrap_or_default();
@@ -636,11 +650,24 @@ impl PdfCraftApp {
         true
     }
 
+    /// The redactions of document `id` are in the file just written: the next Save writes in place.
+    pub(crate) fn clear_redaction_counts(&mut self, id: DocId) {
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.redactions_applied = 0;
+            view.redactions_undone_after_save = 0;
+            view.saved_redactions_cut_off = false;
+        }
+    }
+
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
-        match self.session.mark_saved(id, bytes, path) {
+        let old_path = self.session.get(id).and_then(|d| d.path.clone());
+        match self.session.mark_saved(id, bytes, path.clone()) {
             Ok(()) => {
+                if let Some(new) = path {
+                    self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
+                }
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
                 // The tab in use: `sync_views` brings any other tab of the document up to date.
@@ -652,10 +679,10 @@ impl PdfCraftApp {
                 // Saving over a version that changed on disk keeps this one: nothing to ask.
                 for view in self.views.iter_mut().filter(|v| v.id == id) {
                     view.disk_changed = false;
-                    view.redactions_applied = 0;
-                    view.redactions_undone_after_save = 0;
-                    view.saved_redactions_cut_off = false;
+                    view.imported_image_baseline = None;
+                    view.imported_image_dirty.set(None);
                 }
+                self.clear_redaction_counts(id);
                 true
             }
             Err(e) => {

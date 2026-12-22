@@ -33,13 +33,13 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             chars.next();
             sep = chars.next().and_then(|d| d.to_digit(10)).unwrap_or(0) as u8;
         }
-        let (mut plus, mut space, mut zero) = (false, false, false);
+        let (mut plus, mut space, mut zero, mut alternate) = (false, false, false, false);
         while let Some(&f) = chars.peek() {
             match f {
                 '+' => plus = true,
                 ' ' => space = true,
                 '0' => zero = true,
-                '#' => {}
+                '#' => alternate = true,
                 _ => break,
             }
             chars.next();
@@ -70,7 +70,12 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 let n = v.to_number(ctx)?;
                 let p = if conv == 'd' { 0 } else { prec.unwrap_or(6) };
                 let n = if conv == 'd' { n.trunc() } else { n };
-                let mut t = group(&format!("{:.*}", p, n.abs()), sep);
+                let mut digits = format!("{:.*}", p, n.abs());
+                // Keep the point before grouping so the chosen decimal separator applies.
+                if alternate && conv == 'f' && p == 0 && n.is_finite() {
+                    digits.push('.');
+                }
+                let mut t = group(&digits, sep);
                 if n < 0.0 {
                     t.insert(0, '-');
                 } else if plus {
@@ -306,11 +311,14 @@ fn printd_names() -> Names {
 }
 
 /// `util.printd(cFormat, oDate)`: yyyy yy mmmm mmm mm m dddd ddd dd d HH H hh h MM M ss s tt,
-/// and the numeric formats 0 (D:yyyymmddHHMMss), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
+/// and the numeric formats 0 (PDF date with zone), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
 pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = arg(args, 0);
-    let fmt = if f.is_number() {
-        match f.to_number(ctx)? as i32 {
+    // One normalized selector picks the template and decides on the zone suffix, so 0.5, -0.9
+    // and NaN, which all select template 0, also get the zone.
+    let selector = if f.is_number() { Some(f.to_number(ctx)? as i32) } else { None };
+    let fmt = if let Some(selector) = selector {
+        match selector {
             0 => "D:yyyymmddHHMMss".to_string(),
             1 => "yyyy.mm.dd HH:MM:ss".to_string(),
             _ => "m/d/yy h:MM:ss tt".to_string(),
@@ -324,7 +332,8 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         let func = date.get(JsString::from(m), ctx)?;
         let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
         let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
-        if v.is_nan() {
+        // Scripts can override Date methods. Check the month before casting and adding one.
+        if !v.is_finite() || (m == "getTimezoneOffset" && v.abs() >= 1440.0) || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
             return Err(error("invalid date"));
         }
         Ok(v as i64)
@@ -391,6 +400,19 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             }
         }
         i += run;
+    }
+    if selector == Some(0) {
+        // JavaScript counts minutes west of UTC. PDF offsets count minutes east.
+        // Historical zones can include seconds. The conversion in part truncates toward
+        // zero to the whole minutes that PDF dates can represent.
+        let west = part("getTimezoneOffset")?;
+        if west == 0 {
+            out.push('Z');
+        } else {
+            let sign = if west < 0 { '+' } else { '-' };
+            let minutes = west.unsigned_abs();
+            out.push_str(&format!("{sign}{:02}'{:02}'", minutes / 60, minutes % 60));
+        }
     }
     Ok(s(&out))
 }
