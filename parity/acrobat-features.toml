@@ -2326,7 +2326,7 @@ status = "shipped"
 commands = ["edit.link"]
 tools = ["link_add"]
 evidence = ["crates/ui-egui/tests/it/pdf_links.rs::drawing_editing_and_deleting_links", "crates/automation/tests/it/automation.rs::links_through_tools", "crates/annot/src/tests.rs::links_are_added_edited_listed_and_removed"]
-notes = "drag a rectangle; go to a page or open a web page"
+notes = "drag a rectangle; go to a page, open a web page or open a file (a .pdf target opens; a non-.pdf target is a Launch action PdfCraft writes but does not open)"
 
 [[feature]]
 id = "edit.link-properties"
@@ -2400,11 +2400,17 @@ title = "Open-a-file action"
 area = "C"
 tier = "P2"
 milestone = "M7"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["edit.link"]
+tools = ["link_add", "link_edit", "link_open"]
+evidence = [
+    "crates/annot/src/tests.rs::file_links_write_a_file_specification_action",
+    "crates/automation/tests/it/automation.rs::link_add_with_a_file_opens_the_target",
+    "crates/automation/tests/it/automation.rs::a_launch_link_to_a_pdf_opens_it_like_a_remote_link",
+    "crates/ui-egui/tests/it/pdf_links.rs::drawing_a_file_link",
+    "crates/ui-egui/tests/it/document_links.rs::bookmarks_go_through_the_link_policy",
+]
+notes = "Link Properties (Open a file) and link_add/link_edit write a file link: a .pdf target (any case) becomes a GoToR to its first page and opens after confirmation (in the app) or through link_open; any other target becomes a Launch action, and link_add/link_edit report a warning that PdfCraft cannot open it (Link Properties shows the same note). A Launch action from another writer naming a .pdf opens like a GoToR; one naming a program is listed but never followed. Missing: PdfCraft does not launch non-PDF files or programs (no external launch on click), and Launch parameters (/Win, /Mac, /Unix, /P, /NewWindow) are neither written nor read."
 
 [[feature]]
 id = "edit.action-named"

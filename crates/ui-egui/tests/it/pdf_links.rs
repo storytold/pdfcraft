@@ -80,6 +80,28 @@ fn draw_web_link(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
     h.run_steps(3);
 }
 
+/// Draws a link, chooses "Open a file", types a path and confirms: the written link is a file link.
+/// The document is unsaved, so the path is stored as typed.
+#[test]
+fn drawing_a_file_link() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    assert!(h.execute("edit.link"));
+    drag(&mut h, a, b);
+    h.get_by_role_and_label(Role::Dialog, "Create Link");
+    h.get_by_label("Open a file").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "File path").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "File path").type_text("docs/target.PDF");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(links(&h).len(), 1);
+    // A `.pdf` file link is written as /GoToR and reads back as an unsupported action.
+    assert_eq!(links(&h)[0].action, LinkAction::Other("GoToR".into()));
+}
+
 #[test]
 fn drawing_editing_and_deleting_links() {
     let mut h = harness();

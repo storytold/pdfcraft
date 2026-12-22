@@ -14,6 +14,10 @@ pub enum LinkAction {
         zoom: LinkZoom,
     },
     Uri(String),
+    /// A file on disk, as stored in the PDF's file specification: `/` separators, a Windows
+    /// drive as `/C/...`, relative paths kept relative. A `.pdf` target is written as a
+    /// `/GoToR` action, any other as `/Launch`; reading still reports both as `Other`.
+    File(String),
     /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
     Other(String),
 }
@@ -279,6 +283,62 @@ fn uri_bytes(u: &str) -> Vec<u8> {
     out
 }
 
+/// Normalise a file target for a file specification (§7.11): `/` separators, a Windows drive
+/// (`C:\a\b.pdf`) as `/C/a/b.pdf`, relative paths kept relative. Empty paths, URLs and
+/// UNC/network paths (`\\server\share`, `//server/share`) are refused.
+fn file_path(path: &str) -> Result<String, AnnotError> {
+    let p = path.trim();
+    if p.is_empty() || p.chars().any(|c| c.is_control()) {
+        return Err(AnnotError::Invalid("the file path is empty".into()));
+    }
+    let b = p.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'/' | b'\\') && matches!(b[1], b'/' | b'\\') {
+        return Err(AnnotError::Invalid("network paths are not file targets".into()));
+    }
+    // A drive (`C:\...`, `C:/...`): stored with the drive as a leading `/C` segment.
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return match b.get(2) {
+            Some(b'/' | b'\\') => {
+                let rest = p[3..].split(['/', '\\']).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+                if rest.is_empty() {
+                    Err(AnnotError::Invalid("the file path names no file".into()))
+                } else {
+                    Ok(format!("/{}/{}", b[0] as char, rest.join("/")))
+                }
+            }
+            _ => Err(AnnotError::Invalid("a drive-relative file path is not a file target".into())),
+        };
+    }
+    // A scheme (`http:`, `file:`, …) before any separator is a URL, not a file.
+    if let Some(colon) = p.find(':') {
+        let before_sep = p[..colon].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+        if before_sep && p[..colon].chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && !p[..colon].is_empty() {
+            return Err(AnnotError::Invalid("a URL is not a file target".into()));
+        }
+    }
+    let segments: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return Err(AnnotError::Invalid("the file path names no file".into()));
+    }
+    Ok(if matches!(b[0], b'/' | b'\\') { format!("/{}", segments.join("/")) } else { segments.join("/") })
+}
+
+/// Whether [`LinkAction::File`] accepts `path`, for a dialog to say so before writing.
+pub fn is_file_target(path: &str) -> bool {
+    file_path(path).is_ok()
+}
+
+/// The file specification for `stored` (§7.11.4): `/F` and `/UF`, each as
+/// [`PdfString::text`] writes it — plain for ASCII, UTF-16BE with a BOM for non-ASCII,
+/// as an attachment's file specification is written.
+fn file_spec(stored: &str) -> Dict {
+    let mut fs = Dict::new();
+    fs.set(b"Type".to_vec(), Object::name("Filespec"));
+    fs.set(b"F".to_vec(), PdfString::text(stored));
+    fs.set(b"UF".to_vec(), PdfString::text(stored));
+    fs
+}
+
 /// The explicit destination array link `d` goes to now: its `/Dest`, or a GoTo action's `/D`.
 fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
     let dest = match d.get(b"Dest") {
@@ -338,6 +398,21 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             act.set(b"URI".to_vec(), PdfString::literal(uri_bytes(u)));
             d.set(b"A".to_vec(), Object::Dict(act));
         }
+        LinkAction::File(path) => {
+            let stored = file_path(path)?;
+            d.remove(b"Dest");
+            let mut act = Dict::new();
+            if stored.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf")) {
+                act.set(b"S".to_vec(), Object::name("GoToR"));
+                act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
+                // Open the first page, whole in the window (§12.3.2.2).
+                act.set(b"D".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
+            } else {
+                act.set(b"S".to_vec(), Object::name("Launch"));
+                act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
+            }
+            d.set(b"A".to_vec(), Object::Dict(act));
+        }
         LinkAction::Other(_) => {}
     }
     Ok(())
@@ -372,7 +447,7 @@ pub fn add(doc: &mut Document, page: usize, rect: [f64; 4], action: &LinkAction,
 fn new_link(doc: &mut Document, p: ObjRef, rect: [f64; 4], action: &LinkAction, style: &LinkStyle) -> Result<ObjRef, AnnotError> {
     let r = checked_rect(rect)?;
     if matches!(action, LinkAction::Other(_)) {
-        return Err(AnnotError::Invalid("choose a page or a web address".into()));
+        return Err(AnnotError::Invalid("choose a page, a web address or a file".into()));
     }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));

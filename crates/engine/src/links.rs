@@ -166,10 +166,27 @@ impl std::fmt::Display for RemoteDocumentPathError {
     }
 }
 
+/// The Windows drive path a file specification of the exact form `/<letter>/<rest>` (with a
+/// non-empty `rest`) names, ISO 32000-2 §7.11.2: `/C/Users/me/a.pdf` is `C:\Users\me\a.pdf`.
+/// Any other spelling (`/C`, `/C/`, `/CC/x`, `//server/share`) is left alone. The first three
+/// bytes are ASCII, so the slice at byte 3 is on a character boundary.
+#[cfg(windows)]
+fn windows_drive_path(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    match (b.first(), b.get(1), b.get(2)) {
+        (Some(b'/'), Some(d), Some(b'/')) if d.is_ascii_alphabetic() && b.len() > 3 => Some(format!("{}:\\{}", char::from(*d), &raw[3..])),
+        _ => None,
+    }
+}
+
 /// Whether the original GoToR file specification is absolute on this platform.
 /// Check this before resolving relative paths against the source document. This does no I/O;
 /// the resolver must still reject URL/network paths and malformed file specifications.
 pub fn remote_document_path_is_absolute(raw: &str) -> bool {
+    #[cfg(windows)]
+    if windows_drive_path(raw).is_some() {
+        return true;
+    }
     Path::new(raw).is_absolute()
 }
 
@@ -178,6 +195,11 @@ pub fn remote_document_path_is_absolute(raw: &str) -> bool {
 /// in-memory source has no fallback to CWD. URLs (including `file:`), network and device paths are
 /// refused ([`craft_docpath::resolve_absolute`]).
 pub fn resolve_remote_document_path(source: Option<&Path>, raw: &str) -> Result<PathBuf, RemoteDocumentPathError> {
+    // The §7.11.2 drive form first, so every check below sees the drive path it names.
+    #[cfg(windows)]
+    let converted = windows_drive_path(raw);
+    #[cfg(windows)]
+    let raw = converted.as_deref().unwrap_or(raw);
     if raw.is_empty() || raw.trim().is_empty() {
         return Err(RemoteDocumentPathError::Empty);
     }

@@ -34,6 +34,7 @@ fn remote_documents_must_be_regular_pdf_files() {
 #[test]
 fn remote_document_absolute_classification_uses_the_original_platform_path() {
     use super::remote_document_path_is_absolute as absolute;
+    use std::path::Path;
     for relative in ["target.pdf", "../appendix/target.pdf", "folder/target.pdf"] {
         assert!(!absolute(relative), "{relative}");
     }
@@ -48,7 +49,50 @@ fn remote_document_absolute_classification_uses_the_original_platform_path() {
         assert!(absolute("C:/manual/target.pdf"));
         assert!(!absolute(r"C:target.pdf"), "drive-relative is not absolute");
         assert!(!absolute(r"\manual\target.pdf"), "rooted without a drive is not absolute");
+        // The §7.11.2 drive form is absolute, and needs the opt-in like any drive path.
+        assert!(absolute("/C/manual/target.pdf"));
+        assert!(absolute("/c/manual/target.pdf"));
+        // `/C` and `/C/` have no rest, so they are not the drive form; their absoluteness is
+        // the platform's rootedness, as before this change.
+        assert_eq!(absolute("/C"), Path::new("/C").is_absolute());
+        assert_eq!(absolute("/C/"), Path::new("/C/").is_absolute());
+        // `/CC/x` is not a single-letter drive form either.
+        assert_eq!(absolute("/CC/x"), Path::new("/CC/x").is_absolute());
     }
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_drive_form_is_a_drive_path() {
+    use super::{RemoteDocumentPathError as E, resolve_remote_document_path as resolve, windows_drive_path};
+    use std::path::Path;
+    // Only the exact `/<letter>/<rest>` form converts; the rest of the resolver's checks then
+    // see `C:\...`, so a hidden character in the rest is still refused as Hidden.
+    assert_eq!(windows_drive_path("/C/Users/me/a.pdf").as_deref(), Some(r"C:\Users/me/a.pdf"));
+    assert_eq!(windows_drive_path("/c/a.pdf").as_deref(), Some(r"c:\a.pdf"));
+    for unchanged in ["/C", "/C/", "/CC/x", "//server/share/a.pdf", r"\C\a.pdf", "C:\\a.pdf", "target.pdf"] {
+        assert_eq!(windows_drive_path(unchanged), None, "{unchanged:?}");
+    }
+    // The drive form resolves to the drive path, not to `<source drive>:\C\...`, with or without a source.
+    let source = std::env::temp_dir().join("chapter").join("source.pdf");
+    assert_eq!(resolve(Some(&source), "/C/Users/me/a.pdf").as_deref(), Ok(Path::new(r"C:\Users\me\a.pdf")));
+    assert_eq!(resolve(None, "/C/Users/me/a.pdf").as_deref(), Ok(Path::new(r"C:\Users\me\a.pdf")));
+    assert_eq!(resolve(Some(&source), "/C/hidden\u{200B}.pdf"), Err(E::Hidden));
+    // `//server/share` still goes to the network refusal, not to a drive path.
+    assert!(matches!(resolve(Some(&source), "//server/share/a.pdf"), Err(E::NotLocal(_))));
+    // `/C` and `/C/` keep their old (rooted, source-drive) resolution, not `C:\`.
+    for rooted in ["/C", "/C/"] {
+        let resolved = resolve(Some(&source), rooted).unwrap();
+        assert_ne!(resolved, Path::new(r"C:\"), "{rooted:?}");
+        // Rooted on the source's drive, not converted to a drive path: `C:\C` (or the drive's root + `C`).
+        assert_eq!(resolved.file_name(), Some(std::ffi::OsStr::new("C")), "{rooted:?} -> {resolved:?}");
+        assert!(resolved.parent().is_some_and(|p| p.parent().is_none()), "{rooted:?} -> {resolved:?}");
+    }
+    // `/CC/x` is not a drive form: it stays rooted on the source's drive, as before.
+    let resolved = resolve(Some(&source), "/CC/x").unwrap();
+    assert_eq!(resolved.file_name(), Some(std::ffi::OsStr::new("x")));
+    assert_eq!(resolved.parent().and_then(|p| p.file_name()), Some(std::ffi::OsStr::new("CC")));
+    assert!(resolved.parent().and_then(|p| p.parent()).is_some_and(|p| p.parent().is_none()), "{resolved:?}");
 }
 
 #[test]
