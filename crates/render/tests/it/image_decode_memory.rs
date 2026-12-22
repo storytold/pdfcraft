@@ -46,7 +46,12 @@ fn pdf(width: u32, height: u32, entries: &str, data: &[u8]) -> Vec<u8> {
 
 /// A 200 × 200 page covered by `image`, with `extra` objects numbered from 6.
 fn pdf_with(image: Vec<u8>, extra: &[Vec<u8>]) -> Vec<u8> {
-    let content = "q 200 0 0 200 0 0 cm /Im Do Q";
+    pdf_placed(image, extra, "q 200 0 0 200 0 0 cm /Im Do Q")
+}
+
+/// A 200 × 200 page whose content stream is `content`, which draws `image` as `/Im`, with
+/// `extra` objects numbered from 6.
+fn pdf_placed(image: Vec<u8>, extra: &[Vec<u8>], content: &str) -> Vec<u8> {
     let mut objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -203,6 +208,26 @@ fn sixteen_bit_data_of_an_odd_length_is_drawn() {
     assert_eq!(pixel(&page, 50, 100), [0, 0, 0]);
     let grey = pixel(&page, 150, 100);
     assert!(grey.iter().all(|c| (120..=135).contains(c)), "{grey:?}");
+}
+
+/// The band conversion hands over from one band of 65,536 pixels to the next without skipping or
+/// repeating a sample. The image is 100 × 656 pixels, drawn one page pixel to an image pixel with
+/// its bottom rows on the page. Its last row begins with pixel 65,500, so pixels 65,535 and
+/// 65,536 are the 36th and 37th of that row: mid grey, then white, after black.
+#[test]
+fn the_samples_run_on_across_a_band_boundary() {
+    const WIDTH: usize = 100;
+    const PIXELS: usize = WIDTH * 656;
+    let mut data = vec![0u8; PIXELS * 2];
+    data[65_535 * 2] = 0x80; // pixel 65,535: 0x8000
+    data[65_536 * 2..].fill(0xFF); // pixel 65,536 on: 0xFFFF
+    let image = image(WIDTH as u32, 656, "/BitsPerComponent 16 /ColorSpace /DeviceGray", &data);
+    let page = render(pdf_placed(image, &[], "q 100 0 0 656 0 0 cm /Im Do Q"));
+    let at = |x| pixel(&page, x, 199);
+    assert_eq!(at(34), BLACK);
+    assert!(at(35).iter().all(|c| (120..=135).contains(c)), "{:?}", at(35));
+    assert_eq!(at(36), WHITE);
+    assert_eq!(at(99), WHITE);
 }
 
 // What follows draws as it did before the samples were read one at a time.
