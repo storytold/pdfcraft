@@ -621,6 +621,8 @@ fn layouts_fit_height_labels_and_system_theme() {
     h.run_steps(2);
     h.get(By::new().label(&format!("2/{}", labels.len())));
     assert!(!h.state_mut().views[0].go_to_typed("xx", &labels));
+    assert!(h.state_mut().views[0].go_to_typed("999", &labels));
+    assert_eq!(h.state().views[0].current(), labels.len() - 1, "a number past the end goes to the last page");
     // Follow the system theme.
     h.set_option("theme", "system").unwrap();
     assert_eq!(h.state().theme_preference, craft::theme::ModeChoice::System);
@@ -789,18 +791,41 @@ fn page_label_input_resolves_labels_numbers_and_restores_invalid_input() {
 /// A page's label and its position need not coincide (ISO 32000-2 §12.4.2). Typed in the page
 /// box, "(n)" goes to the nth page whatever its label, as print ranges take it, while a bare
 /// number is still a label first. On these pages (i, ii, 1, 2, 3) "1" is the third page and
-/// "(1)" the first; a position past the end, or anything else in parentheses, leaves the page.
+/// "(1)" the first; a position past the end goes to the last page, and anything else in
+/// parentheses leaves the page and says so.
 #[test]
 fn page_label_input_takes_a_position_in_parentheses() {
     let mut h = harness();
     restart_page_labels(&mut h);
     h.run_steps(3);
-    for (typed, page, displayed) in [("(1)", 0, "i"), ("1", 2, "1"), ("(4)", 3, "2"), ("( 2 )", 1, "ii"), ("(9)", 1, "ii"), ("(x)", 1, "ii")] {
-        type_page_input(&mut h, typed);
+    for (typed, page, displayed) in [
+        ("(1)", 0, "i"),
+        ("1", 2, "1"),
+        ("(4)", 3, "2"),
+        ("( 2 )", 1, "ii"),
+        ("", 1, "ii"),
+        ("   ", 1, "ii"),
+        ("(9)", 4, "3"),
+        ("999", 4, "3"),
+        ("0", 0, "i"),
+        ("(x)", 0, "i"),
+    ] {
+        if typed.is_empty() {
+            focus_page_input(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+        } else {
+            type_page_input(&mut h, typed);
+        }
+        assert_eq!(h.state().views[0].page_input, typed, "draft before Enter");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().views[0].current(), page, "{typed}");
         assert_eq!(h.state().views[0].page_input, displayed, "{typed}");
+        // Only nonblank text that names no page is answered with a notice.
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+        assert_eq!(cards, usize::from(typed == "(x)"), "{typed}");
     }
 }
 
@@ -1065,6 +1090,46 @@ fn two_page_view_steps_a_spread_at_a_time() {
     h.run_steps(4);
     let pages: Vec<usize> = [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft, Key::ArrowLeft].map(|k| step(&mut h, k)).into();
     assert_eq!(pages, [1, 3, 1, 0]);
+}
+
+/// #7087: after End in two-page view, ↑ / ↓ still turn back and forward a spread, with the cover
+/// page off and on.
+#[test]
+fn up_and_down_still_turn_spreads_after_end() {
+    use egui::Key;
+    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    // Without a cover page 4 pages end on spread 3–4; with one, 5 pages end on spread 4–5.
+    for (pages, cover, back) in [(4, false, 0), (5, true, 1)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(pages)).unwrap();
+            app
+        });
+        crate::support::settle(&mut h);
+        {
+            let v = &mut h.state_mut().views[0].view;
+            v.fit = Fit::Page;
+            v.display = PageDisplay::TwoUp;
+            v.cover = cover;
+            // Two-page view a spread at a time, not scrolling.
+            v.continuous = false;
+        }
+        h.run_steps(4);
+        let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+            h.key_press(key);
+            h.run_steps(4);
+            h.state().views[0].current()
+        };
+        assert_eq!(press(&mut h, Key::ArrowDown), if cover { 1 } else { 2 }, "↓ turns a spread from the start (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End: the last page, the right-hand one (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "↑ goes back a spread (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), back + 2, "↓ comes forward again (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End again (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), pages - 1, "↓ at the end stays (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "and ↑ still turns (cover {cover})");
+    }
 }
 
 #[test]
@@ -2433,6 +2498,42 @@ fn a_page_change_while_thumbnails_are_dragged_does_not_scroll_the_pages_panel() 
     assert_eq!(thumbnail_rect(&h, 1), first, "the panel stays put under the drag");
 }
 
+/// A view rotation turns the Pages panel's thumbnails too: a quarter turn makes a portrait card landscape.
+#[test]
+fn rotating_the_view_turns_the_pages_panel_thumbnails() {
+    let mut h = pages_panel_harness(&[(200, 300); 3]);
+    let before = thumbnail_rect(&h, 1);
+    assert!(before.height() > before.width(), "a portrait page makes a portrait card");
+    h.execute("view.rotate.cw");
+    h.run_steps(4);
+    let after = thumbnail_rect(&h, 1);
+    assert!(after.width() > after.height(), "the quarter-turned page makes a landscape card");
+}
+
+/// Turns the view a quarter `times`, letting the panel settle after each.
+fn turn(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
+    for _ in 0..times {
+        h.execute("view.rotate.cw");
+        h.run_steps(4);
+    }
+}
+
+/// Turning the view changes the card shape; the Pages panel scrolls the current page back into view.
+#[test]
+fn rotating_the_view_keeps_a_far_current_page_in_view_in_the_pages_panel() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    h.state_mut().views[0].go_to_page(24);
+    h.run_steps(4);
+    assert!(thumbnail_in_view(&h, 25));
+    turn(&mut h, 1);
+    assert_eq!(h.state().views[0].current(), 24);
+    assert!(thumbnail_in_view(&h, 25), "after 90");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 180");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 270");
+}
+
 /// #444, #186: a mouse-wheel notch scrolls as far as the scroll speed preference says;
 /// trackpad (point) scrolling keeps its own speed. The choice is saved.
 #[test]
@@ -2608,6 +2709,31 @@ fn right_click_on_a_picture_copies_it_at_full_size() {
     let (w, hgt, rgba) = h.state().last_copied_image.clone().expect("the image was copied");
     assert_eq!((w, hgt), (40, 30));
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
+}
+
+/// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
+/// pages.
+#[test]
+fn a_picture_copied_as_a_file_is_newer_than_the_copied_pages() {
+    let (_, mut h) = picture_harness();
+    assert!(h.execute("page.copy"));
+    // The picture is on a document with a name of its own, which names the copied file: no other test writes that file.
+    let (ctx, pdf) = (h.ctx.clone(), h.state().session.docs()[0].bytes.to_vec());
+    h.state_mut().open_bytes(&ctx, "photo.pdf", None, pdf).unwrap();
+    h.run_steps(4);
+    let at = h.state().views[1].page_screen_rect(0).expect("on screen").center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    h.get_by_label("Copy Image in Original Format").click();
+    h.run_steps(2);
+    assert!(h.state().last_copied_file.is_some(), "the picture was copied as a file");
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the older pages didn't open");
+    assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("The clipboard has no image or text"));
 }
 
 /// A picture drawn through grouped Form artwork with a caption over it (as Word, InDesign and
