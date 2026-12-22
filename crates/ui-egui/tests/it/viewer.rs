@@ -1067,8 +1067,8 @@ fn two_page_view_steps_a_spread_at_a_time() {
     assert_eq!(pages, [1, 3, 1, 0]);
 }
 
-/// #7087: in two-page view End made the right-hand page of the last spread current, and ↑ / ↓
-/// then did nothing, because the edge they turn at is recorded for the spread's first page.
+/// #7087: after End in two-page view, ↑ / ↓ still turn back and forward a spread, with the cover
+/// page off and on.
 #[test]
 fn up_and_down_still_turn_spreads_after_end() {
     use egui::Key;

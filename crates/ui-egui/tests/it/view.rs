@@ -418,9 +418,8 @@ fn single_page_jump_draws_a_fitting_page_where_it_stays() {
 
 #[test]
 fn two_page_wheel_at_the_top_edge_turns_back_after_end() {
-    // #7087: End makes the right-hand page of the last spread current (with a cover page, spreads
-    // 1 and 2–3, it is page 3), and the edge the wheel turns at is recorded for the spread's
-    // first page, so the wheel stopped at the top and never turned back.
+    // #7087: after End in two-page view (with a cover page, spreads 1 and 2–3, the last spread is
+    // 2–3), the wheel still turns back a spread at the top edge, here to the cover.
     let mut h = harness_stepping(1.0 / 60.0, &[("layout", "two-page"), ("cover", "on"), ("zoom", "200")]);
     let at = h.state().views[0].viewport_rect().center();
     h.hover_at(at);
