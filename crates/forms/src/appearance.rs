@@ -105,6 +105,9 @@ pub struct TextBox {
     password: bool,
     /// A comb field: its cells, not its width, bound it (`/MaxLen`).
     comb: bool,
+    /// The field's rich value, when it is drawn in its runs' own sizes and faces: what fits is
+    /// then decided by laying the runs out as the appearance does.
+    rich: Option<crate::richtext::RichLayout>,
 }
 
 /// The [`TextBox`] widget `w` of text field `f` lays its value out in.
@@ -124,6 +127,11 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
         multiline,
         password: f.has(flags::PASSWORD),
         comb: f.is_comb(),
+        rich: {
+            let area = crate::richtext::Area { width: place.layout_w, height: place.layout_h, pad, border: pad - 2.0, quadding: 0 };
+            let text = f.value.first().map_or("", String::as_str);
+            crate::richtext::RichLayout::new(doc, f, text, &da, &area, crate::richtext::RichStylePrecedence::default())
+        },
     }
 }
 
@@ -135,6 +143,9 @@ impl TextBox {
     pub fn fits(&self, text: &str) -> bool {
         if self.comb || text.is_empty() {
             return true;
+        }
+        if let Some(rich) = &self.rich {
+            return rich.fits(text);
         }
         let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };
         // The font the appearance would choose for this text, and whether the bundled Inter face

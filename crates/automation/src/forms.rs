@@ -2,7 +2,7 @@
 //! prepare a form (add fields one at a time or as a table, change and delete them).
 
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, NOTATION_NOT_STORABLE, Validate, notation_storable};
-use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags};
+use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags, parse_rich_value};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};
@@ -330,7 +330,7 @@ impl Automation {
                 if let Some(t) = &f.tooltip {
                     o.insert("tooltip".into(), json!(t));
                 }
-                if f.has(field_flags::RICH_TEXT) {
+                if f.kind == FormFieldKind::Text && f.has(field_flags::RICH_TEXT) {
                     o.insert("rich_text".into(), json!(true));
                 }
                 if let Some(r) = doc.field_rich_value(&f.name) {
@@ -446,17 +446,23 @@ impl Automation {
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Fill in form".into(), edits } };
         let mut out = self.apply(a, edit)?;
         out["filled"] = json!(values.len());
+        // Markup and properties of a rich value that are not modelled keep their text but not their
+        // look: said, so a fill is not reported as formatted when it was not.
+        let mut cut: Vec<Value> = values
+            .iter()
+            .filter_map(|(name, v)| {
+                let rv = v.as_object()?.get("rich")?.as_str()?;
+                let ignored = parse_rich_value(rv, None).ok()?.ignored;
+                (!ignored.is_empty()).then(|| json!(format!("form field {name:?}: rich text not applied: {}", ignored.join(", "))))
+            })
+            .collect();
         // A value the box cuts off at a fixed font size is saved whole but shows only in part:
         // said, not silent (#4018).
         let doc = self.doc(a)?;
-        let cut: Vec<Value> = values
-            .keys()
-            .filter_map(|name| doc.field_overflow(name).map(|(page, o)| (name, page, o)))
-            .map(|(name, page, o)| {
-                let page = page.map(|p| format!(" (page {})", p.saturating_add(1))).unwrap_or_default();
-                json!(format!("form field {name:?}{page}: {o}, so the box shows only part of it (the whole value is saved)"))
-            })
-            .collect();
+        cut.extend(values.keys().filter_map(|name| doc.field_overflow(name).map(|(page, o)| (name, page, o))).map(|(name, page, o)| {
+            let page = page.map(|p| format!(" (page {})", p.saturating_add(1))).unwrap_or_default();
+            json!(format!("form field {name:?}{page}: {o}, so the box shows only part of it (the whole value is saved)"))
+        }));
         if !cut.is_empty() {
             match out.get_mut("warnings").and_then(Value::as_array_mut) {
                 Some(w) => w.extend(cut),

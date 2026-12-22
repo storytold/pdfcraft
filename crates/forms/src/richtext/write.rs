@@ -21,8 +21,8 @@ const MAX_BLANK_PARAGRAPHS: usize = MAX_RICH_BYTES / "<p></p>".len() / 2;
 /// `parse(&to_xhtml(&runs), None)` gives `runs` back for any `runs` that [`super::parse`]
 /// returned. Otherwise empty runs other than a last paragraph's are dropped, an off-scale weight
 /// and non-finite numbers are left out, colours are quantised to `#rrggbb`, and family names lose
-/// `,`, `;` and quotes. Characters XML forbids, and carriage returns, are written as character
-/// references.
+/// `,`, `;` and quotes. A carriage return is written as `&#xD;`; the characters XML forbids, even as
+/// references, are left out.
 #[must_use]
 pub fn to_xhtml(runs: &[Run]) -> String {
     let mut out = format!("<?xml version=\"1.0\"?><body {BODY_NAMESPACES} xfa:contentType=\"text/html\" xfa:spec=\"2.0.2\">");
@@ -221,9 +221,9 @@ fn escape(out: &mut String, s: &str, attr: bool) {
                 let _ = write!(out, "&#x{:X};", u32::from(c));
             }
             '\t' | '\n' => out.push(c),
-            '\r' | '\u{0}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}' => {
-                let _ = write!(out, "&#x{:X};", u32::from(c));
-            }
+            '\r' => out.push_str("&#xD;"),
+            // XML 1.0 forbids these even as references, so they are left out.
+            '\u{0}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}' => {}
             _ => out.push(c),
         }
     }

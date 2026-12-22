@@ -2,10 +2,10 @@
 //! colours and decorations, paragraph by paragraph (ISO 32000-1 §12.7.3.3 and §12.7.3.4).
 
 use pdfcraft_cos::{Dict, Document, Object};
-use pdfcraft_fonts::{Std14, literal, win_ansi};
+use pdfcraft_fonts::{Std14, Std14Match, literal, win_ansi};
 
 use super::{Align, Run, Stretch, Style, edit, field_rich_value, parse_noting, parse_style};
-use crate::appearance::{Da, Overflow, auto_text_size, fmt};
+use crate::appearance::{Da, Overflow, auto_text_size_by, fmt};
 use crate::{Field, FieldKind, acroform, flags};
 
 /// Which of `/DS` and `/DA` styles a run that sets neither font, size nor colour itself. The
@@ -22,7 +22,7 @@ pub enum RichStylePrecedence {
 }
 
 /// The widget box a rich value is laid out in, in form space.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Area {
     pub width: f64,
     pub height: f64,
@@ -60,36 +60,103 @@ const ASCENT: f64 = 0.718;
 /// output), a password or comb field, or characters only the plain appearance's fallback faces
 /// draw.
 pub(crate) fn draw_field(doc: &Document, f: &Field, text: &str, da: &Da, area: &Area, precedence: RichStylePrecedence) -> Option<Drawn> {
-    if f.kind != FieldKind::Text || f.has(flags::PASSWORD) || f.is_comb() || pdfcraft_fonts::first_undrawable(text).is_some() {
-        return None;
+    RichLayout::new(doc, f, text, da, area, precedence)?.draw()
+}
+
+/// A text field's runs and what they are drawn with, for drawing them and for asking whether
+/// another text still fits the box in the same styles.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RichLayout {
+    runs: Vec<Run>,
+    fallback: Fallback,
+    area: Area,
+    multiline: bool,
+}
+
+impl RichLayout {
+    /// The layout of `f`'s rich value, when it is drawn rich (see [`draw_field`]).
+    pub(crate) fn new(doc: &Document, f: &Field, text: &str, da: &Da, area: &Area, precedence: RichStylePrecedence) -> Option<Self> {
+        if f.kind != FieldKind::Text || f.has(flags::PASSWORD) || f.is_comb() || pdfcraft_fonts::first_undrawable(text).is_some() {
+            return None;
+        }
+        let rich = field_rich_value(doc, f)?;
+        let runs = parse_noting(&rich.rv, None).ok()?.runs;
+        let flat = edit::flat_text(&runs, edit::FlatText::ParagraphLines);
+        if !flat.split_whitespace().eq(text.split_whitespace()) {
+            return None;
+        }
+        let fallback = Fallback {
+            ds: rich.ds.as_deref().map(parse_style).unwrap_or_default(),
+            da_face: da_face(doc, &da.font),
+            da_size: Some(da.size).filter(|s| *s > 0.0),
+            auto_size: 12.0,
+            da_color: da.color.clone(),
+            precedence,
+        };
+        let mut layout = Self { runs, fallback, area: *area, multiline: f.has(flags::MULTILINE) };
+        layout.spans()?;
+        if layout.fallback.da_size.is_none() {
+            layout.fallback.auto_size = layout.auto_size();
+        }
+        Some(layout)
     }
-    let rich = field_rich_value(doc, f)?;
-    let runs = parse_noting(&rich.rv, None).ok()?.runs;
-    let flat = edit::flat_text(&runs, edit::FlatText::ParagraphLines);
-    if !flat.split_whitespace().eq(text.split_whitespace()) {
-        return None;
+
+    fn inner_w(&self) -> f64 {
+        (self.area.width - 2.0 * self.area.pad).max(1.0)
     }
-    let multiline = f.has(flags::MULTILINE);
-    let inner_w = (area.width - 2.0 * area.pad).max(1.0);
-    let auto = || auto_text_size(text, inner_w, area.height - 2.0 * area.pad, multiline, pdfcraft_fonts::helvetica_width);
-    let fallback = Fallback {
-        ds: rich.ds.as_deref().map(parse_style).unwrap_or_default(),
-        da_face: da_face(doc, &da.font),
-        da_size: Some(da.size).filter(|s| *s > 0.0).unwrap_or_else(auto),
-        da_color: da.color.clone(),
-        precedence,
-    };
-    let spans: Vec<Span> = runs.iter().map(|r| fallback.span(r)).collect::<Option<_>>()?;
-    let lines = if multiline { wrap(&spans, inner_w) } else { one_line(&spans) };
-    Some(emit(&spans, &lines, area, inner_w, multiline))
+
+    fn spans(&self) -> Option<Vec<Span>> {
+        self.runs.iter().map(|r| self.fallback.span(r)).collect()
+    }
+
+    fn lines(&self, spans: &[Span]) -> Vec<Line> {
+        if self.multiline { wrap(spans, self.inner_w()) } else { one_line(spans) }
+    }
+
+    /// The automatic size: the runs that take it are measured as they are drawn, in their own
+    /// faces, at a trial size.
+    fn auto_size(&self) -> f64 {
+        let at = |size: f64| Self { fallback: Fallback { auto_size: size, ..self.fallback.clone() }, ..self.clone() };
+        let line_width = |size: f64| {
+            let t = at(size);
+            t.spans().map_or(f64::INFINITY, |spans| one_line(&spans).iter().map(|l| l.width).fold(0.0, f64::max))
+        };
+        let height = |size: f64| {
+            let t = at(size);
+            t.spans().map_or(f64::INFINITY, |spans| t.lines(&spans).iter().map(|l| l.size(&spans) * LEADING).sum())
+        };
+        auto_text_size_by(self.inner_w(), self.area.height - 2.0 * self.area.pad, self.multiline, line_width, height)
+    }
+
+    fn draw(&self) -> Option<Drawn> {
+        let spans = self.spans()?;
+        let lines = self.lines(&spans);
+        Some(emit(&spans, &lines, &self.area, self.inner_w(), self.multiline))
+    }
+
+    /// Whether `text`, its characters styled as the runs' (see [`restyle`](super::restyle)), is
+    /// drawn without running past the box. An automatic size counts as full only at its smallest.
+    pub(crate) fn fits(&self, text: &str) -> bool {
+        let Some(runs) = edit::restyle(&self.runs, text) else { return false };
+        let mut fallback = self.fallback.clone();
+        if fallback.da_size.is_none() {
+            fallback.auto_size = 4.0;
+        }
+        let edited = Self { runs, fallback, ..self.clone() };
+        edited.draw().is_some_and(|d| d.overflow.is_none())
+    }
 }
 
 /// What a run that leaves a property unset is drawn with.
+#[derive(Debug, Clone, PartialEq)]
 struct Fallback {
     ds: Style,
     /// `None` when the `/DA` font is not a standard one, which these appearances can't use.
     da_face: Option<Std14>,
-    da_size: f64,
+    /// `None` for an automatic `/DA` size.
+    da_size: Option<f64>,
+    /// The size a run that takes the automatic one is drawn at.
+    auto_size: f64,
     da_color: String,
     precedence: RichStylePrecedence,
 }
@@ -125,12 +192,14 @@ impl Fallback {
         let (face, size, color) = match self.precedence {
             RichStylePrecedence::StyleFirst => (
                 family_of(&own.family).or_else(ds_face).or(self.da_face)?,
-                own.size_pt.or(self.ds.size_pt).unwrap_or(self.da_size),
+                own.size_pt.or(self.ds.size_pt).or(self.da_size).unwrap_or(self.auto_size),
                 own.color.or(self.ds.color).map_or_else(|| self.da_color.clone(), rgb),
             ),
-            RichStylePrecedence::DefaultAppearanceFirst => {
-                (family_of(&own.family).or(self.da_face)?, own.size_pt.unwrap_or(self.da_size), own.color.map_or_else(|| self.da_color.clone(), rgb))
-            }
+            RichStylePrecedence::DefaultAppearanceFirst => (
+                family_of(&own.family).or(self.da_face).or_else(ds_face)?,
+                own.size_pt.or(self.da_size).or(self.ds.size_pt).unwrap_or(self.auto_size),
+                own.color.map_or_else(|| self.da_color.clone(), rgb),
+            ),
         };
         // What the run leaves unset stays as the chosen face has it.
         let (face_bold, face_italic) = face_traits(face);
@@ -171,18 +240,34 @@ fn stretch_percent(s: Stretch) -> f64 {
 }
 
 /// The standard-14 text face the `/DA` font names through the form's `/DR`; Helvetica when
-/// `/DR` has no such font.
+/// `/DR` has no such font. `None` for a font the form carries itself (an embedded program, or
+/// any font that is not Type 1) or whose name only hints at a standard face.
 fn da_face(doc: &Document, name: &str) -> Option<Std14> {
-    let base = || {
+    let dr_font = || {
         let af = acroform(doc)?;
         let dr = doc.resolve(af.get(b"DR")?);
         let fonts = doc.resolve(dr.as_dict()?.get(b"Font")?);
-        let font = doc.resolve(fonts.as_dict()?.get(name.as_bytes())?);
-        font.as_dict().map(|d| d.name(b"BaseFont").map(|b| String::from_utf8_lossy(b).into_owned()))
+        Some(doc.resolve(fonts.as_dict()?.get(name.as_bytes())?))
     };
-    match base() {
-        None => Some(Std14::Helvetica),
-        Some(base) => text_face(Std14::from_base_font(&base?)?),
+    let Some(font) = dr_font() else { return Some(Std14::Helvetica) };
+    let font = font.as_dict()?;
+    if font.name(b"Subtype") != Some(b"Type1".as_slice()) {
+        return None;
+    }
+    if let Some(desc) = font.get(b"FontDescriptor").map(|o| doc.resolve(o))
+        && desc.as_dict().is_some_and(|d| [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|k| d.contains(k)))
+    {
+        return None;
+    }
+    let base = String::from_utf8_lossy(font.name(b"BaseFont")?).into_owned();
+    standard_face(&base)
+}
+
+/// The standard-14 text face `base` names, not one it only hints at.
+fn standard_face(base: &str) -> Option<Std14> {
+    match Std14::recognise(base)? {
+        (face, Std14Match::Alias) => text_face(face),
+        (_, Std14Match::FamilyHint) => None,
     }
 }
 
@@ -197,7 +282,7 @@ fn family_face(name: &str) -> Option<Std14> {
         "helvetica" | "sansserif" | "arial" | "arialmt" => Some(Std14::Helvetica),
         "times" | "timesroman" | "serif" | "timesnewroman" | "timesnewromanpsmt" => Some(Std14::TimesRoman),
         "courier" | "monospace" | "couriernew" | "couriernewpsmt" => Some(Std14::Courier),
-        _ => Std14::from_base_font(&key).and_then(text_face),
+        _ => standard_face(&key),
     }
 }
 
@@ -308,64 +393,99 @@ fn one_line(spans: &[Span]) -> Vec<Line> {
     vec![line]
 }
 
+/// A piece of a paragraph's text: spaces, or a word as the (span, text) pieces between spaces, so
+/// a word whose style changes mid-way stays whole.
+enum Token<'a> {
+    Space(usize, &'a str),
+    Word(Vec<(usize, &'a str)>),
+}
+
+/// The tokens of `spans[from..to]`, one paragraph.
+fn tokens(spans: &[Span], from: usize, to: usize) -> Vec<Token<'_>> {
+    let mut out: Vec<Token<'_>> = Vec::new();
+    let mut open = false;
+    for (i, s) in spans.iter().enumerate().take(to).skip(from) {
+        for piece in words(&s.text) {
+            if piece.trim().is_empty() {
+                out.push(Token::Space(i, piece));
+                open = false;
+            } else if let (true, Some(Token::Word(parts))) = (open, out.last_mut()) {
+                parts.push((i, piece));
+            } else {
+                out.push(Token::Word(vec![(i, piece)]));
+                open = true;
+            }
+        }
+    }
+    out
+}
+
 /// The spans wrapped at word boundaries to `width`, a paragraph starting a line and a skipped
 /// paragraph a blank line.
 fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let mut blanks_left = MAX_BLANK_LINES;
     let mut next_paragraph = 0usize;
-    let mut line: Option<Line> = None;
-    for (i, s) in spans.iter().enumerate() {
+    let mut offset = 0usize;
+    for group in spans.chunk_by(|a, b| a.paragraph == b.paragraph) {
+        let from = offset;
+        offset = offset.saturating_add(group.len());
+        let Some(head) = group.first() else { continue };
         if lines.len() >= MAX_LINES {
             break;
         }
-        if line.as_ref().is_none_or(|l| l.paragraph != s.paragraph) {
-            if let Some(mut done) = line.take() {
-                done.trim_end(spans);
-                lines.push(done);
-            }
-            let blanks = s.paragraph.saturating_sub(next_paragraph).min(blanks_left);
-            blanks_left = blanks_left.saturating_sub(blanks);
-            for k in 0..blanks {
-                lines.push(Line { paragraph: next_paragraph.saturating_add(k), blank_size: s.size, ..Line::default() });
-            }
-            next_paragraph = s.paragraph.saturating_add(1);
+        let blanks = head.paragraph.saturating_sub(next_paragraph).min(blanks_left);
+        blanks_left = blanks_left.saturating_sub(blanks);
+        for k in 0..blanks {
+            lines.push(Line { paragraph: next_paragraph.saturating_add(k), blank_size: head.size, ..Line::default() });
         }
-        let l = line.get_or_insert_with(|| Line { paragraph: s.paragraph, blank_size: s.size, ..Line::default() });
-        for word in words(&s.text) {
+        next_paragraph = head.paragraph.saturating_add(1);
+        let mut l = Line { paragraph: head.paragraph, blank_size: head.size, ..Line::default() };
+        for token in tokens(spans, from, offset) {
             if lines.len() >= MAX_LINES {
                 break;
             }
-            let blank = word.trim().is_empty();
-            // A wrapped line starts at its first word.
-            if blank && l.continued && l.pieces.is_empty() {
-                continue;
+            place(&mut lines, &mut l, token, spans, width);
+        }
+        l.trim_end(spans);
+        lines.push(l);
+    }
+    lines
+}
+
+/// Put `token` on line `l`, starting a new line first when it does not fit.
+fn place(lines: &mut Vec<Line>, l: &mut Line, token: Token<'_>, spans: &[Span], width: f64) {
+    match token {
+        // A wrapped line starts at its first word.
+        Token::Space(..) if l.continued && l.pieces.is_empty() => {}
+        Token::Space(i, text) => l.push(spans, i, text),
+        Token::Word(parts) => {
+            let w: f64 = parts.iter().filter_map(|(i, t)| spans.get(*i).map(|s| s.width(t))).sum();
+            if l.texted && l.width + w > width + 0.01 {
+                break_line(lines, l, spans);
             }
-            if !blank && l.texted && l.width + s.width(word) > width + 0.01 {
-                break_line(&mut lines, l, spans);
+            if w <= width + 0.01 {
+                for (i, t) in parts {
+                    l.push(spans, i, t);
+                }
+                return;
             }
-            if !blank && s.width(word) > width + 0.01 {
-                // A word wider than the line is split between characters.
-                for ch in word.chars() {
+            // A word wider than the line is split between characters.
+            for (i, t) in parts {
+                for ch in t.chars() {
                     if lines.len() >= MAX_LINES {
-                        break;
+                        return;
                     }
                     let piece = ch.to_string();
-                    if l.texted && l.width + s.width(&piece) > width + 0.01 {
-                        break_line(&mut lines, l, spans);
+                    let cw = spans.get(i).map_or(0.0, |s| s.width(&piece));
+                    if l.texted && l.width + cw > width + 0.01 {
+                        break_line(lines, l, spans);
                     }
                     l.push(spans, i, &piece);
                 }
-                continue;
             }
-            l.push(spans, i, word);
         }
     }
-    if let Some(mut done) = line {
-        done.trim_end(spans);
-        lines.push(done);
-    }
-    lines
 }
 
 /// Finish line `l` and start the next one of its paragraph.

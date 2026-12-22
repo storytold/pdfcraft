@@ -10,7 +10,7 @@ mod edit;
 mod write;
 
 pub use draw::RichStylePrecedence;
-pub(crate) use draw::{Area, draw_field};
+pub(crate) use draw::{Area, RichLayout, draw_field};
 pub use edit::{FlatText, flat_text, restyle};
 pub(crate) use edit::{RvWrite, rv_after};
 pub use write::to_xhtml;
@@ -28,6 +28,11 @@ pub const MAX_RICH_RUNS: usize = 4096;
 /// The most bytes of `font-family` names the runs of one rich value may hold between them, each run
 /// holding its own copy of the style it inherits.
 pub const MAX_RICH_STYLE_BYTES: usize = 1 << 20;
+/// The most `font-family` names one declaration keeps, and the most characters of each.
+const MAX_FAMILY_NAMES: usize = 16;
+const MAX_FAMILY_NAME_CHARS: usize = 64;
+/// The longest `/DS` read, in bytes; a longer one is not applied.
+pub const MAX_DS_BYTES: usize = 16 * 1024;
 /// The most entries [`RichText::ignored`] keeps.
 const MAX_IGNORED: usize = 64;
 
@@ -141,10 +146,20 @@ pub fn parse(rv: &str, ds: Option<&str>) -> Result<Vec<Run>, RichTextError> {
 /// text is one empty run (`<p>a</p><p></p>` is two lines). Whitespace-only text directly inside
 /// `<body>` (indentation between paragraphs) is not content.
 pub fn parse_noting(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextError> {
+    parse_with(rv, ds, craft_xml::UnknownEntity::Literal)
+}
+
+/// [`parse_noting`] for a value being filled in: an entity XML does not define (`&nbsp;`) is an
+/// error naming it, where reading a file keeps it as literal text.
+pub fn parse_filled(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextError> {
+    parse_with(rv, ds, craft_xml::UnknownEntity::Error)
+}
+
+fn parse_with(rv: &str, ds: Option<&str>, unknown: craft_xml::UnknownEntity) -> Result<RichText, RichTextError> {
     if rv.len() > MAX_RICH_BYTES {
         return Err(RichTextError::TooLarge { len: rv.len(), limit: MAX_RICH_BYTES });
     }
-    let mut options = craft_xml::Options { strict_end_tags: true, ..craft_xml::Options::local() };
+    let mut options = craft_xml::Options { strict_end_tags: true, unknown_entity: unknown, ..craft_xml::Options::local() };
     // One above ours, so a too-deep value is reported as such rather than as malformed XML.
     options.limits.max_depth = MAX_RICH_DEPTH.saturating_add(2);
     options.limits.max_input = MAX_RICH_BYTES;
@@ -153,7 +168,10 @@ pub fn parse_noting(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextErro
         return Err(RichTextError::RootNotBody { found: root.name.clone() });
     }
     let mut ignored = Vec::new();
-    let mut base = ds.map(|d| parse_declarations(d, &mut ignored)).unwrap_or_default();
+    if ds.is_some_and(|d| d.len() > MAX_DS_BYTES) {
+        note(&mut ignored, "default style: too long".into());
+    }
+    let mut base = ds.filter(|d| d.len() <= MAX_DS_BYTES).map(|d| parse_declarations(d, &mut ignored)).unwrap_or_default();
     // The root's own `style` sits between the defaults and everything inside it.
     if let Some(decl) = root.attr("style") {
         base.overlay(&parse_declarations(decl, &mut ignored));
@@ -171,6 +189,9 @@ pub fn parse_noting(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextErro
 
 /// A `/DS` declaration list as a style.
 pub fn parse_style(ds: &str) -> Style {
+    if ds.len() > MAX_DS_BYTES {
+        return Style::default();
+    }
     parse_declarations(ds, &mut Vec::new())
 }
 
@@ -202,20 +223,33 @@ impl Walk {
                         continue;
                     }
                     self.started = true;
-                    if self.runs.len() >= MAX_RICH_RUNS {
-                        return Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS });
+                    // A carriage return (`&#xD;`) is a line break: the text after it is a new paragraph.
+                    for (n, part) in t.replace("\r\n", "\r").split('\r').enumerate() {
+                        if n > 0 {
+                            self.paragraph = self.paragraph.saturating_add(1);
+                        }
+                        if !part.is_empty() {
+                            self.push_run(part, inherited)?;
+                        }
                     }
-                    let family_bytes: usize = inherited.family.iter().map(String::len).sum();
-                    self.style_bytes = self.style_bytes.saturating_add(family_bytes);
-                    if self.style_bytes > MAX_RICH_STYLE_BYTES {
-                        return Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES });
-                    }
-                    self.runs.push(Run { text: t.clone(), style: inherited.clone(), paragraph: self.paragraph });
                 }
                 craft_xml::Node::El(child) => self.element(child, inherited, depth)?,
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn push_run(&mut self, text: &str, style: &Style) -> Result<(), RichTextError> {
+        if self.runs.len() >= MAX_RICH_RUNS {
+            return Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS });
+        }
+        let family_bytes: usize = style.family.iter().map(String::len).sum();
+        self.style_bytes = self.style_bytes.saturating_add(family_bytes);
+        if self.style_bytes > MAX_RICH_STYLE_BYTES {
+            return Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES });
+        }
+        self.runs.push(Run { text: text.to_owned(), style: style.clone(), paragraph: self.paragraph });
         Ok(())
     }
 
@@ -231,6 +265,11 @@ impl Walk {
             "b" => style.weight = Some(700),
             "i" => style.italic = Some(true),
             "body" | "p" | "span" => {}
+            // A line break inside a paragraph: what follows is a new paragraph.
+            "br" => {
+                self.started = true;
+                self.paragraph = self.paragraph.saturating_add(1);
+            }
             other => note(&mut self.ignored, format!("<{other}>")),
         }
         if let Some(decl) = child.attr("style") {
@@ -323,26 +362,43 @@ fn parse_weight(v: &str) -> Option<u16> {
 }
 
 fn parse_family(v: &str) -> Vec<String> {
-    v.split(',').map(|f| f.trim().trim_matches(['"', '\'']).trim().to_owned()).filter(|f| !f.is_empty()).collect()
+    v.split(',')
+        .map(|f| f.trim().trim_matches(['"', '\'']).trim().chars().take(MAX_FAMILY_NAME_CHARS).collect::<String>())
+        .filter(|f| !f.is_empty())
+        .take(MAX_FAMILY_NAMES)
+        .collect()
 }
 
-/// `font: [style] [weight] [size] family…`, each leading token optional and in any order.
+/// `font: [style] [weight] [size] family…`: the style and weight keywords lead; a size (`14pt`,
+/// or `14pt/16pt`) is read wherever it stands, before or after the family; the other tokens are
+/// the family list.
 fn apply_font_shorthand(v: &str, style: &mut Style) {
-    let mut rest = v.trim();
-    while !rest.is_empty() {
-        let (tok, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        if let Some(i) = parse_italic(tok) {
-            style.italic = Some(i);
-        } else if let Some(w) = parse_weight(tok) {
-            style.weight = Some(w);
-        } else if let Some(p) = parse_pt(tok).filter(|p| *p > 0.0) {
-            style.size_pt = Some(p);
-        } else {
-            // The family list runs to the end, spaces and commas included.
-            style.family = parse_family(rest);
-            return;
+    let mut family = String::new();
+    for tok in v.split_whitespace() {
+        let size = tok.split('/').next().unwrap_or(tok);
+        if family.is_empty() {
+            if let Some(i) = parse_italic(tok) {
+                style.italic = Some(i);
+                continue;
+            }
+            if let Some(w) = parse_weight(tok) {
+                style.weight = Some(w);
+                continue;
+            }
         }
-        rest = tail.trim_start();
+        let sized = size.strip_suffix("pt").is_some() || family.is_empty();
+        if let Some(p) = sized.then_some(size).and_then(parse_pt).filter(|p| *p > 0.0) {
+            style.size_pt = Some(p);
+            continue;
+        }
+        if !family.is_empty() {
+            family.push(' ');
+        }
+        family.push_str(tok);
+    }
+    let names = parse_family(&family);
+    if !names.is_empty() {
+        style.family = names;
     }
 }
 
@@ -414,17 +470,17 @@ pub fn field_rich_value(doc: &Document, f: &Field) -> Option<FieldRichValue> {
     }
     let field = doc.get(f.obj);
     let d = field.as_dict()?;
-    let rv = text_of(doc, d.get(b"RV")?)?;
-    let ds = d.get(b"DS").and_then(|o| text_of(doc, o));
+    let rv = text_of(doc, d.get(b"RV")?, MAX_RICH_BYTES)?;
+    let ds = d.get(b"DS").and_then(|o| text_of(doc, o, MAX_DS_BYTES));
     Some(FieldRichValue { rv, ds })
 }
 
 /// A string or stream as a text string (UTF-16BE or UTF-8 with a byte order mark, else
 /// PDFDocEncoding).
-fn text_of(doc: &Document, o: &Object) -> Option<String> {
+fn text_of(doc: &Document, o: &Object, limit: usize) -> Option<String> {
     match &*doc.resolve(o) {
-        Object::String(s) => Some(s.to_text()),
-        Object::Stream(s) => s.decoded_within(MAX_RICH_BYTES).ok().map(|b| PdfString::literal(b).to_text()),
+        Object::String(s) => Some(s.to_text()).filter(|t| t.len() <= limit),
+        Object::Stream(s) => s.decoded_within(limit).ok().map(|b| PdfString::literal(b).to_text()),
         _ => None,
     }
 }

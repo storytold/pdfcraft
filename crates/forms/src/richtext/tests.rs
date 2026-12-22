@@ -157,8 +157,8 @@ fn the_body_style_is_inherited_by_its_runs() {
 /// Every run holds its own copy of the style it inherits, so the copies are bounded together.
 #[test]
 fn the_font_names_runs_hold_are_bounded_in_total() {
-    let family = "F".repeat(8000);
-    let runs = "<b>x</b>".repeat(300);
+    let family = (0..16).map(|i| format!("{i:X}{}", "F".repeat(60))).collect::<Vec<_>>().join(",");
+    let runs = "<b>x</b>".repeat(3000);
     let rv = body(&format!("<p><span style=\"font-family:{family}\">{runs}</span></p>"));
     assert_eq!(parse(&rv, None), Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES }));
 }

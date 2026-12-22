@@ -187,7 +187,7 @@ fn share_value(
                 }
                 // A twin text field shows the same formatting, its default style and flag included;
                 // a choice field has no rich value.
-                match src.get(b"RV").filter(|_| twin.kind == FieldKind::Text) {
+                match src.get(b"RV").filter(|_| twin.kind == FieldKind::Text && !twin.has(flags::PASSWORD)) {
                     Some(rv) => {
                         d.set(b"RV".to_vec(), rv.clone());
                         match src.get(b"DS") {
@@ -349,7 +349,9 @@ fn write_text(doc: &mut Document, f: &Field, t: &str, rich: Option<&str>, script
     af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
     let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
     let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
-    let rv = crate::richtext::rv_after(doc, f, rich, &t);
+    // A reset goes back to the plain default, not to it in the filled value's formatting; and a
+    // password is never copied into a rich value, which nothing strips on save.
+    let rv = if resetting || f.has(flags::PASSWORD) { RvWrite::Remove } else { crate::richtext::rv_after(doc, f, rich, &t) };
     let mark_rich = rich.is_some() && !f.has(flags::RICH_TEXT);
     // The flags as the scripts left them: `accept` may have set read-only or required.
     let rich_flags = if mark_rich { current_flags(doc, f.obj, f.flags) } else { f.flags };
@@ -386,7 +388,12 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
     match (f.kind, value) {
         (FieldKind::Text, FieldValue::Text(t)) => write_text(doc, f, t, None, scripts, resetting),
         (FieldKind::Text, FieldValue::Rich(rv)) => {
-            let runs = crate::richtext::parse(rv, None).map_err(|e| FormError::Invalid(format!("{:?} can't take this rich text: {e}", f.name)))?;
+            if f.has(flags::PASSWORD) {
+                return invalid(format!("{:?} is a password field; it takes no rich text", f.name));
+            }
+            let runs = crate::richtext::parse_filled(rv, None)
+                .map(|r| r.runs)
+                .map_err(|e| FormError::Invalid(format!("{:?} can't take this rich text: {e}", f.name)))?;
             let t = crate::richtext::flat_text(&runs, crate::richtext::FlatText::ParagraphLines);
             write_text(doc, f, &t, Some(rv), scripts, resetting)
         }
@@ -942,11 +949,14 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, FormError> {
             if w.obj != f.obj {
                 doc.update_dict(w.obj, |d| {
                     d.remove(b"V");
+                    d.remove(b"RV");
                 })?;
             }
         }
+        // The rich value of a password holds the typed text too.
         doc.update_dict(f.obj, |d| {
             d.remove(b"V");
+            d.remove(b"RV");
         })?;
         let mut shared_value_kept = false;
         for a in chain.iter().skip(1) {

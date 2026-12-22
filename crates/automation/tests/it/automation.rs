@@ -17841,3 +17841,41 @@ fn form_fill_keeps_rich_text_formatting() {
     let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": "<div>x</div>" } } }));
     assert!(bad.is_err(), "a value that isn't rich text is refused");
 }
+
+/// A rich fill that uses markup the field cannot keep is reported, not silent.
+#[test]
+fn form_fill_reports_rich_markup_it_drops() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let dir = workdir("form-rich-warn");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>a <strong>b</strong></p></body>";
+    let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+    assert!(out.to_string().contains("rich text not applied"), "{out}");
+}
+
+/// A radio button carrying the RichText flag bit is not reported as rich text.
+#[test]
+fn form_fields_do_not_report_radios_as_rich_text() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 33587200 /T (pick) /V /Off /AS /Off /Rect [10 250 30 270] /P 3 0 R >>",
+    ];
+    let dir = workdir("form-radio-rich");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert!(f.get("rich_text").is_none_or(|v| v != &json!(true)), "{f}");
+}

@@ -9199,3 +9199,129 @@ fn a_rich_fill_keeps_the_flags_a_script_set() {
     let f = field(&all, "name");
     assert!(f.has(flags::RICH_TEXT) && f.read_only(), "{:#x}", f.flags);
 }
+
+/// a password field holds no rich text, however it is filled or cleared.
+#[test]
+fn a_password_field_keeps_no_rich_value() {
+    let rv = format!("/RV (<body {XHTML}><p>hunter2</p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 8192", "/V (hunter2)", &rv]);
+    assert!(set_value(&mut doc, "r", &FieldValue::Rich(format!("<body {XHTML}><p>secret</p></body>"))).is_err());
+    set_value(&mut doc, "r", &FieldValue::Text("typed".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none(), "a typed password is not copied into /RV");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 8192", "/V (hunter2)", &rv]);
+    clear_password_values(&mut doc).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(richtext::field_rich_value(&doc, f).is_none() && f.value.iter().all(String::is_empty), "{:?}", f.value);
+}
+
+/// long family lists and oversized strings are bounded.
+#[test]
+fn oversized_font_families_and_styles_are_bounded() {
+    let families = (0..5000).map(|i| format!("F{i}")).collect::<Vec<_>>().join(",");
+    let rv = format!("<body {XHTML}><p style=\"font-family:{families}\">x</p></body>");
+    let runs = richtext::parse(&rv, None).unwrap();
+    let back = richtext::to_xhtml(&runs);
+    assert!(back.len() < 4096, "{}", back.len());
+    let ds = format!("font-family:{}", "a,".repeat(richtext::MAX_DS_BYTES));
+    let parsed = richtext::parse_filled(&format!("<body {XHTML}><p>x</p></body>"), Some(&ds)).unwrap();
+    assert!(parsed.ignored.iter().any(|i| i.contains("too long")), "{:?}", parsed.ignored);
+}
+
+/// a word that changes style part-way wraps as one word.
+#[test]
+fn a_word_that_changes_style_wraps_whole() {
+    let rv = format!("/RV (<body {XHTML}><p>aaaa H<b>ello</b></p></body>)");
+    let doc = rich_form(&["/Rect [0 0 52 200] /Ff 4096", &rv]);
+    let origins = text_origins(&rich_drawn(&doc, "aaaa Hello"));
+    let top = origins.iter().map(|o| o.1).fold(f64::MIN, f64::max);
+    let first_line = origins.iter().filter(|o| (o.1 - top).abs() < 0.01).count();
+    assert_eq!(first_line, 1, "the whole word moves down, not its first letter: {origins:?}");
+}
+
+/// an automatic-size field draws a long rich value inside its box.
+#[test]
+fn an_auto_size_rich_field_fits_its_box() {
+    let text = "word ".repeat(40);
+    let rv = format!("/RV (<body {XHTML}><p>{text}</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 100 30] /Ff 4096 /DA (/Helv 0 Tf 0 g)", &rv]);
+    let shown = rich_drawn(&doc, text.trim());
+    let size: f64 = shown.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse().ok()).unwrap_or(99.0);
+    let mut ys: Vec<f64> = text_origins(&shown).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert!(ys.len() as f64 * size <= 30.0, "{} lines of {size}pt overflow the box: {shown}", ys.len());
+}
+
+/// a /DA face the form carries itself is not swapped for a standard face.
+#[test]
+fn an_embedded_form_font_draws_plain() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Fields [7 0 R] /DA (/Emb 10 Tf 0 g) /DR << /Font << /Emb 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Arial /FontDescriptor 6 0 R >>".into(),
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Arial /FontFile2 8 0 R >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (r) /P 3 0 R /Rect [0 0 400 30] /RV (<body {XHTML}><p>abc</p></body>) >>"),
+        "<< /Length 0 >>".into(),
+    ];
+    let doc = document(&objs);
+    let shown = rich_drawn(&doc, "abc");
+    assert!(!shown.contains("/Helvetica"), "{shown}");
+}
+
+/// a `\r` in a rich value breaks the line when drawn.
+#[test]
+fn a_carriage_return_breaks_the_line() {
+    let rv = format!("/RV (<body {XHTML}><p>one&#xD;<b>two</b>&#xD;three</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 100] /Ff 4096", &rv]);
+    let mut ys: Vec<f64> = text_origins(&rich_drawn(&doc, "one\ntwo\nthree")).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert_eq!(ys.len(), 3, "{ys:?}");
+}
+
+/// the writer escapes a carriage return and drops what XML cannot hold.
+#[test]
+fn rich_text_writes_xml_safe_characters() {
+    let runs = vec![richtext::Run { text: "a\u{b}b\rc".into(), style: Default::default(), paragraph: 0 }];
+    let out = richtext::to_xhtml(&runs);
+    assert!(!out.contains('\r') && !out.contains('\u{b}') && out.contains("&#xD;"), "{out:?}");
+}
+
+/// both orders of the `font` shorthand read the size.
+#[test]
+fn the_font_shorthand_reads_its_size_in_either_order() {
+    for style in ["font: bold 14pt Helvetica", "font: 14pt/16pt Helvetica", "font: italic bold 14pt serif"] {
+        let runs = richtext::parse(&format!("<body {XHTML}><p style=\"{style}\">x</p></body>"), None).unwrap();
+        assert_eq!(runs[0].style.size_pt, Some(14.0), "{style}");
+    }
+}
+
+/// a fill with an unknown entity is refused.
+#[test]
+fn a_fill_with_an_unknown_entity_is_refused() {
+    let rv = format!("<body {XHTML}><p>a&nbsp;b</p></body>");
+    assert!(richtext::parse_filled(&rv, None).is_err());
+    assert!(richtext::parse(&rv, None).is_ok());
+}
+
+/// `<br>` breaks a line.
+#[test]
+fn a_br_breaks_the_line() {
+    let rv = format!("<body {XHTML}><p>a<br/>b</p></body>");
+    let runs = richtext::parse(&rv, None).unwrap();
+    assert!(richtext::flat_text(&runs, richtext::FlatText::ParagraphLines).contains('\n'));
+}
+
+/// a field that fits only under its rich sizes is judged by them.
+#[test]
+fn a_do_not_scroll_rich_field_is_measured_in_its_runs_sizes() {
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:4pt\">abcdefghij</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 30 14] /Ff 8388608", "/V (abcdefghij)", &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    let tb = appearance::text_box(&doc, f, &f.widgets[0]);
+    assert!(tb.fits("abcdefghij"), "4pt text fits 30pt wide");
+    assert!(!tb.fits(&"abcdefghij".repeat(4)), "but forty characters do not");
+}
