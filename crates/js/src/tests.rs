@@ -414,6 +414,16 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn print_reports_ignored_arguments_and_preserves_requests() {
+    let o = go("this.print(); this.print(false, 1, 3); this.print({bSilent:true}); 42", &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("42"));
+    assert_eq!(o.requests, [Request::Print, Request::Print, Request::Print]);
+    assert_eq!(o.console.len(), 2);
+    assert!(o.console.iter().all(|line| line.contains("print") && line.contains("ignored")));
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \
