@@ -82,6 +82,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.word_count_pass(ctx);
     app.prompts_pass(ctx);
     app.attachment_description_pass(ctx);
+    app.layer_dialogs_pass(ctx);
     // Comments.
     app.comment_props_pass(ctx);
     app.create_stamp_pass(ctx);

@@ -4,9 +4,9 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
-use craft::ui::contract::{CollectionEvent, ColumnSpec, SelectMode, ShowCollection as _};
+use craft::ui::contract::{BodyCx, CollectionEvent, ColumnSpec, Entry, SelectMode, ShowCollection as _};
 use craft::ui::list::{List, ListRow, RowInk, ToggleCell};
-use craft::ui::menu::PanelRow;
+use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::runtime::env::Label;
 use pdfcraft_render::{DocInfo, LayerItem};
 
@@ -16,10 +16,15 @@ use crate::PdfCraftApp;
 
 /// The eye column.
 const EYE: ColumnKey = ColumnKey::new("eye");
+/// The lock column.
+const LOCK: ColumnKey = ColumnKey::new("lock");
 /// The label column.
 const NAME: ColumnKey = ColumnKey::new("name");
 /// The deepest level of `/Order` shown indented; deeper rows stay at it.
 const MAX_DEPTH: usize = 8;
+/// The row menu's entries.
+const MENU_PROPERTIES: u8 = 0;
+const MENU_NEW: u8 = 1;
 
 /// The `/Order` rows, keyed by their position in `info.layer_order`.
 struct Order<'a>(&'a DocInfo);
@@ -35,6 +40,10 @@ impl Order<'_> {
 
     fn visible(&self, at: usize) -> bool {
         self.layer(at).and_then(|li| self.0.layers.get(li)).is_some_and(|l| l.visible)
+    }
+
+    fn locked(&self, at: usize) -> bool {
+        self.layer(at).and_then(|li| self.0.layers.get(li)).is_some_and(|l| l.locked)
     }
 }
 
@@ -61,13 +70,14 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
-        *column == EYE && self.visible(at)
+        (*column == EYE && self.visible(at)) || (*column == LOCK && self.locked(at))
     }
 }
 
 /// Show the Layers panel for the active document. A layer's eye, or a click on its row, turns it on
-/// or off; a label of `/Order` heads the rows under it and does nothing.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+/// or off unless it is locked; its lock column locks and unlocks it in the file; Enter, a double click
+/// or the row's menu opens its properties. A label of `/Order` heads the rows under it and does nothing.
+pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((_, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };
@@ -85,6 +95,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let columns = vec![
         ColumnSpec::toggle(EYE, Label::Empty, craft::ui::contract::ToggleColumn::sweepable()).icon(IconId::new("eye")),
         ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+        ColumnSpec::toggle(LOCK, Label::Empty, craft::ui::contract::ToggleColumn::default()).icon(IconId::new("lock")),
     ];
     let out = List::<usize>::new(tl!("Layers").to_string())
         .header(false)
@@ -99,41 +110,90 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 LayerItem::Label(label) => ListRow::new(label.clone()).section_heading().depth(depth).cells(icx.cells()).state(icx.row.clone()),
                 LayerItem::Layer(li) => {
                     let Some(layer) = info.layers.get(*li) else { return ListRow::new("") };
-                    let list_row = ListRow::new(layer.name.clone())
-                        .depth(depth)
-                        .cells(icx.cells())
-                        .state(icx.row.clone())
-                        .toggle(ToggleCell::eye(EYE, layer.visible).always_visible().row_press());
+                    let mut eye = ToggleCell::eye(EYE, layer.visible).always_visible().row_press();
+                    if layer.locked {
+                        eye = eye.tooltip(tl!("This layer is locked. Unlock it to show or hide it."));
+                    }
+                    let list_row = ListRow::new(layer.name.clone()).depth(depth).cells(icx.cells()).state(icx.row.clone()).toggle(eye).toggle(
+                        ToggleCell::lock(LOCK, layer.locked).tooltip(if layer.locked { tl!("Unlock this layer") } else { tl!("Lock this layer") }),
+                    );
                     if layer.visible { list_row } else { list_row.ink(RowInk::Dimmed) }
                 }
             }
         });
-    // The eye reports a toggle. A click on the row's own area is a selection: it flips what the eye shows.
+    // The row the open context menu belongs to lives in the panel body's memory, not in egui's temp data.
+    let menu_slot = cx.id.with("layer-menu-row");
+    let mut opened = false;
+    for event in &out.events {
+        match event {
+            CollectionEvent::Activate(key) => {
+                if let Some(layer) = order.layer(*key) {
+                    result.layer_properties = Some(layer);
+                    opened = true;
+                }
+            }
+            CollectionEvent::ContextMenu(request) => {
+                *cx.memory.shown::<Option<usize>>(menu_slot) = Some(request.key);
+            }
+            CollectionEvent::LeadMoved { key, .. } => {
+                if let Some(layer) = order.layer(*key) {
+                    result.layer_lead = Some(layer);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The eye reports a toggle, the lock column a lock. A click on the row's own area is a selection: it
+    // flips what the eye shows. A locked layer is never flipped here, and a double click only opens it.
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
             && let Some(cell) = edit.landed()
             && let Some(layer) = order.layer(cell.key)
         {
-            result.layer = Some((layer, cell.on));
             toggled = true;
+            if cell.column == LOCK {
+                result.edit = Some(pdfcraft_engine::Edit::SetLayerProperties {
+                    layers: vec![info.layers[layer].id],
+                    edit: pdfcraft_engine::LayerEdit { locked: Some(cell.on), ..Default::default() },
+                });
+            } else if !order.locked(cell.key) {
+                result.layer = Some((layer, cell.on));
+            }
         }
     }
-    if !toggled {
+    if !toggled && !opened {
         for event in &out.events {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(key) = keys.last()
                 && let Some(layer) = order.layer(*key)
             {
-                result.layer = Some((layer, !order.visible(*key)));
+                result.layer_lead = Some(layer);
+                if !order.locked(*key) {
+                    result.layer = Some((layer, !order.visible(*key)));
+                }
             }
+        }
+    }
+    let row: Option<usize> = *cx.memory.shown::<Option<usize>>(menu_slot);
+    if let Some(layer) = row {
+        let entries = [Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()), Entry::new(MENU_NEW, tl!("New Layer…").to_string())];
+        match Menu::context(tl!("Layer").to_string(), &out.response).pick(ui, &entries).picked {
+            Some(MENU_PROPERTIES) => result.layer_properties = Some(layer),
+            Some(MENU_NEW) => result.command = Some("layers.new"),
+            _ => {}
         }
     }
     result
 }
 
-/// The rows of the Layers panel's menu: Reset to Initial Visibility while the document has layers.
+/// The rows of the Layers panel's menu: New Layer, and with layers Layer Properties and Reset to Initial Visibility.
 pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
-    let has_layers = app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|d| !d.info.layers.is_empty());
-    if has_layers { vec![PanelRow::Command(CommandRef::new("layers.reset_visibility"))] } else { Vec::new() }
+    let Some(doc) = app.active_ids().and_then(|(_, id)| app.session.get(id)) else { return Vec::new() };
+    let mut rows = vec![PanelRow::Command(CommandRef::new("layers.new"))];
+    if !doc.info.layers.is_empty() {
+        rows.push(PanelRow::Command(CommandRef::new("layers.properties")));
+        rows.push(PanelRow::Command(CommandRef::new("layers.reset_visibility")));
+    }
+    rows
 }
