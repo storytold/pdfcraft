@@ -171,13 +171,38 @@ fn drawer_groups() -> Vec<DrawerGroup<String>> {
         .into_iter()
         .map(|(family, tools)| {
             let label = match family {
-                "view" => tl!("View"),
-                "file" => tl!("File"),
-                "edit" => tl!("Edit"),
-                "page" => tl!("Pages"),
+                "a11y" => tl!("Accessibility"),
+                "actions" => tl!("Actions"),
+                "app" => tl!("Application"),
+                "bookmark" => tl!("Bookmarks"),
+                "comment" => tl!("Comments"),
                 "create" => tl!("Create"),
+                "doc" => tl!("Document"),
+                "edit" => tl!("Edit"),
+                "export" => tl!("Export"),
+                "file" => tl!("File"),
+                "form" => tl!("Form"),
+                "help" => tl!("Help"),
                 "measure" => tl!("Measure"),
-                _ => family,
+                "ocr" => tl!("OCR"),
+                "optimize" => tl!("Optimize"),
+                "page" => tl!("Pages"),
+                "prepress" => tl!("Prepress"),
+                "print" => tl!("Print"),
+                "protect" => tl!("Protect"),
+                "redact" => tl!("Redact"),
+                "sign" => tl!("Sign"),
+                "standards" => tl!("Standards"),
+                "tools" => tl!("Tools"),
+                "ui" => tl!("UI"),
+                "view" => tl!("View"),
+                _ => {
+                    let mut name = family.to_owned();
+                    if let Some(first) = name.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    return DrawerGroup::new(name, tools);
+                }
             };
             DrawerGroup::new(label.to_string(), tools)
         })
