@@ -400,6 +400,30 @@ fn objects_pasted_from_a_protected_pdf_are_not_autosaved_in_plain_text() {
     }
 }
 
+/// Add a note to tab `i`'s first page, active from now on, and copy it.
+fn copy_note(h: &mut Harness<'static, PdfCraftApp>, i: usize) {
+    let app = h.state_mut();
+    app.active = Some(i);
+    let shape = Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    let note = NewAnnotation { page: 0, shape, style, contents: format!("Note {i}"), author: String::new() };
+    assert!(app.apply_edit(Edit::AddAnnotation(note)));
+    app.views[i].comments.select_only((0, 0));
+    assert!(app.copy_selected_comments(i));
+}
+
+/// Click the middle of tab `i`'s first page, where comments hanging on the pointer are placed.
+fn click_first_page(h: &mut Harness<'static, PdfCraftApp>, i: usize) {
+    let p = h.state().views[i].page_screen_rect(0).unwrap().center();
+    h.hover_at(p);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 /// Comments copied from a PDF opened with its password and hanging on the pointer in another
 /// document keep their protection when other comments are copied before a click places them: the
 /// document they land in is not autosaved. From an unprotected PDF, it is.
@@ -411,16 +435,6 @@ fn comments_placed_from_a_protected_pdf_after_another_copy_are_not_autosaved() {
         for name in ["plain.pdf", "other.pdf"] {
             h.state_mut().open_bytes(name, None, fixture(1)).unwrap();
         }
-        let copy_note = |h: &mut Harness<'static, PdfCraftApp>, i: usize| {
-            let app = h.state_mut();
-            app.active = Some(i);
-            let shape = Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment };
-            let style = Style::default_for(&shape);
-            let note = NewAnnotation { page: 0, shape, style, contents: format!("Note {i}"), author: String::new() };
-            assert!(app.apply_edit(Edit::AddAnnotation(note)));
-            app.views[i].comments.select_only((0, 0));
-            assert!(app.copy_selected_comments(i));
-        };
         copy_note(&mut h, 0);
         h.state_mut().active = Some(1);
         assert!(h.state_mut().paste_comments(1, None, None), "{protected}: the comments hang on the pointer");
@@ -428,19 +442,90 @@ fn comments_placed_from_a_protected_pdf_after_another_copy_are_not_autosaved() {
         copy_note(&mut h, 2);
         h.state_mut().active = Some(1);
         support::settle(&mut h);
-        let p = h.state().views[1].page_screen_rect(0).unwrap().center();
-        h.hover_at(p);
-        h.run_steps(2);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-        }
-        h.run_steps(2);
+        click_first_page(&mut h, 1);
         let app = h.state();
         assert_eq!(app.session.get(app.views[1].id).map(|d| d.info.annotations.len()), Some(1), "{protected}: the comment is placed");
         assert_eq!(autosaved_plain(&mut h, &s, "plain.pdf"), !protected, "{protected}: {:?}", s.list());
         assert!(s.list().iter().any(|m| m.name == "other.pdf"), "{protected}: the other document is autosaved");
         s.clear();
+    }
+}
+
+/// Comments copied from a PDF opened with its password can come back from the system clipboard
+/// with other line endings and a trailing line break: the document a click places them in is still
+/// not autosaved. From an unprotected PDF, it is.
+#[test]
+fn comments_pasted_back_with_other_line_endings_are_not_autosaved() {
+    for protected in [true, false] {
+        let s = store(&format!("line-endings-{protected}"));
+        let mut h = harness_with_source(&s, protected);
+        h.state_mut().open_bytes("plain.pdf", None, fixture(1)).unwrap();
+        copy_note(&mut h, 0);
+        let text = h.state().comment_clipboard.as_ref().map(|c| c.xfdf.replace('\n', "\r\n") + "\r\n").unwrap_or_default();
+        h.state_mut().active = Some(1);
+        support::settle(&mut h);
+        h.event(egui::Event::Paste(text));
+        h.run_steps(3);
+        click_first_page(&mut h, 1);
+        let app = h.state();
+        assert_eq!(app.session.get(app.views[1].id).map(|d| d.info.annotations.len()), Some(1), "{protected}: the comment is placed");
+        assert_eq!(autosaved_plain(&mut h, &s, "plain.pdf"), !protected, "{protected}: {:?}", s.list());
+        s.clear();
+    }
+}
+
+/// Paste comments from a menu of a tab that isn't the active one (the old file's half of a
+/// side-by-side comparison) pastes into that tab's document, the one the menu was allowed for, and
+/// keeps it out of autosave when they come from a PDF opened with its password. From an unprotected
+/// PDF, it is autosaved.
+#[test]
+fn comments_pasted_from_the_menu_of_another_tab_are_not_autosaved() {
+    for protected in [true, false] {
+        let s = store(&format!("menu-{protected}"));
+        let mut h = harness_with_source(&s, protected);
+        for name in ["plain.pdf", "other.pdf"] {
+            h.state_mut().open_bytes(name, None, fixture(1)).unwrap();
+        }
+        copy_note(&mut h, 0);
+        let app = h.state_mut();
+        app.active = Some(2);
+        assert!(app.paste_comments(1, None, Some((0, [100.0, 100.0]))), "{protected}");
+        app.autosave_now();
+        let plain: Vec<String> = s.list().into_iter().filter(|m| !m.encrypted).map(|m| m.name).collect();
+        s.clear();
+        assert!(!plain.iter().any(|n| n == "other.pdf"), "{protected}: other.pdf took the paste and is autosaved in plain text: {plain:?}");
+        assert_eq!(plain.iter().any(|n| n == "plain.pdf"), !protected, "{protected}: {plain:?}");
+        let app = h.state();
+        assert_eq!(app.session.get(app.views[1].id).map(|d| d.info.annotations.len()), Some(1), "{protected}: pasted where the menu was");
+    }
+}
+
+/// Comments copied from a PDF opened with its password and pasted into another PDF opened with its
+/// own: that one is still autosaved, encrypted. Into one that opens without a password (its
+/// permissions password entered), it is not, as its snapshot would open without one too.
+#[test]
+fn comments_pasted_into_a_pdf_opened_with_its_password_are_autosaved_encrypted() {
+    for open_password in ["pw2", ""] {
+        let s = store(&format!("into-protected-{}", open_password.len()));
+        let mut h = harness_with_source(&s, true);
+        h.state_mut().open_bytes("dest.pdf", None, encrypted(fixture(2), open_password)).unwrap();
+        let app = h.state_mut();
+        if open_password.is_empty() {
+            app.session.unlock(app.views[1].id, "owner").unwrap();
+        } else {
+            app.submit_password(Some(open_password.into()));
+        }
+        support::wait_until(&mut h, "dest.pdf open", |app| app.views.len() == 2);
+        copy_note(&mut h, 0);
+        let app = h.state_mut();
+        app.active = Some(1);
+        assert!(app.paste_comments(1, None, Some((0, [100.0, 100.0]))), "{open_password:?}");
+        app.autosave_now();
+        let snapshots: Vec<(String, bool)> = s.list().into_iter().map(|m| (m.name, m.encrypted)).collect();
+        s.clear();
+        assert!(snapshots.iter().all(|(_, encrypted)| *encrypted), "{open_password:?}: autosaved in plain text: {snapshots:?}");
+        let dest = snapshots.iter().any(|(name, _)| name == "dest.pdf");
+        assert_eq!(dest, !open_password.is_empty(), "{open_password:?}: dest.pdf autosaved: {snapshots:?}");
     }
 }
 

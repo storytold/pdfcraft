@@ -354,7 +354,10 @@ impl PdfCraftApp {
     pub fn autosave_now(&mut self) {
         let Some(store) = self.recovery.clone() else { return };
         for snap in self.session.autosave_snapshots() {
-            if self.no_autosave.contains(&snap.doc) {
+            // Holding another protected PDF's content, it is left out unless its own snapshot needs a
+            // password to open (encrypted, with a non-empty open password).
+            let needs_password = snap.encrypted && self.session.get(snap.doc).is_some_and(|d| d.password.as_deref().is_some_and(|p| !p.is_empty()));
+            if self.no_autosave.contains(&snap.doc) && !needs_password {
                 continue;
             }
             let key = self.recovery_keys.entry(snap.doc).or_insert_with(|| format!("{}-{}-{}", now_secs(), std::process::id(), snap.doc.0)).clone();
@@ -715,6 +718,23 @@ mod idle_tests {
             }
             assert_eq!(delay, Duration::MAX);
         }
+    }
+
+    /// A click placing comments copied from a protected PDF queues their paste, and an overlay can
+    /// queue another edit over it in the same frame: the document that edit goes into is autosaved.
+    #[test]
+    fn an_edit_queued_over_a_placed_protected_paste_is_autosaved() {
+        let dir = TestDir::new();
+        let store = RecoveryStore::new(dir.path().join("recovery"));
+        let mut app = PdfCraftApp::new();
+        app.enable_recovery(store.clone());
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes("plain.pdf", None, bytes.to_vec()).unwrap();
+        app.views[0].comments.placed_protected = true;
+        app.views[0].pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert!(app.process_pending_edits());
+        app.autosave_now();
+        assert_eq!(store.list().len(), 1, "the rotated document has no snapshot");
     }
 }
 

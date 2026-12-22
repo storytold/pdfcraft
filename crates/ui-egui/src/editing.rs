@@ -937,7 +937,14 @@ impl PdfCraftApp {
     fn apply_queued_edit(&mut self, i: usize) -> bool {
         let Some(edit) = self.views.get_mut(i).and_then(|v| v.pending_edit.take()) else { return true };
         let signature_page = self.views.get_mut(i).and_then(|v| v.fill_signature_page.take());
-        let protected_paste = self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.comments.placed_protected));
+        // Only when the edit still holds the placed paste: an overlay may have queued another
+        // edit over it this frame.
+        let protected_paste = self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.comments.placed_protected))
+            && match &edit {
+                Edit::PasteComments { .. } => true,
+                Edit::Batch { edits, .. } => edits.iter().any(|e| matches!(e, Edit::PasteComments { .. })),
+                _ => false,
+            };
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.forms.committed.take());
         let typed = match (&edit, &committed) {

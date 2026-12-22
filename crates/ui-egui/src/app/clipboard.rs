@@ -33,6 +33,12 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     h.finish()
 }
 
+/// Whether `pasted`, text the system clipboard gave back, is `copied`: a platform's clipboard may
+/// change its line endings or add trailing whitespace.
+fn same_copied_text(pasted: &str, copied: &str) -> bool {
+    pasted.replace("\r\n", "\n").trim_end() == copied.trim_end()
+}
+
 impl PdfCraftApp {
     /// Whether text and images may be copied out of document `id`; says why not when they may
     /// not. Reading aloud and accessibility tools don't ask (assistive technology may read
@@ -174,7 +180,7 @@ impl PdfCraftApp {
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
     fn pastes_objects(&self, pastes: &[ClipboardPaste]) -> bool {
         pastes.iter().all(|paste| match (paste, &self.object_clip_mark) {
-            (ClipboardPaste::Text(text), ObjectClipMark::Text(copied)) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
+            (ClipboardPaste::Text(text), ObjectClipMark::Text(copied)) => same_copied_text(text, copied),
             (ClipboardPaste::Text(text), ObjectClipMark::None) => !pdfcraft_engine::is_xfdf_comments(text),
             (ClipboardPaste::Image(image), ObjectClipMark::Picture(hash)) => {
                 let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
@@ -298,11 +304,16 @@ impl PdfCraftApp {
         };
         // Copied from a protected PDF ([`CommentClip::protected`]): decided now, as the clipboard
         // may hold another copy by the time a click places these.
-        let protected = self.comment_clipboard.as_ref().is_some_and(|c| c.protected && c.xfdf == xfdf);
+        let protected = self.comment_clipboard.as_ref().is_some_and(|c| c.protected && same_copied_text(&xfdf, &c.xfdf));
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
+                // A menu of tab `i`, which may not be the active one (the old file's half of a
+                // side-by-side comparison): the edit goes in with that tab active, so the document
+                // checked above, the one pasted into and the one marked below are the same.
+                let active = self.active.replace(i);
                 let pasted = self.apply_edit(pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) });
+                self.active = active;
                 if pasted && protected {
                     self.no_autosave.insert(id);
                 }
