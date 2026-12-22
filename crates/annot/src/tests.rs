@@ -4549,8 +4549,9 @@ fn every_callout_edit_keeps_four_or_six_numbers() {
 /// numbers, an infinite or not-a-number value, an empty array, a nested array, a name or a string)
 /// is not a callout line PdfCraft can reshape. No edit panics, the arrow point and knee are
 /// refused, and none writes a `/CL` of another length: resizing leaves it as it was, and moving
-/// shifts numeric arrays in place or refuses non-numeric entries unchanged. A `/CL` held as an
-/// indirect object is read as the line it is.
+/// writes a numeric array back shifted (same length) but refuses a nested array, a name or a
+/// string with an error and leaves the line as it was. A `/CL` held as an indirect object is read
+/// as the line it is.
 #[test]
 fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
     let reals = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
@@ -4581,7 +4582,12 @@ fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
         assert_eq!((s.points.len(), s.text_box), (0, None), "{what}: nothing to drag");
         let _ = set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r"));
         assert!(same(&doc), "{what}: resizing leaves it as it was");
-        let _ = move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m"));
+        let moved = move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m"));
+        let refused = cl.as_array().is_none_or(|a| a.iter().any(|x| x.as_f64().is_none()));
+        assert_eq!(moved.is_err(), refused, "{what}: only a line with a non-number entry is refused");
+        if refused {
+            assert!(same(&doc), "{what}: a refused move leaves it as it was");
+        }
         assert_eq!(list(&doc, 0)[c].get(b"CL").and_then(Object::as_array).map(Vec::len), len, "{what}: length preserved");
         reopen(&doc);
     }
