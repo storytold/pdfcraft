@@ -297,7 +297,7 @@ fn png_declared_bytes(bytes: &[u8]) -> Option<u64> {
         6 => 4,
         _ => return None,
     };
-    Some((word(0) * word(4) * channels * u64::from(header[8])).div_ceil(8))
+    Some(word(0).saturating_mul(word(4)).saturating_mul(channels).saturating_mul(u64::from(header[8])).div_ceil(8))
 }
 
 /// Deflate cannot expand data more than about 1032 to 1, so a PNG whose header declares many times
