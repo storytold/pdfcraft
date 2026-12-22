@@ -1,10 +1,35 @@
 #[cfg(test)]
 use super::EMBED_COPIED;
-use super::items::{Item, Page, UNDERLINE_DROP};
+use super::items::{Action, Item, Page, UNDERLINE_DROP, Widget, WidgetKind};
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
     PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
+
+/// The bytes of text a widget owns: its own copy of the field's tooltip, value, default, names,
+/// check box and radio values, display pattern, and the text in its kind (choice options, date and
+/// time patterns, radio group, button caption) and action (a script or URL), which
+/// [`super::MAX_WIDGET_TEXT_BYTES`] bounds in all.
+fn widget_text_bytes(w: &Widget) -> usize {
+    let opt = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+    let kind = match &w.kind {
+        WidgetKind::Choice { options, .. } => {
+            options.iter().fold(0usize, |n, (value, shown)| n.saturating_add(value.len()).saturating_add(shown.len()))
+        }
+        WidgetKind::Date(p) | WidgetKind::Time(p) => p.len(),
+        WidgetKind::Radio { group, on, .. } => group.len().saturating_add(on.len()),
+        WidgetKind::Button { caption } => caption.len(),
+        _ => 0,
+    };
+    let action = match &w.action {
+        Some(Action::Url(s) | Action::Script(s)) => s.len(),
+        _ => 0,
+    };
+    [opt(&w.tooltip), opt(&w.value), opt(&w.default), opt(&w.display_date), w.name.len(), w.som.len(), kind, action]
+        .into_iter()
+        .chain(w.items.iter().map(String::len))
+        .fold(0usize, usize::saturating_add)
+}
 
 /// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
 #[derive(Clone, Copy)]
@@ -122,9 +147,7 @@ impl Layouter<'_> {
             return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
         }
         if let Item::Widget(w) = &item {
-            let text = [&w.tooltip, &w.value, &w.default, &w.display_date].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>();
-            let bytes = text.saturating_add(w.name.len()).saturating_add(w.som.len()).saturating_add(w.items.iter().map(String::len).sum::<usize>());
-            self.text_bytes = self.text_bytes.saturating_add(bytes);
+            self.text_bytes = self.text_bytes.saturating_add(widget_text_bytes(w));
             if self.text_bytes > super::MAX_WIDGET_TEXT_BYTES {
                 return Err(XfaError::TooLarge("the form's fields hold too much text together to lay out".into()));
             }
@@ -207,6 +230,11 @@ impl Layouter<'_> {
         }
         if let Some(old) = self.pages.pop() {
             self.items = self.items.saturating_sub(old.items.len());
+            let text = old.items.iter().fold(0usize, |n, item| match item {
+                Item::Widget(w) => n.saturating_add(widget_text_bytes(w)),
+                _ => n,
+            });
+            self.text_bytes = self.text_bytes.saturating_sub(text);
         }
         self.fields = self.page_fields;
         for name in self.page_taken.drain(..) {
