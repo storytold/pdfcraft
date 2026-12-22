@@ -1602,6 +1602,23 @@ mod formcalc {
         assert_eq!(o.effects.iter().filter(|e| matches!(e, XfaEffect::MessageBox(_))).count(), 2, "each argument once: {:?}", o.effects);
     }
 
+    /// Fixed XFA objects must not silently consume an unsupported property (#8340).
+    #[test]
+    fn formcalc_reports_unknown_host_layout_and_event_properties() {
+        for path in ["$host.missingMember", "xfa.event.missingMember", "xfa.layout.missingMember"] {
+            let script = format!("{path}\n$host.beep()");
+            let o = go(&script, "form1[0].page1[0].total[0]", "calculate");
+            assert!(o.error.as_deref().is_some_and(|e| e.contains("missingMember") && e.contains("not supported")), "{path}: {o:?}");
+            assert!(o.effects.is_empty());
+        }
+        assert_eq!(calc("$host.numPages"), "3");
+        assert_eq!(calc("$layout.ready"), "1");
+        let ready = go("if ($layout.ready) then $host.beep() endif", "form1[0].page1[0].total[0]", "calculate");
+        assert_eq!(ready.error, None);
+        assert_eq!(ready.effects, [XfaEffect::Beep]);
+        assert_eq!(calc("xfa.event.name"), "calculate");
+    }
+
     /// The value of a script run as a calculate on `total`.
     fn calc(script: &str) -> String {
         let o = go(script, "form1[0].page1[0].total[0]", "calculate");

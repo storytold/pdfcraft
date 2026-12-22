@@ -229,6 +229,8 @@ impl Interp<'_> {
     }
 
     pub(super) fn member(&mut self, base: Val, name: &str) -> R<Val> {
+        // These objects have fixed members. Leave dynamic form-node and SOM lookups alone.
+        let unsupported = |owner: &str| Err(format!("FormCalc property {owner}.{name} is not supported"));
         match base {
             Val::Node(i) => self.node_member(i, name),
             Val::List(items) => {
@@ -262,9 +264,10 @@ impl Interp<'_> {
                 "platform" => Val::Str(crate::platform().into()),
                 "title" => Val::Str(self.h.doc.file_name.clone()),
                 "calculationsenabled" | "validationsenabled" => Val::Num(1.0),
-                _ => Val::Sink,
+                _ => return unsupported("xfa.host"),
             }),
-            Val::Layout => Ok(Val::Sink),
+            Val::Layout if name.eq_ignore_ascii_case("ready") => Ok(Val::Num(1.0)),
+            Val::Layout => unsupported("xfa.layout"),
             Val::Event => Ok(match name.to_ascii_lowercase().as_str() {
                 "name" => Val::Str(self.event.script_name().to_owned()),
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
@@ -272,7 +275,7 @@ impl Interp<'_> {
                 "change" => Val::Str(String::new()),
                 "target" => Val::Node(self.h.current),
                 "selstart" | "selend" | "cancelaction" | "reenter" | "shift" | "modifier" | "keydown" | "commitkey" => Val::Num(0.0),
-                _ => Val::Sink,
+                _ => return unsupported("xfa.event"),
             }),
             Val::Xfa => Ok(match name.to_ascii_lowercase().as_str() {
                 "form" | "datasets" | "data" => Val::Node(0),
