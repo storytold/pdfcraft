@@ -1,3 +1,5 @@
+use boa_engine::builtins::proxy::Proxy;
+
 use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
     write_value,
@@ -539,6 +541,25 @@ pub(crate) fn template_object(ctx: &mut Context, name: &str) -> JsObject {
 
 const IGNORED_REUSE: &str = "PdfCraft ignores oXObject when spawning a template and cannot reuse page contents.";
 
+/// Whether the named arguments `o` ask for a contents object to be reused, looked up without
+/// running script code. A plain data `oXObject` asks when it is not null or undefined, as the
+/// positional argument does. A getter or a Proxy on the way (its code could throw or have effects)
+/// cannot be read, so it is reported: the value it would give is unknown.
+fn named_reuse(o: &JsObject) -> bool {
+    let key = JsString::from("oXObject").into();
+    let mut at = Some(o.clone());
+    while let Some(obj) = at {
+        if obj.is::<Proxy>() {
+            return true;
+        }
+        if let Some(p) = obj.borrow().properties().get(&key) {
+            return p.value().is_none_or(|v| !v.is_null() && !v.is_undefined());
+        }
+        at = obj.prototype();
+    }
+    false
+}
+
 /// The request for a page from template `name`, from `spawn`'s arguments starting at `first`:
 /// `(nPage, bRename, bOverlay, oXObject)` or one object holding them. As in Acrobat, the page is 0 unless
 /// given, and the fields are renamed and the page laid over unless asked otherwise.
@@ -565,7 +586,7 @@ fn spawn_request(name: String, args: &[JsValue], first: usize, ctx: &mut Context
     let flag = |v: &JsValue| if v.is_undefined() { true } else { v.to_boolean() };
     // Neither API can reuse a previous contents object. Avoid evaluating a named getter.
     let reuse = match named {
-        Some(o) => o.has_property(js_string!("oXObject"), ctx)?,
+        Some(o) => named_reuse(&o),
         None => args.get(first.saturating_add(3)).is_some_and(|v| !v.is_null() && !v.is_undefined()),
     };
     if reuse {
