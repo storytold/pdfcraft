@@ -2372,3 +2372,22 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+/// A code is matched against the codespace ranges whose first byte can hold it, and the first of
+/// them in file order decides its length, as when every range was tried in turn.
+#[test]
+fn codespace_ranges_are_found_by_first_byte_in_file_order() {
+    let range = |len: usize, lo: &[u8], hi: &[u8]| (len, lo.to_vec(), hi.to_vec());
+    let space = super::CodeSpace::new(vec![
+        range(2, &[0x00, 0x00], &[0x7f, 0xff]),
+        range(1, &[0x20], &[0x7e]),
+        range(3, &[0x81, 0x00, 0x00], &[0x9f, 0xff, 0xff]),
+        range(4, &[0x00; 4], &[0xff; 4]),
+    ]);
+    // 0x41 is in the first range (two bytes) as well as the second (one): the file's first wins.
+    assert_eq!(space.len_at(&[0x41, 0x00]), Some(2));
+    assert_eq!(space.len_at(&[0x90, 0x10, 0x20]), Some(3));
+    // Too short for the range its first byte selects, then another that fits.
+    assert_eq!(space.len_at(&[0xa0, 1, 2, 3]), Some(4));
+    assert_eq!(space.len_at(&[]), None);
+}
