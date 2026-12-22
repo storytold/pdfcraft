@@ -189,8 +189,14 @@ fn smooth_curve(pts: &[(f64, f64)]) -> String {
 pub(crate) const MAX_CLOUD_BUMPS: usize = 20_000;
 
 /// Coordinates past this are not drawn as a cloud: every bump writes its coordinates in full, so an
-/// outline 1e300 across would be tens of megabytes of digits. PDF user space is far smaller.
-const MAX_CLOUD_COORD: f64 = 1e7;
+/// outline 1e300 across would be tens of megabytes of digits. PDF user space is far smaller. A circle
+/// is then drawn as a plain ellipse, any other outline with straight edges.
+pub(crate) const MAX_CLOUD_COORD: f64 = 1e7;
+
+/// Whether every coordinate in `coords` is within [`MAX_CLOUD_COORD`] (NaN is not).
+fn cloud_fits(coords: impl IntoIterator<Item = f64>) -> bool {
+    coords.into_iter().all(|v| v.abs() <= MAX_CLOUD_COORD)
+}
 
 /// A cloudy border's intensity (ISO 32000-2 §12.5.4, Table 169: `/BE /I`, "in the range 0 to 2.
 /// Default value: 0"), or `None` for no cloud: no `/BE`, a style other than `/C`, or intensity 0,
@@ -267,9 +273,9 @@ fn ellipse_points(r: [f64; 4], bump: f64) -> Vec<(f64, f64)> {
 }
 
 /// A closed cloudy outline through `pts` (§12.5.4 `/BE /S /C`): each edge becomes a row of
-/// half-circle bumps of about `r`, bulging outwards.
+/// half-circle bumps of about `r`, bulging outwards. Past [`MAX_CLOUD_COORD`] the edges are straight.
 pub fn cloud_path(pts: &[(f64, f64)], r: f64) -> String {
-    if pts.iter().any(|p| !(p.0.abs() <= MAX_CLOUD_COORD && p.1.abs() <= MAX_CLOUD_COORD)) {
+    if !cloud_fits(pts.iter().flat_map(|p| [p.0, p.1])) {
         return straight_outline(pts);
     }
     let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
@@ -1069,12 +1075,15 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     if let Some(intensity) = context.cloud {
         let bump = cloud_bump(w, intensity);
         let inner = cloud_inner(d, rect, bump, w)?;
-        let pts = if subtype == b"Square" {
-            vec![(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])]
+        if subtype == b"Square" {
+            let pts = [(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])];
+            c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+        } else if cloud_fits(inner) {
+            c.push_str(&format!("1 j\n{}", cloud_path(&ellipse_points(inner, bump), bump)));
         } else {
-            ellipse_points(inner, bump)
-        };
-        c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+            // Checked before `ellipse_points`, whose thousands of points would each be written in full.
+            c.push_str(&ellipse(x0, y0, x1, y1));
+        }
     } else if subtype == b"Square" {
         c.push_str(&format!("{} {} {} {} re\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0)));
     } else {
