@@ -57,8 +57,13 @@ that warning and keeps the existing layout and accepted widget values.
   widget included), typed value or pick that changes one lays the form out again;
   a field inside an exclusion group is not shown yet;
   a draw placed by position turns about its anchor (`rotate`: degrees counter-clockwise, a multiple
-  of 90), as one item a page break doesn't cut, and its container grows to the box it stands in. A
-  field, a subform or a draw in a flow doesn't turn. A
+  of 90), as one item a page break doesn't cut, and its container grows to the box it stands in;
+  a draw in a flow takes the room it stands in once turned. A field or a subform doesn't turn.
+  An unturned text draw too tall for a content area breaks between its lines, leaving at least
+  its paragraph's `orphans` above the break and `widows` below it, or moves on whole; one that
+  starts a content area holding nothing else and can't keep both counts breaks where the break
+  falls, and `LineConflict` says which count yields when its lines are too few for both. A turned
+  draw stays one item, even taller than its content area. A
   caption without a font of its own is drawn in its field's font, and one naming only
   some font properties takes the rest from it (XFA 3.3, "Formatting Text That Appears as Fixed
   or Variable Content", p. 43); a field caption's paragraph
