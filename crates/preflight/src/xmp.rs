@@ -86,9 +86,16 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
 
 /// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
 /// Strict mode keeps the selected value raw, rejects conflicting declarations and child elements
-/// in every matching PDF/E identification property, and validates namespaces and reserved bindings
-/// through the whole tree.
+/// in every matching PDF/E identification property, and validates qualified names, namespaces and
+/// reserved bindings through the whole tree.
 fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> Result<Option<String>, ()> {
+    fn valid_qname(name: &str) -> bool {
+        match name.split_once(':') {
+            Some((prefix, local)) => !prefix.is_empty() && !local.is_empty() && !local.contains(':'),
+            None => !name.is_empty(),
+        }
+    }
+
     fn walk<'a>(
         el: &'a craft_xml::El,
         parent: &NsScope<'a>,
@@ -97,6 +104,9 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
         strict: bool,
         found: &mut Option<String>,
     ) -> Result<(), ()> {
+        if strict && !valid_qname(&el.name) {
+            return Err(());
+        }
         let scope = parent.child(el);
         if strict {
             for (name, uri) in el.ns_decls() {
@@ -111,6 +121,9 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
             return Err(());
         }
         for (k, _) in &el.attrs {
+            if strict && !valid_qname(k) {
+                return Err(());
+            }
             if let Some((prefix, _)) = k.split_once(':')
                 && !matches!(prefix, "xml" | "xmlns")
                 && scope.attr_ns(k).is_none()

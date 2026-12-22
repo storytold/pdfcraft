@@ -609,6 +609,18 @@ fn pdfe_identification_rejects_reserved_namespace_uris_on_other_prefixes() {
 }
 
 #[test]
+fn pdfe_identification_rejects_malformed_qualified_names() {
+    for xml in [
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:junk:ISO_PDFEVersion>PDF/E-1</pdfe:junk:ISO_PDFEVersion></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe::ISO_PDFEVersion>PDF/E-1</pdfe::ISO_PDFEVersion></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><pdfe:junk:ISO_PDFEVersion>PDF/E-1</pdfe:junk:ISO_PDFEVersion></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><x pdfe:junk:ISO_PDFEVersion="PDF/E-1"/></root>"#,
+    ] {
+        assert_eq!(declared(&with_xmp(xml)).pdfe, None, "XML {xml}");
+    }
+}
+
+#[test]
 fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
     fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
         let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
