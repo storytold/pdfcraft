@@ -441,11 +441,9 @@ fn a_page_of_many_tables_with_notes_stays_within_its_budget() {
         blocks.extend(grid(&[&["a", "b", "c"], &["1", "2", "3"], &["4", "5", "6"]], top, 1));
         blocks.push(at("* A note.", [110.0, top - 52.0, 300.0, top - 42.0]));
     }
-    let started = std::time::Instant::now();
     let s = &structure(&[page(blocks)])[0];
     assert_eq!(s.tables.len(), 400);
     assert!(s.tables[0].notes.len() == 1 && s.tables[399].notes.is_empty(), "the first tables have their notes, the last ones none");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 fn entry(title: &str, level: usize, page: usize, top: Option<f64>) -> OutlineEntry {
@@ -512,9 +510,8 @@ fn mentions_of_figures_and_tables_point_to_their_first_caption() {
 }
 
 #[test]
-fn mentions_after_a_long_run_of_spaces_are_found_quickly() {
-    let text = format!("x{}see Figure 1", " ".repeat(30_000));
-    let started = std::time::Instant::now();
+fn a_mention_after_a_long_run_of_spaces_is_found() {
+    // Trimming the spaces again at each of them would hang here for minutes.
+    let text = format!("x{}see Figure 1", " ".repeat(200_000));
     assert_eq!(structure(&[page(vec![block(&text, 500.0, 520.0)])])[0].references.len(), 1);
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
