@@ -397,3 +397,49 @@ fn a_widget_rect_saved_back_as_integers_is_a_form_fill() {
     let moved = save(Some(20.5));
     assert_eq!(verdict(&moved, signed.open(), Some(2)), Modification::Disallowed(vec![super::kind::PAGE_CONTENT]));
 }
+
+/// #9797: a signed form whose /Fields lists one field many times, and a later revision that adds
+/// as many entries, is judged in bounded time: the signed list is looked up, not scanned per entry.
+#[test]
+fn many_fields_added_to_a_long_signed_list_are_judged_in_bounded_time() {
+    const N: usize = 200_000;
+    let signed_list = "5 0 R ".repeat(N);
+    let form = format!("<< /Fields [{signed_list}] >>");
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>")),
+        (2, Row::Obj(0, 0, "<< /Type /Pages /Kids [4 0 R] /Count 1 >>")),
+        (3, Row::Obj(0, 0, &form)),
+        (4, Row::Obj(0, 0, &page(""))),
+        (5, Row::Obj(0, 0, "<< /FT /Tx /T (a) >>")),
+    ]);
+    let grown = format!("<< /Fields [{signed_list}{}] >>", "6 0 R ".repeat(N));
+    let now = signed.clone().revision(&[(3, Row::Obj(0, 0, &grown)), (6, Row::Obj(0, 0, "<< /FT /Tx /T (b) >>"))]);
+    let (doc, old) = (now.open(), signed.open());
+    let started = std::time::Instant::now();
+    let v = verdict(&doc, old, Some(2));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert_eq!(v, Modification::Allowed(vec![super::kind::FORM_FILL]), "a new text field is a form fill");
+}
+
+/// #9797: a page object outside the signed page tree whose /Annots lists one comment many times,
+/// and a later revision that adds as many entries, is judged in bounded time.
+#[test]
+fn many_annotations_added_to_a_long_signed_list_are_judged_in_bounded_time() {
+    const N: usize = 200_000;
+    let signed_list = "5 0 R ".repeat(N);
+    let signed_page = page(&format!("/Annots [{signed_list}]"));
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R >>")),
+        (2, Row::Obj(0, 0, "<< /Type /Pages /Kids [4 0 R] /Count 1 >>")),
+        (4, Row::Obj(0, 0, &page(""))),
+        (5, Row::Obj(0, 0, COMMENT)),
+        (7, Row::Obj(0, 0, &signed_page)),
+    ]);
+    let grown = page(&format!("/Annots [{signed_list}{}]", "6 0 R ".repeat(N)));
+    let now = signed.clone().revision(&[(7, Row::Obj(0, 0, &grown)), (6, Row::Obj(0, 0, COMMENT))]);
+    let (doc, old) = (now.open(), signed.open());
+    let started = std::time::Instant::now();
+    let v = verdict(&doc, old, Some(3));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert_eq!(v, Modification::Allowed(vec![super::kind::COMMENTS]), "new comments are a comment change");
+}

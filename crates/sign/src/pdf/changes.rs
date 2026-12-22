@@ -824,7 +824,8 @@ fn acroform_kind(doc: &Document, old: &Document, now: &Dict, before: Option<&Dic
     if !same_entries(now, before, &[b"Fields", b"SigFlags"]) {
         return kind::FORM_FILL;
     }
-    let old_fields = refs(old, before.get(b"Fields"));
+    // Looked up, not scanned per entry: both lists can be long (#9797).
+    let old_fields: HashSet<ObjRef> = refs(old, before.get(b"Fields")).into_iter().collect();
     let added: Vec<ObjRef> = refs(doc, now.get(b"Fields")).into_iter().filter(|r| !old_fields.contains(r)).collect();
     if added.is_empty() || added_annots(doc, &added) == kind::SIGNATURE { kind::SIGNATURE } else { kind::FORM_FILL }
 }
@@ -1073,7 +1074,7 @@ fn change_kind(doc: &Document, old: &Document, d: &Dict, before: Option<&Dict>) 
             return match before {
                 Some(b) if !same_but_annots(d, b) => kind::PAGE_CONTENT,
                 Some(b) => {
-                    let was = refs(old, b.get(b"Annots"));
+                    let was: HashSet<ObjRef> = refs(old, b.get(b"Annots")).into_iter().collect();
                     let added: Vec<ObjRef> = refs(doc, d.get(b"Annots")).into_iter().filter(|r| !was.contains(r)).collect();
                     added_annots(doc, &added)
                 }
