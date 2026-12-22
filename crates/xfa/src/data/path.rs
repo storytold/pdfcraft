@@ -169,8 +169,13 @@ fn bind(out: &mut DataPath, name: String, index: usize, data_ref: Option<(&str, 
 /// root subform's name, which names the record's data group), `$data.a.b`, `$.a.b` or `a.b`
 /// (relative to the parent), each segment with an optional `[n]`, or `[*]`, which takes the
 /// instance `star`: the object's `star_ordinal` plus its own instance number when it is a
-/// repeating subform. Anything else (another DOM such as `$form`, `..`, signed indexes,
-/// predicates, functions) is `None`.
+/// repeating subform. A `[*]` the reference goes on past, on a node the parent's data path
+/// already passes through, is that node: `$record.list.item[*].contact` inside the container
+/// bound to `list.item[2]` names `list.item[2].contact`, the only instance of the `*` not bound
+/// to another container there, however many objects use the reference in other branches of the
+/// container (alternatives such as a person's or a company's details, of which the data holds
+/// one). Anything else (another DOM such as `$form`, `..`, signed indexes, predicates,
+/// functions) is `None`.
 fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usize) -> Option<DataPath> {
     let r = r.trim();
     let after = |prefix: &str| r.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with('.'));
@@ -189,10 +194,16 @@ fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usiz
     if rest.is_empty() {
         return Some(path);
     }
-    for seg in rest.split('.') {
+    let segments: Vec<&str> = rest.split('.').collect();
+    let last = segments.len().saturating_sub(1);
+    for (i, seg) in segments.into_iter().enumerate() {
         let (name, idx) = match seg.trim().split_once('[') {
             Some((n, idx)) => match idx.strip_suffix(']')?.trim() {
-                "*" => (n.trim(), star),
+                "*" => {
+                    let depth = path.len();
+                    let in_scope = parent.get(depth).filter(|(p, _)| i < last && p == n.trim() && parent.get(..depth) == Some(&path[..]));
+                    (n.trim(), in_scope.map_or(star, |(_, k)| *k))
+                }
                 idx if !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) => (n.trim(), idx.parse::<usize>().ok()?),
                 // A signed index (`[+1]`, `[-1]`) is relative to the object's own: not followed.
                 _ => return None,

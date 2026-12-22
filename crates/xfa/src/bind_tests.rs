@@ -647,3 +647,39 @@ fn a_refresh_after_the_tree_changed_shape_asks_for_a_rebuild() {
     let a = live.root.children.iter().flat_map(|s| &s.children).find(|c| c.som == "form[0].s[0].a[0]").map(|c| c.value.clone());
     assert_eq!(a.as_deref(), Some(""), "a keeps its own value");
 }
+
+/// Inside a container bound to one instance of a `[*]` reference, the same reference going on
+/// past the `*` names that instance: the form's author means "this party's delivery details".
+/// Here a party is either a person or a company (alternatives, each with its own delivery
+/// subform bound to `$record.parties.party[*].delivery`), and the data holds one party, a
+/// company. Taking the instances in turn would bind the company's delivery details to a third
+/// party that doesn't exist, and writing them there would add two parties to the data.
+#[test]
+fn a_star_reference_inside_its_own_instance_names_that_instance() {
+    let delivery = format!(
+        r#"<subform name="delivery" layout="tb"><bind match="dataRef" ref="$record.parties.party[*].delivery"/><field name="box" {TEXT}<bind match="dataRef" ref="$.box"/></field></subform>"#
+    );
+    let alternative = |name: &str| {
+        format!(
+            r#"<subform name="{name}" layout="tb"><occur min="0" max="1"/><bind match="dataRef" ref="$.{name}"/><field name="title" {TEXT}<bind match="dataRef" ref="$.title"/></field>{delivery}</subform>"#
+        )
+    };
+    let body = format!(
+        r#"<subform name="party" layout="tb"><occur min="0" max="10"/><bind match="dataRef" ref="$.parties.party[*]"/>{}{}{}</subform>"#,
+        alternative("person"),
+        alternative("soleTrader"),
+        alternative("company")
+    );
+    let data = "<parties><party><company><title>Example Ltd</title></company><delivery><box>abc123</box></delivery></party></parties>";
+    let xml = xdp(&body, data);
+    let (tpl, _) = parse(&xml).unwrap();
+    for alt in ["person", "soleTrader", "company"] {
+        assert_eq!(path(&tpl, &format!("form[0].party[0].{alt}[0].delivery[0].box[0]")), "form[0].parties[0].party[0].delivery[0].box[0]", "{alt}");
+    }
+    let form = layout_xml(&xml).unwrap();
+    let parties: std::collections::BTreeSet<String> =
+        form.pages.iter().flat_map(|p| widgets(p)).filter_map(|w| w.som.split(".party[").nth(1).map(|s| s[..1].to_string())).collect();
+    assert_eq!(parties.into_iter().collect::<Vec<_>>(), ["0"], "one party, as the data holds");
+    assert_eq!(value_at(&form, "company[0].delivery[0].box[0]").as_deref(), Some("abc123"));
+    assert_eq!(value_at(&form, "company[0].title[0]").as_deref(), Some("Example Ltd"));
+}
