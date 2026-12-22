@@ -21,7 +21,7 @@ mod sheet;
 
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 pub use setups::PrinterSetup;
-pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
+pub(crate) use setups::{from_json as setups_from_json, sanitize_compat_printers, to_json as setups_to_json};
 
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
 /// the UI thread); further pages print whole.

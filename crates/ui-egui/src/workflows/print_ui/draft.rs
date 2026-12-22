@@ -194,6 +194,11 @@ pub struct PrintDraft {
     /// The paper, sizing and two-sided choice each printer was last printed with, the printer
     /// printed to last first; kept across restarts (#2001).
     pub setups: Vec<(String, PrinterSetup)>,
+    /// Printers with per-printer `Print as image` compatibility mode enabled (#8527). Kept
+    /// separate from [`Self::as_image`] (the manual global preference, #6392) and [`Self::setups`]
+    /// so enabling compatibility mode never alters `last_printer` recency, layout settings, or
+    /// manual global choices.
+    pub compat_as_image_printers: Vec<String>,
 }
 
 impl Default for PrintDraft {
@@ -255,6 +260,7 @@ impl Default for PrintDraft {
             papers_loading: None,
             two_sided: Default::default(),
             setups: Vec::new(),
+            compat_as_image_printers: Vec::new(),
         }
     }
 }
@@ -494,61 +500,28 @@ impl PrintDraft {
             custom_scale: self.custom_scale,
             duplex: self.duplex,
             reverse: self.reverse,
-            as_image: self.as_image,
         };
         setups::record(&mut self.setups, &printer, setup);
     }
 
-    /// Record compatibility mode (`as_image = true`) specifically for `printer` without touching
-    /// any other printer's remembered setup (#8527). If `printer` is currently selected in this
-    /// draft, enables `as_image` on the draft too.
+    /// Record compatibility mode (`Print as image`) specifically for `printer` without touching
+    /// [`Self::setups`], `last_printer` recency, or the manual global [`Self::as_image`] (#8527).
     pub fn remember_compat_as_image(&mut self, printer: &str) {
-        if printer.is_empty() {
+        if printer.is_empty() || printer.len() > setups::MAX_NAME_BYTES {
             return;
         }
-        let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
-        let setup = match self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) {
-            Some(mut existing) => {
-                existing.as_image = true;
-                existing
-            }
-            None => PrinterSetup {
-                paper: self.paper_name_at(paper).to_string(),
-                size: self.size,
-                custom_scale: self.custom_scale,
-                duplex: self.duplex,
-                reverse: self.reverse,
-                as_image: true,
-            },
-        };
-        setups::record(&mut self.setups, printer, setup);
-        if self.printer.as_deref() == Some(printer) {
-            self.as_image = true;
-        }
+        self.compat_as_image_printers.retain(|name| name != printer);
+        self.compat_as_image_printers.insert(0, printer.to_string());
+        self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
-    /// in order and in vector mode: Reverse pages and Print as image are the printer's own, so
-    /// they don't follow the last printer to the next. While Label holds the label stock, the
-    /// printer's paper is what leaving Label gives back. A custom paper taken off the list since
-    /// leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints in
+    /// order: Reverse pages is the printer's own, so it doesn't follow the last printer to the
+    /// next. While Label holds the label stock, the printer's paper is what leaving Label gives
+    /// back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
-        self.apply_setup_from(None);
-    }
-
-    /// Like [`Self::apply_setup`], but also knows which printer `previous` was just left: when
-    /// leaving a printer that has compatibility mode (`as_image`) saved, resets `as_image` so it
-    /// doesn't leak onto another printer or Save as PDF, while leaving a manual session/global
-    /// `Print as image` choice (#6392) alone.
-    pub fn apply_setup_from(&mut self, previous: Option<&str>) {
         self.reverse = self.remembered_reverse();
-        let left_compat = previous.is_some_and(|p| self.setups.iter().any(|(name, s)| name == p && s.as_image));
-        if self.remembered_as_image() {
-            self.as_image = true;
-        } else if left_compat {
-            self.as_image = false;
-        }
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
@@ -567,14 +540,10 @@ impl PrintDraft {
         self.sheet = 0;
     }
 
-    /// Bring back only Reverse pages (and enable Print as image when this printer has
-    /// compatibility mode saved), for a dialog that opens on the printer it had last time: the
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time: the
     /// other remembered choices carry over from the session (#6392).
     pub fn apply_setup_reverse(&mut self) {
         self.reverse = self.remembered_reverse();
-        if self.remembered_as_image() {
-            self.as_image = true;
-        }
     }
 
     /// Whether the chosen printer was last printed with its pages reversed. A printer never
@@ -584,11 +553,17 @@ impl PrintDraft {
         self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
     }
 
-    /// Whether the chosen printer is remembered with compatibility mode (`Print as image`,
-    /// #8527). A printer never printed to, and Save as PDF, return `false`.
-    pub fn remembered_as_image(&self) -> bool {
+    /// Whether the chosen printer has per-printer compatibility mode (`Print as image`, #8527)
+    /// enabled. Save as PDF (`None`) always returns `false`.
+    pub fn printer_uses_compat_as_image(&self) -> bool {
         let Some(printer) = self.printer.as_deref() else { return false };
-        self.setups.iter().any(|(name, setup)| name == printer && setup.as_image)
+        self.compat_as_image_printers.iter().any(|name| name == printer)
+    }
+
+    /// Effective `Print as image` state for the selected destination: true if either the manual
+    /// global preference (#6392) or the selected printer's compatibility mode (#8527) is enabled.
+    pub fn effective_as_image(&self) -> bool {
+        self.as_image || self.printer_uses_compat_as_image()
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
@@ -673,7 +648,7 @@ impl PrintDraft {
     /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
     /// and white when colours print as black (which prints as image by itself).
     fn raster(&self) -> Option<print::Raster> {
-        (self.as_image || self.black_only).then_some(print::Raster {
+        (self.effective_as_image() || self.black_only).then_some(print::Raster {
             dpi: self.dpi,
             grayscale: self.grayscale,
             black_only: self.black_only,

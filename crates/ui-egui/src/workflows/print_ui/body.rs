@@ -106,20 +106,24 @@ fn unit_kind(unit: Unit) -> UnitKind {
     }
 }
 
+/// Action prefix for the compatibility recovery button; the target printer name follows so a
+/// stale click cannot apply to a newer failure on a different printer (#8527).
+pub(super) const COMPAT_ACTION_PREFIX: &str = "compat.as_image:";
+
 /// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
 /// enabled and its tooltip.
-fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
+fn button_row(key: &str, label: Label, buttons: Vec<(std::borrow::Cow<'static, str>, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
         Row::new().show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
-                let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
+                let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(id.as_ref());
                 if let Some(tip) = tip {
                     button = button.tooltip(tip.clone());
                 }
                 let shown = button.show(ui);
                 if clicked(&shown) {
-                    cx.request_action(*id);
+                    cx.request_action(id.as_ref());
                 }
                 last = Some(shown);
             }
@@ -211,14 +215,15 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     } else {
         tl!("Page setup dialog is not available on this system.")
     };
-    let mut buttons = vec![("custom", lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
+    let mut buttons: Vec<(std::borrow::Cow<'static, str>, Label, bool, Option<Label>)> =
+        vec![("custom".into(), lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
     if d.paper_is_custom() {
-        buttons.push(("paper.remove", lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
+        buttons.push(("paper.remove".into(), lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
     }
-    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
+    buttons.push(("paper.setup".into(), lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        buttons.push(("paper.match".into(), lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
 
@@ -233,7 +238,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         button_row(
             "custom_buttons",
             Label::default(),
-            vec![("custom.add", lbl(tl!("Add")), accepted, None), ("custom.cancel", lbl(tl!("Cancel")), true, None)],
+            vec![("custom.add".into(), lbl(tl!("Add")), accepted, None), ("custom.cancel".into(), lbl(tl!("Cancel")), true, None)],
         )
         .visible_when("custom_open", true),
     );
@@ -263,13 +268,13 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             "compat_recovery_actions",
             Label::default(),
             vec![(
-                "compat.as_image",
+                format!("{COMPAT_ACTION_PREFIX}{failed_printer}").into(),
                 lbl(tl!("Print as image")),
                 true,
                 Some(lbl(tl!("Save Print as image compatibility mode for this printer without resending the job"))),
             )],
         ));
-    } else if d.as_image && d.remembered_as_image() {
+    } else if d.printer_uses_compat_as_image() {
         params.push(note("note.compat_mode", tl!("Compatibility mode is on for this printer: Print as image. Turn it off under Advanced.")));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
@@ -450,10 +455,11 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
     let dpi = choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string());
     // Print colours as black prints pictures too, so the resolution is live while either is on.
     let dpi = if d.black_only { dpi } else { dpi.enabled_when("as_image", true) };
+    let as_image = d.effective_as_image();
     PrintSection::new(
         lbl(tl!("Advanced")),
         vec![
-            check("as_image", lbl(tl!("Print as image")), d.as_image),
+            check("as_image", lbl(tl!("Print as image")), as_image),
             dpi,
             note(
                 "note.image",
@@ -466,7 +472,7 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
             ),
         ],
     )
-    .folded(d.as_image || d.black_only)
+    .folded(as_image || d.black_only)
 }
 
 /// The values of every row the draft decides.
@@ -494,7 +500,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("label_flip", d.label_flip);
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("content", id_of(&CONTENT, d.content));
-    f.set("as_image", d.as_image);
+    f.set("as_image", d.effective_as_image());
     f.set("black_only", d.black_only);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
@@ -662,6 +668,9 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = f.bool("as_image")
     {
         d.as_image = v;
+        if !v && let Some(printer) = d.printer.as_deref() {
+            d.compat_as_image_printers.retain(|p| p != printer);
+        }
     }
     if on("black_only")
         && let Some(v) = f.bool("black_only")
