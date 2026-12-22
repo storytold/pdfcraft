@@ -1,7 +1,8 @@
-//! Edit a PDF ▸ Add content: the Text tool (click on the page and type), Image (pick a file;
-//! it lands in the middle of the page), and editing what was added: select, move, resize
-//! (images keep their proportions), double-click text to retype it, format it from the panel,
-//! Delete to remove it. Each change is one undoable engine edit.
+//! Edit a PDF ▸ Add content: the Text tool (click on the page and type; a new box takes the look
+//! of the text nearest to it), Image (pick a file; it lands in the middle of the page), and
+//! editing what was added: select, move, resize (images keep their proportions), double-click
+//! text to retype it, format it from the panel, Delete to remove it. Each change is one undoable
+//! engine edit.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -32,12 +33,12 @@ use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::sections::{HeaderStrength, Section};
 use craft::ui::text::NumberField;
 use egui::{Color32, CornerRadius, Pos2, Rect};
-use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
+use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit, TextBlock};
 use pdfcraft_render::DocInfo;
 
 use super::caret_rows;
-use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
+use crate::canvas::{PageGeometry, PageSession};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
@@ -445,6 +446,46 @@ pub fn default_style() -> AddedText {
     AddedText { size: 12.0, ..AddedText::default() }
 }
 
+/// The style a new text box starts with. A style set in the Format panel (anything but
+/// [`default_style`]) is used as it is. Otherwise the box takes the look Edit text shows for the
+/// paragraph nearest to it by `distance`: family, bold, italic, size and colour, so text added
+/// to a page looks like the text already there. Invisible text (an OCR layer over a scan), empty
+/// paragraphs and text outside `crop` (the page's crop box, in user space: what the page shows)
+/// don't count, nor do paragraphs whose size or colour, or whose `distance`, is not a finite
+/// number, and a page without other text keeps the default. The look is not an exact copy of
+/// [`look_of`](crate::edit_text_ui::look_of): the size is held to 1 to 500 pt and each colour
+/// component to 0 to 1, the range `Edit::AddText` accepts. The Format panel's style is told from
+/// an unset one only by its value, so a style set to exactly [`default_style`] is taken as unset
+/// and gets the nearest paragraph's look.
+pub(crate) fn new_text_style(style: &AddedText, paragraphs: &[TextBlock], crop: [f64; 4], distance: impl Fn(&TextBlock) -> f32) -> AddedText {
+    if *style != default_style() {
+        return style.clone();
+    }
+    let nearest = paragraphs
+        .iter()
+        .filter(|b| !b.invisible && !b.text.trim().is_empty() && b.size.is_finite() && b.color.iter().all(|c| c.is_finite()))
+        .filter(|b| meets(b.rect, crop))
+        .map(|b| (distance(b), b))
+        .filter(|(d, _)| d.is_finite())
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let Some((_, paragraph)) = nearest else { return style.clone() };
+    let look = crate::edit_text_ui::look_of(paragraph);
+    // Kept to what Edit::AddText accepts (1 to 500 pt), so text set at 0.5 pt in the document
+    // still gives a box that can be added; a malformed colour operand can be out of range too.
+    AddedText { size: look.size.clamp(1.0, 500.0), color: look.color.map(|c| c.clamp(0.0, 1.0)), ..look }
+}
+
+/// Whether user-space rectangles `a` and `b` overlap (corners in either order). Text the page
+/// lists outside its crop box is not shown, so it is not text near a click. A side of `a` with
+/// no length (glyphs that don't advance) meets `b` on `b`'s edges too.
+fn meets(a: [f64; 4], b: [f64; 4]) -> bool {
+    let span = |lo: f64, hi: f64| (lo.min(hi), lo.max(hi));
+    let ((ax0, ax1), (ay0, ay1)) = (span(a[0], a[2]), span(a[1], a[3]));
+    let ((bx0, bx1), (by0, by1)) = (span(b[0], b[2]), span(b[1], b[3]));
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| if a0 < a1 { a0 < b1 && b0 < a1 } else { b0 <= a0 && a0 <= b1 };
+    overlap(ax0, ax1, bx0, bx1) && overlap(ay0, ay1, by0, by1)
+}
+
 fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
     added.iter().filter(|a| a.page == page).enumerate().collect()
 }
@@ -536,27 +577,34 @@ pub(crate) struct AddTextTool<'a> {
     session: &'a mut PageSession,
     doc: &'a Document,
     pages: &'a [PlacedPage],
+    /// The view's rotation and page sizes, to measure on screen how far a press is from the page's text.
+    geo: PageGeometry<'a>,
     style: &'a AddedText,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
 impl<'a> AddTextTool<'a> {
     /// The tool over the session's content, writing the text kept by a click to `session.pending_edit`, with
-    /// `pages` as the body placed them and `style` for the new text.
+    /// `pages` as the body placed them with `geo` and `style` for the new text.
     pub(crate) fn new(
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
+        geo: PageGeometry<'a>,
         style: &'a AddedText,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
     ) -> Self {
-        AddTextTool { session, doc, pages, style, font_page }
+        AddTextTool { session, doc, pages, geo, style, font_page }
     }
 
     /// The box a click at `at` (screen) on `page` starts.
     fn start_box(&mut self, page: usize, at: Pos2) {
         let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page) else { return };
+        // The page as it is on screen, turned with the view (Rotate View).
+        let xf = self.pages.iter().find(|p| p.page == page).map(|p| self.geo.xform_of(p));
         let added = self.doc.added();
+        // The page's text, whose look a new box can take ([`new_text_style`]).
+        let paragraphs = crate::edit_text_ui::page_blocks(self.session, self.doc, page);
         let cv = &mut self.session.content;
         // Text that can't be drawn stays where it is being typed (#125).
         if cv.hold_blocked() {
@@ -567,8 +615,13 @@ impl<'a> AddTextTool<'a> {
         let typed = cv.finish_draft(added);
         // The Format panel styles the new text, not the box just kept.
         (cv.selected, cv.select_added) = (None, None);
+        let info = &self.doc.info;
+        let crop = info.pages.get(page).map_or([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY], |pg| pg.crop.map(f64::from));
+        // How far the press is, on screen, from a paragraph's box (user space).
+        // `of_page` found the page in `info`, which `user_rect` reads.
+        let distance = |b: &TextBlock| xf.map_or(f32::NAN, |xf| xf.user_rect(info, page, b.rect.map(|v| v as f32)).distance_to_pos(at));
+        let mut style = new_text_style(self.style, &paragraphs, crop, distance);
         let at = frame.display(at);
-        let mut style = self.style.clone();
         if self.font_page != Some((self.doc.id, page)) {
             style.font_resource = None;
         }
@@ -1731,6 +1784,7 @@ fn spaced_job(text: &str, font: &egui::FontId, color: Color32, letter_spacing: f
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::Queryable;
+    use pdfcraft_engine::FontFamily;
 
     use super::*;
 
@@ -1946,5 +2000,127 @@ mod tests {
         // Page width = width + 10 (spacing after the last character) > width + 5: the page wraps.
         assert_eq!(rows(width + 5.0), 2, "the saved text wraps here, so the editor must too");
         assert_eq!(rows(width + 10.0), 1, "and keeps the line when the spacing fits");
+    }
+
+    /// A paragraph of `text` in `base_font`, for [`new_text_style`].
+    fn paragraph(text: &str, base_font: &str, size: f64, color: [f64; 3]) -> TextBlock {
+        TextBlock {
+            text: text.into(),
+            rect: [0.0; 4],
+            base_font: base_font.into(),
+            size,
+            bold: false,
+            italic: false,
+            color,
+            rotation: 0.0,
+            lines: vec![0],
+            rows: vec![vec![0]],
+            editor_text: text.into(),
+            reflow_text: text.into(),
+            spans: vec![(0..text.len(), 0)],
+            invisible: false,
+            clips: false,
+        }
+    }
+
+    /// A crop box no paragraph is outside of.
+    const EVERYWHERE: [f64; 4] = [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
+
+    /// The style `new_text_style` gives with the default style, each paragraph (told apart by its
+    /// text) at the distance paired with it.
+    fn nearest(paragraphs: &[(TextBlock, f32)]) -> AddedText {
+        let blocks: Vec<TextBlock> = paragraphs.iter().map(|(b, _)| b.clone()).collect();
+        new_text_style(&default_style(), &blocks, EVERYWHERE, |b| paragraphs.iter().find(|(p, _)| p.text == b.text).map_or(f32::NAN, |(_, d)| *d))
+    }
+
+    #[test]
+    fn a_new_text_box_takes_the_look_of_the_nearest_visible_paragraph() {
+        let heading = paragraph("Итоги года", "ABCDEF+Times-BoldItalic", 18.04, [0.6, 0.0, 0.0]);
+        let note = paragraph("Reference", "Courier", 9.0, [0.0, 0.0, 0.5]);
+        let mut ocr = paragraph("scanned words", "GlyphLessFont", 14.0, [0.0; 3]);
+        ocr.invisible = true;
+        let blank = paragraph("  ", "Helvetica", 30.0, [0.0; 3]);
+        let t = nearest(&[(note, 40.0), (heading, 12.0), (ocr, 1.0), (blank, 0.0)]);
+        assert_eq!((t.family, t.bold, t.italic, t.size, t.color), (FontFamily::Times, true, true, 18.0, [0.6, 0.0, 0.0]));
+        assert_eq!((t.text.as_str(), t.rect, t.align, t.char_spacing), ("", [0.0; 4], pdfcraft_engine::TextAlign::Left, 0.0));
+    }
+
+    #[test]
+    fn a_style_from_the_format_panel_or_a_page_without_visible_text_keeps_its_style() {
+        let chosen = AddedText { size: 30.0, color: [0.0, 0.0, 1.0], ..default_style() };
+        let blocks = [paragraph("Итоги года", "Times-Bold", 18.0, [0.6, 0.0, 0.0])];
+        assert_eq!(new_text_style(&chosen, &blocks, EVERYWHERE, |_| 1.0), chosen, "the Format panel's style wins");
+        let mut ocr = paragraph("scanned words", "GlyphLessFont", 14.0, [0.0; 3]);
+        ocr.invisible = true;
+        assert_eq!(nearest(&[(ocr, 1.0)]), default_style(), "only invisible text");
+        assert_eq!(nearest(&[]), default_style(), "no text");
+    }
+
+    #[test]
+    fn a_new_text_style_stays_in_the_range_added_text_takes() {
+        // Edit::AddText refuses sizes outside 1 to 500 pt; a paragraph's look must not give one.
+        let tiny = nearest(&[(paragraph("fine print", "Helvetica", 0.2, [0.0; 3]), 1.0)]);
+        assert_eq!(tiny.size, 1.0);
+        let huge = nearest(&[(paragraph("poster", "Helvetica", 900.0, [0.0; 3]), 1.0)]);
+        assert_eq!(huge.size, 500.0);
+        let bright = nearest(&[(paragraph("odd colour", "Helvetica", 12.0, [2.0, -1.0, 0.5]), 1.0)]);
+        assert_eq!(bright.color, [1.0, 0.0, 0.5]);
+        // Sizes, colours and distances that aren't numbers are passed over, never used.
+        let nan_size = paragraph("a", "Courier", f64::NAN, [0.0; 3]);
+        let nan_colour = paragraph("b", "Courier", 12.0, [f64::NAN, 0.0, 0.0]);
+        let far = paragraph("c", "Times-Roman", 11.0, [0.0; 3]);
+        let unmeasured = paragraph("d", "Courier", 12.0, [0.0; 3]);
+        let t = nearest(&[(nan_size, 0.0), (nan_colour, 0.0), (unmeasured, f32::NAN), (far, 500.0)]);
+        assert_eq!((t.family, t.size), (FontFamily::Times, 11.0));
+        let t = nearest(&[(paragraph("e", "Courier", f64::INFINITY, [0.0; 3]), 1.0)]);
+        assert_eq!(t, default_style(), "an infinite size is not a size");
+    }
+
+    #[test]
+    fn text_outside_the_crop_box_is_not_near_a_click() {
+        // A page that shows [0 0 200 300]: a heading inside it, a note the page lists far outside it.
+        let crop = [0.0, 0.0, 200.0, 300.0];
+        let mut heading = paragraph("Итоги года", "Times-Bold", 18.0, [0.6, 0.0, 0.0]);
+        heading.rect = [20.0, 250.0, 180.0, 270.0];
+        let mut hidden = paragraph("Reference", "Courier", 9.0, [0.0, 0.0, 0.5]);
+        hidden.rect = [400.0, 900.0, 520.0, 912.0];
+        let both = [heading, hidden.clone()];
+        // The hidden note is nearer the click, but the page doesn't show it.
+        let t = new_text_style(&default_style(), &both, crop, |b| if b.text == "Reference" { 1.0 } else { 80.0 });
+        assert_eq!((t.family, t.size), (FontFamily::Times, 18.0), "the visible heading gives the look");
+        // A page whose only text is outside its crop box keeps the default style.
+        assert_eq!(new_text_style(&default_style(), &[hidden], crop, |_| 1.0), default_style());
+    }
+
+    #[test]
+    fn text_meeting_a_crop_box_in_part_or_with_reversed_corners_is_shown() {
+        // A crop box off the origin, its corners given in either order (a page's /CropBox may be).
+        for crop in [[100.0, 100.0, 300.0, 300.0], [300.0, 300.0, 100.0, 100.0]] {
+            let mut cut = paragraph("Cut by the edge", "Courier", 9.0, [0.0; 3]);
+            cut.rect = [60.0, 150.0, 140.0, 160.0];
+            let mut near = paragraph("Outside", "Times-Roman", 11.0, [0.0; 3]);
+            near.rect = [20.0, 150.0, 90.0, 160.0];
+            let t = new_text_style(&default_style(), &[near, cut], crop, |b| if b.text == "Outside" { 1.0 } else { 20.0 });
+            assert_eq!((t.family, t.size), (FontFamily::Courier, 9.0), "text partly in the crop box counts: {crop:?}");
+        }
+        // Touching only along an edge shows nothing; a box that has no extent yet lies inside.
+        assert!(!meets([0.0, 0.0, 100.0, 50.0], [100.0, 0.0, 200.0, 50.0]));
+        assert!(meets([150.0, 20.0, 150.0, 40.0], [100.0, 0.0, 200.0, 50.0]));
+    }
+
+    #[test]
+    fn text_whose_glyphs_do_not_advance_on_a_crop_box_edge_is_shown() {
+        // Glyphs that don't advance give a paragraph a box of no width: upright on the crop box's
+        // left edge, or turned a quarter on its bottom edge. Either is nearer the click than the
+        // text inside, so its look is the one taken.
+        let crop = [100.0, 100.0, 300.0, 300.0];
+        for rect in [[100.0, 150.0, 100.0, 160.0], [150.0, 100.0, 160.0, 100.0]] {
+            let mut edge = paragraph("On the edge", "Courier", 9.0, [0.0; 3]);
+            edge.rect = rect;
+            let mut inside = paragraph("Inside", "Times-Roman", 11.0, [0.0; 3]);
+            inside.rect = [150.0, 250.0, 250.0, 260.0];
+            let t = new_text_style(&default_style(), &[inside, edge], crop, |b| if b.text == "Inside" { 20.0 } else { 1.0 });
+            assert_eq!((t.family, t.size), (FontFamily::Courier, 9.0), "text of no width on the edge counts: {rect:?}");
+        }
     }
 }
