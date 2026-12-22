@@ -384,28 +384,44 @@ fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<
         (first.into_sorted_vec(), complete)
     }
 
-    /// Add the font files of `dir` and its subfolders down to `depth` more levels.
-    fn walk(dir: &Path, depth: u32, budget: &mut usize, explored: &mut Explored, listed: &mut Listed, found: &mut HashMap<String, Vec<PathBuf>>) {
+    /// The real folders whose search was cut short somewhere below them, by the budget of the
+    /// root that reached them: a subfolder it had no room to read, or a listing it had no room
+    /// to finish. A later root with budget left searches them again.
+    type Partial = HashSet<PathBuf>;
+    /// The state shared by the walk of every root.
+    struct Scan {
+        explored: Explored,
+        listed: Listed,
+        partial: Partial,
+        found: HashMap<String, Vec<PathBuf>>,
+    }
+
+    /// Add the font files of `dir` and its subfolders down to `depth` more levels. `false` when
+    /// the budget stopped some of that: an entry or a subfolder left unread.
+    fn walk(dir: &Path, depth: u32, budget: &mut usize, scan: &mut Scan) -> bool {
         // A folder reached through a symbolic link is still a folder, so a link back to one
         // already walked would read its entries again at every level and spend the budget on
         // them, leaving the rest of the root unsearched. Each real folder is read once, and
         // explored only as far as it hasn't been already: a folder a link reached with no depth
         // left is still searched from its own root, which has more.
-        let Ok(real) = std::fs::canonicalize(dir) else { return };
-        // A listing cut short by an earlier root's budget is the exception: a root with budget
+        let Ok(real) = std::fs::canonicalize(dir) else { return true };
+        // A folder cut short by an earlier root's budget is the exception: a root with budget
         // left continues it (that root's budget is what is left, so a loop within one root, whose
-        // budget is spent, still stops here).
-        let cut_short = *budget > 0 && listed.get(&real).is_some_and(|l| !l.complete);
-        if !cut_short && explored.get(&real).is_some_and(|&reached| reached >= depth) {
-            return;
+        // budget is spent, still stops here). The folder leaves the set while it is walked, so a
+        // link back to it from below stops there; it returns to it if this walk is cut short too.
+        let partial = scan.partial.contains(&real);
+        if explored_to(&scan.explored, &real, depth) && !(partial && *budget > 0) {
+            return !partial;
         }
         // With nothing left in the budget no entry would be kept, so a folder not yet read isn't
         // read, and isn't marked explored: another root, with a budget of its own, may reach it.
-        if *budget == 0 && !listed.contains_key(&real) {
-            return;
+        if *budget == 0 && !scan.listed.contains_key(&real) {
+            return false;
         }
-        explored.insert(real.clone(), depth);
-        let listing = listed.entry(real).or_insert(Listing { subdirs: Vec::new(), kept: 0, complete: false });
+        let reached = scan.explored.entry(real.clone()).or_insert(depth);
+        *reached = (*reached).max(depth);
+        scan.partial.remove(&real);
+        let listing = scan.listed.entry(real.clone()).or_insert(Listing { subdirs: Vec::new(), kept: 0, complete: false });
         if !listing.complete {
             // The entries already kept are the first of the sorted entries, so only those after
             // them are new, and only they spend this root's budget.
@@ -419,27 +435,34 @@ fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<
                 if path.is_dir() {
                     listing.subdirs.push(path.clone());
                 } else if let Some(name) = font_file_name(path) {
-                    found.entry(name).or_default().push(path.clone());
+                    scan.found.entry(name).or_default().push(path.clone());
                 }
             }
             listing.kept += new.len();
             listing.complete = complete;
         }
+        let mut whole = listing.complete;
         let subdirs = listing.subdirs.clone();
         if depth > 0 {
             for path in &subdirs {
-                walk(path, depth - 1, budget, explored, listed, found);
+                whole &= walk(path, depth - 1, budget, scan);
             }
         }
+        if !whole {
+            scan.partial.insert(real);
+        }
+        whole
     }
-    let mut found = HashMap::new();
-    let mut explored = Explored::new();
-    let mut listed = Listed::new();
+    /// Whether `real` has been explored to at least `depth` remaining levels.
+    fn explored_to(explored: &Explored, real: &Path, depth: u32) -> bool {
+        explored.get(real).is_some_and(|&reached| reached >= depth)
+    }
+    let mut scan = Scan { explored: Explored::new(), listed: Listed::new(), partial: Partial::new(), found: HashMap::new() };
     for root in roots {
         let mut budget = max_entries;
-        walk(root, MAX_SCAN_DEPTH, &mut budget, &mut explored, &mut listed, &mut found);
+        walk(root, MAX_SCAN_DEPTH, &mut budget, &mut scan);
     }
-    found
+    scan.found
 }
 
 /// The lower-cased file name of `path` when it is a `.ttf` or `.ttc` file name.
@@ -586,16 +609,10 @@ mod tests {
             for c in list {
                 assert!(c.path.is_absolute(), "{}", c.path.display());
                 assert!(c.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("ttc")), "{}", c.path.display());
-                // The whole path, except for a file under the user's own folders: its folder names
-                // (the home folder, a subfolder a font was copied into) are the user's to choose,
-                // so only its file name, which names the family, is checked.
-                let under_user = ["XDG_DATA_HOME", "HOME"]
-                    .iter()
-                    .filter_map(std::env::var_os)
-                    .map(PathBuf::from)
-                    .any(|d| d.is_absolute() && c.path.starts_with(d));
-                let rest = if under_user { c.path.file_name().map(Path::new).unwrap_or(&c.path) } else { c.path.as_path() };
-                let rest = rest.to_string_lossy().to_lowercase();
+                // The file name, which names the family: the folders above it (the home folder, a
+                // subfolder a font was copied into) are the user's to choose, in the system font
+                // folders as in their own, and say nothing of the family.
+                let rest = c.path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
                 assert!(
                     !["notosanscjk", "notoserifcjk", "sourcehan", "source-han", "adobe", "kozuka", "minion"].iter().any(|b| rest.contains(b)),
                     "{rest}"
@@ -715,6 +732,28 @@ mod tests {
         let gb = Script::SimplifiedChinese;
         assert_eq!(unix_named(gb, ChineseFamily::Hei, &found), [local.join("simhei.ttf")]);
         assert_eq!(unix_named(gb, ChineseFamily::Kai, &found), [local.join("simkai.ttf")]);
+    }
+
+    /// A folder whose own listing fit the first root's budget, but whose subfolders did not, is
+    /// searched again by a later root that reaches it at the same or a lower remaining depth: its
+    /// subfolders were never read, so marking it explored would hide the font below them.
+    #[test]
+    fn subfolders_a_roots_budget_had_no_room_for_are_searched_by_the_next_root() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-7285-subfolders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let top = root.join("top");
+        let mid = top.join("mid");
+        let simhei = mid.join("sub/windows/simhei.ttf");
+        std::fs::create_dir_all(simhei.parent().unwrap()).unwrap();
+        std::fs::write(&simhei, b"font").unwrap();
+        std::fs::write(mid.join("z.txt"), b"not a font").unwrap();
+        // From `mid` with a budget of 3: `sub` and `z.txt` (2), then `windows` (1) from `sub`, so
+        // nothing is left to read `windows`. Then `top` reaches `mid` and `sub` one level lower
+        // than before.
+        let found = scan_font_dirs(&[mid, top], 3);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(unix_named(Script::SimplifiedChinese, ChineseFamily::Hei, &found), [simhei]);
     }
 
     /// A folder with more entries than the budget has left keeps the first names in sorted order,
