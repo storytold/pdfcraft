@@ -513,6 +513,12 @@ impl crate::Document {
                     let b = info.user_to_view(r[2] as f32, r[3] as f32);
                     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
                 };
+                // An angle on the displayed page, within half a turn of upright: text at -90 on a page
+                // turned 270 is upright, not turned by -360.
+                let visible_angle = |degrees: f64| {
+                    let angle = (degrees - f64::from(info.rotation)).rem_euclid(360.0);
+                    if angle > 180.0 { angle - 360.0 } else { angle }
+                };
                 let unit = display_unit(info);
                 let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
                 let forms_unread = reading.truncated;
@@ -533,7 +539,7 @@ impl crate::Document {
                             // Or as reading tells it: by the face's name or italic angle, or letters its matrix leans.
                             italic: b.italic || italic,
                             color: b.color,
-                            rotation: b.rotation - f64::from(info.rotation),
+                            rotation: visible_angle(b.rotation),
                         }
                     })
                     .collect();
@@ -557,7 +563,7 @@ impl crate::Document {
                             bytes,
                             rect: visible_rect(im.rect),
                             size: [im.matrix[0].hypot(im.matrix[1]) * unit, im.matrix[2].hypot(im.matrix[3]) * unit],
-                            rotation: im.matrix[1].atan2(im.matrix[0]).to_degrees() - f64::from(info.rotation),
+                            rotation: visible_angle(im.matrix[1].atan2(im.matrix[0]).to_degrees()),
                         })
                     })
                     .collect();
