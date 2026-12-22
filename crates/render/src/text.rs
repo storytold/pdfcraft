@@ -415,6 +415,19 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.rows_by_position(anchor, head, head_x, None)
+    }
+
+    /// [`Self::visual_between`] for a drag inside a table the layout graph knows of ([`PageLayout::table_glyphs`]), whose
+    /// glyphs are `table`: its columns are a table's however much their cells look like running text, so the rows are
+    /// taken without looking for columns of running text on either side of the drag. With both ends in the table, the
+    /// rows are the table's own: text beside it on their height (a sidebar) is no part of them.
+    pub fn table_rows(&self, anchor: usize, head: usize, head_x: Option<f32>, table: std::ops::Range<usize>) -> Option<Vec<usize>> {
+        self.rows_by_position(anchor, head, head_x, Some(table))
+    }
+
+    fn rows_by_position(&self, anchor: usize, head: usize, head_x: Option<f32>, members: Option<std::ops::Range<usize>>) -> Option<Vec<usize>> {
+        let table = members.is_some();
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -442,7 +455,9 @@ impl PageText {
         let to_x = head_x.unwrap_or((h.rect[0] + h.rect[2]) / 2.0);
         let a_x = (a.rect[0] + a.rect[2]) / 2.0;
         let from = spans.map_or(a_x, |((a0, a1), _)| if to_x >= a_x { a0 } else { a1 });
-        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1]);
+        // With both ends in a table only its own cells tell: a caption across the gap beside them hides no gutter.
+        let own = members.clone().filter(|t| t.contains(&anchor) && t.contains(&head));
+        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1], own.as_ref());
         let other_column = strip.is_some();
         if !strays && (one_row || !other_column) {
             return None;
@@ -452,8 +467,9 @@ impl PageText {
         // row shows too little of the columns, so a drag along one looks at the rows around it.
         let lh = a.rect[3] - a.rect[1];
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
-        let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
+        let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh, own.as_ref()) } else { strip };
         if let Some(strip) = strip
+            && !table
             && self.running_text_beside(strip, from.min(to_x), from.max(to_x), near_top, near_bottom)
         {
             return None;
@@ -487,7 +503,7 @@ impl PageText {
             // them. Rows would interleave the two, so reading order is kept. The whole rows of the
             // band within the columns, not just the glyphs picked: the bottom row is cut off at the
             // pointer and may show a single cell, and text left of the drag is no part of the rows.
-            if other_column {
+            if other_column && !table {
                 let band: Vec<usize> = (0..self.glyphs.len())
                     .filter(|&i| self.glyphs.get(i).is_some_and(|g| (top..=bottom).contains(&centre(g))))
                     .filter(|&i| self.line_of.get(i).is_some_and(|&l| in_column(l)))
@@ -504,6 +520,10 @@ impl PageText {
                 (top..=bottom).contains(&cy) && (!on_top_row || cx >= upper.rect[0]) && (!on_bottom_row || cx <= lower.rect[2]) && in_column(l)
             };
             self.glyphs.iter().zip(&self.line_of).enumerate().filter(|(_, gl)| wanted(*gl)).map(|(i, _)| i).collect()
+        };
+        let picked: Vec<usize> = match own {
+            Some(t) => picked.into_iter().filter(|i| t.contains(i)).collect(),
+            None => picked,
         };
         // The same glyphs as reading order, in running text: its text is the better copy. In a
         // table (pieces side by side on a row) the rows give the copy its row-by-row order.
@@ -578,19 +598,20 @@ impl PageText {
     /// `x0` and `x1`, or beyond either when the strip reaches it (columns' baselines need not
     /// line up). The gap a justified line leaves between two words has only that line beyond it.
     fn gutter_between(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32) -> bool {
-        self.gutter_strip(x0, x1, top, bottom, width).is_some()
+        self.gutter_strip(x0, x1, top, bottom, width, None).is_some()
     }
 
-    /// [`Self::gutter_between`]'s gutter, as its left and right edges.
-    fn gutter_strip(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32) -> Option<(f32, f32)> {
+    /// [`Self::gutter_between`]'s gutter, as its left and right edges, among the glyphs `among` when given.
+    fn gutter_strip(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32, among: Option<&std::ops::Range<usize>>) -> Option<(f32, f32)> {
         let (lo, hi) = (x0.min(x1), x0.max(x1));
         if !(hi - lo >= width && width > 0.0) {
             return None;
         }
         let centre = |g: &TextGlyph| (g.rect[1] + g.rect[3]) / 2.0;
         // The rows' glyphs as (centre, left, right), top to bottom.
+        let glyphs = among.map_or(Some(self.glyphs.as_slice()), |among| self.glyphs.get(among.clone()))?;
         let mut rows: Vec<(f32, f32, f32)> =
-            self.glyphs.iter().filter(|g| (top..=bottom).contains(&centre(g))).map(|g| (centre(g), g.rect[0], g.rect[2])).collect();
+            glyphs.iter().filter(|g| (top..=bottom).contains(&centre(g))).map(|g| (centre(g), g.rect[0], g.rect[2])).collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Two lines of text on each side of the strip g0..g1: glyphs whose centres lie within half
         // a width of the previous one's (rows is sorted by centre) are on its line.
@@ -716,19 +737,27 @@ impl PageText {
     /// turned by `/Rotate`) rows mean nothing, and the lines come out one per row in reading order
     /// instead.
     pub fn column_text(&self, glyphs: &[usize]) -> String {
+        self.cell_text(glyphs, |_| None)
+    }
+
+    /// [`Self::column_text`] with the cells a layout graph knows of: `cell` gives a glyph's (its table, its
+    /// table row's line, its column). Two glyphs of one line in different known cells are parted by a tab however narrow
+    /// the gap between them, and a table's rows keep the graph's order.
+    pub fn cell_text(&self, glyphs: &[usize], cell: impl Fn(usize) -> Option<(usize, usize, usize)>) -> String {
         // The selected glyphs of each line, with their box: (glyphs, bbox). A line is cut where a gap wider than one run
         // of text can hold separates two glyphs (`arrange` joins runs on one baseline into a line, as table cells are), so
-        // cells keep their tab.
+        // cells keep their tab; and between two cells the graph knows.
         let mut lines: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
         let mut line_ids: Vec<u32> = Vec::new();
-        let mut previous: Option<&TextGlyph> = None;
+        let mut previous: Option<(usize, &TextGlyph)> = None;
         for &i in glyphs {
             let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { continue };
-            let apart = previous.is_some_and(|p| {
-                let h = (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]);
-                g.rect[0] - p.rect[2] >= CELL_GAP * h
+            // Two glyphs in cells the graph knows are apart exactly when the cells differ; else a wide gap parts them.
+            let apart = previous.is_some_and(|(k, p)| match (cell(k), cell(i)) {
+                (Some(a), Some(b)) => a != b,
+                _ => g.rect[0] - p.rect[2] >= CELL_GAP * (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]),
             });
-            previous = Some(g);
+            previous = Some((i, g));
             match (lines.last_mut(), line_ids.last()) {
                 (Some((members, bb)), Some(&l)) if l == line && !apart => {
                     members.push(i);
@@ -759,24 +788,56 @@ impl PageText {
         if vertical {
             return lines.iter().map(|(members, _)| piece(members)).collect::<Vec<_>>().join("\n");
         }
-        // Rows: a line joins the row whose first line its vertical centre falls within.
+        // Rows: cells the graph knows share a row exactly when it puts them on one, however far apart they sit on it;
+        // any other line joins the row whose first line its vertical centre falls within.
         let mut order: Vec<usize> = (0..lines.len()).collect();
         order.sort_by(|a, b| {
             let cy = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| (bb[1] + bb[3]) / 2.0);
             cy(*a).total_cmp(&cy(*b))
         });
         let mut rows: Vec<(f32, f32, Vec<usize>)> = Vec::new();
+        // The rows of cells the graph knows, by its table and row, and that of the last of `rows`.
+        let mut known: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut last_known: Option<(usize, usize)> = None;
         for k in order {
-            let Some((_, bb)) = lines.get(k) else { continue };
+            let Some((glyphs, bb)) = lines.get(k) else { continue };
             let cy = (bb[1] + bb[3]) / 2.0;
+            let row = glyphs.iter().find_map(|&i| cell(i)).map(|(table, row, _)| (table, row));
+            if let Some((_, _, members)) = row.and_then(|row| known.get(&row)).and_then(|&at| rows.get_mut(at)) {
+                members.push(k);
+                continue;
+            }
+            // The graph parts the rows of two known cells, and here `row` is not the last one's.
+            let parted = row.is_some() && last_known.is_some();
             match rows.last_mut() {
-                Some((top, bottom, members)) if cy >= *top && cy <= *bottom => members.push(k),
-                _ => rows.push((bb[1], bb[3], vec![k])),
+                Some((top, bottom, members)) if !parted && cy >= *top && cy <= *bottom => members.push(k),
+                _ => {
+                    rows.push((bb[1], bb[3], vec![k]));
+                    last_known = None;
+                }
+            }
+            if let Some(row) = row {
+                known.insert(row, rows.len().saturating_sub(1));
+                last_known = Some(row);
+            }
+        }
+        // A table's rows take the places they have among the other rows in the graph's order: a tall row's centre can lie
+        // below that of the row after it.
+        let mut places: Vec<usize> = (0..rows.len()).collect();
+        let tables: Vec<((usize, usize), usize)> = known.into_iter().collect();
+        for table in tables.chunk_by(|a, b| a.0.0 == b.0.0) {
+            let mut taken: Vec<usize> = table.iter().map(|&(_, at)| at).collect();
+            taken.sort_unstable();
+            for (place, &(_, at)) in taken.into_iter().zip(table) {
+                if let Some(p) = places.get_mut(place) {
+                    *p = at;
+                }
             }
         }
         let rtl = |members: &[usize]| members.iter().any(|&i| self.glyphs.get(i).is_some_and(|g| g.text.chars().any(is_rtl)));
         let mut out = Vec::with_capacity(rows.len());
-        for (_, _, mut members) in rows {
+        for at in places {
+            let Some(mut members) = rows.get_mut(at).map(|(_, _, members)| std::mem::take(members)) else { continue };
             let right_to_left = members.iter().all(|&k| lines.get(k).is_some_and(|(m, _)| rtl(m)));
             members.sort_by(|a, b| {
                 let x = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| bb[0]);
@@ -807,13 +868,21 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
+mod fragments;
+mod fusion;
+mod graph;
 mod layout;
 mod order;
+mod provenance;
+pub mod selection;
+mod taix;
+mod xycut;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]
 use device::{MAX_REDRAW_TEXT, REDRAW_TEXT_BYTES, Replaced, TextDevice, ligature_letters};
-pub(crate) use device::{extract_page, extract_page_filtered};
+pub(crate) use device::{extract_page, extract_page_filtered, extract_page_snapshot};
+pub use graph::{LayoutCell, LayoutLine, LayoutParagraph, LayoutRegion, LayoutTable, LayoutTableRow, PageLayout, RegionKind, TextCluster};
 pub use layout::layout;
 #[cfg(test)]
 use layout::{from_upright, to_upright};
@@ -821,6 +890,7 @@ use layout::{is_rtl, union};
 use order::barcode_rows;
 #[cfg(test)]
 use order::{Run, Scratch, Seg, collide, restarts_run};
+pub use provenance::{GlyphPaint, GlyphSource, NativeGlyph, NativePageText, Ruling};
 
 #[cfg(test)]
 mod tests;

@@ -61,7 +61,8 @@ pub(crate) fn resolve_pending(
     });
     let Some(picked) = answer else { return };
     if picked.is_some() {
-        session.text.selection = None;
+        // The press that asked may still be held: its drag goes on through the page's layout.
+        session.drop_selection();
     }
     session.picked_image = picked;
     session.pending_pick = None;

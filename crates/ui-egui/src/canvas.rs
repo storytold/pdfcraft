@@ -318,8 +318,8 @@ pub struct PageSession {
     pub placed: Vec<PlacedPage>,
     /// The text selection, and the selection gesture in progress.
     pub text: TextSelectState,
-    /// Whether the current Select-tool primary press has dragged past the click threshold.
-    pub(crate) select_dragged: bool,
+    /// Hit state and disjoint pieces for pointer selections in the page view.
+    pub(crate) pointer_selection: selection::PointerSelection,
     /// Select All while scrolling continuously (#2639): the text of every page of the document,
     /// highlighted on each page as its text arrives and copied whole ([`DocView::whole_text`]).
     pub(crate) all_text: bool,
@@ -331,6 +331,8 @@ pub struct PageSession {
     pub(crate) marks_waiting: Option<(QuickTool, TextSelection)>,
     /// Text layers, extracted in the background on demand (selection, find, copy).
     pub(crate) texts: HashMap<usize, Arc<PageText>>,
+    /// Layout snapshots built with those text layers and invalidated together.
+    pub(crate) selection_layouts: HashMap<usize, pdfcraft_render::text::selection::SelectionLayout>,
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     pub(crate) text_failed: HashSet<usize>,
@@ -457,11 +459,12 @@ impl PageSession {
         Self {
             placed: Vec::new(),
             text: TextSelectState::default(),
-            select_dragged: false,
+            pointer_selection: selection::PointerSelection::default(),
             all_text: false,
             actions_dismissed: None,
             marks_waiting: None,
             texts: HashMap::new(),
+            selection_layouts: HashMap::new(),
             selection_footer_percent: 0,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
@@ -1700,13 +1703,13 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     let selected = session.text.selection.filter(|_| paints_selection);
     if all_text_held || selected.is_some() {
         let texts = session.doc_texts(cx.rotation, cx.sizes);
-        let all_text: Vec<MarkArea> = if all_text_held { all_text_areas(body.pages, &texts) } else { Vec::new() };
-        let marks = TextMarks::new(body.pages, &texts, &[]).areas(&all_text);
-        let marks = match selected {
-            Some(selection) => marks.selection(selection),
-            None => marks,
-        };
-        marks.show_at(ui, body.rect);
+        if all_text_held {
+            let all_text: Vec<MarkArea> = all_text_areas(body.pages, &texts);
+            TextMarks::new(body.pages, &texts, &[]).areas(&all_text).show_at(ui, body.rect);
+        }
+        if let Some(selected) = &selected {
+            selection::SelectionOverlay::new(body.pages, &texts, &session.pointer_selection, selected).show_at(ui, body.rect);
+        }
     }
     image_pick::drop_stale(cx.doc, session);
     // Until release the press may become a text drag. Picking the scan underneath now would erase
