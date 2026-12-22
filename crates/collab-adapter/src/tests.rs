@@ -33,6 +33,26 @@ use crate::sink::{CommitSink, Resolved, SinkCabinet};
 use crate::store::{CURRENT, CabinetCopy, JOURNAL, Store, scratch_dir};
 use crate::text::TextTarget;
 
+/// Two saves of one room may straddle a wall-clock second and so carry different PDF dates
+/// (`/ModDate`, a comment's `/M` and `/CreationDate`); zero them before comparing the bytes.
+fn undated(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 0;
+    while at + 3 < out.len() {
+        if &out[at..at + 3] == b"(D:" {
+            let mut end = at + 3;
+            while end < out.len() && out[end] != b')' {
+                out[end] = b'0';
+                end += 1;
+            }
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
 /// A one-page PDF that names a hidden page template `Blank` in its `/Names` tree.
 fn template_fixture() -> Vec<u8> {
     Pdf::new()
@@ -3334,7 +3354,7 @@ fn a_second_tab_reads_the_page_room_without_writing_its_store() {
     .expect("the reloaded window binds");
     reopened.tick(2_000).expect("the reloaded page pumps");
     assert_eq!(reopened.version(), 1, "the reload continues the room's version");
-    assert_eq!(reopened.base().expect("the reloaded document saves"), writer_bytes, "the reloaded document is the writer's");
+    assert_eq!(undated(&reopened.base().expect("the reloaded document saves")), undated(&writer_bytes), "the reloaded document is the writer's");
 
     // The second tab opens the same state as a reader: it shows the document and refuses writes.
     let mut reader = PageReplica::reader(
@@ -3344,7 +3364,7 @@ fn a_second_tab_reads_the_page_room_without_writing_its_store() {
     )
     .expect("the second tab binds");
     assert!(reader.read_only(), "the second tab is a reader");
-    assert_eq!(reader.base().expect("the reader's document saves"), writer_bytes);
+    assert_eq!(undated(&reader.base().expect("the reader's document saves")), undated(&writer_bytes));
     assert!(matches!(reader.submit(&note_edit("two", "tab-2")), Err(AdapterError::ReadOnly)), "a reader's edit is refused");
     assert!(matches!(reader.request_commit(), Err(AdapterError::ReadOnly)), "a reader's Save is refused");
     assert!(matches!(reader.undo(), Err(AdapterError::ReadOnly)), "a reader cannot undo the room");
@@ -3721,7 +3741,7 @@ fn a_reader_catches_up_across_compactions_from_the_store() {
     follow.rebase(version);
     assert_eq!((reader.version(), follow.version()), (6, 6), "the room and the cursor stand at the new base");
     assert_eq!(reader.view().annotations.len(), 6, "every note the reader skipped arrives with the new base");
-    assert_eq!(reader.base().expect("the rebased window saves"), bytes, "the shell gets the new base bytes for the document");
+    assert_eq!(undated(&reader.base().expect("the rebased window saves")), undated(&bytes), "the shell gets the new base bytes for the document");
     assert!(reader.read_only(), "a caught-up reader is still refused writes");
 
     // The next owner line follows through the rebased cursor like any other.
