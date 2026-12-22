@@ -255,6 +255,38 @@ fn widget_rect_reads_and_writes_a_four_number_array() {
     assert!(o.changed.iter().all(|f| f.name != "total"));
 }
 
+/// Typed combo text outside the offered choices has no option index (#8700).
+#[test]
+fn unmatched_combo_text_has_index_minus_one() {
+    let o = go(
+        "var f=getField('size'); var before=f.currentValueIndices;
+        f.value='custom'; var typed=f.currentValueIndices;
+        f.value='s'; [before, typed, f.currentValueIndices].join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("1|-1|0"));
+    for (offered, expected) in [(false, "-1|-1"), (true, "1|1")] {
+        let mut combo = FieldState::new("blank", FieldType::ComboBox, Vec::new());
+        combo.options.push(("a".into(), "A".into()));
+        if offered {
+            combo.options.push((String::new(), "Blank".into()));
+        }
+        let o = run(
+            "var f=getField('blank'); var before=f.currentValueIndices; f.value=''; before+'|'+f.currentValueIndices",
+            &Event::doc("Open"),
+            &doc(),
+            &[combo],
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(expected));
+    }
+    let list = FieldState::new("empty", FieldType::ListBox, Vec::new());
+    let o = run("JSON.stringify(getField('empty').currentValueIndices)", &Event::doc("Open"), &doc(), &[list], &[], Limits::default());
+    assert_eq!(o.result.as_deref(), Some("[]"));
+}
+
 #[test]
 fn choice_and_check_box_object_model() {
     let o = go(
@@ -3400,6 +3432,41 @@ fn templates_are_listed_and_found_by_name() {
     );
     assert_eq!(o.error, None);
     assert_eq!(o.console, ["2 Cover More true false null"]);
+}
+
+/// Reusing template contents is unsupported, so report it without losing the page (#8694).
+#[test]
+fn template_spawn_reports_ignored_contents_reuse() {
+    let o = run_templated(
+        "var t = getTemplate('More');
+        t.spawn(1, false, false); t.spawn(1, false, false, null); t.spawn(1, false, false, {});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, get oXObject(){throw 1}});
+        spawnPageFromTemplate('More',1,false,false,{});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,get oXObject(){throw 1}})",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 4);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests, vec![Request::SpawnTemplate { name: "More".into(), page: 1, rename: false, overlay: false }; 6]);
+}
+
+/// A named null or undefined `oXObject` (what an earlier spawn returned) is no contents to ignore,
+/// as when passed by position; a throwing Proxy trap never runs and never fails the spawn.
+#[test]
+fn template_spawn_named_empty_contents_is_not_reported() {
+    let o = run_templated(
+        "var t = getTemplate('More'); var xo = t.spawn(1, false, false);
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:xo});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:undefined});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,oXObject:null});
+        var base = {oXObject:{}};
+        t.spawn(Object.assign(Object.create(base), {nPage:1, bRename:false, bOverlay:false}));
+        t.spawn(new Proxy({nPage:1, bRename:false, bOverlay:false}, {has(){throw 1}}));",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 2);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests.len(), 6);
 }
 
 #[test]
