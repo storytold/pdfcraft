@@ -2837,6 +2837,23 @@ fn tiny_font_sizes_keep_their_precision_on_a_huge_user_unit_page() {
     }
 }
 
+/// #7277: the size stored in `/DA` is rounded to six digits (on a `/UserUnit 75000` page 1 pt is
+/// 1.33333e-5, below 1/75000), and passing a size read back from `props` to `set_font_size`
+/// is accepted, while one clearly under the minimum is refused.
+#[test]
+fn a_size_read_back_from_the_comment_is_accepted_at_the_minimum() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 75000 >>",
+    ]);
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: 1.0 / 75000.0 };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let read = props(&doc, 0, index).unwrap().font_size.unwrap();
+    set_font_size(&mut doc, 0, index, read, &meta("")).unwrap();
+    assert!(matches!(set_font_size(&mut doc, 0, index, read * 0.9, &meta("")), Err(AnnotError::Invalid(_))));
+}
+
 #[test]
 fn text_boxes_and_callouts_can_change_fill_and_border() {
     let mut doc = fixture();

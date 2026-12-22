@@ -1288,10 +1288,11 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
     }
     // A caller that divided a point size by `/UserUnit` (a float) can land a hair under the
-    // minimum; allow that much.
+    // minimum, and a size read back from `/DA` is rounded to the six digits `size_n` writes
+    // (up to 5e-6 of itself); allow that much.
     let min = min_font_size(doc, page);
-    if !size.is_finite() || size < min * (1.0 - 1e-6) || size > 400.0 {
-        return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
+    if !size.is_finite() || size < min * (1.0 - 1e-5) || size > 400.0 {
+        return Err(AnnotError::Invalid("font size must be at least 1 pt as displayed and at most 400 user units".into()));
     }
     refuse_foreign_text(doc, &d)?;
     let snug = is_snug(&d);

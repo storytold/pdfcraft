@@ -279,7 +279,7 @@ impl ShapedFonts {
             let Some(name) = self.names.get(k / GLYPHS_PER_FONT) else { continue };
             let code = u8::try_from(k % GLYPHS_PER_FONT + 1).unwrap_or(1);
             if *current != Some(k / GLYPHS_PER_FONT) {
-                out.extend(format!("/{name} {} Tf ", n(size)).bytes());
+                out.extend(format!("/{name} {} Tf ", size_n(size)).bytes());
                 *current = Some(k / GLYPHS_PER_FONT);
             }
             out.extend(format!("1 0 0 1 {} {} Tm ", n(pen), n(y)).bytes());
@@ -311,7 +311,7 @@ impl ShapedFonts {
             match p {
                 Piece::Latin(s) => {
                     if current.take().is_some() {
-                        out.extend(format!("/{latin} {} Tf ", n(size)).bytes());
+                        out.extend(format!("/{latin} {} Tf ", size_n(size)).bytes());
                     }
                     out.extend(format!("1 0 0 1 {} {} Tm ", n(pen), n(y)).bytes());
                     out.extend(literal(&encode(s)));
@@ -527,6 +527,22 @@ pub fn store_streams(doc: &mut Document, d: &mut Dict) {
     walk_dict(doc, d, 0);
 }
 
+/// Format a font size for `Tf`: like [`n`] from 1 up, but a smaller size keeps six significant
+/// digits, so one that `/UserUnit` made tiny (1 pt on a page whose unit is 4096 is 0.000244 user
+/// units) is not rounded to 0, which readers take as "no size".
+fn size_n(v: f64) -> String {
+    if !v.is_finite() || v >= 1.0 {
+        return n(v);
+    }
+    if v <= 0.0 {
+        return n(0.0);
+    }
+    // At most 12 decimals keeps six digits down to sizes of 1e-7, far below any page's 1 pt.
+    let decimals = (5 - v.log10().floor() as i64).clamp(3, 12) as usize;
+    let s = format!("{v:.decimals$}");
+    s.trim_end_matches('0').trim_end_matches('.').into()
+}
+
 /// Format a number for content streams (up to three decimals).
 fn n(v: f64) -> String {
     let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
@@ -571,6 +587,23 @@ mod tests {
         assert!(matches!(font.get(b"ToUnicode"), Some(Object::Ref(_))));
         let procs = font.get(b"CharProcs").and_then(Object::as_dict).unwrap();
         assert!(procs.iter().count() == 2 && procs.iter().all(|(_, v)| matches!(v, Object::Ref(_))));
+    }
+
+    /// A size `/UserUnit` made tiny (1 pt on a page whose unit is 4096) is kept by both font
+    /// selections of a mixed Thai and Latin line, not rounded to 0 ("no size" to readers).
+    #[test]
+    fn a_tiny_size_survives_the_font_switches_of_a_mixed_line() {
+        let clusters = [cluster("ก", 2)];
+        let mut fonts = Dict::new();
+        let made = ShapedFonts::new(&clusters, |_, _| Ok(boxed(0.5)), &Dict::new(), &mut fonts, "PCTh", &mut |o| o).unwrap();
+        let size = 1.0 / 4096.0;
+        let mut line = Vec::new();
+        let pieces = [Piece::Latin("a".into()), Piece::Shaped(clusters.to_vec()), Piece::Latin("b".into())];
+        made.show_line(&mut line, &pieces, 0.0, 0.0, size, "Helv", |s| s.as_bytes().to_vec(), |_| 0.0, &mut None);
+        let shown = String::from_utf8_lossy(&line).into_owned();
+        assert_eq!(shown.matches(" Tf").count(), 2, "{shown}");
+        assert!(!shown.contains(" 0 Tf"), "{shown}");
+        assert!(shown.contains("/PCTh1 0.000244141 Tf") && shown.contains("/Helv 0.000244141 Tf"), "{shown}");
     }
 
     #[test]
