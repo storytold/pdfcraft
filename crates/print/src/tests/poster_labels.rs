@@ -96,6 +96,8 @@ fn a_label_takes_its_wording_from_the_template() {
         poster_tile_label("  ", 0, 0, 0, 1, 1),
         POSTER_LABEL_ENGLISH.replace("{page}", "1").replace("{row}", "1").replace("{rows}", "1").replace("{column}", "1").replace("{columns}", "1")
     );
+    assert_eq!(poster_tile_label("Страница {page}", 0, 0, 0, 1, 1), "Page 1: row 1 of 1, column 1 of 1", "a script the sheet can't draw: English");
+    assert_eq!(poster_tile_label("Page {page} œ š ž", 0, 0, 0, 1, 1), "Page 1 œ š ž", "French and Czech letters are drawable");
     assert_eq!(poster_tile_label("{column}/{columns} {row}/{rows} p{page} {x}", 0, 1, 2, 5, 6), "3/6 2/5 p1 {x}", "any order, unknown braces kept");
     let sheets = layout(&[(200.0, 300.0)], &Settings { label_template: GERMAN.into(), ..poster(vec![0], true) }).unwrap();
     assert_eq!(sheets[1].texts[0].text, "Seite 1: Zeile 1 von 2, Spalte 2 von 2 (Größe für Käse)", "the preview's sheets carry the same text");
@@ -107,4 +109,17 @@ fn accented_labels_print_and_read_back() {
     let sheets = layout(&[(200.0, 300.0)], &settings).unwrap();
     assert!(sheets.iter().all(|s| s.texts[0].text.contains("Größe für Käse")));
     read_back_labels(&settings);
+}
+
+#[test]
+fn every_win_ansi_mark_has_its_code() {
+    let marks = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
+    let codes = [
+        0x80, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8E, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A,
+        0x9B, 0x9C, 0x9E, 0x9F,
+    ];
+    assert_eq!(marks.chars().count(), codes.len());
+    for (ch, code) in marks.chars().zip(codes) {
+        assert_eq!(crate::imposition::literal(&ch.to_string()), format!("\\{code:03o}"), "{ch}");
+    }
 }

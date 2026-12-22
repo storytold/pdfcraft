@@ -856,6 +856,7 @@ mod tests {
         crate::i18n::set_current(crate::i18n::fixture_lang("de", ""));
         let untranslated = draft.settings(1, &[]).unwrap();
         crate::i18n::set_current(previous);
+        assert_eq!(untranslated.label_template, print::POSTER_LABEL_ENGLISH, "the interface's English key is the print crate's default");
         assert_eq!(words(&translated), "Seite 1: Zeile 1 von 1, Spalte 1 von 1");
         assert_eq!(words(&untranslated), "Page 1: row 1 of 1, column 1 of 1", "English fallback");
     }

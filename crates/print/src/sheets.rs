@@ -163,9 +163,12 @@ pub const POSTER_LABEL_ENGLISH: &str = "Page {page}: row {row} of {rows}, column
 /// The label of tile (`row`, `column`), both 0-based, of a `rows` × `columns` poster of page
 /// `page` (0-based): where the sheet goes when the poster is put together. `template` is the
 /// wording, with `{page}`, `{row}`, `{rows}`, `{column}` and `{columns}` filled in, in any order;
-/// empty means [`POSTER_LABEL_ENGLISH`].
+/// empty means [`POSTER_LABEL_ENGLISH`], and so does one with a character the printed sheet's font
+/// (a standard 14 font in WinAnsi) cannot draw.
 pub fn poster_tile_label(template: &str, page: usize, row: usize, column: usize, rows: usize, columns: usize) -> String {
-    let template = if template.trim().is_empty() { POSTER_LABEL_ENGLISH } else { template };
+    // A wording the sheet's font cannot draw would print as `?`; English reads better.
+    let drawable = |c: char| matches!(c, ' '..='~') || crate::imposition::win_ansi(c).is_some();
+    let template = if template.trim().is_empty() || !template.chars().all(drawable) { POSTER_LABEL_ENGLISH } else { template };
     let values = [
         ("{page}", page.saturating_add(1)),
         ("{row}", row.saturating_add(1)),

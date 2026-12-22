@@ -18,11 +18,22 @@ fn n(v: f64) -> String {
 
 /// The WinAnsi code of `ch` outside printable ASCII: Latin-1 as itself, and the typographic marks
 /// WinAnsi puts at 0x80 to 0x9F. `None` for anything the encoding lacks.
-fn win_ansi(ch: char) -> Option<u8> {
+pub(crate) fn win_ansi(ch: char) -> Option<u8> {
     match ch {
         '\u{A0}'..='\u{FF}' => u8::try_from(u32::from(ch)).ok(),
         '\u{20AC}' => Some(0x80),
+        '\u{201A}' => Some(0x82),
+        '\u{192}' => Some(0x83),
+        '\u{201E}' => Some(0x84),
         '\u{2026}' => Some(0x85),
+        '\u{2020}' => Some(0x86),
+        '\u{2021}' => Some(0x87),
+        '\u{2C6}' => Some(0x88),
+        '\u{2030}' => Some(0x89),
+        '\u{160}' => Some(0x8A),
+        '\u{2039}' => Some(0x8B),
+        '\u{152}' => Some(0x8C),
+        '\u{17D}' => Some(0x8E),
         '\u{2018}' => Some(0x91),
         '\u{2019}' => Some(0x92),
         '\u{201C}' => Some(0x93),
@@ -30,6 +41,13 @@ fn win_ansi(ch: char) -> Option<u8> {
         '\u{2022}' => Some(0x95),
         '\u{2013}' => Some(0x96),
         '\u{2014}' => Some(0x97),
+        '\u{2DC}' => Some(0x98),
+        '\u{2122}' => Some(0x99),
+        '\u{161}' => Some(0x9A),
+        '\u{203A}' => Some(0x9B),
+        '\u{153}' => Some(0x9C),
+        '\u{17E}' => Some(0x9E),
+        '\u{178}' => Some(0x9F),
         _ => None,
     }
 }
