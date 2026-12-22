@@ -8351,6 +8351,8 @@ fn ungroup_ignores_a_default_colour_space_the_form_cannot_paint_in() {
     for content in [
         "/DeviceRGB cs 1 0 0 sc 0 0 10 10 re f",
         "/Palette cs 0 sc 0 0 10 10 re f",
+        "/DefaultRGB cs 1 0 0 sc 0 0 10 10 re f",
+        "0 g q 9 0 0 9 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /DefaultRGB ID abc EI Q",
         "0 g q 9 0 0 9 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q",
         "0 g /Missing Do",
     ] {

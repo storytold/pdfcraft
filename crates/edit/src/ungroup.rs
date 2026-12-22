@@ -487,7 +487,9 @@ fn may_paint_in(doc: &Document, resources: &Dict, op: &Op, key: &[u8]) -> bool {
 }
 
 /// Whether the image with dictionary `image` (an XObject's, or an inline image's with its short
-/// keys) has samples in the device space `key` remaps. One that names no colour space may.
+/// keys) has samples in the device space `key` remaps. One that names no colour space may. A
+/// stencil mask has none: it paints in the current colour, which the form either selects with an
+/// operator [`may_paint_in`] reads or inherits from the page, already mapped by the page.
 fn image_uses(doc: &Document, resources: &Dict, image: &Dict, key: &[u8]) -> bool {
     let entry = |long: &[u8], short: &[u8]| image.get(long).or_else(|| image.get(short));
     if entry(b"ImageMask", b"IM").is_some_and(|m| matches!(*doc.resolve(m), Object::Bool(true))) {
@@ -499,7 +501,8 @@ fn image_uses(doc: &Document, resources: &Dict, image: &Dict, key: &[u8]) -> boo
 /// How deep [`space_uses`] follows a colour space's base or alternate; deeper ones count as used.
 const MAX_SPACE_NESTING: usize = 4;
 
-/// Whether colour space `cs`, or the one it is based on, is the device space `key` remaps.
+/// Whether colour space `cs`, or the one it is based on, is the device space `key` remaps or the
+/// entry `key` itself.
 fn space_uses(doc: &Document, resources: &Dict, cs: &Object, key: &[u8], depth: usize) -> bool {
     if depth > MAX_SPACE_NESTING {
         return true;
@@ -512,9 +515,12 @@ fn space_uses(doc: &Document, resources: &Dict, cs: &Object, key: &[u8], depth: 
             b"DeviceCMYK" | b"CMYK" => key == b"DefaultCMYK",
             // Its patterns are read where they are selected.
             b"Pattern" => false,
+            // Selected by its own name, the entry has to stay reachable, and the merge leaves the
+            // form's default spaces out.
+            name if name == key => true,
             name => {
-                let spaces = resources.get(b"ColorSpace").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
-                base(spaces.get(name))
+                let spaces = resources.get(b"ColorSpace").map(|x| doc.resolve(x));
+                base(spaces.as_ref().and_then(|x| x.as_dict()).and_then(|d| d.get(name)))
             }
         },
         Object::Array(a) => match a.first().map(|f| doc.resolve(f)).as_ref().and_then(|f| f.as_name()) {
