@@ -171,6 +171,9 @@ pub struct CommentView {
     /// The annotation tool took the open press (it did not answer `Ignored`): the drag, release and cancel are its,
     /// not the text selection's.
     pub(crate) tool_pressed: bool,
+    /// A double-click on a text markup opened it from the canvas tool (page, screen point): the page body takes
+    /// it after the tool host ran, to remember the group member under the pointer ([`Self::member`]).
+    pub(crate) opened_at: Option<(usize, Pos2)>,
     /// Snapshot of `(page, index)` comment slot identity from the last `DocInfo`, used to detect
     /// when an edit removes or shifts `/Annots` entries under an active selection or editor.
     pub(crate) slots: std::collections::HashMap<(usize, usize), CommentSlot>,
