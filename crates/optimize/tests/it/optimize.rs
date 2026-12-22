@@ -5,8 +5,8 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
 use pdfcraft_filters::{Filter, Params};
 use pdfcraft_optimize::{
-    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Settings, SpaceCategory, audit_space,
-    effective_resolutions, optimize,
+    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, ReduceQuality, Settings, SpaceCategory,
+    audit_space, effective_resolutions, optimize,
 };
 
 /// What image `s` decodes to, its fax or JBIG2 data included, with no limit on the work: the
@@ -83,6 +83,78 @@ fn stream(doc: &Document, r: ObjRef) -> Stream {
         Object::Stream(s) => s.clone(),
         _ => panic!("not a stream"),
     }
+}
+
+#[test]
+fn print_preserves_a_jpeg_soft_mask_also_drawn_as_a_picture() {
+    let mut doc = Document::new_empty();
+    let mask = image(&mut doc, 600, 600, 1, true, None);
+    let base = image(&mut doc, 600, 600, 3, true, Some(mask));
+    // The base is a resource but the page only paints its mask as a picture.
+    // A comparable unmasked JPEG is a positive control, with different dimensions
+    // so resource deduplication cannot coalesce it with the mask.
+    let control = image(&mut doc, 600, 601, 1, true, None);
+    page(&mut doc, &[("Mask", mask), ("Base", base), ("Control", control)], "q 72 0 0 72 0 0 cm /Mask Do Q q 72 0 0 72 80 0 cm /Control Do Q");
+    let before = stream(&doc, mask);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+    let after = stream(&doc, mask);
+    assert_eq!(after.dict.int(b"Width"), before.dict.int(b"Width"));
+    assert_eq!(after.raw, before.raw);
+    assert!(stream(&doc, control).dict.int(b"Width").is_some_and(|width| (1..600).contains(&width)), "an ordinary JPEG is still downsampled");
+}
+
+#[test]
+fn print_reduces_photos_and_preserves_line_art_and_masks() {
+    // Synthetic images of 600 pixels painted one inch wide are above Print's threshold.
+    let mut doc = Document::new_empty();
+    let photo = image(&mut doc, 600, 600, 3, true, None);
+    let boundary = image(&mut doc, 450, 450, 1, true, None);
+    let gray = image(&mut doc, 600, 600, 1, false, None);
+    let color = image(&mut doc, 600, 600, 3, false, None);
+    let bits = bilevel(600, 600, false);
+    let mono = mono_image(&mut doc, 600, 600, &bits, None, &[("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))]);
+    let soft_mask = image(&mut doc, 600, 600, 1, false, None);
+    let soft_masked = image(&mut doc, 600, 600, 3, true, Some(soft_mask));
+    let hard_mask = stencil(&mut doc, 600, 600);
+    let hard_masked = image(&mut doc, 600, 600, 3, true, None);
+    let mut masked_stream = stream(&doc, hard_masked);
+    masked_stream.dict.set(b"Mask".to_vec(), Object::Ref(hard_mask));
+    doc.set(hard_masked, Object::Stream(masked_stream));
+    let alternate = image(&mut doc, 600, 600, 3, false, None);
+    let mut alternates = Dict::new();
+    alternates.set(b"Image".to_vec(), Object::Ref(alternate));
+    alternates.set(b"DefaultForPrinting".to_vec(), Object::Bool(true));
+    let mut photo_stream = stream(&doc, photo);
+    photo_stream.dict.set(b"Alternates".to_vec(), Object::Array(vec![Object::Dict(alternates)]));
+    doc.set(photo, Object::Stream(photo_stream));
+    let preserved = [gray, color, mono, soft_masked, soft_mask, hard_masked, hard_mask, alternate].map(|r| (r, stream(&doc, r)));
+    page(
+        &mut doc,
+        &[("P", photo), ("B", boundary), ("G", gray), ("C", color), ("M", mono), ("S", soft_masked), ("H", hard_masked)],
+        "q 72 0 0 72 0 0 cm /P Do Q q 72 0 0 72 80 0 cm /B Do Q q 72 0 0 72 160 0 cm /G Do Q \
+         q 72 0 0 72 240 0 cm /C Do Q q 72 0 0 72 320 0 cm /M Do Q q 72 0 0 72 400 0 cm /S Do Q q 72 0 0 72 480 0 cm /H Do Q",
+    );
+    let photo_before = stream(&doc, photo);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+
+    let photo_after = stream(&doc, photo);
+    assert_eq!(photo_after.dict.int(b"Width"), Some(300));
+    assert_eq!(photo_after.dict.int(b"Height"), Some(300));
+    assert_eq!(photo_after.dict.name(b"Filter"), Some(&b"DCTDecode"[..]));
+    assert_eq!(photo_after.dict.get(b"Alternates"), photo_before.dict.get(b"Alternates"));
+    assert!(photo_after.raw.len() < photo_before.raw.len());
+    assert_eq!(stream(&doc, boundary).dict.int(b"Width"), Some(450), "at the threshold there is no downsampling");
+    for (r, expected) in &preserved {
+        assert_eq!(&stream(&doc, *r), expected, "image {r:?} stays at its original resolution and samples");
+    }
+
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let pages = pdfcraft_annot::page_refs(&saved).unwrap();
+    let resources = saved.resolve(saved.get(pages[0]).as_dict().unwrap().get(b"Resources").unwrap());
+    let images = saved.resolve(resources.as_dict().unwrap().get(b"XObject").unwrap());
+    let saved_mono = images.as_dict().unwrap().reference(b"M").unwrap();
+    assert_eq!(decoded_image(&saved, &stream(&saved, saved_mono)).unwrap(), bits, "the reopened copy has identical 1-bit samples");
 }
 
 #[test]
@@ -172,7 +244,7 @@ fn images_are_measured_where_drawn_and_downsampled() {
     let b = stream(&doc, big);
     assert_eq!((b.dict.int(b"Width"), b.dict.int(b"Height"), b.dict.name(b"Filter")), (Some(300), Some(300), Some(&b"DCTDecode"[..])));
     let m = stream(&doc, masked);
-    let sm = stream(&doc, mask);
+    let sm = stream(&doc, m.dict.reference(b"SMask").unwrap());
     assert_eq!((m.dict.int(b"Width"), sm.dict.int(b"Width")), (Some(150), Some(150)), "the soft mask follows its image");
     assert_eq!(sm.dict.name(b"Filter"), Some(&b"FlateDecode"[..]));
     assert_eq!(stream(&doc, small).dict.int(b"Width"), Some(100));
@@ -191,6 +263,28 @@ fn images_are_measured_where_drawn_and_downsampled() {
     // Top-left image area (36..180 x 600..744 user → y from the top 48..192): drawn, not white.
     let i = ((100 * out.width + 100) * 4) as usize;
     assert_ne!(&out.rgba[i..i + 3], &[255, 255, 255]);
+}
+
+#[test]
+fn a_soft_mask_shared_with_an_image_that_is_not_resized_stays_as_it_was() {
+    let mut doc = Document::new_empty();
+    let mask = image(&mut doc, 800, 800, 1, false, None);
+    let big = image(&mut doc, 800, 800, 3, false, Some(mask));
+    let small = image(&mut doc, 800, 800, 3, false, Some(mask));
+    let mask_before = stream(&doc, mask);
+    // `big` is drawn at 800 ppi and is downsampled; `small` is drawn at 100 ppi and is left alone.
+    page(&mut doc, &[("A", big), ("B", small)], "q 72 0 0 72 36 36 cm /A Do Q q 576 0 0 576 36 200 cm /B Do Q");
+    optimize(&mut doc, &Settings::default()).unwrap();
+    assert_eq!(stream(&doc, big).dict.int(b"Width"), Some(150));
+    let own = stream(&doc, big).dict.reference(b"SMask").unwrap();
+    assert_ne!(own, mask, "the resized image gets its own mask");
+    assert_eq!(stream(&doc, own).dict.int(b"Width"), Some(150));
+    let samples = decoded_image(&doc, &stream(&doc, own)).unwrap();
+    assert_eq!(samples.len(), 150 * 150);
+    assert!(samples.iter().any(|&v| v != 0), "the resized mask keeps its samples");
+    assert_eq!(stream(&doc, small).dict.reference(b"SMask"), Some(mask));
+    let kept = stream(&doc, mask);
+    assert_eq!((kept.dict.int(b"Width"), kept.raw), (Some(800), mask_before.raw));
 }
 
 #[test]
@@ -773,7 +867,8 @@ fn eight_bit_black_and_white_with_a_soft_mask_counts_the_mask_as_stored() {
     optimize(&mut doc, &Settings::default()).unwrap();
     let s = stream(&doc, img);
     assert_eq!((s.dict.int(b"BitsPerComponent"), s.dict.name(b"Filter")), (Some(8), Some(&b"DCTDecode"[..])), "{:?}", s.dict);
-    assert!(!stream(&doc, mask).dict.contains(b"DecodeParms"));
+    let own = s.dict.reference(b"SMask").unwrap();
+    assert!(!stream(&doc, own).dict.contains(b"DecodeParms"));
 }
 
 /// Eight-bit grey images of only black and white (as some scanners and converters write scans)
@@ -5915,7 +6010,8 @@ fn png_prediction_shrinks_resampled_images_and_their_masks_to_the_same_samples()
         page(&mut doc, &[("Im", img)], "q 72 0 0 72 36 36 cm /Im Do Q");
         let report = optimize(&mut doc, &zip_settings(predictor)).unwrap();
         assert_eq!(report.images_resampled, 1, "{report:?}");
-        let (i, m) = (stream(&doc, img), stream(&doc, mask));
+        let i = stream(&doc, img);
+        let m = stream(&doc, i.dict.reference(b"SMask").unwrap());
         let samples = (decoded_image(&doc, &i).unwrap(), decoded_image(&doc, &m).unwrap());
         (report.images_predicted, [predicted(&i), predicted(&m)], i.raw.len() + m.raw.len(), samples)
     };

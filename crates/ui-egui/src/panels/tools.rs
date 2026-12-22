@@ -88,7 +88,8 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     let mut row = ListRow::new(tl!(g.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(g.icon)));
     row = row.hue(data_hue(g), HueTarget::Icon);
     if let Some(b) = g.badge {
-        row = row.trailing_named(tl!(b).to_owned(), tl!(b).to_owned());
+        let badge = Badge::new(tl!(b).to_owned()).variant(Variant::look(Emphasis::Soft, Tone::Info));
+        row = row.trailing_field(badge, |_| {});
     }
     let pin_name = if pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") }.to_owned();
     let face = TrailingFace::Icon(IconSpec::svg(IconId::new("pin")));
@@ -167,20 +168,23 @@ enum Line {
     Item(&'static ToolItem),
 }
 
-/// One item row: its icon, label and the availability chip.
+/// One item row: its icon, label and the availability chip, if it has one.
 fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> {
     let ready = item.availability == Availability::Ready;
-    let chip = match item.availability {
-        Availability::Ready => tl!("Ready"),
-        Availability::Planned(m) => m,
-        Availability::Provider => "AI",
-    };
-    let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
-    let row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
+    let mut row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon)));
+    if let Some(chip) = availability_chip(item.availability) {
+        row = row.trailing_field(Badge::new(chip).variant(Variant::look(Emphasis::Soft, Tone::Neutral)), |_| {});
+    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
+}
+
+/// The chip beside a tool in a tool group: none for a tool that works, "Coming soon" for one that
+/// isn't there yet, "AI" for one that needs a provider (#1839).
+pub(super) fn availability_chip(a: Availability) -> Option<String> {
+    match a {
+        Availability::Ready => None,
+        Availability::Planned(_) => Some(tl!("Coming soon").to_string()),
+        Availability::Provider => Some("AI".to_string()),
     }
 }
 
@@ -191,8 +195,11 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
-    if let Availability::Planned(m) = g.availability {
-        Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
+    if let Availability::Planned(_) = g.availability {
+        // The sentence names the chip rows show, from the chip's own translation, so the two
+        // cannot drift apart in a language that translates one but not the other (#9961).
+        let chip = tl!("Coming soon");
+        Notice::new(Tone::Info, crate::i18n::fmt(tl!("Items marked {chip} are not available yet."), &[("chip", chip)])).show(ui);
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
