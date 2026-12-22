@@ -1,6 +1,6 @@
 use super::{
-    CosError, DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope,
-    is_vertical, num, overlaps, page_streams, res_dict,
+    DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical, num,
+    overlaps, page_streams, res_dict, type3_glyph_shift,
 };
 
 /// Drop every `replaced` name of the XObject resources `xo` that the rewritten `content` no
@@ -13,7 +13,7 @@ use super::{
 /// fonts' cleanup, an allowance of its own when no Type 3 font is listed), the walk passes
 /// 2,000,000 operators, or the parser can't read all of such a form or of `content`.
 /// Corrupt data in such a form is read, tolerantly, up to the damage, which may be nothing.
-pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, replaced: &[Vec<u8>], content: &[Vec<u8>]) -> Result<(), CosError> {
+pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, replaced: &[Vec<u8>], content: &[Vec<u8>]) -> Result<(), RedactError> {
     if replaced.is_empty() {
         return Ok(());
     }
@@ -292,12 +292,15 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
 /// replaced by a private copy on its node, so a dictionary object shared with other nodes is
 /// left as it is for them. Retired properties are likewise unlinked only when none of the
 /// holder's pages or inheriting forms names them. Fails closed when use cannot be determined.
+/// A doomed XObject or retired property list is matched under every generation the document reads
+/// it by ([`with_aliases`]).
 pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_properties: &[Object]) -> Result<(), RedactError> {
     crate::type3::unlink_type3(doc)?;
     if doomed.is_empty() && retired_properties.is_empty() {
         return Ok(());
     }
-    let doomed: HashSet<ObjRef> = doomed.iter().copied().collect();
+    let doomed = with_aliases(doc, doomed);
+    let retired_properties = &with_property_aliases(doc, retired_properties);
     let (holders, _) = resource_holders(doc);
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
@@ -313,10 +316,14 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
             continue;
         }
         let mut contents = Vec::with_capacity(users.len());
+        // Which page each content is, where the page tree lists it.
+        let mut numbers = Vec::with_capacity(users.len());
         for user in &users {
             let page = doc.get(*user).as_dict().cloned().unwrap_or_default();
+            let at = index.get(user).copied();
             // A page whose content cannot be read may still draw the name: fail closed.
-            contents.push(page_streams(doc, &page, index.get(user).copied().unwrap_or(0))?.1);
+            contents.push(page_streams(doc, &page, at.unwrap_or(0))?.1);
+            numbers.push(at.map(|at| at + 1));
         }
         let mut pruned = false;
         // What each page draws through this dictionary, worked out once for all the names.
@@ -329,13 +336,21 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
                     xo.remove(&n);
                     pruned = true;
                 }
-                None => return Err(RedactError::Residue(1)),
+                // A page sharing these resources draws through them forms that can't all be read.
+                None => {
+                    let reason = "a form it draws through resources shared with what was removed can't all be read".to_string();
+                    let page = drawn.iter().zip(&numbers).find(|((_, unknown), _)| *unknown).and_then(|(_, page)| *page);
+                    return Err(match page {
+                        Some(page) => RedactError::PageRefused { page, reason },
+                        None => RedactError::Refused(reason),
+                    });
+                }
             }
         }
         if pruned {
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
-        pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents)?;
+        pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents, &numbers)?;
         if pruned {
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
@@ -347,16 +362,62 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     Ok(())
 }
 
+/// `refs`, and every other reference that reads the same object: in a repaired file whose
+/// cross-reference row and object header give different generations, cos reads the object under
+/// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
+/// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
+fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+    let mut all = HashSet::with_capacity(refs.len());
+    for r in refs {
+        all.insert(*r);
+        let accepted = doc.accepted_generations(r.num);
+        if accepted.contains(&r.generation) {
+            all.extend(accepted.into_iter().map(|generation| ObjRef::new(r.num, generation)));
+        }
+    }
+    all
+}
+
+/// `retired`, and for each reference among them the same reference under every other generation
+/// the document reads its object by ([`with_aliases`]), so a resource naming a removed property
+/// list under its other generation is matched too.
+fn with_property_aliases(doc: &Document, retired: &[Object]) -> Vec<Object> {
+    let mut all = retired.to_vec();
+    for value in retired {
+        if let Object::Ref(r) = value {
+            for alias in with_aliases(doc, &[*r]) {
+                let alias = Object::Ref(alias);
+                if !all.contains(&alias) {
+                    all.push(alias);
+                }
+            }
+        }
+    }
+    all
+}
+
 /// Retire only properties removed from a rewritten scope, preserving names still used by any
 /// content sharing this holder. Different pages' streams must never be concatenated together.
-fn prune_retired_properties(doc: &Document, res: &mut Dict, names: &[Vec<u8>], contents: &[Vec<Vec<u8>>]) -> Result<bool, CosError> {
+/// `pages` are the (1-based) pages whose content `contents` are, in order, named when theirs
+/// refuses; a form's content has none, nor a page the page tree doesn't list.
+fn prune_retired_properties(
+    doc: &Document,
+    res: &mut Dict,
+    names: &[Vec<u8>],
+    contents: &[Vec<Vec<u8>>],
+    pages: &[Option<usize>],
+) -> Result<bool, RedactError> {
     if names.is_empty() {
         return Ok(false);
     }
     let mut used = HashSet::new();
-    for content in contents {
+    for (i, content) in contents.iter().enumerate() {
         // Each is one page's content or one form's, with the allowance of a page.
-        for op in resource_ops(doc, &mut DecodeBudget::page(), res, content)? {
+        let ops = resource_ops(doc, &mut DecodeBudget::page(), res, content).map_err(|e| match pages.get(i).copied().flatten() {
+            Some(page) => e.on_page(page),
+            None => e,
+        })?;
+        for op in ops {
             if matches!(op.op.as_slice(), b"BDC" | b"DP")
                 && let Some(name) = op.last_name()
             {
@@ -384,7 +445,7 @@ fn prune_retired_properties(doc: &Document, res: &mut Dict, names: &[Vec<u8>], c
 /// Unlink retired properties and `doomed` XObjects from the resources of the forms reachable from
 /// the page-tree `holders`, each unless the form's own content (or a form inheriting its
 /// resources) still uses the name. Fails closed when that cannot be determined.
-fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<ObjRef>, retired: &[Object]) -> Result<(), CosError> {
+fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<ObjRef>, retired: &[Object]) -> Result<(), RedactError> {
     if retired.is_empty() && doomed.is_empty() {
         return Ok(());
     }
@@ -400,7 +461,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
                 continue;
             }
             if seen.len() > 1_000_000 {
-                return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect shared form resources".into() });
+                return Err(RedactError::Refused("the forms the document's resources draw are more than can be followed".into()));
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
@@ -422,7 +483,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             if pruned {
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
             }
-            pruned |= prune_retired_properties(doc, &mut res, &names, &[vec![data]])?;
+            pruned |= prune_retired_properties(doc, &mut res, &names, &[vec![data]], &[])?;
             if pruned {
                 doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
             }
@@ -432,7 +493,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
     Ok(())
 }
 
-fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, CosError> {
+fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
     let mut pruned = false;
     if doomed_names.is_empty() {
         return Ok(false);
@@ -442,7 +503,9 @@ fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doo
         match any_draws(&drawn, name) {
             Some(true) => {}
             Some(false) => pruned |= xo.remove(name).is_some(),
-            None => return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect shared form resources".into() }),
+            None => {
+                return Err(RedactError::Refused("a form that may still draw what was removed draws forms that can't all be read".into()));
+            }
         }
     }
     Ok(pruned)
@@ -479,14 +542,16 @@ pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Op
 /// when that can't all be read: the parser can't read all of `content` or of such a form, the walk
 /// passes 2,000,000 operators, or such a form doesn't decode or runs past `budget`. Operators are
 /// read one at a time, so the walk stops at one past the limit rather than holding them all.
-pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>]) -> Result<Vec<Op>, CosError> {
+pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>]) -> Result<Vec<Op>, RedactError> {
     const MAX_OPS: usize = 2_000_000;
     let joined = Pieces::join(content);
     let mut read = pdfcraft_content::ops(joined.data());
     let mut ops: Vec<Op> = read.by_ref().take(MAX_OPS + 1).collect();
     // Under the limit the reader ran to the end, so `skipped` counts all of it.
     if read.skipped() > 0 || ops.len() > MAX_OPS {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully read the content that uses these resources".into() });
+        return Err(RedactError::Refused(
+            "content that draws with its resources has bytes that can't be read, or more than 2,000,000 operators".into(),
+        ));
     }
     let xobjects = res_dict(doc, res, b"XObject");
     let mut seen = HashSet::new();
@@ -500,12 +565,19 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
             && s.dict.name(b"Subtype") == Some(b"Form")
             && s.dict.get(b"Resources").is_none_or(|r| doc.resolve(r).as_dict().is_none())
         {
-            let data = budget.decode(&doc.with_direct_parms(s))?;
+            // Past what the page may read where the budget refused it; a form that doesn't decode
+            // says why.
+            let refused = budget.refused();
+            let data = budget
+                .decode(&doc.with_direct_parms(s))
+                .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
             let mut read = pdfcraft_content::ops(&data);
             ops.extend(read.by_ref().take((MAX_OPS + 1).saturating_sub(ops.len())));
             // `seen` gains at most one form for each `Do` in `ops`, so this bounds it too.
             if ops.len() > MAX_OPS || read.skipped() > 0 {
-                return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect inherited form resources".into() });
+                return Err(RedactError::Refused(
+                    "a form without resources of its own has bytes that can't be read, or takes what draws with those resources past 2,000,000 operators".into(),
+                ));
             }
         }
         cursor += 1;
@@ -513,7 +585,7 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
     Ok(ops)
 }
 
-pub(crate) fn prune_properties(doc: &Document, budget: &mut DecodeBudget, res: &mut Dict, content: &[Vec<u8>]) -> Result<Vec<Object>, CosError> {
+pub(crate) fn prune_properties(doc: &Document, budget: &mut DecodeBudget, res: &mut Dict, content: &[Vec<u8>]) -> Result<Vec<Object>, RedactError> {
     let mut properties = res_dict(doc, res, b"Properties");
     if properties.is_empty() {
         return Ok(Vec::new());
@@ -536,7 +608,7 @@ pub(crate) fn prune_properties(doc: &Document, budget: &mut DecodeBudget, res: &
     Ok(retired)
 }
 
-pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, res: &mut Dict, content: &[Vec<u8>]) -> Result<(), CosError> {
+pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, res: &mut Dict, content: &[Vec<u8>]) -> Result<(), RedactError> {
     let ops = resource_ops(doc, budget, res, content)?;
     let mut xo = res_dict(doc, res, b"XObject");
     let names: Vec<Vec<u8>> = xo.iter().map(|(n, _)| n.to_vec()).collect();
@@ -549,32 +621,35 @@ pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, re
     Ok(())
 }
 
+/// What an ExtGState's `/Font` sets: metrics, vertical writing, size and a Type 3 font matrix's skew and translation.
+pub(super) type ExtGStateFont = (Rc<Metrics>, bool, f64, Option<Matrix>);
+
 /// The font, writing direction and size an ExtGState's `/Font [font size]` entry sets, as `Tf`
-/// would (ISO 32000-2 §8.4.5); `None` when `name` sets no font. The metrics are cached with the
-/// fonts `Tf` names, under a key no resource name can take (a name cannot hold a null byte).
+/// would (ISO 32000-2 §8.4.5); `None` when `name` sets no font. The metrics are cached apart from
+/// the fonts `Tf` names, so an ExtGState name can never be taken for a font resource name (a name
+/// can hold any byte, `#00` included).
 pub(super) fn extgstate_font(
     doc: &Document,
     scope: &mut Scope<'_>,
     ext_gstates: &Dict,
     name: &[u8],
     fallback: &Rc<Metrics>,
-) -> Option<(Rc<Metrics>, bool, f64)> {
+) -> Option<ExtGStateFont> {
     let state = doc.resolve(ext_gstates.get(name)?).as_dict().cloned()?;
     let entry = doc.resolve(state.get(b"Font")?).as_array().cloned()?;
     let [font, size] = entry.as_slice() else { return None };
     let size = doc.resolve(size).as_f64()?;
-    let font_dict = doc.resolve(font).as_dict().cloned();
-    let vertical = font_dict.as_ref().is_some_and(|d| is_vertical(doc, d));
-    let key = [b"\0".as_slice(), name].concat();
-    let metrics = match scope.fonts.get(&key) {
-        Some(m) => m.clone(),
+    let (metrics, vertical, _, glyph_shift) = match scope.gs_fonts.get(name) {
+        Some(f) => f.clone(),
         None => {
+            let font_dict = doc.resolve(font).as_dict().cloned();
             let m = font_dict.as_ref().map(|d| Rc::new(Metrics::from_dict(doc, d))).unwrap_or_else(|| fallback.clone());
-            scope.fonts.insert(key, m.clone());
-            m
+            let f = (m, font_dict.as_ref().is_some_and(|d| is_vertical(doc, d)), false, font_dict.as_ref().and_then(|d| type3_glyph_shift(doc, d)));
+            scope.gs_fonts.insert(name.to_vec(), f.clone());
+            f
         }
     };
-    Some((metrics, vertical, size))
+    Some((metrics, vertical, size, glyph_shift))
 }
 
 /// Drop every `/Pattern` entry this scope saw selected but no surviving painting operator drew

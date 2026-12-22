@@ -7,6 +7,8 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::{AddedContent, AddedText, FontFamily};
 use pdfcraft_ui_egui::PdfCraftApp;
 
+use crate::support::AppHarness as _;
+
 /// A PDF of `objects`, numbered from 1 with the catalog first.
 fn pdf(objects: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -45,11 +47,12 @@ fn styled_page() -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(|_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("styled.pdf", None, styled_page()).unwrap();
-        app.set_option("zoom", "150").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "styled.pdf", None, styled_page()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
         app
     });
     crate::support::settle(&mut h);
@@ -96,7 +99,7 @@ fn look(t: &AddedText) -> (FontFamily, bool, bool, f64, [f64; 3]) {
 #[test]
 fn a_new_text_box_takes_the_look_of_the_nearest_visible_text() {
     let mut h = harness();
-    assert!(h.state_mut().execute("edit.text"));
+    assert!(h.execute("edit.text"));
     h.run_steps(2);
     let p = at(&h, 40.0, 160.0);
     click(&mut h, p);
@@ -120,7 +123,7 @@ fn a_new_text_box_takes_the_look_of_the_nearest_visible_text() {
 #[test]
 fn a_style_chosen_in_the_format_panel_is_kept() {
     let mut h = harness();
-    assert!(h.state_mut().execute("edit.text"));
+    assert!(h.execute("edit.text"));
     h.run_steps(2);
     h.get_by_label("Bold").click();
     h.run_steps(2);
