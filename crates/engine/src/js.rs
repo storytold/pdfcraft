@@ -1554,11 +1554,10 @@ impl Session {
                 appearance: Some(pdfcraft_forms::LookPatch { border: Some(None), fill: Some(None), ..Default::default() }),
                 ..Default::default()
             };
-            if turn != 0 {
-                // A turned field keeps its place: the rectangle is already the one on the page.
-                props.rotation = Some((0, turn));
-                props.rect = Some((0, c.rect));
-            }
+            // The field follows the printed form, not the page as displayed, which a new field turns
+            // with. It keeps its place: the rectangle is already the one on the page.
+            props.rotation = Some((0, turn));
+            props.rect = Some((0, c.rect));
             if let Some(cells) = comb {
                 props.max_len = Some(Some(cells));
                 props.flags = vec![(pdfcraft_forms::flags::COMB, true)];
