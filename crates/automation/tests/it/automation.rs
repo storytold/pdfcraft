@@ -7601,13 +7601,7 @@ fn adding_content_through_tools() {
 #[test]
 fn a_rejected_image_replacement_changes_nothing() {
     let dir = workdir("content-bad-image");
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 40, 20);
-        enc.set_color(png::ColorType::Rgb);
-        let mut w = enc.write_header().unwrap();
-        w.write_image_data(&[200u8; 2400]).unwrap();
-    }
+    let png = encode_png(40, 20, craft_image_codecs::ChannelLayout::Rgb, vec![200; 2400]);
     std::fs::write(dir.join("logo.png"), png).unwrap();
     std::fs::write(dir.join("broken.png"), b"not an image").unwrap();
     let mut a = auto(&dir);
