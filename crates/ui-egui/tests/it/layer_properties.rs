@@ -111,6 +111,7 @@ fn an_empty_or_blank_name_cannot_be_accepted() {
     h.run_steps(3);
     assert_eq!(names(&h), ["Red", "Green"], "OK was refused, the dialog is still open");
     type_name(&mut h, "   ");
+    assert!(h.get_by_label("OK").accesskit_node().is_disabled(), "a blank name is as empty as none");
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(names(&h), ["Red", "Green"]);
@@ -140,6 +141,7 @@ fn long_and_unicode_names_are_kept_and_saved() {
     open_properties(&mut h, name);
     type_name(&mut h, &"é".repeat(257));
     h.get_by_label("A layer's name can have at most 256 characters.");
+    assert!(h.get_by_label("OK").accesskit_node().is_disabled());
     type_name(&mut h, &"é".repeat(256));
     ok(&mut h);
     assert_eq!(names(&h)[0].chars().count(), 256);
@@ -242,6 +244,28 @@ fn the_dialog_is_reachable_and_closed_from_the_keyboard() {
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     assert_eq!(names(&h), ["Red", "Lime"]);
+}
+
+#[test]
+fn the_panel_menu_opens_the_properties_of_the_selected_layer() {
+    let mut h = harness();
+    let menu = craft::ui::docking::DockWords::default().panel_menu;
+    // With nothing selected it opens nothing.
+    h.get_by_label(menu.as_str()).click();
+    h.run_steps(2);
+    h.get_by_label("Layer Properties…").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none());
+    // Selecting a row (the eye flips with it) and choosing it opens that layer.
+    h.get_by_role_and_label(Role::TreeItem, "Green").click();
+    h.run_steps(3);
+    h.get_by_label(menu.as_str()).click();
+    h.run_steps(2);
+    h.get_by_label("Layer Properties…").click();
+    h.run_steps(3);
+    type_name(&mut h, "Emerald");
+    ok(&mut h);
+    assert_eq!(names(&h), ["Red", "Emerald"]);
 }
 
 #[test]

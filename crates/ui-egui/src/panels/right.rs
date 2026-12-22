@@ -160,7 +160,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         app.attachment_action(ui.ctx(), id, ai, open);
     }
     if let Some(layer) = result.layer_lead {
-        app.layers_ui.lead = Some(layer);
+        app.layers_ui.lead = app.session.get(id).and_then(|d| d.info.layers.get(layer)).map(|l| (id, l.id));
     }
     if let Some(layer) = result.layer_properties {
         app.open_layer_properties(&ctx, layer);

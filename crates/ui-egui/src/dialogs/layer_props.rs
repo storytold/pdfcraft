@@ -34,8 +34,8 @@ pub(crate) struct NewOpen {
 pub(crate) struct LayersUi {
     props: Option<(DialogId, PropsOpen)>,
     new: Option<(DialogId, NewOpen)>,
-    /// The layer (an index into the document's layers) of the row the panel last selected.
-    pub(crate) lead: Option<usize>,
+    /// The document and the layer (its object id) of the row the panel last selected.
+    pub(crate) lead: Option<(DocId, (u32, u16))>,
 }
 
 fn state_id(state: OutputState) -> &'static str {
@@ -135,10 +135,16 @@ impl PdfCraftApp {
         doc.info.layers.iter().filter(|l| Some(l.id) != except).map(|l| l.name.clone()).collect()
     }
 
-    /// Opens the properties of the layer the Layers panel last had the lead on.
+    /// Opens the properties of the layer the Layers panel last had the lead on, if it is still in the active document.
     pub(crate) fn open_lead_layer_properties(&mut self, ctx: &egui::Context) {
-        let known = self.active.and_then(|i| self.session.get(self.views[i].id)).map(|d| d.info.layers.len());
-        match self.layers_ui.lead.filter(|l| known.is_some_and(|n| *l < n)) {
+        let found = self.active_ids().and_then(|(_, doc)| {
+            let (lead_doc, id) = self.layers_ui.lead?;
+            if lead_doc != doc {
+                return None;
+            }
+            self.session.get(doc)?.info.layers.iter().position(|l| l.id == id)
+        });
+        match found {
             Some(layer) => self.open_layer_properties(ctx, layer),
             None => self.notify_tr("Select a layer in the Layers panel first."),
         }

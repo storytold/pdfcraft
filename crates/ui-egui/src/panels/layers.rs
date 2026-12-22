@@ -153,8 +153,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         {
             toggled = true;
             if cell.column == LOCK {
-                result.edit = Some(pdfcraft_engine::Edit::SetLayerProperties {
-                    layers: vec![info.layers[layer].id],
+                result.edit = info.layers.get(layer).map(|l| pdfcraft_engine::Edit::SetLayerProperties {
+                    layers: vec![l.id],
                     edit: pdfcraft_engine::LayerEdit { locked: Some(cell.on), ..Default::default() },
                 });
             } else if !order.locked(cell.key) {
