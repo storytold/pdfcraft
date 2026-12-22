@@ -14968,7 +14968,7 @@ fn reset_form_refuses_to_drop_protected_comments() {
     let protected_bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes"));
 
     let mut s = Session::new();
-    let id = s.open("protected-drawn.pdf", None, protected_bytes, None).expect("opens protected");
+    let id = s.open("protected-drawn.pdf", None, protected_bytes.clone(), None).expect("opens protected");
     let notes = |s: &Session| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count();
     assert_eq!(notes(&s), 1, "comment annotation present");
 
@@ -14977,9 +14977,14 @@ fn reset_form_refuses_to_drop_protected_comments() {
     let after = page_texts(&s, id).join("\n");
     assert!(after.contains("DEFAULT") && !after.contains("OLD"), "expected default after standalone reset: {after}");
 
-    s.apply(id, Edit::Batch { label: "batched reset".into(), edits: vec![Edit::ResetForm { names: None }] })
+    let mut sb = Session::new();
+    let idb = sb.open("protected-batch.pdf", None, protected_bytes, None).expect("opens protected");
+    sb.apply(idb, Edit::Batch { label: "batched reset".into(), edits: vec![Edit::ResetForm { names: None }] })
         .expect("batched reset preserves comment");
-    assert_eq!(notes(&s), 1, "comment kept after batched reset");
+    let batched = page_texts(&sb, idb).join("\n");
+    assert!(batched.contains("DEFAULT") && !batched.contains("OLD"), "batched reset must relayout: {batched}");
+    let kept = sb.get(idb).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count();
+    assert_eq!(kept, 1, "comment kept after batched reset");
 }
 
 /// Resetting an ancestor container name (such as `form`) expands to both its widget descendants
@@ -15005,6 +15010,35 @@ fn reset_form_expands_ancestor_target_to_widgets_and_drawn_fields() {
     assert!(after.contains("DEFTXT") && !after.contains("OLDTXT"), "drawn field T should reset: {after}");
     let edit_val = s.get(id).unwrap().form.iter().find(|f| f.name == "E").and_then(|f| f.value.first()).cloned();
     assert_eq!(edit_val.as_deref(), Some("DEFEDIT"), "widget field E should reset");
+}
+
+/// An exact AcroForm widget name (e.g. `E`) must reset only that widget and not expand via SOM
+/// to another widget sharing the same template name (`E_2`).
+#[test]
+fn reset_form_exact_widget_name_stays_scoped_to_that_widget() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="a" layout="tb">
+  <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEF</text></value></field>
+ </subform>
+ <subform name="b" layout="tb">
+  <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEF</text></value></field>
+ </subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><a><E>OLD1</E></a><b><E>OLD2</E></b></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("dup-widget.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(id, Edit::ResetForm { names: Some(vec!["E".into()]) }).expect("exact reset succeeds");
+    let fields = &s.get(id).unwrap().form;
+    let val = |name: &str| fields.iter().find(|f| f.name == name).and_then(|f| f.value.first()).map(String::as_str);
+    assert_eq!(val("E"), Some("DEF"), "requested widget E should reset");
+    assert_eq!(val("E_2"), Some("OLD2"), "sibling widget E_2 must not be reset");
 }
 
 /// When `reset_unshown` refuses to write datasets (e.g. a non-stream datasets entry), it logs

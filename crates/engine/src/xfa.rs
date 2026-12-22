@@ -920,7 +920,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = rerender_keeping_annots(self.doc, self.tpl)?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -1490,14 +1490,10 @@ fn non_widget_annots(doc: &pdfcraft_cos::Document) -> Vec<(usize, pdfcraft_cos::
 }
 
 /// Lay out a laid-out XFA form again from its current data, preserving non-widget page
-/// annotations where their page still exists, and redraw its widget appearances.
-pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Template>) -> Result<Vec<String>, String> {
-    let template = match cached {
-        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
-        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
-    };
+/// annotations where their page still exists.
+fn rerender_keeping_annots(doc: &mut pdfcraft_cos::Document, tpl: &Template) -> Result<pdfcraft_xfa::Report, String> {
     let kept_annots = non_widget_annots(doc);
-    let mut report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let mut report = pdfcraft_xfa::rerender(doc, tpl).map_err(|e| e.to_string())?;
     if !kept_annots.is_empty() {
         let pages = pdfcraft_model::pages(doc);
         let mut by_page: std::collections::HashMap<usize, Vec<pdfcraft_cos::ObjRef>> = std::collections::HashMap::new();
@@ -1533,9 +1529,20 @@ pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Templat
             }
         }
         if dropped > 0 {
-            report.warnings.push(format!("{dropped} comment(s) on removed page(s) were not kept after resetting the form"));
+            report.warnings.push(format!("{dropped} comment(s) on removed page(s) were not kept after laying out the form again"));
         }
     }
+    Ok(report)
+}
+
+/// Lay out a laid-out XFA form again from its current data, preserving non-widget page
+/// annotations where their page still exists, and redraw its widget appearances.
+pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Template>) -> Result<Vec<String>, String> {
+    let template = match cached {
+        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
+    };
+    let report = rerender_keeping_annots(doc, &template)?;
     crate::xfa_redraw(doc)?;
     Ok(report.warnings)
 }
@@ -1586,7 +1593,7 @@ pub(crate) fn relayout_changed_text(
     if !reflow {
         return Ok(None);
     }
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let report = rerender_keeping_annots(doc, &template)?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
 }

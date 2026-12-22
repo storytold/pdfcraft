@@ -688,13 +688,13 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
         let mut seen = std::collections::HashSet::new();
         let mut other = Vec::new();
         for name in requested {
-            let mut matched_widget = false;
             if fields.contains(name) {
-                matched_widget = true;
                 if seen.insert(name.clone()) {
                     widgets.push(name.clone());
                 }
+                continue;
             }
+            let mut matched_widget = false;
             for expanded in xfa::matching_widget_names(doc, std::slice::from_ref(name)) {
                 if fields.contains(&expanded) {
                     matched_widget = true;
