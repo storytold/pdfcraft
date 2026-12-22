@@ -162,6 +162,7 @@ pub fn in_english(wording: &str) -> String {
 /// list. What [`convert`] reports as fixed is not here: that is read by scripts, in English.
 pub const WORDINGS: &[&str] = &[
     // Identification and metadata.
+    "The document is too large to check in full",
     "The document has no XMP metadata",
     "The metadata doesn't identify the file as {}",
     "The title in the metadata and the document information differ",
@@ -324,15 +325,47 @@ const MAX_IDENTIFIER_BYTES: usize = 1024;
 /// together. Past it, content is not inspected, and the report says so.
 const MAX_COLOUR_DECODED: usize = 1 << 30;
 
-/// Every indirect object, with its reference.
+/// Every indirect object, with its reference. See [`objects_within`] for a document too large to hold.
 fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
-    doc.object_numbers()
-        .into_iter()
-        .map(|n| {
-            let r = ObjRef::new(n, doc.generation(n));
-            (r, doc.get(r))
-        })
-        .collect()
+    objects_within(doc, MAX_OBJECT_BYTES).0
+}
+
+/// Approximate bytes of the objects one check holds at once. Each object is kept (its strings and
+/// names are copied out of the file) until the check ends, so a file with a great many large
+/// objects would otherwise have them all in memory together.
+const MAX_OBJECT_BYTES: usize = 512 << 20;
+
+/// The heap an object holds, about: its own size and its strings, names and entries, nested.
+fn held_bytes(o: &Object, depth: usize) -> usize {
+    let own = std::mem::size_of::<Object>();
+    if depth > 64 {
+        return own;
+    }
+    match o {
+        Object::String(s) => own.saturating_add(s.bytes.len()),
+        Object::Name(n) => own.saturating_add(n.len()),
+        Object::Array(a) => a.iter().fold(own, |n, v| n.saturating_add(held_bytes(v, depth + 1))),
+        Object::Dict(d) => d.iter().fold(own, |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1))),
+        Object::Stream(s) => s.dict.iter().fold(own, |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1))),
+        _ => own,
+    }
+}
+
+/// Every indirect object, with its reference, until `limit` bytes are held; `false` when some were
+/// left out. The caller says so: a file not checked in full is not one that passes.
+fn objects_within(doc: &Document, limit: usize) -> (Vec<(ObjRef, std::sync::Arc<Object>)>, bool) {
+    let mut left = limit;
+    let mut out = Vec::new();
+    for n in doc.object_numbers() {
+        let r = ObjRef::new(n, doc.generation(n));
+        let object = doc.get(r);
+        match left.checked_sub(held_bytes(&object, 0)) {
+            Some(rest) => left = rest,
+            None => return (out, false),
+        }
+        out.push((r, object));
+    }
+    (out, true)
 }
 
 fn dict_of(o: &Object) -> Option<&Dict> {
@@ -677,7 +710,10 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
         push(Issue { clause, message, pattern, value: None, values, page: None, object: Some(object), fixable });
     };
     check_identification(doc, level, &mut issue);
-    let objs = objects(doc);
+    let (objs, all_objects) = objects_within(doc, MAX_OBJECT_BYTES);
+    if !all_objects {
+        issue("6.1", "The document is too large to check in full", None, None, false);
+    }
     check_xmp_packets(&objs, &located_issue);
     check_output_intent(doc, &objs, &mut issue);
     check_catalog_actions(doc, &mut issue);

@@ -77,6 +77,16 @@ fn verify_reports_what_breaks_pdfa() {
 /// Every problem the rules can report is listed in `WORDINGS`, so an interface showing them in
 /// another language has something to translate. The wording is `verify`'s second argument, which is
 /// what this reads off the file; the sentences `convert` reports as fixed are not wordings.
+/// Objects held at once are bounded, and a check that left some out says so.
+#[test]
+fn objects_past_the_byte_limit_are_left_out_and_reported() {
+    let doc = messy();
+    let (all, complete) = super::objects_within(&doc, super::MAX_OBJECT_BYTES);
+    assert!(complete && !all.is_empty());
+    let (some, complete) = super::objects_within(&doc, 1);
+    assert!(!complete && some.len() < all.len());
+}
+
 #[test]
 fn wordings_are_complete() {
     let source = include_str!("lib.rs");
