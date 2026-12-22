@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
-use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
+use super::interp::{Carry, Clip, FontId, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
 impl TextLine {
@@ -546,6 +546,7 @@ fn text_lines_in(
             if spaced {
                 l.text.push(' ');
             }
+            l.run_fonts.push(RunFont::new(l.text.len(), &s));
             l.text.push_str(&s.text);
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
@@ -554,7 +555,6 @@ fn text_lines_in(
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
-            l.visual_order |= s.visual_order;
             l.actual_text |= s.actual_text;
             l.clips |= s.state.render_mode >= 4;
             l.hides |= s.state.render_mode == 3;
@@ -572,13 +572,14 @@ fn text_lines_in(
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
                 font_id: s.font_id.clone(),
+                run_fonts: vec![RunFont::new(0, &s)],
                 size: s.size,
                 bold: s.bold,
                 italic: s.italic,
                 slanted: s.slanted,
                 color: fill_color(&s.state.fill),
                 decodable: s.decodable,
-                visual_order: s.visual_order,
+                visual_order: false,
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
@@ -610,14 +611,10 @@ fn text_lines_in(
         }
         last = Some((si, Pen::after(&s)));
     }
-    mark_visual_indic_fonts(&mut lines);
+    read_visual_indic_fonts(&mut lines);
     // Content streams draw right-to-left lines in visual order; the editor works in typing order.
     for l in lines.iter_mut().filter(|l| !l.logical_order) {
-        // A visual-order Indic font draws pre-base vowel signs before their consonant.
         let shown = l.text.clone();
-        if l.visual_order && !l.actual_text {
-            l.text = crate::indic::to_logical(&l.text);
-        }
         l.text = crate::bidi::to_logical(&l.text);
         // The runs hold the text in drawing order, which no longer reads as the line does.
         if l.text != shown {
@@ -629,33 +626,84 @@ fn text_lines_in(
     Ok(lines)
 }
 
-/// Flags every line in a font whose text on this page shows Indic visual order
-/// ([`crate::indic::shows_visual_order`]) as `visual_order`, so it is read in typing order and
-/// edits are written back in drawing order. A Unicode font shaped by its producer has no legacy
-/// name to go by, and one line seldom shows the order on its own ("बढ़िया" drawn as ब ि ढ़ या
-/// reads as valid text): the font's other lines on the page do (#2509). `/ActualText` is
-/// already in typing order and shows nothing by itself; a line already known to be in visual
-/// order (a legacy font, or glyphs drawn as the visual order of their `/ActualText`) does.
-fn mark_visual_indic_fonts(lines: &mut [TextLine]) {
-    // The font object, not its resource name and `/BaseFont`: two scopes (a page and a form, two
-    // forms) can each have an `/F1` with the same `/BaseFont` and a different program.
-    // Without an object (a font that never resolved), the resource name and `/BaseFont` stand in.
-    let key = |l: &TextLine| match &l.font_id {
-        Some(id) => (Some(id.clone()), None),
-        None => (None, Some((l.font.clone(), l.base_font.clone()))),
-    };
-    let visual: std::collections::HashSet<_> = lines
-        .iter()
-        .filter(|l| l.visual_order || (!l.actual_text && !l.logical_order && crate::indic::shows_visual_order(&l.text)))
-        .map(key)
-        .collect();
-    if visual.is_empty() {
-        return;
+/// The font a line's text is in from byte `start` on.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RunFont {
+    start: usize,
+    font: Option<FontId>,
+    /// The run is known to be in visual order: a legacy font, or glyphs drawn as the visual order
+    /// of their `/ActualText`.
+    visual_order: bool,
+}
+
+impl RunFont {
+    fn new(start: usize, s: &Shown) -> Self {
+        Self { start, font: s.font_id.clone(), visual_order: s.visual_order }
+    }
+}
+
+/// The words of `text`, each with the whitespace after it and the fonts its Indic letters are drawn
+/// in (not a font that only draws its punctuation).
+fn words_and_fonts<'a>(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Item = (&'a str, &'a str, Vec<&'a Option<FontId>>)> {
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace).map(move |piece| {
+        let (word, gap) = piece.split_at(piece.trim_end().len());
+        let (start, end) = (at, at + word.len());
+        at += piece.len();
+        let first = fonts.partition_point(|run| run.start <= start).saturating_sub(1);
+        let last = fonts.partition_point(|run| run.start < end);
+        let used = (first..last).filter_map(|i| {
+            let run = fonts.get(i)?;
+            let run_end = fonts.get(i + 1).map_or(end, |next| next.start.min(end));
+            let drawn = text.get(run.start.max(start)..run_end)?;
+            drawn.chars().any(|c| matches!(c, '\u{0900}'..='\u{0D7F}')).then_some(&run.font)
+        });
+        (word, gap, used.collect())
+    })
+}
+
+/// Puts text drawn in Indic visual order into typing order, and flags the lines whose font draws
+/// that way as `visual_order`, so edits are written back in drawing order. A Unicode font shaped by
+/// its producer has no legacy name to go by, and one line seldom shows the order on its own
+/// ("बढ़िया" drawn as ब ि ढ़ या reads as valid text): the font's other words on the page do
+/// ([`crate::indic::shows_visual_order`], #2509). A line can join runs of different font objects,
+/// so what a word shows counts for the fonts of that word only: a producer that splits one font
+/// into subsets can draw a word in several, but shapes it as one. `/ActualText` is already in
+/// typing order and shows nothing by itself.
+fn read_visual_indic_fonts(lines: &mut [TextLine]) {
+    let mut visual: std::collections::HashSet<Option<FontId>> = std::collections::HashSet::new();
+    for l in lines.iter() {
+        visual.extend(l.run_fonts.iter().filter(|run| run.visual_order).map(|run| run.font.clone()));
+        if l.actual_text || l.logical_order {
+            continue;
+        }
+        for (word, _, fonts) in words_and_fonts(&l.text, &l.run_fonts) {
+            if crate::indic::shows_visual_order(word) {
+                visual.extend(fonts.into_iter().cloned());
+            }
+        }
     }
     for l in lines.iter_mut() {
-        if visual.contains(&key(l)) {
-            l.visual_order = true;
+        let fonts = std::mem::take(&mut l.run_fonts);
+        // The line's own font decides: an edit writes the whole line in it.
+        l.visual_order = visual.contains(&l.font_id);
+        if visual.is_empty() || l.actual_text {
+            continue;
         }
+        let mut text = String::with_capacity(l.text.len());
+        for (word, gap, fonts) in words_and_fonts(&l.text, &fonts) {
+            if fonts.iter().any(|font| visual.contains(*font)) {
+                text.push_str(&crate::indic::to_logical(word));
+            } else {
+                text.push_str(word);
+            }
+            text.push_str(gap);
+        }
+        // The runs hold the text in drawing order, which no longer reads as the line does.
+        if l.text != text {
+            l.runs.clear();
+        }
+        l.text = text;
     }
 }
 
@@ -702,6 +750,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         if spaced {
             l.text.push(' ');
         }
+        l.run_fonts.push(RunFont::new(l.text.len(), &s));
         l.text.push_str(&s.text);
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
@@ -710,7 +759,6 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
-        l.visual_order |= s.visual_order;
         l.actual_text |= s.actual_text;
         l.clips |= s.state.render_mode >= 4;
         l.hides |= s.state.render_mode == 3;
@@ -727,13 +775,14 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
             font_id: s.font_id.clone(),
+            run_fonts: vec![RunFont::new(0, &s)],
             size: s.size,
             bold: s.bold,
             italic: s.italic,
             slanted: s.slanted,
             color: fill_color(&s.state.fill),
             decodable: s.decodable,
-            visual_order: s.visual_order,
+            visual_order: false,
             face: s.face.clone(),
             stream,
             scope: s.scope,
@@ -999,15 +1048,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
-    mark_visual_indic_fonts(&mut lines);
-    // A visual-order Indic font draws pre-base vowel signs before their consonant.
-    for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
-        let shown = l.text.clone();
-        l.text = crate::indic::to_logical(&l.text);
-        if l.text != shown {
-            l.runs.clear();
-        }
-    }
+    read_visual_indic_fonts(&mut lines);
     lines.retain(|l| !l.text.trim().is_empty());
     Ok((lines, w.budget.truncated))
 }

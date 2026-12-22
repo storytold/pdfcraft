@@ -162,6 +162,7 @@ pub(super) fn adopt_source_font(line: &mut TextLine, s: &Shown) {
     if line.edited.is_some() && line.font.starts_with("PCEd") && !s.font.starts_with(b"PCEd") {
         line.font = String::from_utf8_lossy(&s.font).into_owned();
         line.base_font = s.base_font.clone();
+        line.font_id = s.font_id.clone();
         line.face = s.face.clone();
     }
 }

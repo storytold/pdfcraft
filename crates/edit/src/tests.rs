@@ -11715,8 +11715,9 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
 
 /// The font of [`shaped_indic_page`], and its ToUnicode stream, which is object `to_unicode`.
 fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
-    let map: [(u8, &str); 28] = [
+    let map: [(u8, &str); 29] = [
         (b' ', " "),
+        (b',', ","),
         (b'A', "\u{092C}"),
         (b'B', "\u{093F}"),
         (b'C', "\u{0922}\u{093C}"),
@@ -11921,6 +11922,61 @@ fn visual_order_stays_with_its_own_font_object() {
         let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
         let reading = reading.join("\n");
         assert!(reading.contains(kitab) && reading.contains(din), "{reading:?}");
+    }
+}
+
+/// Two font objects with one `/BaseFont` join into a line, F1 in typing order and F2 in visual order. What
+/// F2's words show does not count for F1: दिन in F1 stays as it is, and an edit of the joined line
+/// is written in F1's typing order. A word drawn in both fonts is one word in visual order (#2509).
+#[test]
+fn a_joined_line_keeps_each_fonts_own_order() {
+    let page = |content: &str| {
+        let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+        let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+            &stream("", content),
+            &typed,
+            &typed_map,
+            &visual,
+            &visual_map,
+        ])
+    };
+    // For editing, and for reading.
+    let read = |doc: &Document| -> [Vec<String>; 2] {
+        [
+            text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect(),
+            text::reading_blocks(doc, 0).unwrap().iter().flat_map(|b| b.text.lines().map(str::to_owned)).collect(),
+        ]
+    };
+    let kitab = "किताब";
+    let din = "दिन";
+    let badhiya = "बढ़िया";
+
+    let mut doc = page("BT /F1 12 Tf 40 500 Td (I ) Tj /F2 12 Tf (BFGEA) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    let joined = format!("म {kitab}");
+    for lines in read(&doc) {
+        assert_eq!(lines, [joined.as_str(), din]);
+    }
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)"), "{content}");
+    for lines in read(&reopen(&doc)) {
+        assert_eq!(lines, [badhiya, din]);
+    }
+
+    // F1 draws only the comma of a word in F2: that shows nothing about F1.
+    let doc = page("BT /F2 12 Tf 40 500 Td (BFGEA) Tj /F1 12 Tf (,) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [format!("{kitab},").as_str(), din]);
+    }
+
+    // One word in two fonts, and F2's own line that shows nothing by itself.
+    let doc = page("BT /F1 12 Tf 40 500 Td (B) Tj /F2 12 Tf (FGEA) Tj ET BT /F2 12 Tf 40 400 Td (ABCDE) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [kitab, badhiya]);
     }
 }
 
