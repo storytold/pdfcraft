@@ -692,10 +692,19 @@ pub(super) fn source_program_completes(doc: &Document, fonts: &Dict, line: &Text
     !missing.is_empty() && source_program(doc, fonts, &line.font).is_some_and(|bytes| pdfcraft_fonts::embedding::covers(&bytes, &missing))
 }
 
+/// The bytes that show typed `text` in this font: in Indic visual order when the font is drawn in it.
+fn encode_typed(metrics: &Metrics, text: &str) -> Option<Vec<u8>> {
+    if !metrics.visual_order {
+        return metrics.encode(text);
+    }
+    let (visual, dead_ra) = crate::indic::to_visual_with_dead_ra(text);
+    metrics.encode_with_dead_ra(&visual, &dead_ra)
+}
+
 /// A subset may contain all the letters but no space glyph: producers use another subset
 /// or a positioning operator for spaces. Do the same instead of substituting the whole font.
 pub(crate) fn source_encodes(metrics: &Metrics, text: &str) -> bool {
-    text.split(' ').all(|word| metrics.encode(word).is_some())
+    text.split(' ').all(|word| encode_typed(metrics, word).is_some())
 }
 
 #[cfg(test)]
@@ -726,7 +735,7 @@ pub(crate) fn source_space(doc: &Document, fonts: &Dict, metrics: &Metrics) -> f
 }
 
 pub(crate) fn source_width(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> f64 {
-    if let Some(bytes) = metrics.encode(text) {
+    if let Some(bytes) = encode_typed(metrics, text) {
         // PDF word spacing applies only to single-byte code 32, even for a Unicode space.
         return metrics
             .codes(&bytes)
@@ -736,7 +745,7 @@ pub(crate) fn source_width(metrics: &Metrics, text: &str, size: f64, space: f64,
     }
     let words: f64 = text
         .split(' ')
-        .filter_map(|w| metrics.encode(w))
+        .filter_map(|w| encode_typed(metrics, w))
         .map(|b| metrics.codes(&b).iter().map(|(c, _)| metrics.width(*c) * size + char_spacing).sum::<f64>())
         .sum();
     words + text.matches(' ').count() as f64 * (space * size + char_spacing + word_spacing)
@@ -762,29 +771,20 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
     Some(metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code) * size + char_spacing).sum())
 }
 
-/// Shows `text`, already in the order the font draws it. For a font drawn in Indic visual order,
-/// `typed` is the same text before [`crate::indic::to_visual`]: it becomes the `/ActualText`, so the
-/// line reads back as typed. Without it, the typing order is rebuilt from `text`.
-pub(crate) fn source_show(
-    metrics: &Metrics,
-    text: &str,
-    typed: Option<&str>,
-    size: f64,
-    space: f64,
-    char_spacing: f64,
-    word_spacing: f64,
-) -> Result<Vec<Op>, EditError> {
-    if let Some(bytes) = metrics.encode(text) {
+/// Shows `text`, in typing order but for right-to-left runs, which are already reversed. A font
+/// drawn in Indic visual order gets it in that order ([`encode_typed`]), with `text` as the
+/// `/ActualText`, so the line reads back as typed.
+pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
+    if let Some(bytes) = encode_typed(metrics, text) {
         let shown = Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]);
         // Indic text written in visual order carries its typing order, so it reads back as typed
         // even when nothing else on the page shows the font's order (#2509). Text drawn as typed needs
         // it too when reading would reorder it: a word ending in a dead RA (पुनर्) is not a reph.
-        let logical = if metrics.visual_order { typed.map_or_else(|| crate::indic::to_logical(text), str::to_owned) } else { String::new() };
-        if !metrics.visual_order || (logical == text && crate::indic::to_logical(text) == text) {
+        if !metrics.visual_order || (crate::indic::to_visual(text) == text && crate::indic::to_logical(text) == text) {
             return Ok(vec![shown]);
         }
         let mut properties = Dict::new();
-        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(&logical))));
+        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(text))));
         return Ok(vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]), shown, Op::new("EMC", Vec::new())]);
     }
     let adjustment = -1000.0 * (space + (char_spacing + word_spacing) / size);
@@ -797,16 +797,12 @@ pub(crate) fn source_show(
             out.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
         }
         if !word.is_empty() {
-            let bytes = metrics.encode(word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
+            let bytes = encode_typed(metrics, word).ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?;
             out.push(Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]));
         }
     }
     if out.iter().any(|op| op.is("Tj")) {
-        let logical = crate::bidi::to_logical(&if metrics.visual_order {
-            typed.map_or_else(|| crate::indic::to_logical(text), str::to_owned)
-        } else {
-            text.to_owned()
-        });
+        let logical = crate::bidi::to_logical(text);
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
         out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
@@ -830,7 +826,7 @@ pub(super) fn source_runs(metrics: &Metrics, text: &str) -> Vec<(bool, String)> 
             lead.push_str(&piece);
             continue;
         }
-        let own = word.is_empty() || metrics.encode(word).is_some();
+        let own = word.is_empty() || encode_typed(metrics, word).is_some();
         match runs.last_mut() {
             Some((last, run)) if *last == own || word.is_empty() => run.push_str(&piece),
             _ => runs.push((own, std::mem::take(&mut lead) + &piece)),

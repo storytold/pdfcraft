@@ -139,7 +139,26 @@ pub fn to_logical(text: &str) -> String {
 /// Convert Indic text from standard Unicode logical order to visual display order for fonts
 /// that expect pre-base vowels before their consonant cluster and the reph after its syllable.
 pub fn to_visual(text: &str) -> String {
-    pre_base_to_visual(&reph_to_visual(text))
+    to_visual_with_dead_ra(text).0
+}
+
+/// [`to_visual`], and where in it (byte offsets) each dead RA of typed `text` starts that is not a
+/// reph: RA + virama that no consonant follows, as at the end of पुनर्. It stays in place, where it
+/// looks like a reph drawn after its syllable (नर् and र्न are both drawn न र्), so only the typed
+/// text tells which RA the font's reph glyph must not draw (#2509).
+pub fn to_visual_with_dead_ra(text: &str) -> (String, Vec<usize>) {
+    let typed: Vec<char> = text.chars().collect();
+    let reph_order = reph_to_visual(&typed);
+    let reph_moved: Vec<char> = reph_order.iter().filter_map(|&i| at(&typed, i)).collect();
+    let mut visual = String::with_capacity(text.len());
+    let mut dead_ra = Vec::new();
+    for i in pre_base_to_visual(&reph_moved).into_iter().filter_map(|i| reph_order.get(i).copied()) {
+        if reph_at(&typed, i) && !at(&typed, i + 2).is_some_and(is_indic_consonant) {
+            dead_ra.push(visual.len());
+        }
+        visual.extend(at(&typed, i));
+    }
+    (visual, dead_ra)
 }
 
 /// Whether `text` can only be in visual order: a pre-base vowel sign before a consonant that
@@ -157,20 +176,6 @@ pub fn shows_visual_order(text: &str) -> bool {
         };
         stranded_pre_base || (reph_at(&chars, i) && at(&chars, i + 2).is_some_and(is_indic_vowel_sign))
     })
-}
-
-/// The words of typed `text`, as [`to_visual`] draws them, that have a dead RA that is not a
-/// reph: RA + virama that no consonant follows, as at the end of पुनर्. [`to_visual`] leaves it
-/// in place, where it looks like a reph drawn after its syllable, so the font's reph glyph must
-/// not draw it; a reph in another word keeps its glyph (#2509).
-pub fn dead_ra_words(text: &str) -> Vec<String> {
-    text.split_whitespace().filter(|word| has_dead_ra(word)).map(to_visual).collect()
-}
-
-/// Whether `text` has a dead RA that is not a reph (see [`dead_ra_words`]).
-fn has_dead_ra(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    (0..chars.len()).any(|i| reph_at(&chars, i) && !at(&chars, i + 2).is_some_and(is_indic_consonant))
 }
 
 /// Whether `c` is a dependent vowel sign, pre-base or not, of a script with a reph (Devanagari,
@@ -197,26 +202,25 @@ fn reph_at(chars: &[char], i: usize) -> bool {
 }
 
 /// Logical to visual: each reph moves after its consonant cluster and vowel signs (candrabindu,
-/// anusvara and visarga stay after it).
-fn reph_to_visual(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+/// anusvara and visarga stay after it). Gives the characters' indices in their new order.
+fn reph_to_visual(chars: &[char]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
-    while let Some(ch) = at(&chars, i) {
-        if reph_at(&chars, i) && at(&chars, i + 2).is_some_and(is_indic_consonant) {
-            let mut end = cluster_end(&chars, i + 2);
-            while at(&chars, end).is_some_and(is_indic_vowel_sign) {
+    while i < chars.len() {
+        if reph_at(chars, i) && at(chars, i + 2).is_some_and(is_indic_consonant) {
+            let mut end = cluster_end(chars, i + 2);
+            while at(chars, end).is_some_and(is_indic_vowel_sign) {
                 end += 1;
             }
-            out.extend_from_slice(chars.get(i + 2..end).unwrap_or_default());
-            out.extend_from_slice(chars.get(i..i + 2).unwrap_or_default());
+            out.extend(i + 2..end);
+            out.extend(i..i + 2);
             i = end;
             continue;
         }
-        out.push(ch);
+        out.push(i);
         i += 1;
     }
-    out.into_iter().collect()
+    out
 }
 
 /// Visual to logical: each reph drawn after its syllable moves before that syllable's consonant
@@ -296,29 +300,29 @@ fn pre_base_to_logical(text: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Logical to visual for pre-base vowel signs only (see [`to_visual`]).
-fn pre_base_to_visual(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+/// Logical to visual for pre-base vowel signs only (see [`to_visual`]), as indices like
+/// [`reph_to_visual`].
+fn pre_base_to_visual(chars: &[char]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
-    while let Some(ch) = at(&chars, i) {
+    while let Some(ch) = at(chars, i) {
         if is_indic_consonant(ch) {
-            let c_end = cluster_end(&chars, i);
-            if at(&chars, c_end).is_some_and(is_indic_pre_base_vowel) {
-                let v_end = modifiers_end(&chars, c_end + 1);
-                out.extend_from_slice(chars.get(c_end..v_end).unwrap_or_default());
-                out.extend_from_slice(chars.get(i..c_end).unwrap_or_default());
+            let c_end = cluster_end(chars, i);
+            if at(chars, c_end).is_some_and(is_indic_pre_base_vowel) {
+                let v_end = modifiers_end(chars, c_end + 1);
+                out.extend(c_end..v_end);
+                out.extend(i..c_end);
                 i = v_end;
             } else {
-                out.extend_from_slice(chars.get(i..c_end).unwrap_or_default());
+                out.extend(i..c_end);
                 i = c_end;
             }
             continue;
         }
-        out.push(ch);
+        out.push(i);
         i += 1;
     }
-    out.into_iter().collect()
+    out
 }
 
 #[cfg(test)]

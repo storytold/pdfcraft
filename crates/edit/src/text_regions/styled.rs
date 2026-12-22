@@ -2274,7 +2274,6 @@ pub(crate) fn rewrite_styled_block(
                 block_ops.extend(source_show(
                     m,
                     &string,
-                    None,
                     size_of(source, item.1),
                     spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m)),
                     state.char_spacing,
