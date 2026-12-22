@@ -511,7 +511,8 @@ mod work_tests {
     /// all: past it the earlier ones stay applied and a warning says the rest were not written.
     #[test]
     fn many_ops_over_a_packet_stop_at_the_work_budget() {
-        let text = "<xfa:data xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><a>1</a><b>2</b><c>3</c></xfa:data>";
+        let text = fresh_datasets("<a>1</a><b>2</b><c>3</c>");
+        let text = text.as_str();
         let paths: Vec<DataPath> = ["a", "b", "c"].iter().map(|n| vec![((*n).to_string(), 0)]).collect();
         let ops: Vec<Op> = paths.iter().map(Op::Remove).collect();
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
