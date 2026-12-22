@@ -45,17 +45,7 @@ impl PrinterProfile {
     /// regular file (links followed) is refused before it is opened: opening a FIFO or a device
     /// can wait forever.
     pub fn read(path: &Path) -> Result<PrinterProfile, String> {
-        let at = |e: String| format!("{}: {e}", path.display());
-        let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
-        if !meta.is_file() {
-            return Err(at("not a regular file".into()));
-        }
-        if meta.len() > MAX_PROFILE_BYTES {
-            return Err(at(too_large()));
-        }
-        let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
-        let bytes = read_limited(file, MAX_PROFILE_BYTES).map_err(at)?;
-        PrinterProfile::from_bytes(&bytes).map_err(at)
+        PrinterProfile::from_bytes(&read_profile_file(path)?).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// The profile's description (its `desc` tag), possibly empty.
@@ -72,6 +62,21 @@ impl PrinterProfile {
     pub fn is_gray(&self) -> bool {
         self.profile.color_space == ColorSpace::Gray
     }
+}
+
+/// The bytes of the profile file at `path`, under the limits of [`PrinterProfile::read`]. The
+/// error names the path.
+pub fn read_profile_file(path: &Path) -> Result<Vec<u8>, String> {
+    let at = |e: String| format!("{}: {e}", path.display());
+    let meta = std::fs::metadata(path).map_err(|e| at(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(at("not a regular file".into()));
+    }
+    if meta.len() > MAX_PROFILE_BYTES {
+        return Err(at(too_large()));
+    }
+    let file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+    read_limited(file, MAX_PROFILE_BYTES).map_err(at)
 }
 
 /// At most `limit` bytes of `source`: a file that grew after it was measured is refused, not read

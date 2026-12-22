@@ -66,7 +66,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_annot::lift_annotation(&mut cos, page, index).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(Some(ImageSignaturePreview { image, opacity, turn, page, bytes, config: self.config.clone() }))
+            Ok(Some(ImageSignaturePreview { image, opacity, turn, page, bytes, config: self.preview_config() }))
         })?
     }
 }

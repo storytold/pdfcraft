@@ -78,7 +78,7 @@ impl Document {
             // The page beneath as it is displayed: comments without an appearance get theirs.
             let background = pdfcraft_annot::with_missing_appearances(&background).unwrap_or(background);
             let write = |cos: &pdfcraft_cos::Document| write_incremental(cos, &SaveOptions::default()).map(Arc::new).map_err(|e| e.to_string());
-            Ok(Some(StampPreview { page, background: write(&background)?, stamp: write(&stamp)?, config: self.config.clone() }))
+            Ok(Some(StampPreview { page, background: write(&background)?, stamp: write(&stamp)?, config: self.preview_config() }))
         })?
     }
 }
@@ -134,7 +134,7 @@ impl Document {
                 return Ok(None);
             }
             let bytes = write_incremental(&alone, &SaveOptions::default()).map(Arc::new).map_err(|e| e.to_string())?;
-            Ok(Some(CommentLayer { page, bytes, config: self.config.clone() }))
+            Ok(Some(CommentLayer { page, bytes, config: self.preview_config() }))
         })?
     }
 }

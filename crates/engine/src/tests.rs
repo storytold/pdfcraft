@@ -5932,6 +5932,12 @@ fn reload_keeps_reading_colours_and_hidden_comments() {
     assert!(s.get(id).unwrap().comments_hidden(), "hidden comments stay hidden");
     assert_eq!(s.reading_colors(id), Some(ReadingColors::default()));
     assert!(dark_share(&s, id) < 0.1);
+
+    let (mut s, id) = session_with(1);
+    let grey = SimulationProfile::from_bytes(&craft_cms::Builtin::SGray.profile().to_bytes()).unwrap();
+    assert!(s.set_simulation_profile(id, Some(grey.clone())));
+    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert_eq!(s.simulation_profile(id), Some(&grey), "the simulation profile stays on");
 }
 
 #[test]

@@ -83,6 +83,7 @@ const TITLES: &[&str] = &[
     "Export",
     "Protect",
     "Zoom",
+    "Simulation profile",
     "Rotate view",
     "Page navigation",
     "Page display",
@@ -169,6 +170,7 @@ const DISPLAY: &[&str] = &[
     "view.fit_one_page",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
+const SIMULATION: &[&str] = &["view.simulation.none", "view.simulation.output_intent", "view.simulation.file"];
 const SHOW_HIDE: &[&str] = &["view.rulers"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
@@ -252,6 +254,7 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
         (PANE_COMMANDS, &["View"]),
         (MODES, &["View"]),
         (THEMES, &["View", "Display theme"]),
+        (SIMULATION, &["View", "Simulation profile"]),
         (&["view.palette"], &["View"]),
     ];
     if id == SEP {
@@ -406,6 +409,7 @@ impl PdfCraftApp {
             Node::submenu(tl!("Page navigation"), list(NAVIGATION, &mut used)),
             Node::submenu(tl!("Page display"), list(DISPLAY, &mut used)),
             Node::submenu(tl!("Show/Hide"), list(SHOW_HIDE, &mut used)),
+            Node::submenu(tl!("Simulation profile"), list(SIMULATION, &mut used)),
             Node::Separator,
         ];
         view.extend(list(PANES, &mut used));

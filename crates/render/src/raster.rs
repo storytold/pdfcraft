@@ -105,6 +105,11 @@ pub struct RenderConfig {
     /// prints its layers differently from how they are shown (the Print event's auto state, ISO
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
     pub print_layers: Option<Arc<Vec<(i32, i32, bool)>>>,
+    /// View ▸ Simulation profile: the ICC profile pages are shown through. Applied only to
+    /// renders marked [`Self::simulate`], so exports and printing never carry it.
+    pub simulation: Option<crate::SimulationProfile>,
+    /// This raster is looked at, not saved or printed: show it through [`Self::simulation`].
+    pub simulate: bool,
 }
 
 impl RenderConfig {
@@ -114,7 +119,7 @@ impl RenderConfig {
     /// (licences.md; docs/development.md "Fonts and attribution").
     #[must_use]
     pub fn on_screen(self) -> Self {
-        Self { system_fonts: true, ..self }
+        Self { system_fonts: true, simulate: true, ..self }
     }
 
     /// Build interpreter settings with layer and comment preferences and a font resolver that
@@ -510,6 +515,13 @@ fn render_page<'a>(
             shared_raster::Error::BackendPanic => (format!("renderer crashed on page {}", req.page.saturating_add(1)), true),
             other => (other.to_string(), false),
         })?;
+        // A print preview shows what prints, so it is never simulated.
+        if config.simulate
+            && req.tag & PRINT_TAG == 0
+            && let Some(profile) = &config.simulation
+        {
+            profile.apply(pixels.bytes_mut()).map_err(|e| (e, false))?;
+        }
         Ok((w, h, pixels, None))
     }));
     match result {
