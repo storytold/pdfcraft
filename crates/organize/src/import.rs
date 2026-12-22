@@ -8,7 +8,8 @@
 //! document:
 //! - an annotation's `/P` points at its new page;
 //! - link and GoTo destinations that target a copied page point at the copy. Links to pages that
-//!   were not copied are dropped, so they don't dangle;
+//!   were not copied are dropped, so they don't dangle, except when a document duplicates its own
+//!   pages: those pages are still there, and the links keep leading to them;
 //! - form-field widgets keep their field hierarchy, and the top-level fields are registered in the
 //!   destination `/AcroForm`. When only some of a document's pages are copied, a field brings only
 //!   the kids that lead to a widget on those pages: the rest of the form stays behind with its
@@ -78,7 +79,15 @@ pub fn import_pages_with(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, Some(conflicts))
+    import_pages_registering(dst, src, src_pages, at, Some(conflicts), false)
+}
+
+/// Duplicate Pages: copy `pages` (0-based, in order) of `doc` into `doc` itself at `at`. As
+/// [`import_pages`], except that a link to a page left uncopied still leads to it, since that
+/// page is still in the document (#7276). Returns the new page references in order.
+pub(crate) fn duplicate_own_pages(doc: &mut Document, pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
+    let src = doc.clone();
+    import_pages_registering(doc, &src, pages, at, Some(FieldConflicts::Merge), true).map(|o| o.pages)
 }
 
 /// Copy pages `src_pages` of `src` into `dst` at `at` only for what they show, as Replace Pages
@@ -87,20 +96,22 @@ pub fn import_pages_with(
 /// to (one with a widget on no page, or reached only through some other page key) would stay
 /// behind in the form after the copies go (#7920). Returns the new page references in order.
 pub(crate) fn import_pages_for_content(dst: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, None).map(|o| o.pages)
+    import_pages_registering(dst, src, src_pages, at, None, false).map(|o| o.pages)
 }
 
 /// [`import_pages_with`], registering the copied fields with their names resolved per `fields`,
-/// or not registering them at all when it is `None`.
+/// or not registering them at all when it is `None`. `into_itself` says `src` is a copy of `dst`
+/// as it was before.
 fn import_pages_registering(
     dst: &mut Document,
     src: &Document,
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    into_itself: bool,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_copied(dst, src, src_pages, at, fields) {
+    let imported = match import_pages_copied(dst, src, src_pages, at, fields, into_itself) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -186,11 +197,14 @@ fn insert_file_bookmark(doc: &mut Document, mark: &Mark, after: usize) -> Result
 /// Copy pages `src_pages` (0-based, in the given order) of `src` into `dst`, inserting them at
 /// position `at`. Returns the new page references in order.
 ///
-/// Fields keep their names ([`FieldConflicts::Merge`]): this is what Duplicate Pages uses, where
-/// the incoming fields are copies of the document's own and renaming them would silently change
-/// what the form exports. Combine and Insert from File, which bring in another document's
-/// fields, use [`import_pages_with`] and [`FieldConflicts::Rename`]. Replace Pages, which only
-/// borrows what pages show, registers none of their fields (`import_pages_for_content`).
+/// Fields keep their names ([`FieldConflicts::Merge`]). Combine and Insert from File, which bring
+/// in another document's fields, use [`import_pages_with`] and [`FieldConflicts::Rename`]. Replace
+/// Pages, which only borrows what pages show, registers none of their fields
+/// (`import_pages_for_content`).
+///
+/// Links to pages left uncopied are dropped, so Duplicate Pages uses `duplicate_own_pages`
+/// instead, which keeps them. It merges fields too: its incoming fields are copies of the
+/// document's own, and renaming them would silently change what the form exports.
 ///
 /// Resources identical to ones already in `dst` (the same fonts, images, colour profiles) are
 /// shared rather than stored twice (see `dedupe`).
@@ -239,16 +253,19 @@ fn import_pages_mapped(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<Imported, OrganizeError> {
-    import_pages_copied(dst, src, src_pages, at, Some(conflicts))
+    import_pages_copied(dst, src, src_pages, at, Some(conflicts), false)
 }
 
 /// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
+/// With `into_itself` (`src` is a copy of `dst` as it was before), a link to a page left uncopied
+/// keeps leading to it: that page is still in `dst`, under the same number.
 fn import_pages_copied(
     dst: &mut Document,
     src: &Document,
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    into_itself: bool,
 ) -> Result<Imported, OrganizeError> {
     let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
@@ -257,6 +274,10 @@ fn import_pages_copied(
     let mut existing = walk(dst)?;
     let root = pages_root(dst)?;
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
+    if into_itself {
+        // A destination may name a page by any accepted generation, as it does for copied pages.
+        copier.staying = existing.iter().flat_map(|(r, _)| std::iter::once(*r).chain(crate::separation::aliases(src, *r))).collect();
+    }
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages
         .iter()
