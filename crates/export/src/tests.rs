@@ -781,6 +781,23 @@ fn a_band_under_a_tall_cell_that_reaches_past_the_last_row_joins_the_table() {
     assert!(h.contains("<td colspan=\"2\">Totals</td>") && !h.contains("<p>Totals</p>"), "{h}");
 }
 
+/// #7305: a tall cell in the lower row can reach above the upper row's bottom. The rows' gap is
+/// then the other column's, so a header band at that pitch still joins, and with it the table.
+#[test]
+fn a_band_joins_a_table_whose_lower_row_has_a_tall_cell() {
+    let blocks = vec![
+        block("Electricity readings", 72.0, 120.0, 312.0, 132.0),
+        block("Date", 72.0, 100.0, 120.0, 112.0),
+        block("Reading", 250.0, 100.0, 312.0, 112.0),
+        block("1 May", 72.0, 84.0, 120.0, 94.0),
+        block("37414", 250.0, 80.0, 312.0, 106.0),
+    ];
+    let p = Page { width: 612.0, height: 792.0, blocks, images: Vec::new(), background: None, rules: Vec::new() };
+    let h = html(std::slice::from_ref(&p), "Bill");
+    assert_eq!(h.matches("<tr>").count(), 3, "{h}");
+    assert!(h.contains("<td colspan=\"2\">Electricity readings</td>"), "{h}");
+}
+
 /// #7305: when every row has a tall cell reaching past the next row's top, the rows' gap is
 /// measured from the cells that end above it, so a band at the rows' pitch still joins.
 #[test]

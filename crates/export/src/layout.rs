@@ -556,8 +556,10 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     // rows' bottoms, as a tall cell in an earlier row can reach past the last row) and widest gap
     // between neighbouring rows, in one pass over its rows. A gap is measured from the cells of
     // the row above that end above the next row's top: a tall cell reaching past it would make
-    // the gap negative, and a run whose rows all overlap that way would measure none (#7305).
-    let run_spacing = |run: &[Vec<(usize, usize)>]| -> Option<[f64; 3]> {
+    // the gap negative, and a run whose rows all overlap that way would measure none (#7305). When
+    // no cell does, as under a tall cell in the next row, it is measured column by column.
+    // `tops` has one entry a column, all negative infinity between calls.
+    let run_spacing = |run: &[Vec<(usize, usize)>], tops: &mut [f64]| -> Option<[f64; 3]> {
         let (first, rest) = run.split_first()?;
         let [mut bottom, top] = row_span(first);
         let mut widest = 0.0_f64;
@@ -567,6 +569,25 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             let above = prev.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.rect[1]).filter(|&y| y >= high).fold(f64::INFINITY, f64::min);
             if above.is_finite() {
                 widest = widest.max(above - high);
+                continue;
+            }
+            for (c, i) in row {
+                if let (Some(top), Some(b)) = (tops.get_mut(*c), blocks.get(*i)) {
+                    *top = top.max(b.rect[3]);
+                }
+            }
+            let gap = prev
+                .iter()
+                .filter_map(|(c, i)| Some(blocks.get(*i)?.rect[1] - tops.get(*c)?))
+                .filter(|gap| *gap >= 0.0)
+                .fold(f64::INFINITY, f64::min);
+            if gap.is_finite() {
+                widest = widest.max(gap);
+            }
+            for (c, _) in row {
+                if let Some(top) = tops.get_mut(*c) {
+                    *top = f64::NEG_INFINITY;
+                }
             }
         }
         Some([top, bottom, widest])
@@ -596,6 +617,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             apart && cs.len() >= 2
         })
         .collect();
+    let mut tops = vec![f64::NEG_INFINITY; cols.len()];
     let mut i = 0;
     while i < rows.len() {
         if !qual[i] {
@@ -612,7 +634,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         let header = start > 0 && rows[start - 1].len() == 1 && spans_run(&run_edges(run), rows[start - 1][0].1);
         let footer = end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(run), rows[end][0].1);
         // The header and footer checks share one measurement of the run's spacing.
-        let spacing = if header || footer { run_spacing(run) } else { None };
+        let spacing = if header || footer { run_spacing(run, &mut tops) } else { None };
         if header && spacing.is_some_and(|s| near_run(s, &rows[start - 1], true)) {
             pieces.push(rows[start - 1].clone());
         }
