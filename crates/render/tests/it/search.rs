@@ -703,8 +703,27 @@ fn a_variation_selector_at_a_line_end_keeps_the_line_running_on() {
     let selector = laid_out(&[(10.0, 10.0, "葛\u{E0100}"), (10.0, 25.0, "飾区")], 10.0);
     assert_eq!(selector.find("葛\u{E0100}飾区"), vec![0..4]);
     assert!(selector.find("葛\u{E0100} 飾区").is_empty());
-    let selected = selector.text_of(0..4);
-    assert_eq!(selector.find(&pdfcraft_render::text::query_of_lines(&selected)), vec![0..4], "Find must match the selected text itself");
+}
+
+/// The same clipboard text can describe a real wrap or two different blocks. Selecting it for
+/// Find uses the page layout rather than deciding from the flattened string.
+#[test]
+fn a_selected_cjk_phrase_refinds_its_glyphs_only_joining_actual_wraps() {
+    for base in ["葛", "葛\u{FE00}", "葛\u{E0100}"] {
+        for (y, gap) in [(25.0, ""), (200.0, " ")] {
+            let text = laid_out(&[(10.0, 10.0, base), (10.0, y, "飾区")], 10.0);
+            let all = 0..text.glyphs.len();
+            assert_eq!(text.text_of(all.clone()), format!("{base}\n飾区"));
+            // The base can be just outside the selected glyph range.
+            for start in 0..base.chars().count() {
+                let selected = start..all.end;
+                let query = text.text_for_find_above(selected.clone(), f32::INFINITY);
+                let left: String = base.chars().skip(start).collect();
+                assert_eq!(query, format!("{left}{gap}飾区"));
+                assert_eq!(text.find(&query), vec![selected]);
+            }
+        }
+    }
 }
 
 /// A wrapped line is near the one before: a block far down the page keeps its word break.

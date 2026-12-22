@@ -22,6 +22,8 @@ pub(crate) struct AppText<'a> {
     /// The page's size in view space.
     size: (f64, f64),
     bottom: f32,
+    /// Only Find reads physical line breaks using the page's layout; Copy keeps its newlines.
+    for_find: bool,
 }
 
 /// The cutoff in native page view space. Turning the view keeps the same document footer.
@@ -34,6 +36,7 @@ impl<'a> AppText<'a> {
     pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32), footer_percent: u8) -> Self {
         Self {
             text,
+            for_find: false,
             bottom: selection_bottom(size.1, footer_percent),
             rotation: rotation.rem_euclid(360),
             size: (f64::from(size.0), f64::from(size.1)),
@@ -114,7 +117,7 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn text_of(&self, glyphs: Range<usize>) -> String {
-        self.text.text_above(glyphs, self.bottom)
+        if self.for_find { self.text.text_for_find_above(glyphs, self.bottom) } else { self.text.text_above(glyphs, self.bottom) }
     }
 
     fn column_text(&self, glyphs: &[usize]) -> String {
@@ -157,6 +160,13 @@ impl<'a> DocTexts<'a> {
             pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p), footer_percent));
         }
         Self { pages }
+    }
+
+    /// A single-page selection for the Find field. Columns and table rows retain their own
+    /// tab-separated copy order; only an ordinary run is read with search's line boundaries.
+    pub(super) fn find_selection(mut self, selection: TextSelection) -> Option<String> {
+        self.pages.get_mut(&selection.page)?.for_find = true;
+        selection.text(&self)
     }
 
     /// Page `page`'s layer, with its mappings to view space.
