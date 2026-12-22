@@ -303,7 +303,9 @@ impl PdfCraftApp {
         if target != SaveTarget::Copy && snapshot.is_none() {
             return Some(false);
         }
-        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        // An attachment's tab has no file the page could write back to.
+        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
+        let result = self.host_save.as_ref()?(name, &bytes, save_as);
         match (result, snapshot) {
             (Ok(()), None) => Some(true),
             (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
