@@ -615,9 +615,16 @@ fn pdfe_identification_rejects_malformed_qualified_names() {
         r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe::ISO_PDFEVersion>PDF/E-1</pdfe::ISO_PDFEVersion></root>"#,
         r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><pdfe:junk:ISO_PDFEVersion>PDF/E-1</pdfe:junk:ISO_PDFEVersion></root>"#,
         r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><x pdfe:junk:ISO_PDFEVersion="PDF/E-1"/></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><pdfe:1bad/></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><1bad/></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><x pdfe:1bad="bad"/></root>"#,
+        r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><pdfe:-bad/></root>"#,
     ] {
         assert_eq!(declared(&with_xmp(xml)).pdfe, None, "XML {xml}");
     }
+
+    let valid_unicode = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="PDF/E-1"><é 冰川="ok"><pdfe:á/></é></root>"#;
+    assert_eq!(declared(&with_xmp(valid_unicode)).pdfe, Some(1));
 }
 
 #[test]
