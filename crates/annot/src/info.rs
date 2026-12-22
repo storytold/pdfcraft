@@ -145,6 +145,10 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
 /// Bytes of comment text and geometry [`summaries`] keeps in all.
 const MAX_SUMMARY_BYTES: usize = 64 << 20;
 
+/// Longest `/State` or `/IT` value [`summaries`] still keeps past its allowance: the names that
+/// classify a comment are short.
+const MAX_KEPT_NAME: usize = 64;
+
 /// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
@@ -258,11 +262,14 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             };
             // The text and geometry copied out of the file are charged to one allowance: many
             // comments sharing one large string (or one shared quad list) would otherwise each
-            // keep a copy. Past it a comment is still listed, but without them.
-            let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state]
+            // keep a copy. Past it a comment is still listed, but without them (its short
+            // `/State` and `/IT` stay: they say what kind of entry it is, a status reply or a
+            // checkmark rather than an empty reply).
+            let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state, &summary.intent]
                 .iter()
                 .map(|s| s.as_ref().map_or(0, String::len))
                 .sum::<usize>()
+                .saturating_add(summary.subtype.len())
                 .saturating_add(summary.quads.len().saturating_mul(32))
                 .saturating_add(summary.points.len().saturating_mul(8))
                 .saturating_add(std::mem::size_of::<Summary>());
@@ -275,7 +282,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                     summary.modified = None;
                     summary.name = None;
                     summary.in_reply_to = None;
-                    summary.state = None;
+                    summary.state = summary.state.take().filter(|s| s.len() <= MAX_KEPT_NAME);
+                    summary.intent = summary.intent.take().filter(|s| s.len() <= MAX_KEPT_NAME);
                     summary.quads = Vec::new();
                     summary.points = Vec::new();
                 }
