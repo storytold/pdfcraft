@@ -221,6 +221,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
     // are grouped into rows that each fit, so nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
+    // Re-OCR keeps the language the review was read in, so these choices (for the next run) may not be the ones it uses.
+    let reread_fixed = review && pdfcraft_engine::ocr::needs_tesseract(&v.dictionary_language) && !pdfcraft_engine::ocr::needs_tesseract(&d.language);
     // A language only Tesseract reads fixes both the engine and the strategy.
     let fixed = pdfcraft_engine::ocr::needs_tesseract(&d.language);
     let mut language = |ui: &mut Ui| {
@@ -332,6 +334,9 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             Row::new().show(ui, |ui, _| actions(ui, n));
             Row::new().show(ui, |ui, _| review_bar(ui, n));
         }
+        if reread_fixed {
+            Text::new(tl!("Re-OCR reads in this review's language, with Tesseract. The choices above are for Run OCR.")).shade(Shade::Muted).show(ui);
+        }
     });
 
     if let Some(from) = from {
@@ -355,6 +360,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
 /// words ask for review, the share verified, and the engine · strategy that read it.
 fn info_strip(app: &PdfCraftApp, ui: &mut Ui) {
     let v = &app.ocr_verify;
+    // What Re-OCR would use: a language only Tesseract reads takes its engine, whatever the next run is set to.
+    let settings = v.reread_settings(&app.ocr_draft);
     let read = v.pages.iter().filter(|p| p.skipped.is_none()).count();
     let avg = v.page(v.current).and_then(pdfcraft_engine::ocr::OcrPage::mean_confidence);
     let cells = [
@@ -364,7 +371,7 @@ fn info_strip(app: &PdfCraftApp, ui: &mut Ui) {
         (tl!("VERIFIED %"), format!("{}%", (v.verified_fraction() * 100.0).round() as i64)),
         (
             tl!("ENGINE · STRATEGY"),
-            if read == 0 { "—".into() } else { format!("{} · {}", engine_label(app.ocr_draft.engine), strategy_label(app.ocr_draft.strategy)) },
+            if read == 0 { "—".into() } else { format!("{} · {}", engine_label(settings.engine), strategy_label(settings.strategy)) },
         ),
     ];
     Row::new().show(ui, |ui, _| {

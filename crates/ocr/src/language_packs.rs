@@ -24,14 +24,15 @@ pub fn catalog() -> &'static [Pack] {
     })
 }
 
+/// The pack for a language code, in any letter case.
 pub fn pack(id: &str) -> Option<&'static Pack> {
-    catalog().iter().find(|p| p.id == id)
+    catalog().iter().find(|p| p.id.eq_ignore_ascii_case(id))
 }
 
 /// A single language or an ordered pair of distinct catalog entries.
 pub fn argument(choice: &str) -> Option<String> {
     match choice.split_once('+') {
-        Some((a, b)) if a != b => Some(format!("{}+{}", pack(a)?.model, pack(b)?.model)),
+        Some((a, b)) if !a.eq_ignore_ascii_case(b) => Some(format!("{}+{}", pack(a)?.model, pack(b)?.model)),
         Some(_) => None,
         None => Some(pack(choice)?.model.to_owned()),
     }

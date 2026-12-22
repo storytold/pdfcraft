@@ -162,18 +162,21 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
             ui.horizontal(|ui| {
                 picker(ui, "Language", &mut m.selected);
             });
-            if let Some(dir) = m.dir.clone()
-                && let Some(pack) = packs::pack(&m.selected)
-            {
+            // Without a Tesseract folder no pack can be added or deleted, but what is on offer can still be changed: the
+            // built-in English needs no pack.
+            let dir = m.dir.clone();
+            if let Some(pack) = packs::pack(&m.selected) {
                 let id = m.selected.clone();
-                let installed = packs::installed(&dir, pack);
+                let installed = dir.as_deref().is_some_and(|dir| packs::installed(dir, pack));
                 let enabled = d.languages.iter().any(|(s, on)| s == &id && *on);
                 ui.horizontal(|ui| {
                     if !installed {
                         if id == "en" && !enabled && ui.button(tl!("Enable built-in English")).clicked() {
                             set_enabled(d, &id, true);
                         }
-                        if ui.button(tl!("Download and install")).clicked() {
+                        if let Some(dir) = &dir
+                            && ui.button(tl!("Download and install")).clicked()
+                        {
                             m.enable(dir.clone(), id.clone());
                         }
                     } else {
@@ -196,7 +199,7 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                         }
                     }
                 });
-                if m.confirm.as_ref() == Some(&id) {
+                if let Some(dir) = dir.as_ref().filter(|_| m.confirm.as_ref() == Some(&id)) {
                     ui.label(format!("Delete {}.traineddata from Tesseract? Other apps using this pack will also lose access.", pack.model));
                     ui.horizontal(|ui| {
                         if ui.button(tl!("Confirm deletion")).clicked() {
@@ -223,8 +226,12 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                 });
                 let pair = format!("{}+{}", m.selected, m.second);
                 ui.label(format!("{} + {}. Adding a pair downloads any missing packs.", pack.name, packs::label(&m.second)));
-                let pair_ready = installed && packs::pack(&m.second).is_some_and(|p| packs::installed(&dir, p)) && d.choices().contains(&pair);
-                if ui.add_enabled(m.selected != m.second && !pair_ready, egui::Button::new(tl!("Add or enable pair"))).clicked() {
+                let pair_ready = installed
+                    && packs::pack(&m.second).is_some_and(|p| dir.as_deref().is_some_and(|dir| packs::installed(dir, p)))
+                    && d.choices().contains(&pair);
+                if ui.add_enabled(dir.is_some() && m.selected != m.second && !pair_ready, egui::Button::new(tl!("Add or enable pair"))).clicked()
+                    && let Some(dir) = &dir
+                {
                     m.enable(dir.clone(), pair);
                 }
                 for (id, on) in d.languages.clone().into_iter().filter(|(s, _)| s.contains('+')) {
@@ -235,7 +242,9 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                                 if ui.button(tl!("Disable pair")).clicked() {
                                     set_enabled(d, &id, false);
                                 }
-                            } else if ui.button(tl!("Enable pair")).clicked() {
+                            } else if let Some(dir) = &dir
+                                && ui.button(tl!("Enable pair")).clicked()
+                            {
                                 m.enable(dir.clone(), id.clone());
                             }
                             if ui.button(tl!("Remove pair")).clicked() {
@@ -274,5 +283,25 @@ mod tests {
         );
         assert_eq!(result.unwrap_err(), "download interrupted");
         assert_eq!(cached, ["de"]);
+    }
+
+    /// Tesseract is gone and English was turned off: the built-in English can still be turned on again.
+    #[test]
+    fn built_in_english_can_be_enabled_without_tesseract() {
+        let draft = OcrDraft { languages: vec![("en".into(), false), ("de".into(), true)], ..Default::default() };
+        let manager = Manager { selected: "en".into(), second: "de".into(), ..Default::default() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(
+            |ui, (m, d): &mut (Manager, OcrDraft)| {
+                body(ui, m, d);
+            },
+            (manager, draft),
+        );
+        crate::PdfCraftApp::install_runtime(&h.ctx);
+        h.run_steps(2);
+        use egui_kittest::kittest::Queryable as _;
+        assert!(h.query_by_label("Download and install").is_none(), "there is nowhere to install a pack");
+        h.get_by_label("Enable built-in English").click();
+        h.run_steps(2);
+        assert!(h.state().1.choices().contains(&"en".to_owned()));
     }
 }
