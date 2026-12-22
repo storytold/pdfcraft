@@ -134,14 +134,26 @@ impl Arguments {
     }
 }
 
-pub(super) fn open_files(app: &mut PdfCraftApp, files: &[String], two_paged: bool) {
-    for path in files {
-        if two_paged {
-            // The per-file override wins over initial view without changing saved defaults.
-            app.open_path_with_display(path, PageDisplay::TwoUp, false);
-        } else {
-            app.open_path(path);
+pub(super) fn open_files(app: &mut PdfCraftApp, files: &[String], two_paged: bool, options: &mut Vec<(String, String)>) {
+    if files.is_empty() {
+        return;
+    }
+    // The views do not exist yet. Keep --zoom with the launch, not a restored tab or a saved default.
+    let mut zoom = None;
+    options.retain(|(key, value)| {
+        if key != "zoom" {
+            return true;
         }
+        if let Some(factor) = pdfcraft_ui_egui::DocView::parse_zoom_percent(value) {
+            zoom = Some(factor);
+        } else {
+            log::warn!("--zoom {value}: zoom must be a percentage above 0");
+        }
+        false
+    });
+    let display = two_paged.then_some((PageDisplay::TwoUp, false));
+    for path in files {
+        app.open_launch_path(path, display, zoom);
     }
 }
 
@@ -177,7 +189,7 @@ pub(crate) fn shown(app: PdfCraftApp) -> egui_kittest::Harness<'static, PdfCraft
 /// Opens `files` as a launch does, then runs the frames that take the opened documents.
 #[cfg(test)]
 pub(crate) fn launch(h: &mut egui_kittest::Harness<'static, PdfCraftApp>, files: &[String], two_paged: bool) {
-    open_files(h.state_mut(), files, two_paged);
+    open_files(h.state_mut(), files, two_paged, &mut Vec::new());
     h.run_steps(2);
 }
 
@@ -269,6 +281,50 @@ mod tests {
         assert!(!args.two_paged);
         assert_eq!(args.files, ["first.pdf", "second.pdf"]);
         assert_eq!(args.options, [("layout".into(), "single".into())]);
+    }
+
+    #[test]
+    fn launch_zoom_waits_for_the_requested_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-zoom-{}.pdf", std::process::id()));
+        std::fs::write(&path, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf")).unwrap();
+        let mut args = parse(&["--zoom", "100", path.to_str().unwrap()]);
+        let mut app = test_app();
+        open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+        assert!(app.views.is_empty(), "the document is still being prepared");
+        for (key, value) in args.options {
+            app.set_option(&egui::Context::default(), &key, &value).unwrap();
+        }
+        let mut h = shown(app);
+        h.run_steps(2);
+        let view = &h.state().views[0];
+        assert_eq!(view.fit(), craft::pages::Fit::None);
+        assert_eq!(view.zoom(), 1.0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn launch_zoom_only_changes_the_active_launch_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-multi-zoom-{}.pdf", std::process::id()));
+        let second = path.with_extension("second.pdf");
+        let bytes = include_bytes!("../../../crates/ui-egui/tests/data/form.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&second, bytes).unwrap();
+        let mut args = parse(&["--two-paged", path.to_str().unwrap(), "--zoom", "125%", second.to_str().unwrap()]);
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "restored.pdf", None, bytes.to_vec()).unwrap();
+        app.set_option(&ctx, "zoom", "75").unwrap();
+        open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+        assert!(args.options.is_empty());
+        let mut h = shown(app);
+        h.run_steps(2);
+        let app = h.state();
+        assert_eq!(app.views[0].zoom(), 0.75);
+        assert_ne!(app.views[1].zoom(), 1.25);
+        assert_eq!(app.views[2].view.display, PageDisplay::TwoUp);
+        assert_eq!(app.views[2].zoom(), 1.25);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(second).unwrap();
     }
 
     #[test]

@@ -3,6 +3,8 @@ use super::{DocId, DocView, LeftPanel, Mode, PasswordPrompt, PdfCraftApp, Recent
 use super::{OpenOutcome, OpenRequest, PendingOpen, open_worker};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::OpeningNotice;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::LaunchView;
 use craft::docpath::names::safe_file_name;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
@@ -307,11 +309,13 @@ impl PdfCraftApp {
                             (Some(destination), _) => self.apply_remote_destination(destination),
                             (None, _) => {}
                         }
-                        if let Some((layout, continuous)) = pending.display_override
+                        if let Some(launch) = pending.display_override
                             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
                         {
-                            (view.view.display, view.view.continuous) = (layout, continuous);
-                            self.launch_display_target = Some(id);
+                            if let Some(display) = launch.display {
+                                (view.view.display, view.view.continuous) = display;
+                            }
+                            self.launch_display_target = Some((id, launch.zoom));
                         }
                         if let Some(meta) = &pending.recovered {
                             self.finish_recovery(meta);
@@ -857,7 +861,7 @@ impl PdfCraftApp {
                 if let Some(destination) = after_open {
                     self.apply_remote_destination(destination);
                 }
-                if let Some((layout, continuous)) = p.display_override
+                if let Some((layout, continuous)) = p.display_override.and_then(|launch| launch.display)
                     && let Some(view) = self.views.last_mut()
                 {
                     (view.view.display, view.view.continuous) = (layout, continuous);
@@ -970,7 +974,7 @@ impl PdfCraftApp {
         &mut self,
         path: &str,
         then: Option<&'static str>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
+        display_override: Option<LaunchView>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
         let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
@@ -990,7 +994,7 @@ impl PdfCraftApp {
         path: &str,
         after_open: Option<pdfcraft_render::RemoteDestination>,
         then: Option<&'static str>,
-        display_override: Option<(canvas::PageDisplay, bool)>,
+        display_override: Option<LaunchView>,
         target_group: Option<crate::last_session::OpenGroup>,
     ) -> OpenOutcome {
         // An agent in the open window opens only from its read folder (`agent_scope`).
@@ -1002,11 +1006,13 @@ impl PdfCraftApp {
         if let Some(i) = self.tab_showing(path) {
             self.startup_superseded = true;
             self.active = Some(i);
-            if let Some((layout, continuous)) = display_override
+            if let Some(launch) = display_override
                 && let Some(view) = self.views.get_mut(i)
             {
-                (view.view.display, view.view.continuous) = (layout, continuous);
-                self.launch_display_target = Some(view.id);
+                if let Some(display) = launch.display {
+                    (view.view.display, view.view.continuous) = display;
+                }
+                self.launch_display_target = Some((view.id, launch.zoom));
             }
             if let Some(destination) = after_open {
                 self.apply_destination_at(i, destination);
@@ -1105,19 +1111,33 @@ impl PdfCraftApp {
             return;
         }
         // Follow the existing completion/activation order, not a guessed tab index or path.
-        // Failed or cancelled opens cannot cause the layout to land on a restored document.
-        if let Some((layout, continuous)) = self.launch_layout.take()
-            && let Some(id) = self.launch_display_target
-            && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
+        // Failed or cancelled opens cannot cause either override to land on a restored document.
+        let layout = self.launch_layout.take();
+        let Some((id, zoom)) = &mut self.launch_display_target else { return };
+        let zoom = zoom.take();
+        if (layout.is_some() || zoom.is_some())
+            && let Some(view) = self.views.iter_mut().find(|view| view.id == *id)
         {
-            (view.view.display, view.view.continuous) = (layout, continuous);
+            if let Some(display) = layout {
+                (view.view.display, view.view.continuous) = display;
+            }
+            if let Some(zoom) = zoom {
+                (view.view.zoom, view.view.fit) = (f64::from(zoom), canvas::Fit::None);
+            }
         }
     }
 
     /// Open one native file with a transient display override, including after a password prompt.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path_with_display(&mut self, path: &str, layout: canvas::PageDisplay, continuous: bool) {
-        self.open_path_request(path, None, Some((layout, continuous)), None);
+        self.open_launch_path(path, Some((layout, continuous)), None);
+    }
+
+    /// Open a command-line PDF with its transient display and zoom, after its own initial view.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        let launch = (display.is_some() || zoom.is_some()).then_some(LaunchView { display, zoom });
+        self.open_path_request(path, None, launch, None);
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.

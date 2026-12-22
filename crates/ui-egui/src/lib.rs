@@ -208,7 +208,7 @@ struct PendingOpen {
     after_open: Option<pdfcraft_render::RemoteDestination>,
     recovered: Option<craft::platform::autosave::RecoveryEntry>,
     then: Option<&'static str>,
-    display_override: Option<(craft::pages::PageDisplay, bool)>,
+    display_override: Option<state::LaunchView>,
     /// An answer taken from the queue and kept back for later (a password prompt waiting for an
     /// earlier file's password retry).
     ready: Option<open_worker::ResultKind>,
@@ -544,8 +544,9 @@ pub struct PdfCraftApp {
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
     #[cfg(not(target_arch = "wasm32"))]
     launch_layout: Option<(craft::pages::PageDisplay, bool)>,
+    /// The last successful launch open and its one-shot zoom, consumed once all launch files settle.
     #[cfg(not(target_arch = "wasm32"))]
-    launch_display_target: Option<DocId>,
+    launch_display_target: Option<(DocId, Option<f32>)>,
     /// The file picks asked of the host's file service and not answered yet.
     pub(crate) picks: app::picks::Picks,
     /// Where a save that asks first (Save As, a replace question) stands. The web saves through the

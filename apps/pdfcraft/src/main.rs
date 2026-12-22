@@ -731,7 +731,7 @@ fn app_creator<'a>(
     let Launch {
         startup_time,
         files,
-        options,
+        mut options,
         control,
         create_images,
         combine,
@@ -877,7 +877,7 @@ fn app_creator<'a>(
             // With the preference on, last session's files come back first; files named on
             // the command line open after them, in front (#442).
             app.reopen_last_files(&files);
-            startup::open_files(&mut app, &files, two_paged);
+            startup::open_files(&mut app, &files, two_paged, &mut options);
         }
         // An update that failed after the last session closed (#5546). Only the Windows update
         // helper records one, and only Windows builds take craft-update. After the files open, so
