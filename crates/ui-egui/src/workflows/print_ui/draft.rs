@@ -171,6 +171,9 @@ pub struct PrintDraft {
     /// Compatibility recovery offered after a Windows print job fails with an interface/DXGI error
     /// (#8527): `(job_ticket, printer_name, error_message)`. Never triggers a silent retry.
     pub compat_recovery: Option<(u64, String, String)>,
+    /// Highest print job ticket that succeeded per printer in this session, so an older failing
+    /// job finishing out of order does not resurface stale compatibility recovery (#8527).
+    pub compat_last_success_ticket: std::collections::BTreeMap<String, u64>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -250,6 +253,7 @@ impl Default for PrintDraft {
             driver_choices: Default::default(),
             driver_settings: None,
             compat_recovery: None,
+            compat_last_success_ticket: Default::default(),
             show_driver_options: false,
             driver_error: None,
             driver_settings_error: None,
@@ -513,6 +517,35 @@ impl PrintDraft {
         self.compat_as_image_printers.retain(|name| name != printer);
         self.compat_as_image_printers.insert(0, printer.to_string());
         self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
+    }
+
+    /// Record a successful print job for `printer` at `ticket`, advancing its high-water mark and
+    /// clearing any compatibility recovery for that printer from an earlier or equal ticket (#8527).
+    pub fn record_print_success(&mut self, ticket: u64, printer: &str) {
+        if !printer.is_empty() {
+            let entry = self.compat_last_success_ticket.entry(printer.to_string()).or_insert(ticket);
+            *entry = (*entry).max(ticket);
+        }
+        if self.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| p == printer && ticket >= *failed_ticket) {
+            self.compat_recovery = None;
+        }
+    }
+
+    /// Record a compatibility-eligible print failure for `printer` at `ticket` (#8527). Returns
+    /// `false` if a newer or equal job has already succeeded on `printer` or a newer recovery is
+    /// already pending.
+    pub fn record_compat_failure(&mut self, ticket: u64, printer: &str, error: String) -> bool {
+        if printer.is_empty() {
+            return false;
+        }
+        if self.compat_last_success_ticket.get(printer).is_some_and(|&ok_ticket| ok_ticket >= ticket) {
+            return false;
+        }
+        if self.compat_recovery.as_ref().is_some_and(|(prev_ticket, _, _)| ticket < *prev_ticket) {
+            return false;
+        }
+        self.compat_recovery = Some((ticket, printer.to_string(), error));
+        true
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to

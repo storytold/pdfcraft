@@ -535,9 +535,7 @@ impl PdfCraftApp {
     fn report_print_job(&mut self, ticket: u64, printer: &str, result: Result<String, String>) {
         match result {
             Ok(msg) => {
-                if self.print_draft.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| p == printer && ticket >= *failed_ticket) {
-                    self.print_draft.compat_recovery = None;
-                }
+                self.print_draft.record_print_success(ticket, printer);
                 if msg.is_empty() {
                     self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)]));
                 } else {
@@ -545,13 +543,14 @@ impl PdfCraftApp {
                 }
             }
             Err(e) if !printer.is_empty() && Self::is_compat_print_error(&e) => {
-                if self.print_draft.compat_recovery.as_ref().is_none_or(|(prev_ticket, _, _)| ticket >= *prev_ticket) {
-                    self.print_draft.compat_recovery = Some((ticket, printer.to_string(), e.clone()));
+                if self.print_draft.record_compat_failure(ticket, printer, e.clone()) {
+                    self.notify_fmt(
+                        "Couldn't print to {printer} ({error}). Open Print to switch to Print as image for this printer.",
+                        &[("printer", printer), ("error", &e)],
+                    );
+                } else {
+                    self.notify_error(e);
                 }
-                self.notify_fmt(
-                    "Couldn't print to {printer} ({error}). Open Print to switch to Print as image for this printer.",
-                    &[("printer", printer), ("error", &e)],
-                );
             }
             Err(e) => self.notify_error(e),
         }

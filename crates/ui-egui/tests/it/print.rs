@@ -2383,3 +2383,33 @@ fn stale_compat_recovery_action_is_ignored_when_newer_failure_replaces_it() {
     assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Local"));
     assert!(h.state().print_draft.compat_as_image_printers.is_empty());
 }
+
+#[test]
+fn out_of_order_print_completions_are_symmetric_for_compat_recovery() {
+    use pdfcraft_ui_egui::PrintDraft;
+
+    // Order 1: ticket 0 fails on Shared, then ticket 1 succeeds on Shared -> recovery cleared.
+    let mut d1 = PrintDraft::default();
+    assert!(d1.record_compat_failure(0, "Shared", "0x80004005".into()));
+    d1.record_print_success(1, "Shared");
+    assert!(d1.compat_recovery.is_none());
+
+    // Order 2 (reverse): ticket 1 succeeds on Shared first, then ticket 0 fails -> suppressed.
+    let mut d2 = PrintDraft::default();
+    d2.record_print_success(1, "Shared");
+    assert!(!d2.record_compat_failure(0, "Shared", "0x80004005".into()));
+    assert!(d2.compat_recovery.is_none());
+
+    // A newer failure (ticket 2) after ticket 1 succeeded is still offered.
+    assert!(d2.record_compat_failure(2, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((2, "Shared")));
+
+    // An older failure (ticket 0) cannot overwrite ticket 2's recovery.
+    assert!(!d2.record_compat_failure(0, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((2, "Shared")));
+
+    // Success on Local (ticket 5) does not suppress a newer failure on Shared (ticket 3).
+    d2.record_print_success(5, "Local");
+    assert!(d2.record_compat_failure(3, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
+}
