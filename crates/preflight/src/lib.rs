@@ -1624,7 +1624,8 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         }
     }
     // Checked with the identification in place, to learn whether the file can carry it.
-    if !verify(doc, level).is_empty() {
+    let mut remaining = verify(doc, level);
+    if !remaining.is_empty() {
         // Archives trust the identification, so a file that doesn't conform must not carry one
         // this run wrote (#6845): the catalog keeps the metadata it had before.
         doc.update_dict(root, |c| match earlier_metadata {
@@ -1636,10 +1637,11 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         doc.free(m);
         let claim = format!("Identified the file as {} in its XMP metadata", level.label());
         fixed.retain(|f| *f != claim);
+        // The list is taken from the document as it now is, without the identification a failed
+        // conversion takes back, so it names every problem the saved file has. When nothing
+        // remained the document is unchanged and the first check stands.
+        remaining = verify(doc, level);
     }
-    // The list is taken from the document as it now is, without the identification a failed
-    // conversion takes back, so it names every problem the saved file has.
-    let remaining = verify(doc, level);
     Ok(Report { fixed, remaining })
 }
 
