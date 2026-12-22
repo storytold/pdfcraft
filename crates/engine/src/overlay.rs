@@ -216,7 +216,7 @@ impl Extent {
             if let Some(old) = old {
                 let at = px(placement.offset[i]);
                 // Drawing takes the placement to a whole pixel, up to half of one either way.
-                let slack = if (at - at.round()).abs() < 0.01 { 0.0 } else { 0.5 };
+                let (at, slack) = if (at - at.round()).abs() < 0.01 { (at.round(), 0.0) } else { (at, 0.5) };
                 (lo, hi) = ((at - slack).min(lo), (at + px(placement.scale * f64::from(old[i])) + slack).max(hi));
             }
             // Out to whole pixels, float noise aside, as `device_pixels` does.
@@ -1043,6 +1043,24 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_image_holds_every_column_of_a_placed_page() {
+        // Each old page's width and offset in points: the last is just short of a whole pixel.
+        for (width, offset) in [(100.15, 0.3), (100.0, -0.3), (100.3, 12.0), (100.0095, 0.49505), (100.0095, -0.50495)] {
+            for dpi in [72.0, 144.0, 150.0] {
+                let scale = dpi / 72.0;
+                let placement = Placement { scale: 1.0, offset: [offset, 0.0] };
+                let Extent { origin, size } = Extent::of([100.0, 100.0], Some([width, 100.0]), placement, scale);
+                let left = (offset * f64::from(scale)).round();
+                let right = left + f64::from(device_pixels(width, scale));
+                assert!(
+                    origin[0] <= left && right <= origin[0] + size[0],
+                    "{width} wide at {offset}, {dpi} dpi: {left}..{right} in {origin:?} {size:?}"
+                );
             }
         }
     }
