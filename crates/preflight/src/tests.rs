@@ -107,7 +107,8 @@ fn convert_fixes_all_but_fonts() {
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.fixed.iter().any(|f| f.contains("output intent")), "{:?}", r.fixed);
     let left: Vec<&str> = r.remaining.iter().map(|i| i.message.as_str()).collect();
-    assert_eq!(left, ["The font Helvetica isn't embedded"], "{:#?}", r.remaining);
+    // The report lists the problems of the document as left, which has no XMP either.
+    assert_eq!(left, ["The document has no XMP metadata", "The font Helvetica isn't embedded"], "{:#?}", r.remaining);
     let d = declared(&doc);
     // The font still isn't embedded, so the file isn't identified as PDF/A (#6845).
     assert_eq!(d.pdfa, None);
@@ -147,8 +148,12 @@ const UNEMBEDDED_TIMES: [&str; 3] = [
 fn convert_writes_no_pdfa_claim_while_fonts_are_not_embedded() {
     let mut doc = times_page(&UNEMBEDDED_TIMES, "");
     let r = convert(&mut doc, Level::A2b).unwrap();
-    assert_eq!(r.remaining.len(), 3, "{:#?}", r.remaining);
-    assert!(r.remaining.iter().all(|i| i.clause == "6.2.11.4" && !i.fixable), "{:#?}", r.remaining);
+    // Three unembedded fonts, and no XMP: the file as left is not identified.
+    let fonts: Vec<_> = r.remaining.iter().filter(|i| i.clause == "6.2.11.4").collect();
+    assert_eq!(fonts.len(), 3, "{:#?}", r.remaining);
+    assert!(fonts.iter().all(|i| !i.fixable), "{:#?}", r.remaining);
+    assert!(r.remaining.iter().any(|i| i.clause == "6.6.2.1"), "{:#?}", r.remaining);
+    assert_eq!(r.remaining.len(), 4, "{:#?}", r.remaining);
     assert_eq!(declared(&doc).pdfa, None);
     assert!(!r.fixed.iter().any(|f| f.starts_with("Identified")), "{:?}", r.fixed);
     let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
@@ -251,7 +256,8 @@ fn convert_does_not_give_cmyk_documents_an_srgb_output_intent() {
     let left = messages(&r.remaining);
     assert!(left.contains(&"Device colour is used, but there is no PDF/A output intent"), "{left:#?}");
     assert!(left.contains(&"DeviceCMYK is used: it needs a CMYK output intent (not added automatically)"), "{left:#?}");
-    assert!(r.remaining.iter().all(|i| !i.fixable));
+    // The only fixable problem is the identification the failed conversion didn't write.
+    assert!(r.remaining.iter().all(|i| !i.fixable || i.clause == "6.6.2.1"), "{:#?}", r.remaining);
 }
 
 /// Issue #667: verify checks the output intent's colour space against the device colour the
