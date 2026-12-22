@@ -598,6 +598,7 @@ struct Runner<'a, 'b> {
     /// A deferred layout is owed.
     relayout_owed: bool,
     dropped_output: usize,
+    beep_notice: Option<String>,
     truncated_warned: bool,
     data: Option<pdfcraft_xfa::DataNode>,
     ov: pdfcraft_xfa::Overrides,
@@ -651,6 +652,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             defer_relayout: false,
             relayout_owed: false,
             dropped_output: 0,
+            beep_notice: None,
             truncated_warned: false,
             data,
             ov,
@@ -1188,7 +1190,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             limits: limits_for(&ev.activity),
             timeout: timeout_for(&ev.activity).saturating_mul(self.run.time_scale),
         };
-        let o = self.session().run(script);
+        let mut o = self.session().run(script);
         if o.abandoned {
             self.run.ran_away = true;
             // The thread is left to the runaway script: nothing more is sent to it.
@@ -1196,6 +1198,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         self.clock.extend(o.waited);
         self.run.answers.used = used.saturating_add(o.messages);
+        if let Some(notice) = o.take_beep_notice() {
+            self.beep_notice = Some(notice);
+        }
         self.console(o.console.iter().cloned());
         for n in &o.notes {
             self.error(format!("{} ({}): {n}", ev.som, ev.activity));
@@ -1333,6 +1338,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             };
             self.run.out.errors.push(format!("The form's scripts were stopped: {why}; {} more were skipped", self.skipped));
         }
+        // Host output must never displace a later script line or count as a dropped line.
+        self.run.out.console.extend(self.beep_notice);
         self.resets.report(&mut self.run.out.errors);
         if self.dropped_output > 0 {
             self.run.out.errors.push(format!("The form's scripts produced too much output; {} more messages were left out", self.dropped_output));

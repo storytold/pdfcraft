@@ -163,6 +163,18 @@ pub struct XfaOutcome {
     pub waited: std::time::Duration,
 }
 
+impl XfaOutcome {
+    /// Separate the final host notice so an event can report it once across all its scripts.
+    /// A script printing the same text without a beep still uses its normal output budget.
+    pub fn take_beep_notice(&mut self) -> Option<String> {
+        if self.console.last().is_some_and(|line| line == crate::run::BEEP_NOTICE) && self.effects.contains(&XfaEffect::Beep) {
+            self.console.pop()
+        } else {
+            None
+        }
+    }
+}
+
 /// Most nodes a snapshot may hold.
 pub(super) const MAX_NODES: usize = 200_000;
 

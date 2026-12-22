@@ -123,7 +123,7 @@ impl Realm {
     }
     /// Validate sources, initialize once when needed, and execute this job in the retained document realm.
     fn run(&mut self, job: Job) -> Outcome {
-        let out = self.run_job(job);
+        let out = crate::run::report_beep(self.run_job(job));
         // The realm keeps its globals and field objects, not the job's field snapshot: the engine
         // keeps that snapshot and patches it in place for the next callback.
         if let Some(ctx) = self.context.as_ref() {

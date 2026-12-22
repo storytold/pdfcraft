@@ -307,7 +307,7 @@ impl XHost {
     /// Report once, even for repeated calls or a script that clears its console.
     pub(crate) fn report_beep(&mut self) {
         if self.effects.contains(&XfaEffect::Beep) {
-            self.print(crate::run::BEEP_NOTICE.into());
+            self.console.push(crate::run::BEEP_NOTICE.into());
         }
     }
 

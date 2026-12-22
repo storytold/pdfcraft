@@ -429,6 +429,73 @@ fn beep_requests_report_silent_playback_once_per_run() {
 }
 
 #[test]
+fn beep_full_acro_console() {
+    let out = go("app.beep(); for(var i=0;i<1000;i++) console.println('x');", &Event::doc("Open"));
+    assert_eq!(out.error, None);
+    check_beep_console(&out.console);
+}
+
+fn check_beep_console(lines: &[String]) {
+    assert_eq!(lines.len(), 1001);
+    assert!(lines[..1000].iter().all(|line| line == "x"));
+    assert_eq!(lines[1000], crate::run::BEEP_NOTICE);
+}
+
+#[test]
+fn beep_full_xfa_console() {
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let out = xfa::run_xfa(
+        "for(var i=0;i<1000;i++) console.println('x'); xfa.host.beep();",
+        &event,
+        &xfa::XfaDoc::default(),
+        &xfa_model::form(),
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
+    check_beep_console(&out.console);
+}
+
+#[test]
+fn beep_full_formcalc_host_console() {
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let doc = xfa::XfaDoc::default();
+    let root = xfa_model::form();
+    let out = crate::formcalc::run_formcalc("$host.beep()", &event, &doc, &root, Limits::default());
+    assert_eq!(out.error, None);
+    assert!(out.notes.is_empty());
+    // FormCalc has no console.println. Exercise its reporting step with a full host console.
+    let mut host = xfa::XHost::new(Arc::new(root), false, &event.target, &doc);
+    host.effects = out.effects;
+    for _ in 0..1000 {
+        host.print("x".into());
+    }
+    host.report_beep();
+    assert!(host.notes().is_empty(), "{:?}", host.notes());
+    check_beep_console(&host.console);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn beep_once_per_session_job() {
+    let job = crate::session::Job {
+        script: "app.beep()".into(),
+        event: Event::doc("Open"),
+        doc: doc(),
+        fields: Arc::new(Vec::new()),
+        doc_scripts: vec!["app.beep()".into()],
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let mut session = crate::session::ScriptSession::default();
+    let out = session.run(job.clone(), &[]);
+    assert_eq!(out.error, None);
+    assert_eq!(out.requests, [Request::Beep, Request::Beep]);
+    assert_eq!(out.console, [crate::run::BEEP_NOTICE]);
+    assert_eq!(session.run(job, &[]).console, [crate::run::BEEP_NOTICE]);
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

@@ -11182,6 +11182,50 @@ fn datasets_streams(bytes: &Arc<Vec<u8>>) -> usize {
         .count()
 }
 
+/// Initialize runs children first, then the enclosing page script.
+fn xfa_beep_output(lines: usize, second: &str) -> crate::js::JsOutput {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            "if (qty.rawValue === null) qty.rawValue = 2;",
+            &format!("qty.rawValue=2; {second}"),
+        )
+        .replace(
+            "<validate><script",
+            &format!(r#"<event activity="initialize"><script contentType="application/x-javascript">for(var i=0;i &lt; {lines};i++) console.println('x'); xfa.host.beep();</script></event><validate><script"#),
+        );
+    let mut session = Session::new();
+    let id = session.open("beep.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    session.take_js_output(id)
+}
+
+#[test]
+fn xfa_beep_full_event_console() {
+    let out = xfa_beep_output(1000, "0;");
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.console.len(), 1001);
+    assert!(out.console[..1000].iter().all(|l| l == "x"));
+    assert!(out.console[1000].contains("beep"));
+}
+
+#[test]
+fn xfa_beep_across_event_scripts() {
+    let out = xfa_beep_output(999, "console.println('last'); xfa.host.beep();");
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.console.len(), 1001);
+    assert!(out.console[..999].iter().all(|l| l == "x"));
+    assert_eq!(out.console[999], "last");
+    assert!(out.console[1000].contains("beep"));
+}
+
+#[test]
+fn xfa_beep_counts_only_script_overflow() {
+    let out = xfa_beep_output(1001, "0;");
+    assert_eq!(out.errors.len(), 1, "{:?}", out.errors);
+    assert!(out.errors[0].ends_with("1000 console lines; 1 more were left out"));
+    assert_eq!(out.console.len(), 1001);
+    assert!(out.console[1000].contains("beep"));
+}
+
 /// Hostile scripts run on open are merged, capped, kept from printing, saving and opening links,
 /// and noted.
 #[test]

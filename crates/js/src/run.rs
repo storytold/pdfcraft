@@ -8,6 +8,14 @@ use super::{
 /// Requests stay available to automation even though PdfCraft plays no sound.
 pub(crate) const BEEP_NOTICE: &str = "The script requested a beep. PdfCraft does not play a sound.";
 
+/// Append one host notice outside the script budget after all phases of a job.
+pub(crate) fn report_beep(mut out: Outcome) -> Outcome {
+    if out.requests.contains(&crate::Request::Beep) {
+        out.console.push(BEEP_NOTICE.into());
+    }
+    out
+}
+
 /// Longest script, in bytes.
 pub(crate) const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 
@@ -213,7 +221,7 @@ pub(crate) struct ScriptSetup<'a> {
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
     match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
-        Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
+        Ok(mut ctx) => report_beep(run_in_context(&mut ctx, script, event, doc, fields, setup, limits)),
         Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
     }
 }
@@ -349,9 +357,6 @@ pub(crate) fn run_in_context(
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
         out.alerts = std::mem::take(&mut h.alerts);
-        if h.requests.contains(&crate::Request::Beep) {
-            h.print(BEEP_NOTICE.into());
-        }
         out.console = std::mem::take(&mut h.console);
         out.requests = std::mem::take(&mut h.requests);
         let layers = std::mem::take(&mut h.layers_changed);
