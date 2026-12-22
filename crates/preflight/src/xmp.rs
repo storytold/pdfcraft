@@ -14,8 +14,8 @@ pub(crate) const PDFE_ID: &str = "http://www.aiim.org/pdfe/ns/id/";
 /// and PDF/UA only, a packet that is not well-formed XML (an undeclared prefix, an illegal
 /// character) or is too deep or wide to parse safely is read by the conventional prefix (`pdfaid:`,
 /// `pdfuaid:`) instead, as before. PDF/E returns the value without trimming, rejects an
-/// undeclared prefix anywhere in the packet, rejects conflicting declarations, and rejects child
-/// elements in every matching identification property.
+/// undeclared prefix anywhere in the packet, conflicting declarations, invalid reserved namespace
+/// bindings, and child elements in every matching identification property.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
@@ -86,7 +86,8 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
 
 /// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
 /// Strict mode keeps the selected value raw, rejects conflicting declarations and child elements
-/// in every matching PDF/E identification property, and validates namespaces through the whole tree.
+/// in every matching PDF/E identification property, and validates namespaces and reserved bindings
+/// through the whole tree.
 fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> Result<Option<String>, ()> {
     fn walk<'a>(
         el: &'a craft_xml::El,
@@ -97,6 +98,13 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
         found: &mut Option<String>,
     ) -> Result<(), ()> {
         let scope = parent.child(el);
+        if strict {
+            for (name, uri) in el.ns_decls() {
+                if name == "xmlns" || (name == "xml" && uri != "http://www.w3.org/XML/1998/namespace") {
+                    return Err(());
+                }
+            }
+        }
         let el_prefix = el.prefix();
         if !el_prefix.is_empty() && el_prefix != "xml" && scope.el_ns(el).is_none() {
             return Err(());
