@@ -145,11 +145,10 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
 /// Bytes of comment text and geometry [`summaries`] keeps in all.
 const MAX_SUMMARY_BYTES: usize = 64 << 20;
 
-/// Longest `/State` or `/IT` value [`summaries`] still keeps past its allowance: the names that
-/// classify a comment are short.
-const MAX_KEPT_NAME: usize = 64;
-
-/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
+/// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge. The comments
+/// read before the text and geometry copied out of the file pass 64 MiB (`MAX_SUMMARY_BYTES`)
+/// are listed whole; the rest are not listed, as `pdfcraft_render::inspect` stops at its bound,
+/// so no entry is listed without the quads, name or state that say what it is and what it covers.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
     let mut left = MAX_SUMMARY_BYTES;
@@ -164,7 +163,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             }
         }
     }
-    for (page, list) in lists.iter().enumerate() {
+    'pages: for (page, list) in lists.iter().enumerate() {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
             let Some(d) = obj.as_dict() else { continue };
@@ -229,7 +228,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             let grouped = d.name(b"RT") == Some(b"Group");
             let cross_page = grouped && parent.is_some_and(|(p, _)| p != page);
             let (parent, in_reply_to) = if cross_page { (None, None) } else { (parent, in_reply_to) };
-            let mut summary = Summary {
+            let summary = Summary {
                 page,
                 index,
                 subtype,
@@ -262,9 +261,10 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             };
             // The text and geometry copied out of the file are charged to one allowance: many
             // comments sharing one large string (or one shared quad list) would otherwise each
-            // keep a copy. Past it a comment is still listed, but without them (its short
-            // `/State` and `/IT` stay: they say what kind of entry it is, a status reply or a
-            // checkmark rather than an empty reply).
+            // keep a copy. A comment that does not fit is not listed, and nor is any after it:
+            // listing it without its payload would show a redaction mark by its whole `/Rect`
+            // instead of its quads, drop the `/NM` that keeps a shared id ambiguous, and read a
+            // status reply as an empty one.
             let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state, &summary.intent]
                 .iter()
                 .map(|s| s.as_ref().map_or(0, String::len))
@@ -273,21 +273,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 .saturating_add(summary.quads.len().saturating_mul(32))
                 .saturating_add(summary.points.len().saturating_mul(8))
                 .saturating_add(std::mem::size_of::<Summary>());
-            match left.checked_sub(cost) {
-                Some(rest) => left = rest,
-                None => {
-                    left = 0;
-                    summary.author = None;
-                    summary.contents = None;
-                    summary.modified = None;
-                    summary.name = None;
-                    summary.in_reply_to = None;
-                    summary.state = summary.state.take().filter(|s| s.len() <= MAX_KEPT_NAME);
-                    summary.intent = summary.intent.take().filter(|s| s.len() <= MAX_KEPT_NAME);
-                    summary.quads = Vec::new();
-                    summary.points = Vec::new();
-                }
-            }
+            let Some(rest) = left.checked_sub(cost) else { break 'pages };
+            left = rest;
             out.push(summary);
         }
     }
