@@ -3,6 +3,7 @@ use crate::Error;
 use crate::content::*;
 use crate::error;
 use crate::xref::*;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::str::{self, FromStr};
 
@@ -26,6 +27,19 @@ pub(crate) type ParserInput<'a> = &'a [u8];
 pub(crate) type NomError<'a> = nom::error::Error<ParserInput<'a>>;
 
 pub(crate) type NomResult<'a, O, E = NomError<'a>> = IResult<ParserInput<'a>, O, E>;
+
+/// PdfCraft patch: objects one top-level parse may build, counting every array element and
+/// dictionary value at any depth (the same cap as `pdfcraft_cos`'s `MAX_NODES`). Each object
+/// costs a hundred bytes or more, so a decoded stream of `0 0 0 ...` otherwise built one per
+/// two input bytes: gigabytes from a stream inside the decompression limit. Real arrays (page
+/// trees, parent trees, widths) stay far below.
+pub(crate) const MAX_OBJECT_NODES: usize = 1 << 22;
+
+/// PdfCraft patch: the budget of a container parsed outside `_direct_object` (an indirect
+/// object's body, a content-stream operand, a CMap or inline-image dictionary). Its contents are
+/// charged but the container itself isn't, so it starts one short and the whole object stays
+/// within `MAX_OBJECT_NODES`. (`MAX_OBJECT_NODES` is a nonzero constant, so this can't underflow.)
+const MAX_NESTED_NODES: usize = MAX_OBJECT_NODES - 1;
 
 #[inline]
 fn strip_nom<O>(r: NomResult<O>) -> Option<O> {
@@ -270,33 +284,48 @@ fn boolean(input: ParserInput) -> NomResult<Object> {
     .parse(input)
 }
 
+/// `null`.
 fn null(input: ParserInput) -> NomResult<Object> {
     map(tag(&b"null"[..]), |_| Object::Null).parse(input)
 }
 
-fn array(depth: usize) -> impl Fn(ParserInput) -> NomResult<Vec<Object>> {
+/// An array, nested at most `depth` levels. PdfCraft patch: every element is charged to `nodes`
+/// (see `_direct_object`), which bounds the element count of one array and of all arrays nested
+/// in it.
+fn array(depth: usize, nodes: &Cell<usize>) -> impl Fn(ParserInput) -> NomResult<Vec<Object>> {
     move |input| {
         delimited(
             pair(tag(&b"["[..]), space),
-            many0(_direct_object(depth)),
+            many0(_direct_object(depth, nodes)),
             tag(&b"]"[..]),
         )
         .parse(input)
     }
 }
 
+/// A dictionary, from a node budget of its own (`MAX_NESTED_NODES`).
 pub(crate) fn dictionary(input: ParserInput) -> NomResult<Dictionary> {
-    _dictionary(crate::reader::MAX_NESTING_DEPTH)(input)
+    let nodes = Cell::new(MAX_NESTED_NODES);
+    _dictionary(crate::reader::MAX_NESTING_DEPTH, &nodes)(input)
 }
 
-fn _dictionary(depth: usize) -> impl Fn(ParserInput) -> NomResult<Dictionary> {
-    move |input| delimited(pair(tag(&b"<<"[..]), space), inner_dictionary(depth), tag(&b">>"[..])).parse(input)
+/// `<< ... >>`, nested at most `depth` levels, its values charged to `nodes`.
+fn _dictionary(depth: usize, nodes: &Cell<usize>) -> impl Fn(ParserInput) -> NomResult<Dictionary> {
+    move |input| {
+        delimited(
+            pair(tag(&b"<<"[..]), space),
+            inner_dictionary(depth, nodes),
+            tag(&b">>"[..]),
+        )
+        .parse(input)
+    }
 }
 
-fn inner_dictionary(depth: usize) -> impl Fn(ParserInput) -> NomResult<Dictionary> {
+/// A dictionary's key-value pairs, without its delimiters; each value is charged to `nodes`.
+fn inner_dictionary(depth: usize, nodes: &Cell<usize>) -> impl Fn(ParserInput) -> NomResult<Dictionary> {
     move |input| {
         fold_many0(
-            pair(terminated(name, space), _direct_object(depth)),
+            pair(terminated(name, space), _direct_object(depth, nodes)),
             Dictionary::new,
             |mut dict, (key, value)| {
                 dict.set(key, value);
@@ -307,7 +336,9 @@ fn inner_dictionary(depth: usize) -> impl Fn(ParserInput) -> NomResult<Dictionar
     }
 }
 
+/// A CMap's `N dict dup begin /Key value def ...` dictionary, from a node budget of its own.
 pub(crate) fn dict_dup(input: ParserInput) -> NomResult<Dictionary> {
+    let nodes = Cell::new(MAX_NESTED_NODES);
     delimited(
         (
             digit1,
@@ -323,7 +354,7 @@ pub(crate) fn dict_dup(input: ParserInput) -> NomResult<Dictionary> {
             terminated(
                 pair(
                     terminated(name, space),
-                    _direct_object(crate::reader::MAX_NESTING_DEPTH),
+                    _direct_object(crate::reader::MAX_NESTING_DEPTH, &nodes),
                 ),
                 pair(tag(&b"def"[..]), multispace1),
             ),
@@ -373,15 +404,18 @@ fn recover_stream_length(input: ParserInput) -> Option<(ParserInput, ParserInput
     recovered
 }
 
+/// Parse a stream and resolve indirect lengths using the enclosing read's diagnostic budget.
 fn stream<'a>(
     input: ParserInput<'a>, reader: &Reader, already_seen: &mut HashSet<ObjectId>, recover_length: bool,
-    recovery_bound: Option<usize>,
+    recovery_bound: Option<usize>, load_log: &crate::reader::ObjectLoadLog,
 ) -> NomResult<'a, Object> {
     let (i, dict) = terminated(dictionary, (space, tag(&b"stream"[..]), space0, eol)).parse(input)?;
 
     if let Ok(length) = dict.get(b"Length").and_then(|value| {
         if let Ok(id) = value.as_reference() {
-            reader.get_object(id, already_seen).and_then(|value| value.as_i64())
+            reader
+                .get_object_with_log(id, already_seen, load_log)
+                .and_then(|value| value.as_i64())
         } else {
             value.as_i64()
         }
@@ -434,7 +468,8 @@ fn reference(input: ParserInput) -> NomResult<Object> {
     map(terminated(object_id, tag(&b"R"[..])), Object::Reference).parse(input)
 }
 
-fn _direct_objects(depth: usize) -> impl Fn(ParserInput) -> NomResult<Object> {
+/// Any direct object, its nested arrays and dictionaries at most `depth` levels deep.
+fn _direct_objects(depth: usize, nodes: &Cell<usize>) -> impl Fn(ParserInput) -> NomResult<Object> {
     move |input| {
         alt((
             null,
@@ -445,43 +480,81 @@ fn _direct_objects(depth: usize) -> impl Fn(ParserInput) -> NomResult<Object> {
             map(name, Object::Name),
             map(literal_string, Object::string_literal),
             hexadecimal_string,
-            map(array(depth), Object::Array),
-            map(_dictionary(depth), Object::Dictionary),
+            map(array(depth, nodes), Object::Array),
+            map(_dictionary(depth, nodes), Object::Dictionary),
         ))
         .parse(input)
     }
 }
 
-fn _direct_object(depth: usize) -> impl Fn(ParserInput) -> NomResult<Object> {
+/// A direct object and the whitespace after it, charged one node once built; a spent budget
+/// or a depth of 0 is a nom `Failure`.
+fn _direct_object(depth: usize, nodes: &Cell<usize>) -> impl Fn(ParserInput) -> NomResult<Object> {
     move |input| {
         if depth == 0 {
             return Err(nom::Err::Failure(NomError::from_error_kind(input, ErrorKind::TooLarge)));
         }
-        terminated(_direct_objects(depth - 1), space).parse(input)
+        let (rest, object) = terminated(_direct_objects(depth - 1, nodes), space).parse(input)?;
+        // PdfCraft patch: charge each object once it is built, so a failed alternative costs
+        // nothing; its children were charged as they were built. A spent budget is a Failure,
+        // which ends the whole parse instead of backtracking into another alternative.
+        let Some(left) = nodes.get().checked_sub(1) else {
+            return Err(nom::Err::Failure(NomError::from_error_kind(input, ErrorKind::TooLarge)));
+        };
+        nodes.set(left);
+        Ok((rest, object))
     }
 }
 
+/// One direct object from a fresh node budget. PdfCraft patch: object streams now parse through
+/// `direct_object_within`; only tests use this.
+#[cfg(test)]
 pub fn direct_object(input: ParserInput) -> Option<Object> {
-    strip_nom(_direct_object(crate::reader::MAX_NESTING_DEPTH)(input))
+    direct_object_within(input, &Cell::new(MAX_OBJECT_NODES))
 }
 
+/// PdfCraft patch: parse one direct object, building at most `nodes` objects (the object itself
+/// and everything nested in it) and leaving the unspent count in `nodes`.
+pub(crate) fn direct_object_within(input: ParserInput, nodes: &Cell<usize>) -> Option<Object> {
+    strip_nom(_direct_object(crate::reader::MAX_NESTING_DEPTH, nodes)(input))
+}
+
+/// An indirect object's body (a stream or a direct object), from a node budget of its own.
 fn object<'a>(
     input: ParserInput<'a>, reader: &Reader, already_seen: &mut HashSet<ObjectId>, recover_stream_length: bool,
-    recovery_bound: Option<usize>,
+    recovery_bound: Option<usize>, load_log: &crate::reader::ObjectLoadLog,
 ) -> NomResult<'a, Object> {
+    let nodes = Cell::new(MAX_NESTED_NODES);
     terminated(
         alt((
-            |input| stream(input, reader, already_seen, recover_stream_length, recovery_bound),
-            _direct_objects(crate::reader::MAX_NESTING_DEPTH),
+            |input| stream(input, reader, already_seen, recover_stream_length, recovery_bound, load_log),
+            _direct_objects(crate::reader::MAX_NESTING_DEPTH, &nodes),
         )),
         space,
     )
     .parse(input)
 }
 
+/// Parse an indirect object with its recovery bound and silent lookup diagnostics.
 pub fn indirect_object(
     input: ParserInput, offset: usize, expected_id: Option<ObjectId>, reader: &Reader,
     already_seen: &mut HashSet<ObjectId>, recovery_bound: Option<usize>,
+) -> crate::Result<(ObjectId, Object)> {
+    indirect_object_with_log(
+        input,
+        offset,
+        expected_id,
+        reader,
+        already_seen,
+        recovery_bound,
+        &crate::reader::ObjectLoadLog::silent(),
+    )
+}
+
+/// PdfCraft patch: eager reads retain their budget while resolving an indirect stream Length.
+pub(crate) fn indirect_object_with_log(
+    input: ParserInput, offset: usize, expected_id: Option<ObjectId>, reader: &Reader,
+    already_seen: &mut HashSet<ObjectId>, recovery_bound: Option<usize>, load_log: &crate::reader::ObjectLoadLog,
 ) -> crate::Result<(ObjectId, Object)> {
     // Every downstream slice is a suffix of `input`, so express the absolute
     // end offset as the maximum length a suffix may have.
@@ -492,8 +565,8 @@ pub fn indirect_object(
         expected_id,
         reader,
         already_seen,
-        true,
-        recovery_bound,
+        (true, recovery_bound),
+        load_log,
     )?;
 
     offset_stream(&mut object, offset);
@@ -501,9 +574,10 @@ pub fn indirect_object(
     Ok((id, object))
 }
 
+/// Parse an indirect-object body and forward the read budget into nested stream parsing.
 fn _indirect_object<'a>(
     input: ParserInput<'a>, offset: usize, expected_id: Option<ObjectId>, reader: &Reader,
-    already_seen: &mut HashSet<ObjectId>, recover_stream_length: bool, recovery_bound: Option<usize>,
+    already_seen: &mut HashSet<ObjectId>, recovery: (bool, Option<usize>), load_log: &crate::reader::ObjectLoadLog,
 ) -> crate::Result<(ObjectId, Object)> {
     let (i, (_, object_id)) = terminated((space, object_id), pair(tag(&b"obj"[..]), space))
         .parse(input)
@@ -516,7 +590,7 @@ fn _indirect_object<'a>(
 
     let object_offset = input.len() - i.len();
     let (_, mut object) = terminated(
-        |i: ParserInput<'a>| object(i, reader, already_seen, recover_stream_length, recovery_bound),
+        |i: ParserInput<'a>| object(i, reader, already_seen, recovery.0, recovery.1, load_log),
         (space, opt(tag(&b"endobj"[..])), space),
     )
     .parse(i)
@@ -628,6 +702,7 @@ fn trailer(input: ParserInput) -> NomResult<Dictionary> {
     delimited(pair(tag(&b"trailer"[..]), space), dictionary, space).parse(input)
 }
 
+/// Parse a cross-reference table or stream without starting an object-load diagnostic batch.
 pub fn xref_and_trailer(input: ParserInput, reader: &Reader) -> crate::Result<(Xref, Dictionary)> {
     let xref_trailer = map(pair(|i| xref(i, reader.strict), trailer), |(mut xref, trailer)| {
         xref.size = trailer
@@ -639,18 +714,26 @@ pub fn xref_and_trailer(input: ParserInput, reader: &Reader) -> crate::Result<(X
     alt((
         xref_trailer,
         (|input| {
-            _indirect_object(input, 0, None, reader, &mut HashSet::new(), false, None)
-                .map(|(_, obj)| {
-                    let res = match obj {
-                        Object::Stream(stream) => decode_xref_stream_with_limit(stream, reader.max_decompressed_size),
-                        _ => Err(crate::error::ParseError::InvalidXref.into()),
-                    };
-                    (input, res)
-                })
-                .map_err(|_| {
-                    // artificial error kind is created to allow descriptive nom errors
-                    nom::Err::Error(NomError::from_error_kind(input, ErrorKind::Fail))
-                })
+            _indirect_object(
+                input,
+                0,
+                None,
+                reader,
+                &mut HashSet::new(),
+                (false, None),
+                &crate::reader::ObjectLoadLog::silent(),
+            )
+            .map(|(_, obj)| {
+                let res = match obj {
+                    Object::Stream(stream) => decode_xref_stream_with_limit(stream, reader.max_decompressed_size),
+                    _ => Err(crate::error::ParseError::InvalidXref.into()),
+                };
+                (input, res)
+            })
+            .map_err(|_| {
+                // artificial error kind is created to allow descriptive nom errors
+                nom::Err::Error(NomError::from_error_kind(input, ErrorKind::Fail))
+            })
         }),
     ))
     .parse(input)
@@ -689,7 +772,9 @@ fn operator(input: ParserInput) -> NomResult<String> {
     .parse(input)
 }
 
+/// One content-stream operand, from a node budget of its own.
 fn operand(input: ParserInput) -> NomResult<Object> {
+    let nodes = Cell::new(MAX_NESTED_NODES);
     terminated(
         alt((
             null,
@@ -699,7 +784,7 @@ fn operand(input: ParserInput) -> NomResult<Object> {
             map(name, Object::Name),
             map(literal_string, Object::string_literal),
             hexadecimal_string,
-            map(array(crate::reader::MAX_NESTING_DEPTH), Object::Array),
+            map(array(crate::reader::MAX_NESTING_DEPTH, &nodes), Object::Array),
             map(dictionary, Object::Dictionary),
         )),
         content_space,
@@ -724,8 +809,10 @@ fn inline_image(input: ParserInput) -> NomResult<(Vec<Object>, String)> {
     preceded(pair(tag(&b"BI"[..]), content_space), cut(inline_image_impl)).parse(input)
 }
 
+/// An inline image after `BI`: its dictionary (from a node budget of its own) and data.
 fn inline_image_impl(input: ParserInput) -> NomResult<(Vec<Object>, String)> {
-    let (input, stream_dict) = inner_dictionary(crate::reader::MAX_NESTING_DEPTH).parse(input)?;
+    let nodes = Cell::new(MAX_NESTED_NODES);
+    let (input, stream_dict) = inner_dictionary(crate::reader::MAX_NESTING_DEPTH, &nodes).parse(input)?;
     let (input, _) = pair(tag(&b"ID"[..]), content_space).parse(input)?;
     match image_data_stream(input, stream_dict) {
         Ok((input, stream)) => {
@@ -1299,6 +1386,7 @@ EI";
             .unwrap();
     }
 
+    /// Arrays nested past the depth limit are an error, not a stack overflow.
     #[test]
     fn deeply_nested_array_is_rejected() {
         on_big_stack(|| {
@@ -1306,11 +1394,13 @@ EI";
             let mut input = Vec::with_capacity(depth * 2);
             input.extend(std::iter::repeat_n(b'[', depth));
             input.extend(std::iter::repeat_n(b']', depth));
-            let result = _direct_object(crate::reader::MAX_NESTING_DEPTH)(input.as_slice());
+            let result =
+                _direct_object(crate::reader::MAX_NESTING_DEPTH, &Cell::new(MAX_OBJECT_NODES))(input.as_slice());
             assert!(result.is_err());
         });
     }
 
+    /// Dictionaries nested past the depth limit are an error, not a stack overflow.
     #[test]
     fn deeply_nested_dictionary_is_rejected() {
         on_big_stack(|| {
@@ -1322,15 +1412,17 @@ EI";
             for _ in 0..depth {
                 input.extend_from_slice(b">>");
             }
-            let result = _direct_object(crate::reader::MAX_NESTING_DEPTH)(input.as_slice());
+            let result =
+                _direct_object(crate::reader::MAX_NESTING_DEPTH, &Cell::new(MAX_OBJECT_NODES))(input.as_slice());
             assert!(result.is_err());
         });
     }
 
+    /// Nesting well within the limit still parses.
     #[test]
     fn modestly_nested_array_still_parses() {
         let input = b"[[[[[1]]]]]";
-        let obj = _direct_object(crate::reader::MAX_NESTING_DEPTH)(test_span(input));
+        let obj = _direct_object(crate::reader::MAX_NESTING_DEPTH, &Cell::new(MAX_OBJECT_NODES))(test_span(input));
         assert!(obj.is_ok());
     }
 }

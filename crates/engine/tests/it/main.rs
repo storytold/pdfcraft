@@ -4,10 +4,16 @@ mod support {
     pub mod font_fixture;
 }
 
+mod dingbat_check_box;
 mod document_fonts;
+mod form_edit_reads;
 mod form_rotation;
+mod insert_attachments;
 mod marked_content_isolation;
 mod ocr_edit;
 mod office_export_images;
+mod page_templates;
 mod private_image_resize;
 mod private_text_glyphs;
+mod rename_name_length;
+mod xfa_repeat;

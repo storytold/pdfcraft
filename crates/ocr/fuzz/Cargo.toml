@@ -1,0 +1,24 @@
+[package]
+name = "pdfcraft-ocr-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Detached from the PdfCraft workspace: run with `cargo +nightly fuzz run addon_manifest`
+# from crates/ocr/.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pdfcraft-ocr = { path = ".." }
+
+[[bin]]
+name = "addon_manifest"
+path = "fuzz_targets/addon_manifest.rs"
+test = false
+doc = false
+bench = false

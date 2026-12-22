@@ -1,8 +1,10 @@
 pub mod bulk_fields;
 pub(super) mod calc_order_ui;
 pub(super) mod camera_ui;
+mod caret_rows;
 pub mod comments;
 pub(super) mod content_ui;
+pub(super) mod edit_text_tool;
 pub(super) mod edit_text_ui;
 pub mod field_table_ui;
 pub mod fill_sign;
@@ -12,6 +14,7 @@ pub(super) mod measure_ui;
 pub(super) mod object_ui;
 pub mod prepare;
 pub(super) mod redact_ui;
+pub(super) mod replace_ui;
 pub(super) mod sign_ui;
 pub(super) mod stamps_ui;
 pub(super) mod tags_ui;

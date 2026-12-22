@@ -3,7 +3,8 @@
 //! shading or transparency. The pages are rendered the way the viewer shows them (reading
 //! colours off, the print's own colours) with only what the print's content choice keeps, made
 //! into an image-only document, and that document is imposed on the paper like any other. The
-//! print is no longer searchable text.
+//! print is no longer searchable text. With app-managed colour the pictures are converted into
+//! the printer's ICC profile ([`pdfcraft_print::colour`]).
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
 use pdfcraft_create::ImageResolution;
@@ -11,47 +12,89 @@ use pdfcraft_print::{Content, Raster};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderRequest};
 
 use crate::export::encode_png;
-use crate::{Document, guard};
+use crate::{Document, guard, print_layer_states};
 
 /// `doc`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints.
-/// Pages too large for the renderer at `raster.dpi` render at the largest resolution it allows.
+/// A page too large for the renderer at the requested resolution (clamped to 72–600 dpi) lowers
+/// the resolution every page is rendered at, so all pages keep their source size in the
+/// shared-resolution image document.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi.clamp(72.0, 600.0);
     let src = doc.export_source();
     let mut config = src.config.clone();
     // The copy below holds only what prints, so the viewer's own comment hiding plays no part.
     config.hide_comments = false;
-    let printed = guard(|| -> Result<Vec<u8>, String> {
+    // Printing is not the View event: a layer the auto state turns off on screen keeps its
+    // configured state on paper, as in a print that goes out as vectors.
+    config.for_print = true;
+    let (printed, layers) = guard(|| -> Result<(Vec<u8>, Option<Vec<pdfcraft_render::Layer>>), String> {
         let mut cos = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), config.password.as_deref()).map_err(|e| e.to_string())?;
         pdfcraft_print::keep_printed(&mut cos, content);
-        write_incremental(&cos, &SaveOptions::default()).map_err(|e| e.to_string())
+        // The layers as the vector print sets them: as shown, then the Print event's auto state.
+        let layers = print_layer_states(&cos, &doc.info.layers);
+        Ok((write_incremental(&cos, &SaveOptions::default()).map_err(|e| e.to_string())?, layers))
     })??;
+    if let Some(layers) = layers {
+        config.layers = std::sync::Arc::new(layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
+    }
     let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
-    let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    let mut used: Option<f64> = None;
+    // Every page of the image document shares one resolution, so its pages keep the
+    // source's sizes only when every page renders at the same scale: the lowest scale
+    // any page allows (a page too large for the renderer) is used for all.
+    let mut scale = f32::INFINITY;
     for &page in pages {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
-        let scale = pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32);
-        let page_dpi = f64::from(scale) * 72.0;
-        // Every page of the image document shares one resolution, so its pages keep the
-        // source's sizes; the lowest a page needed is used for all.
-        used = Some(used.map_or(page_dpi, |u: f64| u.min(page_dpi)));
+        scale = scale.min(pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32));
+    }
+    let scale = if scale.is_finite() { scale } else { (dpi / 72.0) as f32 };
+    let dpi = f64::from(scale) * 72.0;
+    let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
+    for &page in pages {
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
         }
         let mut rgba = r.rgba.to_vec();
-        over_white(&mut rgba, raster.grayscale);
+        on_paper(&mut rgba, raster);
+        // App-managed colour: the picture's values become the printer's, so it is placed as
+        // device colour the driver passes on unconverted.
+        if let Some(colour) = &raster.colour {
+            colour.convert(&mut rgba).map_err(|e| format!("page {}: {e}", page + 1))?;
+        }
         images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
     }
-    let dpi = used.unwrap_or(dpi);
     let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
 
+/// A rendered page composed over white paper as `raster` prints it. Black only reads the colours
+/// themselves, so it takes the place of grey rather than following it.
+pub(crate) fn on_paper(rgba: &mut [u8], raster: &Raster) {
+    over_white(rgba, raster.grayscale && !raster.black_only);
+    if raster.black_only {
+        black_only(rgba);
+    }
+}
+
+/// A channel at or above this counts as white paper for [`black_only`], so faint noise around
+/// white doesn't print as specks.
+const WHITE_AT: u8 = 250;
+
+/// Opaque RGBA (after [`over_white`]) made pure black and white: a pixel with any channel
+/// below [`WHITE_AT`] becomes black, every other one white.
+pub(crate) fn black_only(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let white = px[..3].iter().all(|&c| c >= WHITE_AT);
+        let v = if white { 255 } else { 0 };
+        px[0] = v;
+        px[1] = v;
+        px[2] = v;
+    }
+}
+
 /// Premultiplied RGBA composed over white paper (opaque), in grey when asked (Rec. 601 luma).
-fn over_white(rgba: &mut [u8], grayscale: bool) {
+pub(crate) fn over_white(rgba: &mut [u8], grayscale: bool) {
     for px in rgba.as_chunks_mut::<4>().0 {
         let gap = 255 - u32::from(px[3]);
         let (r, g, b) = ((u32::from(px[0]) + gap).min(255), (u32::from(px[1]) + gap).min(255), (u32::from(px[2]) + gap).min(255));
@@ -65,5 +108,31 @@ fn over_white(rgba: &mut [u8], grayscale: bool) {
         px[1] = g as u8;
         px[2] = b as u8;
         px[3] = 255;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_print::Raster;
+
+    use super::{WHITE_AT, black_only, on_paper};
+
+    #[test]
+    fn black_only_keeps_white_paper_and_blackens_the_rest() {
+        let mut px = [255, 255, 255, 255, WHITE_AT, WHITE_AT, 255, 255, 255, WHITE_AT - 1, 255, 255, 30, 200, 90, 255];
+        black_only(&mut px);
+        assert_eq!(px, [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn black_only_reads_the_colour_even_when_grey_is_also_asked() {
+        // Pale yellow: blue is under the white threshold, though its grey is above it.
+        let pale = [255, 255, WHITE_AT - 30, 255];
+        let mut both = pale;
+        on_paper(&mut both, &Raster { grayscale: true, black_only: true, ..Raster::default() });
+        let mut black = pale;
+        on_paper(&mut black, &Raster { black_only: true, ..Raster::default() });
+        assert_eq!(both, black);
+        assert!(both[..3].iter().all(|&c| c == 0), "{both:?}");
     }
 }
