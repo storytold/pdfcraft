@@ -573,6 +573,28 @@ mod tests {
         assert_eq!(trim_cmap(&t(4), &EMPTY), None);
     }
 
+    /// A `cmap` that can't be read stays byte for byte; the layout tables, which nothing reads, still go.
+    #[test]
+    fn layout_tables_go_from_a_font_whose_cmap_stays() {
+        let maxp = [&[0, 1, 0, 0][..], &4u16.to_be_bytes()].concat();
+        let loca: Vec<u8> = [0u16, 2, 4, 4, 6].iter().flat_map(|v| v.to_be_bytes()).collect();
+        for (g, read) in [(3, true), (4, false)] {
+            let map = cmap(&[(3, 1, 0)], &[format4(&map(&[(0x41, 1), (0x42, 2), (0x43, g)])).unwrap()]);
+            let f = font(&[
+                (b"GSUB", vec![7; 400]),
+                (b"cmap", map.clone()),
+                (b"glyf", vec![1; 12]),
+                (b"head", vec![0; 54]),
+                (b"loca", loca.clone()),
+                (b"maxp", maxp.clone()),
+            ]);
+            let s = slim(&f, true).unwrap();
+            let t = read_tables(&s).unwrap();
+            assert!(!t.contains_key(b"GSUB"));
+            assert_eq!(t.get(b"cmap").copied() == Some(map.as_slice()), !read, "glyph {g}");
+        }
+    }
+
     #[test]
     fn tables_that_overlap_leave_the_font() {
         let mut f = font(&[(b"GPOS", vec![7; 400]), (b"GSUB", vec![7; 400]), (b"head", vec![0; 54])]);

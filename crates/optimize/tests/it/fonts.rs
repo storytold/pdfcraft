@@ -282,11 +282,17 @@ fn a_font_written_in_a_resource_dictionary_counts() {
 
 #[test]
 fn a_descendant_written_in_its_type_0_font_counts() {
-    for (to_unicode, trims) in [(Some("Identity-H"), true), (Some("Other"), false), (None, false)] {
+    let cases = [
+        ("CIDFontType2", Some("Identity-H"), true),
+        ("CIDFontType2", Some("Other"), false),
+        ("CIDFontType2", None, false),
+        ("Type1", Some("Identity-H"), false),
+    ];
+    for (subtype, to_unicode, trims) in cases {
         let (doc, file) = document(|doc, file| {
             let kid = truetype(doc, file, false);
             let Object::Dict(mut kid) = taken(doc, kid) else { panic!() };
-            kid.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+            kid.set(b"Subtype".to_vec(), Object::name(subtype));
             let mut parent = Dict::new();
             parent.set(b"Type".to_vec(), Object::name("Font"));
             parent.set(b"Subtype".to_vec(), Object::name("Type0"));
@@ -297,7 +303,7 @@ fn a_descendant_written_in_its_type_0_font_counts() {
             doc.add(Object::Dict(parent));
             vec![truetype(doc, file, true)]
         });
-        assert_eq!(trims_the_maps(doc, file), trims, "{to_unicode:?}");
+        assert_eq!(trims_the_maps(doc, file), trims, "{subtype} {to_unicode:?}");
     }
 }
 

@@ -77,7 +77,7 @@ fn programs_in_use(doc: &Document) -> HashMap<u32, (ObjRef, bool)> {
             for kid in kids.as_deref().and_then(Object::as_array).into_iter().flatten() {
                 match kid {
                     Object::Ref(k) => *parent_maps.entry(k.num).or_insert(true) &= maps,
-                    Object::Dict(kid) => note(kid, maps),
+                    Object::Dict(kid) => note(kid, maps && kid.name(b"Subtype") == Some(b"CIDFontType2")),
                     _ => {}
                 }
             }
