@@ -438,6 +438,101 @@ fn a_line_under_a_list_item_set_solid_stays_with_it_past_a_short_last_line_above
     assert!(failures.is_empty(), "a line left its list item:\n{}", failures.join("\n"));
 }
 
+/// A list with its numerals set flush right, so that a narrow numeral starts right of a wide one. An item's short last
+/// line, back at the left edge of the widest numeral, can stand clear of its own numeral and of the next one; it is still
+/// read after its own item and before the next. The boxes of a review comment, where `b` starts half a line lower than
+/// `(ix)`, with and without an item after them; and clauses (v) to (x) close under a heading, then two dashes that end
+/// where the numerals do, with their last lines back at the dash, set solid and at ordinary line spacing, drawn line by
+/// line and column by column.
+#[test]
+fn a_short_last_line_clear_of_a_flush_right_numeral_stays_with_its_item() {
+    // Each run drawn as glyphs 10 pt high that share `x0..x1` evenly, its top at `top`.
+    let draw = |(text, x0, x1, top): (&str, f32, f32, f32)| -> Vec<TextGlyph> {
+        let at = |i: usize| x0 + (x1 - x0) * i as f32 / text.len() as f32;
+        text.chars().enumerate().map(|(i, c)| super::g(&c.to_string(), at(i), top, at(i + 1))).collect()
+    };
+    let boxes = [
+        ("(viii)", 40.0, 65.0, 100.0),
+        ("Clause eight", 100.0, 250.0, 100.0),
+        ("a", 40.0, 45.0, 110.0),
+        ("(ix)", 50.0, 65.0, 120.0),
+        ("Clause nine", 100.0, 250.0, 120.0),
+        ("b", 40.0, 45.0, 125.0),
+        ("(x)", 55.0, 65.0, 140.0),
+        ("Clause ten", 100.0, 250.0, 140.0),
+    ];
+    let want = ["(viii) Clause eight", "a", "(ix) Clause nine", "b", "(x) Clause ten"];
+    let mut failures = Vec::new();
+    for (runs, lines) in [(6, 4), (8, 5)] {
+        let text = layout(boxes.into_iter().take(runs).flat_map(draw).collect()).plain_text();
+        if !reads_in_turn(&text, &want[..lines]) {
+            failures.push(format!("{runs} boxes of the review comment\n{text}"));
+        }
+    }
+    let (heading, sentence) = ("The clauses below apply to all claims", "This clause has a value sentence");
+    let numbered = [("(v)", "so"), ("(vi)", "to"), ("(vii)", "us"), ("(viii)", "by"), ("(ix)", "it"), ("(x)", "me")];
+    let clauses = numbered.map(|(numeral, last)| (numeral, last, 52.0)).into_iter().chain([("-", "and so on", 82.0), ("-", "to the end", 82.0)]);
+    for (pitch, by_column) in [(10.0, false), (10.0, true), (12.0, false), (12.0, true)] {
+        let mut runs = vec![(heading, 52.0, 350.0, 10.0)];
+        let mut want = vec![heading.to_owned()];
+        for (i, (marker, last, last_x)) in clauses.clone().enumerate() {
+            let y = 350.0 - pitch * (2 * i + 1) as f32;
+            runs.extend([(marker, 88.0 - courier_width(marker, 10.0), y, 10.0), (sentence, 130.0, y, 10.0), (last, last_x, y - pitch, 10.0)]);
+            want.extend([format!("{marker} {sentence}"), last.to_owned()]);
+        }
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        let text = extract_in("Courier", &column_by_column(&runs, by_column));
+        if !reads_in_turn(&text, &want) {
+            failures.push(format!("clauses on lines {pitch} pt apart, drawn column by column: {by_column}\n{text}"));
+        }
+    }
+    assert!(failures.is_empty(), "a clause's last line left it:\n{}", failures.join("\n"));
+}
+
+/// Lists at ordinary line spacing beside a column of text set half a line lower: clauses with their numerals flush right,
+/// so that the widest numeral is the left-most, one of them drawn in one run with its numeral, so a line like any other;
+/// and rules with wrapped sub-items, where the next rule's line follows a sub-item's text and reaches back under its
+/// marker. Each list is read item by item, a marker with its own text, and then the column. Drawn line by line and column
+/// by column.
+#[test]
+fn a_list_beside_a_column_of_text_is_read_item_by_item() {
+    // The lines of each list from the top: a marker or none, where it starts, and the text with where that starts.
+    let mut clauses: Vec<_> = ["(v)", "(vi)", "(vii)", "(viii)", "(ix)", "(x)"]
+        .into_iter()
+        .flat_map(|n| [(n, 76.0 - courier_width(n, 10.0), "This clause sets out a rule", 110.0), ("", 0.0, "that runs on to this line.", 110.0)])
+        .collect();
+    clauses.splice(2..4, [("", 0.0, "(vi) Left out", 52.0), ("", 0.0, "of this copy.", 52.0)]);
+    let rules = vec![
+        ("", 0.0, "1. The first rule holds", 40.0),
+        ("(a)", 60.0, "where a case is like this", 110.0),
+        ("", 0.0, "one or the next", 110.0),
+        ("(b)", 60.0, "where a case is like that", 110.0),
+        ("", 0.0, "one or the last", 110.0),
+        ("", 0.0, "2. The second rule holds", 40.0),
+        ("(a)", 60.0, "where no case is like this", 110.0),
+        ("", 0.0, "or like that", 110.0),
+    ];
+    let column = ["Text", "in a", "narrow", "column", "beside", "the", "list,", "half a", "line", "lower,", "to its", "end."];
+    let mut failures = Vec::new();
+    for (list, lines) in [("clauses", clauses), ("rules", rules)] {
+        let mut runs: Vec<(&str, f32, f32, f32)> = Vec::new();
+        for (i, (&(marker, marker_x, text, x), beside)) in lines.iter().zip(column).enumerate() {
+            let y = 350.0 - 12.0 * i as f32;
+            runs.extend([(marker, marker_x, y, 10.0), (text, x, y, 10.0), (beside, 330.0, y - 5.0, 10.0)]);
+        }
+        runs.retain(|run| !run.0.is_empty());
+        let rows: Vec<String> = lines.iter().map(|(marker, _, text, _)| format!("{marker} {text}").trim_start().to_owned()).collect();
+        let want: Vec<&str> = rows.iter().map(String::as_str).chain(column.into_iter().take(rows.len())).collect();
+        for by_column in [false, true] {
+            let text = extract_in("Courier", &column_by_column(&runs, by_column));
+            if !reads_in_turn(&text, &want) {
+                failures.push(format!("{list}, drawn column by column: {by_column}\n{text}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a list came apart beside a column:\n{}", failures.join("\n"));
+}
+
 /// Three short cells on a line are a table row, not a label and its value: the top lines of three phone entries stay
 /// apart even when the numbers under the last two nearly touch and run together into one line under both.
 #[test]

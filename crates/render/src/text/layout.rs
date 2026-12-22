@@ -229,7 +229,7 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    beside it on its left, or shares its first line (the first lines overlap by at least 30% of the
 ///    taller one: a table or form row, which reads across, even with labels and values in different
 ///    sizes or on shifted baselines; a list item's row beside it does not count, as it is read with
-///    its list).
+///    its list). An unread list item, with what is above it, comes before what is below its marker.
 ///    Known limit: when a paragraph in the next column starts on the same line as the continuation
 ///    (text on a baseline grid), it counts as a row and the top-most rule applies, so the column
 ///    order of #3658 is lost there. Telling prose from a row in that case needs more evidence.
@@ -380,6 +380,9 @@ struct ListRows {
     marker_of: Vec<Option<usize>>,
     /// For the start of a list item's text and each further cell of its row, the next cell of the row.
     next_cell: Vec<Option<usize>>,
+    /// The left edge of each segment, and for a list item's marker that of its column: the left-most of the markers that end
+    /// at its right edge.
+    left: Vec<f32>,
 }
 
 /// The first rows of list items. An item's marker ([`is_list_marker`]) is followed by its text, the nearest segment
@@ -411,8 +414,14 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
         marker[si] = next_on_line[si].is_some() && is_list_marker(&s.text(glyphs));
         opens[si] = marker[si] && !line().any(|j| segs[j].ink.is_finite() && segs[j].bbox[0] < s.bbox[0]);
     }
-    let mut rows =
-        ListRows { text_of: vec![None; n], in_row: vec![false; n], next_item: vec![None; n], marker_of: vec![None; n], next_cell: vec![None; n] };
+    let mut rows = ListRows {
+        text_of: vec![None; n],
+        in_row: vec![false; n],
+        next_item: vec![None; n],
+        marker_of: vec![None; n],
+        next_cell: vec![None; n],
+        left: segs.iter().map(|s| s.bbox[0]).collect(),
+    };
     let wide = |v: usize| segs[v].bbox[2] - segs[v].bbox[0] >= SAME_LINE_GAP * segs[v].h;
     let mut queue: Vec<usize> = (0..n).filter(|&m| opens[m] && next_on_line[m].is_some_and(wide)).collect();
     for &m in &queue {
@@ -441,6 +450,16 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
             }
         }
     }
+    // Numerals set flush right start apart, and a line back at the left edge of the widest one can stand clear of a narrower
+    // one above it: list items' markers that end at one edge, within a fifth of their height, are one column.
+    let mut items: Vec<usize> = (0..n).filter(|&m| rows.text_of[m].is_some()).collect();
+    items.sort_by(|a, b| segs[*a].bbox[2].total_cmp(&segs[*b].bbox[2]));
+    for flush in items.chunk_by(|&a, &b| segs[b].bbox[2] - segs[a].bbox[2] < 0.2 * segs[a].h) {
+        let left = flush.iter().map(|&m| segs[m].bbox[0]).fold(f32::INFINITY, f32::min);
+        for &m in flush {
+            rows.left[m] = left;
+        }
+    }
     for m in 0..n {
         let Some(v) = rows.text_of[m] else { continue };
         rows.in_row[m] = true;
@@ -462,16 +481,22 @@ fn list_item_rows(segs: &[Seg], glyphs: &[&TextGlyph]) -> ListRows {
 /// Whether the block rule would put segment `lower` under `upper`: less than 1.1 heights apart, overlapping horizontally
 /// by 30% of the narrower, of nearly one height.
 fn stacked(upper: &Seg, lower: &Seg) -> bool {
-    under_block(upper, &upper.bbox, lower)
+    under_block(upper, &upper.bbox, lower, lower.bbox[0])
 }
 
-/// [`stacked`] under a block spanning `bb` whose last line is `last`, as the block rule joins a line to a block: the gap
-/// and the heights are the last line's, the overlap is across the whole block.
-fn under_block(last: &Seg, bb: &[f32; 4], lower: &Seg) -> bool {
+/// [`stacked`] under a block spanning `bb` whose last line is `last`, as the block rule joins a line to a block, for a
+/// segment `lower` taken from the left edge `left`: the gap and the heights are the last line's, the overlap is across the
+/// whole block.
+fn under_block(last: &Seg, bb: &[f32; 4], lower: &Seg, left: f32) -> bool {
     let vgap = lower.bbox[1] - last.bbox[3];
-    let overlap = lower.bbox[2].min(bb[2]) - lower.bbox[0].max(bb[0]);
-    let minw = (lower.bbox[2] - lower.bbox[0]).min(bb[2] - bb[0]).max(1.0);
-    vgap > -last.h * 0.5 && vgap < last.h.max(lower.h) * 1.1 && overlap > minw * 0.3 && (last.h / lower.h - 1.0).abs() < 0.6
+    vgap > -last.h * 0.5 && vgap < last.h.max(lower.h) * 1.1 && in_column(lower, left, bb) && (last.h / lower.h - 1.0).abs() < 0.6
+}
+
+/// Whether `seg`, taken from the left edge `left`, overlaps the box `bb` horizontally by 30% of the narrower of the two.
+fn in_column(seg: &Seg, left: f32, bb: &[f32; 4]) -> bool {
+    let overlap = seg.bbox[2].min(bb[2]) - left.max(bb[0]);
+    let minw = (seg.bbox[2] - seg.bbox[0]).min(bb[2] - bb[0]).max(1.0);
+    overlap > minw * 0.3
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
@@ -636,13 +661,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let rows = list_item_rows(&segs, &glyphs);
     let (row_value, in_row) = (&rows.text_of, &rows.in_row);
     // The segments of list items' first rows by top, and whether one of them is under the block spanning `bb` whose last
-    // line is `last`, as a line joins that block, and stacked over `lower`.
+    // line is `last`, as a line joins that block, with `lower` starting lower than it in its column.
     let mut row_segs: Vec<usize> = (0..segs.len()).filter(|&i| in_row[i]).collect();
     row_segs.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
     let across_row = |last: &Seg, bb: &[f32; 4], lower: &Seg| {
         let from = row_segs.partition_point(|&x| segs[x].bbox[1] <= last.bbox[1]);
         let to = row_segs.partition_point(|&x| segs[x].bbox[1] < lower.bbox[1]);
-        row_segs.get(from..to).unwrap_or_default().iter().any(|&x| under_block(last, bb, &segs[x]) && stacked(&segs[x], lower))
+        let between = |&x: &usize| under_block(last, bb, &segs[x], rows.left[x]) && in_column(&segs[x], rows.left[x], &lower.bbox);
+        row_segs.get(from..to).unwrap_or_default().iter().any(between)
     };
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     // The block each segment is in.
@@ -688,8 +714,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             }
         }
     }
-    // A list item's own lines: the blocks whose first line is stacked under its marker or its text and starts above the
-    // next item's marker. Blocks are made in order of their first line's top.
+    // A list item's own lines: the blocks whose first line starts lower than its marker and higher than the next item's, in
+    // the column of its marker or of its text. Blocks are made in order of their first line's top.
     let mut item_of_line: Vec<Option<usize>> = vec![None; blocks.len()];
     let first_top = |(members, bb): &(Vec<usize>, [f32; 4])| members.first().map_or(bb[1], |&f| segs[f].bbox[1]);
     for m in 0..segs.len() {
@@ -698,7 +724,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         let to = blocks.partition_point(|b| first_top(b) < segs[k].bbox[1]);
         for b in from..to {
             let Some(&f) = blocks[b].0.first() else { continue };
-            let under = |r: usize| stacked(&segs[r], &segs[f]);
+            let under = |r: usize| in_column(&segs[r], rows.left[r], &segs[f].bbox);
             if item_of_line[b].is_none() && !in_row[f] && (under(m) || row_value[m].is_some_and(under)) {
                 item_of_line[b] = Some(m);
             }
@@ -729,6 +755,28 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             && row_value[label_line].is_some()
             && blocks[value].0.len() > 1
             && joins_line(&segs, Some((label_line, rtl_segments[label_line], true)), value_line, true, true, rtl_segments[value_line]).is_some()
+    };
+    // What is read before block `b`: while a list item is unread whose text is `b`, or whose marker is above `b` in its column,
+    // the top-most unread block above `b`. A line back at the left edge of the numerals can stand clear of the marker itself,
+    // the widest numeral is left of the ones above it, and a text's block can reach back under its marker with the lines
+    // below it.
+    let before = |remaining: &[usize], b: usize| {
+        let bb = blocks[b].1;
+        let mut item_waits = false;
+        let first = remaining
+            .iter()
+            .copied()
+            .filter(|&r| {
+                let rb = blocks[r].1;
+                let item = blocks[r].0.first().and_then(|&m| row_value[m].map(|v| (rows.left[m], block_of[v])));
+                let left = item.map_or(rb[0], |(left, _)| left);
+                let above = rb[1] < bb[1] && rb[2].min(bb[2]) > left.max(bb[0]);
+                let waits = above || item.is_some_and(|(_, text)| text == b);
+                item_waits |= waits && item.is_some();
+                waits
+            })
+            .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]));
+        first.filter(|_| item_waits)
     };
     while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
         // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
@@ -796,7 +844,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                     .or_else(|| rows.next_item[m].map(|k| block_of[k]))
             })
             .filter(|b| remaining.contains(b));
-        let pick = marker_text.or(next_item).or(next_in_column).unwrap_or_else(|| {
+        let next = next_in_column.unwrap_or_else(|| {
             let tb = blocks[top].1;
             remaining
                 .iter()
@@ -805,6 +853,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
                 .unwrap_or(top)
         });
+        let pick = marker_text.or(next_item).or_else(|| before(&remaining, next)).unwrap_or(next);
         remaining.retain(|r| *r != pick);
         block_order.push(pick);
     }
