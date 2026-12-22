@@ -453,7 +453,9 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     }
     // Runs of consecutive rows that have two or more distinct columns are tables.
     let mut out = Vec::new();
-    let flush = |run: &mut Vec<Vec<(usize, usize)>>, out: &mut Vec<Table>, consumed: &mut Vec<bool>, budget: &mut usize| {
+    // `shared` counts the band the run above already took: it is not a row of this table, but it
+    // counts toward the rows that make two columns a table, as it would had the band joined.
+    let flush = |run: &mut Vec<Vec<(usize, usize)>>, shared: usize, out: &mut Vec<Table>, consumed: &mut Vec<bool>, budget: &mut usize| {
         if run.len() < 2 {
             run.clear();
             return;
@@ -472,7 +474,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         } else {
             None
         };
-        let ok = (ncols >= 3 || (ncols == 2 && (run.len() >= 3 || frame.is_some()))) && ncols <= MAX_COLS;
+        let ok = (ncols >= 3 || (ncols == 2 && (run.len() + shared >= 3 || frame.is_some()))) && ncols <= MAX_COLS;
         if !ok {
             run.clear();
             return;
@@ -598,14 +600,19 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             ruled(blocks, rules, &pair, &edges, right, &mut budget).is_some_and(|f| f[side] && f[1] && f[3])
         };
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
-        // A band between two runs that the run above already emitted stays out of this one.
+        // A band between two runs that the run above already emitted stays out of this one's rows,
+        // so its text is not exported twice, but it still counts toward this run's two-column threshold.
+        let mut shared = 0;
         if start > 0
             && rows[start - 1].len() == 1
-            && !consumed.get(rows[start - 1][0].1).copied().unwrap_or(false)
             && spans_run(&edges, rows[start - 1][0].1)
             && (row_gap(&rows[start - 1], &rows[start]) <= max_gap || boxed(&rows[start - 1], &rows[start], 0))
         {
-            pieces.push(rows[start - 1].clone());
+            if consumed.get(rows[start - 1][0].1).copied().unwrap_or(false) {
+                shared = 1;
+            } else {
+                pieces.push(rows[start - 1].clone());
+            }
         }
         pieces.extend(rows[start..end].iter().cloned());
         if end < rows.len()
@@ -615,7 +622,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         {
             pieces.push(rows[end].clone());
         }
-        flush(&mut pieces, &mut out, &mut consumed, &mut budget);
+        flush(&mut pieces, shared, &mut out, &mut consumed, &mut budget);
     }
     (out, consumed)
 }

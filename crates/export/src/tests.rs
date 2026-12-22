@@ -1540,6 +1540,33 @@ fn a_band_between_two_tables_joins_only_one() {
     assert_eq!(bands, 1, "{found:?}");
 }
 
+/// A two-column run of two rows under a band the table above took is still a table, as it is under
+/// a free band; the band's text is exported once.
+#[test]
+fn a_two_column_run_under_a_taken_band_stays_a_table() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    for (n, (a, b)) in [("4", "CLK"), ("5", "RST")].into_iter().enumerate() {
+        let y = 644.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[1].rows.len(), 2, "the lower table keeps its own two rows: {found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+    // Without the band the same two rows are text aligned, not a table.
+    blocks.retain(|b| b.text != "Shared band");
+    assert_eq!(tables(&blocks, &[]).0.len(), 1);
+}
+
 #[test]
 fn shared_base64_keeps_padded_unwrapped_export_bytes() {
     for (input, expected) in
