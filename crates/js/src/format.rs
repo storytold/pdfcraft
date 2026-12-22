@@ -33,13 +33,13 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             chars.next();
             sep = chars.next().and_then(|d| d.to_digit(10)).unwrap_or(0) as u8;
         }
-        let (mut plus, mut space, mut zero) = (false, false, false);
+        let (mut plus, mut space, mut zero, mut alternate) = (false, false, false, false);
         while let Some(&f) = chars.peek() {
             match f {
                 '+' => plus = true,
                 ' ' => space = true,
                 '0' => zero = true,
-                '#' => {}
+                '#' => alternate = true,
                 _ => break,
             }
             chars.next();
@@ -70,7 +70,12 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 let n = v.to_number(ctx)?;
                 let p = if conv == 'd' { 0 } else { prec.unwrap_or(6) };
                 let n = if conv == 'd' { n.trunc() } else { n };
-                let mut t = group(&format!("{:.*}", p, n.abs()), sep);
+                let mut digits = format!("{:.*}", p, n.abs());
+                // Keep the point before grouping so the chosen decimal separator applies.
+                if alternate && conv == 'f' && p == 0 && n.is_finite() {
+                    digits.push('.');
+                }
+                let mut t = group(&digits, sep);
                 if n < 0.0 {
                     t.insert(0, '-');
                 } else if plus {
@@ -324,7 +329,8 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         let func = date.get(JsString::from(m), ctx)?;
         let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
         let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
-        if v.is_nan() {
+        // Scripts can override Date methods. Check the month before casting and adding one.
+        if !v.is_finite() || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
             return Err(error("invalid date"));
         }
         Ok(v as i64)

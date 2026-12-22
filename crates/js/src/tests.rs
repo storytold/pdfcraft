@@ -255,6 +255,38 @@ fn widget_rect_reads_and_writes_a_four_number_array() {
     assert!(o.changed.iter().all(|f| f.name != "total"));
 }
 
+/// Typed combo text outside the offered choices has no option index (#8700).
+#[test]
+fn unmatched_combo_text_has_index_minus_one() {
+    let o = go(
+        "var f=getField('size'); var before=f.currentValueIndices;
+        f.value='custom'; var typed=f.currentValueIndices;
+        f.value='s'; [before, typed, f.currentValueIndices].join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("1|-1|0"));
+    for (offered, expected) in [(false, "-1|-1"), (true, "1|1")] {
+        let mut combo = FieldState::new("blank", FieldType::ComboBox, Vec::new());
+        combo.options.push(("a".into(), "A".into()));
+        if offered {
+            combo.options.push((String::new(), "Blank".into()));
+        }
+        let o = run(
+            "var f=getField('blank'); var before=f.currentValueIndices; f.value=''; before+'|'+f.currentValueIndices",
+            &Event::doc("Open"),
+            &doc(),
+            &[combo],
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(expected));
+    }
+    let list = FieldState::new("empty", FieldType::ListBox, Vec::new());
+    let o = run("JSON.stringify(getField('empty').currentValueIndices)", &Event::doc("Open"), &doc(), &[list], &[], Limits::default());
+    assert_eq!(o.result.as_deref(), Some("[]"));
+}
+
 #[test]
 fn choice_and_check_box_object_model() {
     let o = go(
@@ -263,6 +295,13 @@ fn choice_and_check_box_object_model() {
         &Event::field("Calculate", "total", ""),
     );
     assert_eq!(o.value, "3|Large|1|m|Off|false|combobox");
+}
+
+#[test]
+fn util_printf_alternate_float_keeps_the_decimal_separator() {
+    let o = go("util.printf('%#.0f|%,2#.0f|%,3#+06.0f|%#.1f|%#d|%.0f', 42, 1234, 7, 2, 3, 4)", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("42.|1.234,|+0007,|2.0|3|4"));
 }
 
 #[test]
@@ -589,6 +628,22 @@ fn app_alert_titles_are_clipped_and_charged() {
     h.kept = crate::xfa::MAX_PAYLOAD - "Saved".len();
     h.alert(Message { title: Some("T".into()), ..Message::plain("Saved") });
     assert_eq!((h.alerts.len(), h.dropped), (1, 1), "a title past the budget leaves its message out");
+}
+
+#[test]
+fn printd_rejects_invalid_months_without_panicking() {
+    let o = go(
+        "var d = new Date(2024,11,1); var errors = 0;
+         for (var m of [Number.MAX_VALUE, Infinity, -1, 1.5, 12]) {
+             d.getMonth = function(){return m};
+             try { util.printd('mm', d); } catch(e) { if (String(e).includes('invalid date')) errors++; }
+         }
+         delete d.getMonth;
+         errors + '|' + util.printd('mm', d)",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("5|12"));
 }
 
 #[test]
@@ -972,6 +1027,18 @@ mod xfa_model {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_xfa(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    #[test]
+    fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
+        let mut root = form();
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        table.children[0].children.push(XfaNode { index: 1, ..field("amount", "form1[0].page1[0].table[0].row[0].amount[1]", "11", true) });
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let script = r#"Concat($form..amount[1], "|", Exists($form..amount[2]), "|", Sum($form..amount[*]), "|", Sum(table.row[*].amount))"#;
+        let out = crate::formcalc::run_formcalc(script, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("11|0|21|26"));
     }
 
     #[test]
@@ -2209,7 +2276,7 @@ s"#
         assert_eq!(o.result.as_deref(), Some("5"));
         assert_eq!(calc("table.row[1].amount"), "5");
         assert_eq!(calc("table.row.amount"), "10");
-        assert_eq!(calc("$form..amount[1]"), "5");
+        assert_eq!(calc("Exists($form..amount[1])"), "0");
         assert_eq!(calc("table._row.count"), "2");
         assert_eq!(calc("Exists(qty) & not Exists(nothing)"), "1");
         assert_eq!(calc("HasValue(total)"), "0");
@@ -2865,6 +2932,43 @@ mod field_document {
 mod data_objects {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
+
+    #[test]
+    fn export_data_object_reports_ignored_options() {
+        let script = "event.target.exportDataObject({cName:'a', get cDIPath(){throw 1}, nLaunch:2}); event.target.exportDataObject('b', null, false); event.target.exportDataObject('c')";
+        let o = go(&script.replace("event.target", "this"), &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 3);
+        assert_eq!(o.console.len(), 2);
+        assert!(o.console.iter().all(|line| line.contains("exportDataObject")));
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(script, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.console, o.console);
+        assert!(x.effects.contains(&XfaEffect::OpenAttachment { name: "a".into(), open: true }));
+    }
+
+    /// Looking for the ignored options runs no Proxy trap, so a throwing `has` trap neither fails
+    /// the export nor is reported, and the notice leaves the attachment its share of the byte budget.
+    #[test]
+    fn ignored_option_notice_neither_runs_traps_nor_displaces_requests() {
+        let trap = "{has(){throw 1}, getOwnPropertyDescriptor(){throw 1}}";
+        let script = format!("this.exportDataObject(new Proxy({{cName:'a', nLaunch:2}}, {trap}))");
+        let o = go(&script, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 1);
+        assert!(o.console.is_empty());
+        let fill = "var n = 'x'.repeat(4096); for (var i = 0; i < 8191; i++) this.exportDataObject(n); this.exportDataObject(n, null, false);";
+        let o = go(fill, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 8192);
+        assert_eq!(o.console.len(), 1);
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(&fill.replace("this.", "event.target."), &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.effects.iter().filter(|e| matches!(e, XfaEffect::OpenAttachment { .. })).count(), 8192);
+        assert_eq!(x.console.len(), 1);
+    }
 
     /// `exportDataObject`, as a document method or a bare global, asks to open the named attached
     /// file when `nLaunch` is 1 or 2 and to save it otherwise; without `cName` it is an error.
