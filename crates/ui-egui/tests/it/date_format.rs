@@ -227,3 +227,44 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.contains("can't be written into the PDF yet"), "{notice}");
 }
+
+/// A date language picked in the window shows its own date and its own warning before OK, from the draft: the session keeps
+/// the saved language until then, and Cancel leaves it there.
+#[test]
+fn a_picked_date_language_shows_its_date_and_warning_before_ok() {
+    let greek = pdfcraft_engine::dates::date_language("el").unwrap();
+    let glyphs: String = greek.days.iter().copied().chain([greek.name]).collect();
+    if crate::support::skip_without_glyphs("a_picked_date_language_shows_its_date_and_warning_before_ok", "en", &glyphs) {
+        return;
+    }
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.set_option(&egui::Context::default(), "date-format", "dddd").unwrap();
+            app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap();
+            app
+        }
+    });
+    h.run_steps(3);
+    preferences_page(&mut h, "Fill & Sign");
+    assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none(), "English weekdays can be written");
+
+    h.get_by_role_and_label(Role::ComboBox, "Language").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Language").click();
+    h.run_steps(3);
+    h.get_all_by_label(greek.name).last().expect("the Greek option").scroll_to_me();
+    h.run_steps(3);
+    h.get_all_by_label(greek.name).last().expect("the Greek option").click();
+    h.run_steps(3);
+
+    let today = h.state().session.today_text(Some("dddd"), Some("el")).unwrap();
+    h.get_by_label(&format!("Today: {today}"));
+    h.get_by_label_contains("can't be written into the PDF yet");
+    assert_eq!(h.state().session.date_language(), None, "the pick waits for OK");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.date_language(), None, "Escape drops the pick");
+}

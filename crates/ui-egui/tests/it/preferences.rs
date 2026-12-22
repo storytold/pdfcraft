@@ -279,3 +279,26 @@ fn apply_keeps_the_window_open_and_cancel_keeps_what_it_applied() {
     assert_ne!(h.state().view_defaults.continuous, before.continuous, "Cancel keeps what Apply took");
     assert_eq!(h.state().view_defaults.page_gaps, before.page_gaps, "Cancel drops the edit made after Apply");
 }
+
+/// General's Animation effects and Appearance's Motion are one setting: whichever was picked last is the one OK keeps.
+#[test]
+fn the_last_motion_pick_on_either_page_wins() {
+    let mut h = harness();
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    crate::support::preferences_page(&mut h, "Appearance");
+    choose(&mut h, "Motion", "Reduced");
+    crate::support::preferences_page(&mut h, "General & Interface");
+    choose(&mut h, "Animation effects", "Off");
+    click(&mut h, "OK");
+    assert_eq!(h.state().animation_effects, MotionChoice::Off, "General's pick came last");
+
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    crate::support::preferences_page(&mut h, "General & Interface");
+    choose(&mut h, "Animation effects", "On");
+    crate::support::preferences_page(&mut h, "Appearance");
+    choose(&mut h, "Motion", "Reduced");
+    click(&mut h, "OK");
+    assert_eq!(h.state().animation_effects, MotionChoice::Reduced, "Appearance's pick came last");
+}
