@@ -405,9 +405,14 @@ pub(crate) fn page_tool<'a>(
         QuickTool::Field(field_tool) => {
             Arm::Area(Box::new(PrepareTool::new(Some(field_tool), cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
-        QuickTool::AddText => {
-            Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
-        }
+        QuickTool::AddText => Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(
+            session,
+            cx.doc,
+            cx.pages,
+            cx.geometry(),
+            cx.text_style,
+            cx.text_font_page,
+        ))),
         QuickTool::EditText => Arm::Area(Box::new(
             EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry())
                 .button_held(cx.button_held)

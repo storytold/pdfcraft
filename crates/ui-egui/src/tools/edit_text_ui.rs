@@ -45,10 +45,10 @@ pub use image::{CropMode, ImageAction, ImageSelection};
 pub(crate) use image::{
     PictureMenu, delete_picture, flip_user_axis, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen,
 };
-pub(crate) use layout::editor_font;
 #[cfg(test)]
 use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
-use layout::{color32, editor_galley, look_of, source_look};
+use layout::{color32, editor_galley, source_look};
+pub(crate) use layout::{editor_font, look_of};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -812,7 +812,7 @@ fn blocks_of(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize
 }
 
 /// [`blocks_of`], kept for the next call while the document is unchanged.
-fn page_blocks(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
+pub(crate) fn page_blocks(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
     let blocks = blocks_of(session, doc, page);
     session.edit_lines.insert(page, (doc.edit_generation(), blocks.clone()));
     blocks
