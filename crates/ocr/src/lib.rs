@@ -147,16 +147,21 @@ impl OcrImage {
     }
 }
 
-/// Which way a word reads in the image it was recognised in. A box alone cannot say: a word
-/// turned a quarter has a tall box, and it is read along the box's long edge.
+/// How a word's glyphs are turned in the image it was recognised in. A box alone cannot say:
+/// a word turned a quarter has its baseline along one of the box's side edges. The reading
+/// order along the baseline follows from the script; the orders below are those of
+/// left-to-right text, and a right-to-left word turned the same way reads the opposite way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WordDirection {
-    /// Upright: read left to right along the box's bottom edge.
+    /// Upright, the letters' tops up: left-to-right text reads left to right along the box's
+    /// bottom edge.
     #[default]
     Across,
-    /// Turned a quarter clockwise: read top to bottom, the letters' tops toward the right.
+    /// Turned a quarter clockwise, the letters' tops toward the right: left-to-right text reads
+    /// top to bottom along the box's left edge.
     Down,
-    /// Turned a quarter counter-clockwise: read bottom to top, the letters' tops toward the left.
+    /// Turned a quarter counter-clockwise, the letters' tops toward the left: left-to-right
+    /// text reads bottom to top along the box's right edge.
     Up,
 }
 
@@ -165,7 +170,7 @@ pub enum WordDirection {
 pub struct Word {
     pub text: String,
     pub rect: [f32; 4],
-    /// Which way the word reads inside `rect` (upright unless the engine says otherwise).
+    /// How the word is turned inside `rect` (upright unless the engine says otherwise).
     pub direction: WordDirection,
     /// How sure the engine is, 0–100, when it reports a confidence at all (`None`: the ocrs
     /// engine does not).
@@ -237,13 +242,17 @@ pub trait Recognizer: Send + Sync {
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError>;
 }
 
-/// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the
-/// vectors along its bottom edge (`across`, left → right as read) and its left edge (`up`).
+/// A word placed on a page, in PDF user space: where its baseline starts (`origin`), the
+/// vector along the baseline (`across`) and the vector to the letters' tops (`up`). The last
+/// two span the word's box, whichever way the word is turned ([`WordDirection`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedWord {
     pub text: String,
+    /// The corner of the box where the baseline starts.
     pub origin: [f64; 2],
+    /// From `origin` along the baseline to the box's next corner.
     pub across: [f64; 2],
+    /// From `origin` toward the letters' tops, to the box's other neighbouring corner.
     pub up: [f64; 2],
     /// Confidence 0–100, when the engine reported one.
     pub confidence: Option<f32>,
@@ -337,9 +346,10 @@ fn planned_runs(plan: &pdfcraft_fonts::TextPlan, word: usize) -> Option<(Vec<Pla
 /// Page content that writes `words` as VISIBLE text at their original boxes: the
 /// editable-text output's page content. WinAnsi words are set in `/PCHelv` (standard
 /// Helvetica); words with characters beyond WinAnsi are set in the plan's Type3 fonts, one run
-/// per font. Each word fills its box — the font size comes from the box height and the
-/// horizontal scaling is computed from the real advances of the font that draws the word
-/// (Helvetica's approximated, the Type3 faces' exact) and emitted as an explicit `Tz`
+/// per font. Each word fills its box — the font size comes from the box's extent across the
+/// baseline (the length of `up`: its height for an upright word, its width for a sideways one),
+/// and the horizontal scaling is computed from the real advances of the font that draws the
+/// word (Helvetica's approximated, the Type3 faces' exact) and emitted as an explicit `Tz`
 /// percentage. Words whose box is empty (or whose text has no measurable width) are skipped; a
 /// page that ends up with nothing simply shows nothing.
 pub fn visible_text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<u8> {
@@ -381,7 +391,8 @@ pub fn visible_text_layer_at(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPl
         // Horizontal scaling as a percentage of the natural advance at this size, so the word
         // lands exactly on its box (100 = no scaling; a long box on a short word stretches it).
         let tz = (across / natural * 100.0).max(1.0);
-        // The baseline sits above the box's bottom edge by the descender depth.
+        // The baseline sits the descender depth in from the box's edge below the letters,
+        // toward their tops.
         let o = [w.origin[0] + vx * DESCENT * size, w.origin[1] + vy * DESCENT * size];
         out.extend_from_slice(format!("{} Tz ", num(tz)).as_bytes());
         match &runs {
@@ -499,6 +510,10 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
 /// The recognised lines as JSON, `[[["word", left, top, right, bottom], …], …]`, with the
 /// word's confidence as a sixth item when it has one: how the web build's OCR workers send what
 /// they found back to the page.
+///
+/// The format carries upright words only: [`Word::direction`] is not written, and
+/// [`lines_from_json`] reads every word back as [`WordDirection::Across`]. A caller whose
+/// engine reports turned words would lose the turn.
 pub fn lines_to_json(lines: &[Line]) -> String {
     let word = |w: &Word| {
         let mut items = vec![serde_json::json!(w.text), w.rect[0].into(), w.rect[1].into(), w.rect[2].into(), w.rect[3].into()];
