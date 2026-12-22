@@ -2,7 +2,7 @@ use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text, num_text};
 use super::{
     CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendants_named, instances, reset_names, resolve_som,
+    TOO_DEEP, XfaEffect, child_named, clip, descendant_instances, instances, reset_names, resolve_som,
 };
 
 impl Interp<'_> {
@@ -43,7 +43,7 @@ impl Interp<'_> {
                 let mut out = Vec::new();
                 let mut seen = HashSet::new();
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
                 }
                 match out.as_slice() {
                     [] => Val::Null,
