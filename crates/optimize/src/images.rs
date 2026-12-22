@@ -880,9 +880,11 @@ fn process(
     smaller(doc, s, &best, keeps_mask)?.then_some(best)
 }
 
-/// A soft mask must keep the image's dimensions: resampled to `(nw, nh)` with the image
-/// (lossless), it is returned with its dictionary and samples. `Some(None)` when the image has no
-/// mask or keeps its size; `None` when the mask can't be resampled, and the image stays.
+/// An eight-bit soft mask resampled to `(nw, nh)` with its image (lossless), with its dictionary.
+/// `Some(None)` when the image has no mask or keeps its size, or when its mask has one bit (a
+/// cut-out): that stays as it is, for the two are each mapped to the unit square and need be of one
+/// size only for a `/Matte` (ISO 32000-2 Table 143), and its bits take less room than a smaller
+/// eight-bit mask. `None` when the mask can't be resampled, and the image stays.
 fn resampled_mask(
     doc: &Document,
     d: &Dict,
@@ -899,7 +901,14 @@ fn resampled_mask(
     if m.dict.contains(b"Matte") {
         return None;
     }
-    let (mpx, mw, mh) = soft_mask_alpha(doc, m, budget)?;
+    if one_bit_as_stored(doc, &m.dict) && !matches!(m.dict.get(b"ImageMask"), Some(Object::Bool(true))) {
+        return Some(None);
+    }
+    if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Decode") {
+        return None;
+    }
+    let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
+    let mpx = pixels(doc, m, 1, budget)?;
     Some(Some((mr, m.dict.clone(), resample(&mpx, 1, mw, mh, nw, nh)?)))
 }
 
@@ -917,43 +926,6 @@ fn smaller(doc: &Document, s: &Stream, (new, smask): &(Stream, Option<(ObjRef, S
     let before = crate::stored_len(s)?.checked_add(old_mask)?;
     let after = crate::stored_len(new)?.checked_add(new_mask)?.checked_add(kept)?;
     Some(after < before)
-}
-
-/// Soft mask `m`'s alpha as eight-bit samples, with its width and height, for resampling with its
-/// picture: eight bits without a decode array as they are, or one bit (a cut-out, often CCITT) as
-/// 0 and 255 through its decode array, `[0 1]` or `[1 0]`. Another depth or decode array leaves
-/// the picture at its size.
-fn soft_mask_alpha(doc: &Document, m: &Stream, budget: &mut ImageBudget) -> Option<(Vec<u8>, u32, u32)> {
-    let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
-    let decode = m.dict.get(b"Decode");
-    match m.dict.int(b"BitsPerComponent") {
-        Some(8) if decode.is_none() => Some((pixels(doc, m, 1, budget)?, mw, mh)),
-        Some(1) if one_bit_as_stored(doc, &m.dict) && !matches!(m.dict.get(b"ImageMask"), Some(Object::Bool(true))) => {
-            // The alpha a set bit stands for.
-            let one = match decode.map(|a| doc.resolve(a)).as_deref() {
-                None => 255,
-                Some(a) if is_identity_decode(doc, a, 1) => 255,
-                Some(Object::Array(a)) if matches!(a.as_slice(), [lo, hi] if doc.resolve(lo).as_f64() == Some(1.0) && doc.resolve(hi).as_f64() == Some(0.0)) => {
-                    0
-                }
-                Some(_) => return None,
-            };
-            let (bits, w, h, _) = one_bit(doc, m, false, false, budget)?;
-            if (w, h) != (mw, mh) {
-                return None;
-            }
-            let (wu, hu) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
-            let mut alpha = Vec::with_capacity(wu.checked_mul(hu)?);
-            for row in bits.chunks(wu.div_ceil(8)).take(hu) {
-                for x in 0..wu {
-                    let set = row.get(x / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0);
-                    alpha.push(if set { one } else { 255 - one });
-                }
-            }
-            (alpha.len() == wu * hu).then_some((alpha, w, h))
-        }
-        _ => None,
-    }
 }
 
 /// Whether colour space `cs` has one colour component, so a 1-bit image in it has one bit per
