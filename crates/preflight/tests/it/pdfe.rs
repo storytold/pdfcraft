@@ -39,6 +39,18 @@ fn header_offset_is_checked() {
     let shifted_report = verify(&shifted);
     assert_eq!(check(&shifted_report, CheckId::HeaderOffset), Status::Failed);
     assert!(shifted_report.violations.iter().any(|v| v.check == CheckId::HeaderOffset && v.object.is_none()));
+
+    let headerless = build(b"", &OBJECTS, VALID_ID, OBJECTS.len());
+    assert_eq!(headerless.header_offset(), 0);
+
+    let mut delayed_header = vec![b' '; 1025];
+    delayed_header.extend_from_slice(b"%PDF-1.7\n");
+    let delayed = build(&delayed_header, &OBJECTS, VALID_ID, OBJECTS.len());
+    assert_eq!(delayed.header_offset(), 0);
+    assert_eq!(
+        (check(&verify(&headerless), CheckId::HeaderOffset), check(&verify(&delayed), CheckId::HeaderOffset),),
+        (Status::Failed, Status::Failed),
+    );
 }
 
 #[test]
@@ -61,7 +73,7 @@ fn with_stream(extra: &str) -> Document {
 
 #[test]
 fn external_stream_keys_are_rejected_even_when_null() {
-    for key in ["F", "FFilter", "FDecodeParams"] {
+    for key in ["F", "FFilter", "FDecodeParams", "FDecodeParms"] {
         let report = verify(&with_stream(&format!("/{key} null")));
         assert_eq!(check(&report, CheckId::ExternalStream), Status::Failed, "{key}");
         let violation = report.violations.iter().find(|v| v.check == CheckId::ExternalStream).unwrap();
@@ -76,6 +88,21 @@ fn external_stream_check_excludes_objects_absent_from_xref() {
     let doc = build(b"%PDF-1.7\n", &objects, VALID_ID, 3);
     let report = verify(&doc);
     assert_eq!(check(&report, CheckId::ExternalStream), Status::Passed);
+    assert!(report.violations.iter().all(|v| v.check != CheckId::ExternalStream));
+}
+
+#[test]
+fn reconstructed_xref_makes_external_stream_coverage_unavailable() {
+    let objects = [OBJECTS[0], OBJECTS[1], OBJECTS[2], "<< /Length 0 /F (orphan) >>\nstream\n\nendstream"];
+    let valid = build(b"%PDF-1.7\n", &objects, VALID_ID, 3);
+    let mut damaged = valid.bytes().as_ref().clone();
+    let startxref = damaged.windows(b"startxref\n".len()).rposition(|window| window == b"startxref\n").unwrap();
+    damaged[startxref + b"startxref\n".len()] = b'!';
+    let reconstructed = Document::open(std::sync::Arc::new(damaged)).unwrap();
+    assert!(reconstructed.reconstructed());
+
+    let report = verify(&reconstructed);
+    assert_eq!(check(&report, CheckId::ExternalStream), Status::Unavailable);
     assert!(report.violations.iter().all(|v| v.check != CheckId::ExternalStream));
 }
 

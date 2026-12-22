@@ -126,7 +126,7 @@ pub struct Report {
 #[must_use]
 pub fn verify(doc: &Document) -> Report {
     let mut violations = Vec::new();
-    if doc.header_offset() != 0 {
+    if doc.header_offset() != 0 || !doc.bytes().starts_with(b"%PDF-") {
         violations.push(Violation {
             check: CheckId::HeaderOffset,
             message: "The % character of the file header is not at byte offset 0",
@@ -144,19 +144,22 @@ pub fn verify(doc: &Document) -> Report {
         }),
         None => {}
     }
-    for (object_ref, object) in crate::objects(doc) {
-        let pdfcraft_cos::Object::Stream(stream) = &*object else { continue };
-        for (key, message) in [
-            (b"F".as_slice(), "The stream dictionary contains the external-file key F"),
-            (b"FFilter".as_slice(), "The stream dictionary contains the external-file key FFilter"),
-            (b"FDecodeParams".as_slice(), "The stream dictionary contains the external-file key FDecodeParams"),
-        ] {
-            if stream.dict.get(key).is_some() {
-                violations.push(Violation { check: CheckId::ExternalStream, message, object: Some(object_ref) });
+    if !doc.reconstructed() {
+        for (object_ref, object) in crate::objects(doc) {
+            let pdfcraft_cos::Object::Stream(stream) = &*object else { continue };
+            for (key, message) in [
+                (b"F".as_slice(), "The stream dictionary contains the external-file key F"),
+                (b"FFilter".as_slice(), "The stream dictionary contains the external-file key FFilter"),
+                (b"FDecodeParams".as_slice(), "The stream dictionary contains the external-file key FDecodeParams"),
+                (b"FDecodeParms".as_slice(), "The stream dictionary contains the external-file key FDecodeParms"),
+            ] {
+                if stream.dict.get(key).is_some() {
+                    violations.push(Violation { check: CheckId::ExternalStream, message, object: Some(object_ref) });
+                }
             }
         }
     }
-    let streams_unavailable = !doc.unreadable_objects().is_empty();
+    let streams_unavailable = doc.reconstructed() || !doc.unreadable_objects().is_empty();
     finish(violations, streams_unavailable)
 }
 
