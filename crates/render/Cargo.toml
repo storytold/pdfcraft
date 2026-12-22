@@ -14,6 +14,8 @@ pdfcraft-fonts = { workspace = true }
 # The usable-quad rule `/QuadPoints` readers share.
 pdfcraft-geom = { workspace = true }
 craft-pdf = { workspace = true, features = ["raster"] }
+# Page and area to SVG (craft-pdf's `svg` feature).
+craft-pdf-svg = { workspace = true }
 # Picks the face of an installed font collection (the version pdfcraft-fonts already uses).
 skrifa = "0.44"
 lopdf = { workspace = true }

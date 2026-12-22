@@ -1,4 +1,4 @@
-//! Export a PDF ▸ Image (PNG, JPEG, TIFF) and Text (Acrobat's Export a PDF tool, first formats).
+//! Export a PDF ▸ Image (PNG, JPEG, TIFF, SVG) and Text (Acrobat's Export a PDF tool, first formats).
 //!
 //! The export runs as a job and reports progress in the notice bar; the files go through the host's
 //! file service, which downloads them on the web.
@@ -73,6 +73,7 @@ fn format_id(format: ImageFormat) -> &'static str {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg { .. } => "jpeg",
         ImageFormat::Tiff => "tiff",
+        ImageFormat::Svg => "svg",
     }
 }
 
@@ -83,14 +84,18 @@ fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
         ExportKind::Image => {
             let dpis =
                 DPIS.iter().map(|n| (n.to_string(), Label::from(crate::i18n::fmt(tl!("{dpi} pixels/inch"), &[("dpi", &n.to_string())])))).collect();
-            rows.push(Param::new("dpi", tl!("Resolution"), ParamKind::choice(dpis, Some("150".into()))));
-            let formats = ["png", "jpeg", "tiff"]
+            // SVG is vector: there is no resolution to choose.
+            rows.push(
+                Param::new("dpi", tl!("Resolution"), ParamKind::choice(dpis, Some("150".into()))).visible_when_in("format", ["png", "jpeg", "tiff"]),
+            );
+            let formats = ["png", "jpeg", "tiff", "svg"]
                 .iter()
                 .map(|id| {
                     let label = match *id {
                         "png" => ImageFormat::Png.label(),
                         "jpeg" => ImageFormat::Jpeg { quality: DEFAULT_QUALITY }.label(),
-                        _ => ImageFormat::Tiff.label(),
+                        "tiff" => ImageFormat::Tiff.label(),
+                        _ => ImageFormat::Svg.label(),
                     };
                     (id.to_string(), Label::from(label))
                 })
@@ -139,6 +144,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
                 let f = match fields.text("format") {
                     Some("jpeg") => ImageFormat::Jpeg { quality: DEFAULT_QUALITY },
                     Some("tiff") => ImageFormat::Tiff,
+                    Some("svg") => ImageFormat::Svg,
                     _ => ImageFormat::Png,
                 };
                 (tl!("Export to Image"), crate::i18n::fmt(tl!("One {f} file per page, named after the document."), &[("f", f.label())]))
@@ -186,6 +192,7 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
                 d.format = ImageFormat::Jpeg { quality };
             }
             Some("tiff") => d.format = ImageFormat::Tiff,
+            Some("svg") => d.format = ImageFormat::Svg,
             Some(_) => d.format = ImageFormat::Png,
             None => {}
         }
@@ -264,7 +271,12 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
             };
             // Pages too large for the renderer at the chosen resolution are drawn at the most it
             // allows: say so, rather than leave a smaller image unexplained.
-            let lowered: Vec<f64> = pages.iter().map(|p| ex.dpi_used(*p, dpi)).filter(|used| *used < dpi.clamp(18.0, 1200.0) - 0.5).collect();
+            // SVG has no resolution.
+            let lowered: Vec<f64> = pages
+                .iter()
+                .map(|p| ex.dpi_used(*p, dpi))
+                .filter(|used| format != ImageFormat::Svg && *used < dpi.clamp(18.0, 1200.0) - 0.5)
+                .collect();
             if let Some(lowest) = lowered.iter().copied().reduce(f64::min) {
                 msg.push_str(&crate::i18n::fmt(
                     tl!(" ({n} at {dpi} dpi, the largest size they can be drawn at)"),

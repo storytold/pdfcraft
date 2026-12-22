@@ -116,3 +116,35 @@ fn one_page_with_images(n: usize) -> Vec<u8> {
     out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).bytes());
     out
 }
+
+#[test]
+fn export_dialog_writes_svg_pages() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["/out".into()])]));
+    let jobs = Arc::new(ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    // The dialog opens on the last format chosen.
+    h.state_mut().export_draft.format = pdfcraft_engine::export::ImageFormat::Svg;
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Export to Image");
+    // SVG is vector: the dialog doesn't ask for a resolution.
+    assert!(h.query_by_label("Resolution").is_none());
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    for n in [1, 2] {
+        let svg = files.file(Path::new(&format!("/out/doc_page_{n}.svg"))).expect("an SVG per page");
+        assert!(svg.starts_with(b"<svg viewBox="), "page {n}");
+    }
+    assert!(files.file(Path::new("/out/doc_page_1.png")).is_none());
+    h.get_by_label_contains("Exported 2 images");
+}

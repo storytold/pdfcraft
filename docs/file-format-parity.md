@@ -93,7 +93,7 @@ features total).
 | JPEG 2000 | yes | no | none | `create.export-jpeg2000` planned |
 | All embedded images | yes | yes | good | `create.export-all-images` |
 | XML 1.0 | yes | no | none | `create.export-xml` planned |
-| SVG | no (dropped by Adobe) | no | none | `create.export-svg` planned |
+| SVG | no (dropped by Adobe) | one file per page: paths, fills, strokes, clips, shadings and images as SVG, text as glyph outlines (not selectable or searchable); no layers as groups, no multi-page file, no import | basic (structure tested; not yet compared with the raster render or another SVG renderer) | `create.export-svg` |
 | PostScript, EPS | yes | no | none | `create.export-ps`, `create.export-eps` planned |
 
 ## OCR (scans to searchable PDF)
@@ -111,6 +111,7 @@ features total).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | SVG export (#2879): one SVG per page from Export to Image… and `doc_export_images`, text as glyph outlines; the row goes from none to basic. Acrobat dropped SVG export, so this is beyond parity. The conversion estimate is unchanged. |
 | 2026-11-26 | minor | Rows brought up to date: Create PDF reads PCX (#6396, #7378); the portfolio view is partial (#5259); Markdown export is listed (#5208); OCR's editable output, the tesseract engine and its languages, rotation and deskew, scan clean-up and camera images are basic, not none. |
 | 2026-10-22 | minor | Office documents (Word, Excel, PowerPoint, OpenDocument, RTF) open from File ▸ Open as new PDFs, converted by an installed LibreOffice; `create.from-office` partial. |
 | 2026-10-19 | patch | Certificates row: `.p7b`/`.p7c` bundles (DER or PEM `PKCS7`/`CMS`) are read for trust import. |

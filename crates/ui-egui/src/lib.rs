@@ -736,6 +736,8 @@ pub struct PdfCraftApp {
     /// The last image copied in its original format (file name, bytes), also put on the
     /// clipboard as a file.
     pub last_copied_file: Option<(String, Vec<u8>)>,
+    /// The last Vector Snapshot's SVG, also put on the clipboard.
+    pub last_copied_svg: Option<String>,
     /// The clipboard every copy and paste goes through.
     pub(crate) clipboard: craft::platform::clipboard::Clipboard,
     /// Page Properties: which pages, and the tab order they have.
