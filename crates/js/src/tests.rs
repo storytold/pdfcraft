@@ -632,6 +632,14 @@ fn printd_pdf_format_preserves_timezone_offsets() {
         o.result.as_deref(),
         Some("D:20240102030405+05'30'|D:20240102030405-03'30'|D:20240102030405+00'09'|D:20240102030405-04'56'|D:20240102030405Z|D:20240102030405")
     );
+    // Selectors that truncate to 0 pick the PDF template, so they get the zone too.
+    let frac = go(
+        "var d=new Date(2024,0,2,3,4,5); d.getTimezoneOffset=function(){return -330};
+        [0.5,-0.9,NaN].map(function(s){return util.printd(s,d)}).join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(frac.error, None);
+    assert_eq!(frac.result.as_deref(), Some("D:20240102030405+05'30'|D:20240102030405+05'30'|D:20240102030405+05'30'"));
     let bad = go("var d=new Date(); d.getTimezoneOffset=function(){return 1440}; util.printd(0,d)", &Event::doc("Open"));
     assert!(bad.error.as_deref().is_some_and(|e| e.contains("invalid date")));
 }

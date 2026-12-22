@@ -314,8 +314,11 @@ fn printd_names() -> Names {
 /// and the numeric formats 0 (PDF date with zone), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
 pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = arg(args, 0);
-    let fmt = if f.is_number() {
-        match f.to_number(ctx)? as i32 {
+    // One normalized selector picks the template and decides on the zone suffix, so 0.5, -0.9
+    // and NaN, which all select template 0, also get the zone.
+    let selector = if f.is_number() { Some(f.to_number(ctx)? as i32) } else { None };
+    let fmt = if let Some(selector) = selector {
+        match selector {
             0 => "D:yyyymmddHHMMss".to_string(),
             1 => "yyyy.mm.dd HH:MM:ss".to_string(),
             _ => "m/d/yy h:MM:ss tt".to_string(),
@@ -398,7 +401,7 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         }
         i += run;
     }
-    if f.as_number() == Some(0.0) {
+    if selector == Some(0) {
         // JavaScript counts minutes west of UTC. PDF offsets count minutes east.
         // Historical zones can include seconds. The conversion in part truncates toward
         // zero to the whole minutes that PDF dates can represent.
