@@ -76,7 +76,7 @@ impl PdfCraftApp {
             if let Picked::Unavailable(cause) = &picked {
                 self.notify_fmt("Couldn't show the file picker: {e}", &[("e", cause.as_str())]);
             }
-            let chosen = matches!(picked, Picked::Paths(_) | Picked::Contents(_));
+            let chosen = matches!(picked, Picked::Paths(_) | Picked::Saved { .. } | Picked::Contents(_));
             if chosen && !self.still_pick_target(target) {
                 continue;
             }
@@ -90,6 +90,6 @@ impl PdfCraftApp {
 
     /// A picker is on screen or waiting: opens and full-screen prompts hold back meanwhile.
     pub(crate) fn picks_pending(&self) -> bool {
-        !self.picks.waiting.is_empty() || self.host.files().pick_pending()
+        !self.picks.waiting.is_empty() || self.host.files().pending_pick().is_some()
     }
 }
