@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_incremental};
-use pdfcraft_forms::{FieldProps, FieldValue, NewField, add_field, set_props, set_value};
+use pdfcraft_forms::{FieldProps, FieldValue, NewField, add_field, paste_field, set_props, set_value};
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 fn one_page() -> Document {
@@ -59,4 +59,52 @@ fn a_rotated_field_draws_along_the_vertical_edge() {
     let (wide, tall) = ink_span(&doc);
     // Six 12 pt M's are about 60 pt, 120 px at scale 2; the field is 20 pt (40 px) wide.
     assert!(tall >= 100 && wide < 40, "the text does not run up the field: {wide}x{tall} px");
+}
+
+/// #10756: a field copied onto a page shown turned looks the same there and is where it was, also
+/// when its look is drawn again.
+#[test]
+fn a_field_copied_onto_a_turned_page_looks_the_same() {
+    let drawn = |doc: &Document, page: usize| -> Vec<bool> {
+        let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+        let mut r = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
+        let p = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
+        p.rgba.chunks(4).map(|p| p[0] < 200).collect()
+    };
+    for rotation in [90, 180, 270] {
+        let mut doc = one_page();
+        // Shown as large as the first page.
+        let first = pdfcraft_model::pages(&doc).swap_remove(0);
+        let parent = first.dict.reference(b"Parent").unwrap();
+        let mut page = first.dict.clone();
+        page.set(b"Rotate".to_vec(), Object::Int(rotation));
+        if rotation % 180 != 0 {
+            page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 800.into(), 600.into()]));
+        }
+        let turned = doc.add(page);
+        doc.update_dict(parent, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first.obj), Object::Ref(turned)]));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        add_field(&mut doc, 0, [50.0, 600.0, 250.0, 630.0], &NewField::Text { multiline: false }, Some("name")).unwrap();
+        set_value(&mut doc, "name", &FieldValue::Text("Value".into())).unwrap();
+        add_field(&mut doc, 0, [50.0, 550.0, 70.0, 570.0], &NewField::CheckBox, Some("tick")).unwrap();
+        set_value(&mut doc, "tick", &FieldValue::Check(true)).unwrap();
+        let copy = paste_field(&mut doc, "name", &[], 1, [0.0, 0.0]).unwrap();
+        paste_field(&mut doc, "tick", &[], 1, [0.0, 0.0]).unwrap();
+        let same = |doc: &Document, what: &str| {
+            let (was, now) = (drawn(doc, 0), drawn(doc, 1));
+            let (marks, changed) = (was.iter().filter(|d| **d).count(), was.iter().zip(&now).filter(|(a, b)| a != b).count());
+            assert!(
+                was.len() == now.len() && marks > 0 && changed * 10 < marks,
+                "/Rotate {rotation}, {what}: {changed} of {marks} drawn pixels differ"
+            );
+        };
+        same(&doc, "copied");
+        for field in ["name", copy.as_str()] {
+            set_value(&mut doc, field, &FieldValue::Text("Another".into())).unwrap();
+        }
+        same(&doc, "filled again");
+    }
 }
