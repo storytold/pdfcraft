@@ -208,8 +208,7 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 }
 
 /// #6655: undoing the recognition Edit ran by itself leaves the scan without editable text, and
-/// Edit won't read it again, so the notice says how to get it back. Undoing any other step says
-/// only what it undid.
+/// Edit won't read it again, so the notice says how to get it back.
 #[test]
 fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
     if !pdfcraft_engine::ocr::available() {
@@ -225,8 +224,11 @@ fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
     h.run_steps(2);
     let toast = h.state().toast.clone().unwrap().0;
     assert!(toast.contains("Redo") && toast.contains("Scan & OCR ▸ Recognize text"), "{toast}");
+}
 
-    // A plain step: no such notice.
+/// #6655: undoing any other step says only what it undid. This needs no OCR models.
+#[test]
+fn undoing_a_plain_step_says_only_what_it_undid() {
     let mut h = edit_harness(text_page());
     let id = h.state().active_ids().unwrap().1;
     h.state_mut().session.apply(id, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();

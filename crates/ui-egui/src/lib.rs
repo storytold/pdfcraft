@@ -765,7 +765,9 @@ pub struct PdfCraftApp {
     /// The "Recognize text" steps Edit ran by itself, in any open document. Undoing one says how
     /// to get the text back, since Edit won't read the page again and the user never asked for it
     /// (#6655). Kept by the step's identity, which stays the same while older steps are dropped
-    /// and in every view of the document; steps no longer in any history are let go.
+    /// and in every view of the document. Marks of steps no open document holds any more are
+    /// let go when the next automatic recognition is recorded, not before (a step id is never
+    /// reused, so a stale mark matches nothing).
     pub(crate) auto_ocr_steps: Vec<pdfcraft_engine::HistoryStep>,
     last_autosave: Option<web_time::Instant>,
     allow_quit: bool,

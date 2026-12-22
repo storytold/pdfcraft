@@ -449,7 +449,7 @@ impl PdfCraftApp {
                 }
                 let label = crate::i18n::edit_label(&label);
                 if undoing_auto_ocr {
-                    self.notify_tr("Undid Recognize text, which Edit ran on this scanned page. Redo, or Scan & OCR ▸ Recognize text, makes its text editable again.");
+                    self.notify_tr("Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.");
                 } else if undo {
                     self.notify_fmt("Undid {label}", &[("label", &label)]);
                 } else {
