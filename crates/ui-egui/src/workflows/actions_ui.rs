@@ -239,6 +239,12 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
 /// Keep each result, including when input basenames repeat or an earlier run already used the name.
 /// The search is bounded and never falls back to an occupied destination.
 fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    // Anything at the path (a file, a folder, a link, even a dangling one, or a file that cannot be
+    // read) is taken: existence is not tested by reading, which would miss all but a readable
+    // file and let the write go through a link.
+    #[cfg(not(target_arch = "wasm32"))]
+    let taken = |n: &str| !matches!(std::fs::symlink_metadata(dir.join(n)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    #[cfg(target_arch = "wasm32")]
     let taken = |n: &str| files.read(&dir.join(n)).is_ok();
     let unique = unique_file_name(name, CopyNumbering::Parenthesized, taken);
     if taken(&unique) {
