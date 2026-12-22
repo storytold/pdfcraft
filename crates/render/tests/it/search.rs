@@ -703,6 +703,8 @@ fn a_variation_selector_at_a_line_end_keeps_the_line_running_on() {
     let selector = laid_out(&[(10.0, 10.0, "葛\u{E0100}"), (10.0, 25.0, "飾区")], 10.0);
     assert_eq!(selector.find("葛\u{E0100}飾区"), vec![0..4]);
     assert!(selector.find("葛\u{E0100} 飾区").is_empty());
+    let selected = selector.text_of(0..4);
+    assert_eq!(selector.find(&pdfcraft_render::text::query_of_lines(&selected)), vec![0..4], "Find must match the selected text itself");
 }
 
 /// A wrapped line is near the one before: a block far down the page keeps its word break.
