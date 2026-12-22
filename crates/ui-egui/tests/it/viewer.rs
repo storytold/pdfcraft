@@ -1812,7 +1812,11 @@ fn the_space_audit_never_shows_another_documents_figures() {
     h.state_mut().active = Some(other);
     h.run_steps(2);
     assert!(h.execute("optimize.audit"));
-    assert!(rows(&h).is_empty(), "the first document's figures are gone as soon as the other's measure starts");
+    let id = h.state().views[other].id;
+    let expected = h.state().session.get(id).unwrap().space_audit_job().run();
+    assert_ne!(expected, first, "the fixture distinguishes the two documents");
+    let current = rows(&h);
+    assert!(current.is_empty() || current == expected, "reopening may reuse only the active document's completed measurement");
     h.run_steps(1);
     if rows(&h).is_empty() {
         h.get_by_label("Measuring…");
