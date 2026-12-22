@@ -1135,7 +1135,6 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: vec![pdfcraft_engine::FormWidget {
-                mouse_up_script: None,
                 mouse_down: false,
                 obj,
                 page: Some(0),
