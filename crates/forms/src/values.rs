@@ -1,5 +1,5 @@
 use super::appearances::{declares_pdfa, need_appearances};
-use super::read::{acroform, field_flags, fields, listed_indices, listing_fields_named, page_refs, selected_options};
+use super::read::{acroform, current_flags, field_flags, fields, listed_indices, listing_fields_named, page_refs, selected_options};
 use crate::richtext::RvWrite;
 
 use super::{
@@ -171,11 +171,7 @@ fn share_value(
                 _ => None,
             };
             // The twin's flags as the scripts left them, not as they were read before they ran.
-            let twin_flags = if src.contains(b"RV") && twin.kind == FieldKind::Text {
-                fields(doc).into_iter().find(|x| x.obj == twin.obj).map_or(twin.flags, |x| x.flags)
-            } else {
-                twin.flags
-            };
+            let twin_flags = if src.contains(b"RV") && twin.kind == FieldKind::Text { current_flags(doc, twin.obj, twin.flags) } else { twin.flags };
             doc.update_dict(twin.obj, |d| {
                 match src.get(b"V") {
                     Some(v) => d.set(b"V".to_vec(), v.clone()),
@@ -356,7 +352,7 @@ fn write_text(doc: &mut Document, f: &Field, t: &str, rich: Option<&str>, script
     let rv = crate::richtext::rv_after(doc, f, rich, &t);
     let mark_rich = rich.is_some() && !f.has(flags::RICH_TEXT);
     // The flags as the scripts left them: `accept` may have set read-only or required.
-    let rich_flags = if mark_rich { fields(doc).into_iter().find(|x| x.obj == f.obj).map_or(f.flags, |x| x.flags) } else { f.flags };
+    let rich_flags = if mark_rich { current_flags(doc, f.obj, f.flags) } else { f.flags };
     doc.update_dict(f.obj, |d| {
         if t.is_empty() && !shadow {
             d.remove(b"V");

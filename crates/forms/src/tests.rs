@@ -9098,7 +9098,23 @@ fn an_oversized_word_wraps_between_characters() {
     let doc = rich_form(&["/Rect [0 0 60 200] /Ff 4096", &rv]);
     let mut ys: Vec<f64> = text_origins(&rich_drawn(&doc, "WWWWWWWWWWWWWWWWWWWWWWWW")).iter().map(|o| o.1).collect();
     ys.dedup();
-    assert!(ys.len() > 2, "{ys:?}");
+    // 60pt wide holds a handful of 'W' at 10pt: 24 of them take at least four lines.
+    assert!(ys.len() >= 4 && ys.len() <= 24, "{ys:?}");
+}
+
+/// One huge word in a very narrow field wraps to a bounded number of lines.
+#[test]
+fn a_huge_word_in_a_narrow_field_wraps_to_bounded_lines() {
+    let word = "W".repeat(100_000);
+    let rv = format!("/RV (<body {XHTML}><p>{word}</p></body>)");
+    let v = format!("/V ({word})");
+    let doc = rich_form(&["/Rect [0 0 1 30] /Ff 4096", &v, &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    let Some(appearance::Overflow::Tall { lines, .. }) = appearance::value_overflow(&doc, f, &f.widgets[0]) else {
+        panic!("expected a tall overflow");
+    };
+    assert!(lines < 10_000, "{lines}");
 }
 
 /// Text raised out of the widget is an overflow, as text too big for it is.
@@ -9131,7 +9147,7 @@ fn a_plain_edit_with_xml_forbidden_characters_drops_the_rich_value() {
     assert_eq!(field(&all, "r").value, ["a\u{1}bc"]);
 }
 
-/// A plain edit whose rich value would pass the reader's limit drops it instead of keeping one
+/// A plain edit whose rich value would exceed the reader's limit drops it instead of keeping one
 /// that cannot be read back.
 #[test]
 fn a_plain_edit_too_big_for_a_rich_value_drops_it() {

@@ -44,6 +44,8 @@ pub(crate) struct Drawn {
 
 /// The most blank paragraphs drawn for one field.
 const MAX_BLANK_LINES: usize = 4096;
+/// Wrapped lines kept: a field shows far fewer, and an oversized word makes a line a character.
+const MAX_LINES: usize = 8192;
 /// The smallest size drawn, so every line moves down and every word has width.
 const MIN_SIZE: f64 = 0.5;
 /// Line spacing, as a multiple of the line's largest size, as plain text fields are drawn.
@@ -314,6 +316,9 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
     let mut next_paragraph = 0usize;
     let mut line: Option<Line> = None;
     for (i, s) in spans.iter().enumerate() {
+        if lines.len() >= MAX_LINES {
+            break;
+        }
         if line.as_ref().is_none_or(|l| l.paragraph != s.paragraph) {
             if let Some(mut done) = line.take() {
                 done.trim_end(spans);
@@ -328,6 +333,9 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
         }
         let l = line.get_or_insert_with(|| Line { paragraph: s.paragraph, blank_size: s.size, ..Line::default() });
         for word in words(&s.text) {
+            if lines.len() >= MAX_LINES {
+                break;
+            }
             let blank = word.trim().is_empty();
             // A wrapped line starts at its first word.
             if blank && l.continued && l.pieces.is_empty() {
@@ -339,6 +347,9 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
             if !blank && s.width(word) > width + 0.01 {
                 // A word wider than the line is split between characters.
                 for ch in word.chars() {
+                    if lines.len() >= MAX_LINES {
+                        break;
+                    }
                     let piece = ch.to_string();
                     if l.texted && l.width + s.width(&piece) > width + 0.01 {
                         break_line(&mut lines, l, spans);
