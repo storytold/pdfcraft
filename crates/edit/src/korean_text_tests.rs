@@ -60,3 +60,27 @@ fn added_korean_text_takes_a_hanja_its_face_lacks_from_another_face() {
     let doc = reopen(&doc);
     assert_eq!(page_text(&doc), format!("Untouched neighbour{}", item.text));
 }
+
+/// Korean and Greek on one line: each takes the face that has it, the Korean face and the bundled
+/// Inter face, and neither is written as `?`.
+#[test]
+fn added_korean_and_greek_text_take_a_face_each() {
+    if pdfcraft_fonts::document_korean_font().is_none() || pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("built without a Korean or a bundled Latin face: the mix is checked with CRAFT_FONTS_DIR");
+        return;
+    }
+    let mut doc = text_page("BT /F1 12 Tf 72 650 Td (Untouched neighbour) Tj ET");
+    let mut item =
+        AddedText { text: "한글 Καλημέρα 안녕 ab".into(), rect: [72.0, 480.0, 560.0, 520.0], size: 16.0, ..Default::default() };
+    item.rect = text_rect(&item);
+    assert_eq!(first_undrawable(&item), None);
+    add_content(&mut doc, 0, &Content::Text(item.clone())).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(list_added(&doc)[0].content, Content::Text(item.clone()));
+    assert_eq!(page_text(&doc), format!("Untouched neighbour{}", item.text));
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+    let names: Vec<_> = fonts.as_dict().unwrap().iter().map(|(name, _)| String::from_utf8_lossy(name).into_owned()).collect();
+    assert!(names.iter().any(|n| n.starts_with("PCCjk")) && names.iter().any(|n| n.starts_with("PCFull")), "{names:?}");
+}

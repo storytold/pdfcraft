@@ -96,8 +96,23 @@ impl CjkText {
         Ok(Self { face: Some(face), glyphs, widths })
     }
 
-    pub(super) fn first_undrawable(&self, s: &str) -> Option<char> {
-        s.chars().find(|ch| !pdfcraft_fonts::win_ansi_encodable(*ch) && !self.widths.contains_key(ch))
+    /// Whether the item's CJK outlines draw `ch`.
+    pub(super) fn draws(&self, ch: char) -> bool {
+        self.widths.contains_key(&ch)
+    }
+
+    /// `s` cut where it passes between characters these outlines draw (`true`) and the rest.
+    pub(super) fn split<'a>(&self, s: &'a str) -> Vec<(bool, &'a str)> {
+        let mut parts = Vec::new();
+        let mut rest = s;
+        while let Some(first) = rest.chars().next() {
+            let drawn = self.draws(first);
+            let end = rest.find(|ch| self.draws(ch) != drawn).unwrap_or(rest.len());
+            let (part, after) = rest.split_at(end);
+            parts.push((drawn, part));
+            rest = after;
+        }
+        parts
     }
 
     pub(super) fn width(&self, t: &AddedText, s: &str) -> f64 {
