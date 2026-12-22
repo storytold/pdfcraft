@@ -5973,6 +5973,24 @@ fn reading_images_form_bbox_preserves_an_exact_ancestor_clip() {
     assert!(pictures[1].contains([156.0, 142.0]), "a visible corner outside the hole remains selectable");
 }
 
+/// #10318: resolving the BBox array is not enough; each coordinate may also be indirect.
+#[test]
+fn reading_images_form_bbox_resolves_indirect_coordinates() {
+    for nested in [false, true] {
+        let mut doc = pictures_inside_sheared_form(nested, "");
+        let zero = Object::Ref(doc.add(Object::Int(0)));
+        let hundred = Object::Ref(doc.add(Object::Int(100)));
+        let bbox = Object::Array(vec![zero.clone(), zero, hundred.clone(), hundred]);
+        let bbox = Object::Ref(doc.add(bbox));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"BBox".to_vec(), bbox)).unwrap();
+        let pictures = images::reading_images(&reopen(&doc), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "indirect coordinates keep the bounding clip");
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an indirect BBox keeps its exact clip too");
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: the visible photo stays selectable");
+    }
+}
+
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
 /// to call `BezPath`'s `line_to`/`curve_to`/`close_path` on an empty path, which panics by contract,
 /// taking `object_list`, `page_images` and the Office export's image walk down with it (#3581).

@@ -1217,7 +1217,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
                             let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?])
+                            Some([doc.resolve(x0).as_f64()?, doc.resolve(y0).as_f64()?, doc.resolve(x1).as_f64()?, doc.resolve(y1).as_f64()?])
                         });
                     let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
