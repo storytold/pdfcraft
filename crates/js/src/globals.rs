@@ -523,25 +523,39 @@ fn info_key(args: &[JsValue], ctx: &mut Context) -> JsResult<(JsObject, boa_engi
     Ok((target, exact))
 }
 
-/// Build the information object from the current snapshot, omitting metadata removed by edits.
-fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let info = host(ctx)?.borrow().doc.info.clone();
-    let mut object = ObjectInitializer::new(ctx);
-    for (key, value) in info {
-        object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
-    }
-    // Resolve aliases on read so enumeration still lists each entry once.
-    let info = boa_engine::object::builtins::JsProxy::builder(object.build())
-        .get(|_, args, ctx| {
+/// Capture the built-ins before scripts run. The handler has no prototype, so scripts
+/// cannot install additional traps by extending Object.prototype.
+fn info_getter(ctx: &mut Context, targets: boa_engine::object::builtins::JsWeakMap) -> JsResult<NativeFunction> {
+    let proxy = ctx.global_object().get(js_string!("Proxy"), ctx)?.as_object().ok_or_else(|| error("missing Proxy constructor"))?;
+    let reflect_get = ctx.intrinsics().objects().reflect().get(js_string!("get"), ctx)?.as_callable().ok_or_else(|| error("missing Reflect.get"))?;
+    let handler = JsObject::with_null_proto();
+    let get = NativeFunction::from_copy_closure_with_captures(
+        |_, args, reflect, ctx| {
             let (target, key) = info_key(args, ctx)?;
-            target.get(key, ctx)
-        })
-        .has(|_, args, ctx| {
-            let (target, key) = info_key(args, ctx)?;
-            target.has_property(key, ctx).map(JsValue::from)
-        })
-        .build(ctx)?;
-    Ok(info.into())
+            reflect.call(&JsValue::undefined(), &[target.into(), key.into(), arg(args, 2)], ctx)
+        },
+        reflect_get,
+    );
+    let has = NativeFunction::from_copy_closure(|_, args, ctx| {
+        let (target, key) = info_key(args, ctx)?;
+        target.has_property(key, ctx).map(JsValue::from)
+    });
+    handler.create_data_property_or_throw(js_string!("get"), function(ctx, get), ctx)?;
+    handler.create_data_property_or_throw(js_string!("has"), function(ctx, has), ctx)?;
+    Ok(NativeFunction::from_copy_closure_with_captures(
+        |_, _, (proxy, handler, targets), ctx| {
+            let info = host(ctx)?.borrow().doc.info.clone();
+            let mut object = ObjectInitializer::new(ctx);
+            for (key, value) in info {
+                object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
+            }
+            let target = object.build();
+            let info = proxy.construct(&[target.clone().into(), handler.clone().into()], None, ctx)?;
+            targets.set(&info, target.into(), ctx)?;
+            Ok(info.into())
+        },
+        (proxy, handler, targets),
+    ))
 }
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
@@ -591,14 +605,17 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     use boa_engine::property::PropertyDescriptor;
     global.define_property_or_throw(js_string!("numFields"), PropertyDescriptor::builder().get(nf).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("pageNum"), PropertyDescriptor::builder().get(pg).set(ps).configurable(true), ctx)?;
-    for (name, getter) in [
-        ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
-        ("documentFileName", document_file_name_get),
-        ("info", document_info_get),
-    ] {
+    for (name, getter) in
+        [("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>), ("documentFileName", document_file_name_get)]
+    {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    let targets = boa_engine::object::builtins::JsWeakMap::new(ctx);
+    let info = info_getter(ctx, targets.clone())?;
+    let getter = function(ctx, info);
+    global.define_property_or_throw(js_string!("info"), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
+    crate::source::install(ctx, targets)?;
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
     let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
@@ -657,7 +674,6 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("display"), display, rw)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
-    crate::source::install(ctx)?;
     Ok(())
 }
 

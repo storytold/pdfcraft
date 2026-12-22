@@ -407,6 +407,44 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn info_review_serializes_direct_and_nested_snapshots() {
+    let o = go(r#"var m = this.info; [m.toSource(), ({meta:m}).toSource()].join('|')"#, &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some(r#"({"title":"Order"})|({"meta":({"title":"Order"})})"#));
+}
+
+#[test]
+fn info_review_preserves_getter_receivers() {
+    let o = go(
+        r#"var m=this.info, child=Object.create(m);
+        Object.defineProperty(m, "custom", {get:function(){return this}});
+        Object.defineProperty(m, "title", {get:function(){return this}});
+        [m.custom===m, child.custom===child, m.Title===m, child.TITLE===child].join('|')"#,
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true|true|true|true"));
+}
+
+#[test]
+fn info_review_refuses_script_proxies_without_traps() {
+    let o = go(
+        r#"var hits=0, refused=0;
+        function trap(){hits++; throw Error("trap")}
+        var traps={get:trap,has:trap,ownKeys:trap,getPrototypeOf:trap,getOwnPropertyDescriptor:trap};
+        for (var target of [{}, this.info, []]) {
+            var p=new Proxy(target,traps);
+            try { Object.prototype.toSource.call(p) } catch(e) {refused++}
+            try { ({meta:p}).toSource() } catch(e) {refused++}
+        }
+        [hits, refused].join('|')"#,
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("0|6"));
+}
+
+#[test]
 fn standard_info_keys_are_readable_in_any_case() {
     let mut d = doc();
     d.info.extend([("author".into(), "Kay".into()), ("custom".into(), "Private".into())]);
