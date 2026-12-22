@@ -310,10 +310,11 @@ fn printd_names() -> Names {
     if printd_english() { ENGLISH } else { names() }
 }
 
-/// `util.printd(cFormat, oDate)`: yyyy yy mmmm mmm mm m dddd ddd dd d HH H hh h MM M ss s tt,
-/// and the numeric formats 0 (D:yyyymmddHHMMss), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
+/// `util.printd(cFormat, oDate[, bXFAPicture])`: Acrobat date letters and numeric formats, or
+/// standard XFA date/time picture clauses when the optional flag is true.
 pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = arg(args, 0);
+    let xfa_picture = !f.is_number() && arg(args, 2).to_boolean();
     let fmt = if f.is_number() {
         match f.to_number(ctx)? as i32 {
             0 => "D:yyyymmddHHMMss".to_string(),
@@ -337,6 +338,27 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     };
     let (y, mo, day, wd, h, mi, sec) =
         (part("getFullYear")?, part("getMonth")?, part("getDate")?, part("getDay")?, part("getHours")?, part("getMinutes")?, part("getSeconds")?);
+    if xfa_picture {
+        let millis = part("getMilliseconds")?;
+        let offset = part("getTimezoneOffset")?;
+        if !(-275_760..=275_760).contains(&y)
+            || !(0..12).contains(&mo)
+            || !(1..=31).contains(&day)
+            || !(0..24).contains(&h)
+            || !(0..60).contains(&mi)
+            || !(0..60).contains(&sec)
+            || !(0..1000).contains(&millis)
+            || !(-1440..1440).contains(&offset)
+        {
+            return Err(error("util.printd: invalid date"));
+        }
+        // The Gregorian calendar repeats every 400 years. Use that cycle for calendar fields
+        // so valid JavaScript dates outside chrono's year range remain representable.
+        let calendar =
+            chrono::NaiveDate::from_ymd_opt(y.rem_euclid(400) as i32, mo as u32 + 1, day as u32).ok_or_else(|| error("util.printd: invalid date"))?;
+        let value = XfaPrintDate { year: y, calendar, hour: h, minute: mi, second: sec, millis, offset: -offset };
+        return Ok(s(&xfa_print_picture(&fmt, &value, printd_names())?));
+    }
     let mut out = String::new();
     let (months, months_short, days, days_short) = printd_names();
     let b = fmt.as_bytes();
@@ -399,6 +421,211 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         i += run;
     }
     Ok(s(&out))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XfaPicturePart {
+    Date,
+    Time,
+}
+
+struct XfaPrintDate {
+    year: i64,
+    calendar: chrono::NaiveDate,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millis: i64,
+    /// Minutes east of UTC, as used in an XFA timezone picture.
+    offset: i64,
+}
+
+impl XfaPrintDate {
+    /// Render a Gregorian XFA picture symbol (XFA 3.3 pp. 1167–1168, 1173–1174).
+    fn write_symbol(&self, out: &mut String, kind: XfaPicturePart, c: char, run: usize, names: &Names, iso_week_year: bool) -> JsResult<()> {
+        use XfaPicturePart::{Date, Time};
+        use chrono::Datelike;
+        let number = |out: &mut String, n: i64, width: usize| out.push_str(&format!("{n:0width$}"));
+        let m = self.calendar.month0() as usize;
+        let wd = self.calendar.weekday().num_days_from_sunday() as usize;
+        // An ISO week-year can start before January 1 or end after December 31.
+        let calendar_year = self.year + if iso_week_year { i64::from(self.calendar.iso_week().year() - self.calendar.year()) } else { 0 };
+        let year = if calendar_year <= 0 { 1 - calendar_year } else { calendar_year };
+        match (kind, c, run) {
+            (Date, 'Y', 2) => number(out, year % 100, 2),
+            (Date, 'Y', 4) => number(out, year, 4),
+            (Date, 'M', 1 | 2) => number(out, i64::from(self.calendar.month()), run),
+            (Date, 'M', 3) => out.push_str(names.1.get(m).copied().unwrap_or_default()),
+            (Date, 'M', 4) => out.push_str(names.0.get(m).copied().unwrap_or_default()),
+            (Date, 'D', 1 | 2) => number(out, i64::from(self.calendar.day()), run),
+            (Date, 'E', 1) => number(out, wd as i64 + 1, 1),
+            (Date, 'E', 3) => out.push_str(names.3.get(wd).copied().unwrap_or_default()),
+            (Date, 'E', 4) => out.push_str(names.2.get(wd).copied().unwrap_or_default()),
+            (Date, 'e', 1) => number(out, i64::from(self.calendar.weekday().number_from_monday()), 1),
+            (Date, 'J', 1 | 3) => number(out, i64::from(self.calendar.ordinal()), run),
+            (Date, 'W', 2) => number(out, i64::from(self.calendar.iso_week().week()), 2),
+            (Date, 'w', 1) => {
+                // A month starts with week zero when its first Saturday falls before day four.
+                let first = self.calendar.with_day(1).ok_or_else(|| error("util.printd: invalid date"))?;
+                let first_wd = first.weekday().num_days_from_sunday();
+                let week = (first_wd + self.calendar.day0()) / 7 + u32::from(first_wd <= 3);
+                number(out, i64::from(week), 1);
+            }
+            (Date, 'G', 1) => out.push_str(if calendar_year <= 0 { "BC" } else { "AD" }),
+            (Time, 'H', 1 | 2) => number(out, self.hour, run),
+            (Time, 'h', 1 | 2) => number(out, (self.hour + 11) % 12 + 1, run),
+            (Time, 'k', 1 | 2) => number(out, self.hour % 12, run),
+            (Time, 'K', 1 | 2) => number(out, (self.hour + 23) % 24 + 1, run),
+            (Time, 'M', 1 | 2) => number(out, self.minute, run),
+            (Time, 'S', 1 | 2) => number(out, self.second, run),
+            (Time, 'F', 3) => number(out, self.millis, 3),
+            (Time, 'A', 1) => out.push_str(if self.hour < 12 { "AM" } else { "PM" }),
+            (Time, 'Z', 1) | (Time, 'z', 1 | 2) => {
+                if self.offset == 0 {
+                    out.push_str(if c == 'Z' { "GMT" } else { "Z" });
+                } else {
+                    let sign = if self.offset < 0 { '-' } else { '+' };
+                    let minutes = self.offset.abs();
+                    let (h, m) = (minutes / 60, minutes % 60);
+                    if c == 'Z' {
+                        out.push_str(&format!("GMT{sign}{h:02}:{m:02}"));
+                    } else if run == 2 {
+                        out.push_str(&format!("{sign}{h:02}:{m:02}"));
+                    } else {
+                        out.push_str(&format!("{sign}{h:02}{m:02}"));
+                    }
+                }
+            }
+            _ => return Err(error(format!("util.printd: unsupported XFA picture symbol {c} (length {run})"))),
+        }
+        Ok(())
+    }
+}
+
+/// A clause containing a week number without calendar-month/day symbols names the ISO week
+/// year. With ordinary calendar fields present, the year describes that calendar date.
+fn xfa_uses_week_year(chars: impl Iterator<Item = char>) -> bool {
+    let (mut quoted, mut week, mut calendar) = (false, false, false);
+    for c in chars {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '}' => break,
+                'W' => week = true,
+                'M' | 'D' | 'J' => calendar = true,
+                _ => {}
+            }
+        }
+    }
+    week && !calendar
+}
+
+/// Infer the category for a bare picture; braces outside literals identify a compound picture.
+fn xfa_picture_part(fmt: &str) -> JsResult<Option<XfaPicturePart>> {
+    let (mut quoted, mut compound, mut date, mut time) = (false, false, false, false);
+    for c in fmt.chars() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '{' | '}' => compound = true,
+                'D' | 'E' | 'e' | 'Y' | 'J' | 'G' | 'w' | 'W' => date = true,
+                'H' | 'h' | 'K' | 'k' | 'S' | 'F' | 'A' | 'z' | 'Z' => time = true,
+                _ => {}
+            }
+        }
+    }
+    if quoted {
+        return Err(error("util.printd: unclosed XFA picture literal"));
+    }
+    if compound {
+        Ok(None)
+    } else if date && time {
+        Err(error("util.printd: use date{} and time{} for a combined XFA picture"))
+    } else {
+        Ok(Some(if time { XfaPicturePart::Time } else { XfaPicturePart::Date }))
+    }
+}
+
+/// Format simple and compound XFA pictures (XFA 3.3 pp. 1154–1158). Explicit English locale
+/// names use English; other locale overrides need a locale catalog which this host lacks.
+fn xfa_print_picture(fmt: &str, value: &XfaPrintDate, ambient: Names) -> JsResult<String> {
+    // Both input and expanded output have the same size limit as util.printf's output.
+    if fmt.len() > MAX_PRINTF_OUTPUT_BYTES {
+        return Err(error("util.printd: XFA picture is too long"));
+    }
+    let bare = xfa_picture_part(fmt)?;
+    let mut part = bare;
+    let mut names = ambient;
+    let mut chars = fmt.chars().peekable();
+    let mut iso_week_year = bare == Some(XfaPicturePart::Date) && xfa_uses_week_year(chars.clone());
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if chars.next_if_eq(&'\'').is_some() {
+                out.push('\'');
+            } else {
+                loop {
+                    match chars.next() {
+                        Some('\'') if chars.next_if_eq(&'\'').is_some() => out.push('\''),
+                        Some('\'') => break,
+                        Some(ch) => out.push(ch),
+                        None => return Err(error("util.printd: unclosed XFA picture literal")),
+                    }
+                }
+            }
+        } else if bare.is_none() && part.is_none() && c.is_alphabetic() {
+            let mut category = String::from(c);
+            while let Some(ch) = chars.next_if(|ch| ch.is_ascii_alphabetic()) {
+                category.push(ch);
+            }
+            let category = match category.as_str() {
+                "date" => XfaPicturePart::Date,
+                "time" => XfaPicturePart::Time,
+                _ => return Err(error("util.printd: unsupported XFA picture category")),
+            };
+            names = ambient;
+            if chars.next_if_eq(&'(').is_some() {
+                let mut locale = String::new();
+                while let Some(ch) = chars.next_if(|ch| *ch != ')') {
+                    locale.push(ch);
+                }
+                if chars.next() != Some(')') {
+                    return Err(error("util.printd: unclosed XFA picture locale"));
+                }
+                if !matches!(locale.as_str(), "en" | "en_US" | "en-US" | "en_GB" | "en-GB") {
+                    return Err(error("util.printd: unsupported explicit XFA picture locale"));
+                }
+                names = ENGLISH;
+            }
+            if chars.next() != Some('{') {
+                return Err(error("util.printd: XFA picture category must have braces"));
+            }
+            iso_week_year = category == XfaPicturePart::Date && xfa_uses_week_year(chars.clone());
+            part = Some(category);
+        } else if c == '}' && bare.is_none() && part.is_some() {
+            part = None;
+        } else if c.is_alphabetic() {
+            let kind = part.ok_or_else(|| error("util.printd: XFA picture symbol outside a category"))?;
+            let mut run = 1;
+            while chars.next_if_eq(&c).is_some() {
+                run += 1;
+            }
+            value.write_symbol(&mut out, kind, c, run, &names, iso_week_year)?;
+        } else if matches!(c, '{' | '}' | '|' | '?' | '*' | '+') {
+            return Err(error("util.printd: unsupported XFA picture syntax"));
+        } else {
+            out.push(c);
+        }
+        if out.len() > MAX_PRINTF_OUTPUT_BYTES {
+            return Err(error("util.printd: XFA picture output is too long"));
+        }
+    }
+    if bare.is_none() && part.is_some() {
+        return Err(error("util.printd: unclosed XFA picture category"));
+    }
+    Ok(out)
 }
 
 /// A field of a `util.scand` format.
