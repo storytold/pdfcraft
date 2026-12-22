@@ -7,21 +7,25 @@ use pdfcraft_cos::{Document, ObjRef};
 pub enum CheckId {
     /// ISO 24517-1 clause 6.1: the file header starts at byte offset zero.
     HeaderOffset,
+    /// ISO 24517-1 clause 6.2: the trailer has two non-empty file identifier strings.
+    TrailerId,
 }
 
 impl CheckId {
     /// Every implemented check, in report order.
-    pub const ALL: [Self; 1] = [Self::HeaderOffset];
+    pub const ALL: [Self; 2] = [Self::HeaderOffset, Self::TrailerId];
 
     /// Maps this check to its stable diagnostic identifier.
     ///
     /// # Returns
     ///
-    /// `"PDFE1-6.1"` for [`CheckId::HeaderOffset`].
+    /// `"PDFE1-6.1"` for [`CheckId::HeaderOffset`] and `"PDFE1-6.2"` for
+    /// [`CheckId::TrailerId`].
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
             Self::HeaderOffset => "PDFE1-6.1",
+            Self::TrailerId => "PDFE1-6.2",
         }
     }
 
@@ -29,11 +33,12 @@ impl CheckId {
     ///
     /// # Returns
     ///
-    /// `"6.1"` for [`CheckId::HeaderOffset`].
+    /// `"6.1"` for [`CheckId::HeaderOffset`] and `"6.2"` for [`CheckId::TrailerId`].
     #[must_use]
     pub fn clause(self) -> &'static str {
         match self {
             Self::HeaderOffset => "6.1",
+            Self::TrailerId => "6.2",
         }
     }
 }
@@ -122,6 +127,17 @@ pub fn verify(doc: &Document) -> Report {
             message: "The % character of the file header is not at byte offset 0",
             object: None,
         });
+    }
+    match crate::trailer::check(doc) {
+        Some(crate::trailer::IdProblem::Missing) => {
+            violations.push(Violation { check: CheckId::TrailerId, message: "The trailer has no file identifier (ID)", object: None })
+        }
+        Some(crate::trailer::IdProblem::Malformed) => violations.push(Violation {
+            check: CheckId::TrailerId,
+            message: "The trailer file identifier (ID) is not an array of two non-empty strings",
+            object: None,
+        }),
+        None => {}
     }
     finish(violations)
 }

@@ -40,3 +40,15 @@ fn header_offset_is_checked() {
     assert_eq!(check(&shifted_report, CheckId::HeaderOffset), Status::Failed);
     assert!(shifted_report.violations.iter().any(|v| v.check == CheckId::HeaderOffset && v.object.is_none()));
 }
+
+#[test]
+fn file_identifier_requires_two_non_empty_strings() {
+    assert_eq!(check(&verify(&sound(VALID_ID)), CheckId::TrailerId), Status::Passed);
+    for trailer in
+        ["", "/ID null", "/ID (not-an-array)", "/ID [(one)]", "/ID [(one) (two) (three)]", "/ID [(one) 42]", "/ID [() (two)]", "/ID [(one) ()]"]
+    {
+        let report = verify(&sound(trailer));
+        assert_eq!(check(&report, CheckId::TrailerId), Status::Failed, "{trailer}");
+        assert!(report.violations.iter().any(|v| v.check == CheckId::TrailerId), "{trailer}");
+    }
+}
