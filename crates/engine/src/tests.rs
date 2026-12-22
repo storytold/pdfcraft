@@ -18540,3 +18540,47 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+/// A one-page PDF whose output intents carry `profiles`, in order.
+fn pdf_with_output_intents(profiles: &[Vec<u8>]) -> Arc<Vec<u8>> {
+    let intents: String = (0..profiles.len()).map(|i| format!("<</S/GTS_PDFX/DestOutputProfile {} 0 R>>", i + 4)).collect();
+    let mut objs = vec![
+        format!("<</Type/Catalog/Pages 2 0 R/OutputIntents[{intents}]>>").into_bytes(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>".to_vec(),
+    ];
+    for profile in profiles {
+        let mut o = format!("<</Length {}>>stream\n", profile.len()).into_bytes();
+        o.extend_from_slice(profile);
+        o.extend_from_slice(b"\nendstream");
+        objs.push(o);
+    }
+    Arc::new(pdf_of_objects(&objs))
+}
+
+#[test]
+fn reload_reads_a_simulated_output_intent_from_the_new_file() {
+    let grey = craft_cms::Builtin::SGray.profile().to_bytes().to_vec();
+    let cmyk = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    let mut s = Session::new();
+    let id = s.open_new("intent.pdf", pdf_with_output_intents(std::slice::from_ref(&grey))).unwrap();
+    let intent = s.get(id).unwrap().output_intent_profile().unwrap();
+    assert!(s.set_simulation_profile(id, Some(intent)));
+
+    s.reload(id, pdf_with_output_intents(std::slice::from_ref(&cmyk))).unwrap();
+    let now = s.get(id).unwrap().output_intent_profile().unwrap();
+    assert_eq!(s.simulation_profile(id), Some(&now), "the new file's profile");
+
+    s.reload(id, pdf_with_output_intents(&[])).unwrap();
+    assert_eq!(s.simulation_profile(id), None, "the new file asks for no proof");
+}
+
+#[test]
+fn output_intent_profiles_share_one_size_allowance() {
+    let large = vec![0u8; pdfcraft_render::MAX_SIMULATION_PROFILE_BYTES / 2 + 1];
+    let grey = craft_cms::Builtin::SGray.profile().to_bytes().to_vec();
+    let mut s = Session::new();
+    let id = s.open_new("intents.pdf", pdf_with_output_intents(&[large.clone(), large, grey])).unwrap();
+    let error = s.get(id).unwrap().output_intent_profile().unwrap_err();
+    assert!(error.contains("can't be read"), "{error}");
+}

@@ -27,8 +27,11 @@ fn red_page(intent: bool) -> Vec<u8> {
     .into_bytes()
 }
 
+/// A directory per call site: tests run as threads of one process.
+#[track_caller]
 fn workdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-simulation-{}", std::process::id()));
+    let caller = std::panic::Location::caller().line();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-simulation-{}-{caller}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("plain.pdf"), red_page(false)).unwrap();
@@ -112,4 +115,23 @@ fn a_bad_or_unreachable_profile_is_refused_and_nothing_changes() {
     refused(&mut a, json!({ "doc": doc, "profile": "missing.icc" }), "missing.icc");
     refused(&mut a, json!({ "doc": doc, "profile": "../outside.icc" }), "outside");
     assert_eq!(first_pixel(&mut a, doc), own);
+}
+
+#[test]
+fn each_test_gets_its_own_directory() {
+    let first = workdir();
+    let second = workdir();
+    assert_ne!(first, second);
+    assert!(first.join("press.icc").exists(), "one test's set-up leaves another's files");
+}
+
+#[test]
+fn the_view_menu_commands_run_headless() {
+    let mut a = Automation::new();
+    let dir = workdir();
+    let doc = ok(&mut a, "doc_open", json!({ "path": dir.join("intent.pdf") }))["doc"].clone();
+    for (id, profile) in [("view.simulation.output_intent", "output-intent"), ("view.simulation.none", "none")] {
+        let got = ok(&mut a, "command_run", json!({ "id": id, "params": { "doc": doc, "profile": profile } }));
+        assert_eq!(got["profile"], profile, "{got}");
+    }
 }

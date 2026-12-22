@@ -210,15 +210,21 @@ impl Session {
         // How the document is shown is the reader's, not the file's: reading colours, hidden
         // comments and the simulation profile stay as they were (#3443). `open` built the renderer
         // with the defaults.
-        if let Some(old) = self.docs.get(old)
-            && (doc.config.reading_colors != old.config.reading_colors
+        if let Some(old) = self.docs.get(old) {
+            // An output intent is the file's own, so it is read again from the new version.
+            let simulation = match &old.config.simulation {
+                Some(p) if p.is_output_intent() => doc.output_intent_profile().ok(),
+                other => other.clone(),
+            };
+            if doc.config.reading_colors != old.config.reading_colors
                 || doc.config.hide_comments != old.config.hide_comments
-                || doc.config.simulation != old.config.simulation)
-        {
-            doc.config.reading_colors = old.config.reading_colors;
-            doc.config.hide_comments = old.config.hide_comments;
-            doc.config.simulation = old.config.simulation.clone();
-            doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+                || doc.config.simulation != simulation
+            {
+                doc.config.reading_colors = old.config.reading_colors;
+                doc.config.hide_comments = old.config.hide_comments;
+                doc.config.simulation = simulation;
+                doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
+            }
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;

@@ -51,9 +51,6 @@ impl SimulationProfile {
         if !matches!(profile.color_space, ColorSpace::Gray | ColorSpace::Rgb | ColorSpace::Cmyk) {
             return Err(format!("a {:?} profile can't be simulated: choose a grey, RGB or CMYK profile", profile.color_space));
         }
-        if !profile.can_be_destination() {
-            return Err("the profile only describes a source: it has no table to convert colours into it".into());
-        }
         let srgb = Builtin::Srgb.profile();
         let transform = Transform::proof(srgb, &profile, srgb, Intent::RelativeColorimetric, true, false)
             .map_err(|e| format!("can't simulate through this profile: {e}"))?;
@@ -79,6 +76,18 @@ impl SimulationProfile {
     /// Whether [`Self::from_output_intent`] marked it.
     pub fn is_output_intent(&self) -> bool {
         self.output_intent
+    }
+
+    /// Simulates straight-alpha sRGB pixels (RGBA) in place: a picture drawn over a page, such as
+    /// a signature being dragged. Alpha is kept.
+    pub fn apply_unpremultiplied(&self, rgba: &mut [u8]) -> Result<(), String> {
+        let mut source = Vec::new();
+        for chunk in rgba.chunks_mut(CHUNK_PIXELS * 4) {
+            source.clear();
+            source.extend_from_slice(chunk);
+            self.transform.convert_u8(&source, 4, chunk, 4, true).map_err(|e| format!("can't simulate the profile: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Simulates premultiplied sRGB pixels (RGBA) in place. Alpha is kept.
@@ -173,6 +182,24 @@ mod tests {
         assert_eq!(pixel(kept.clone(), 0), own, "exports and printing: unchanged");
         assert_eq!(pixel(kept.clone().on_screen(), crate::PRINT_TAG), own, "print preview: unchanged");
         assert_ne!(pixel(kept.on_screen(), 0), own, "on screen: simulated");
+    }
+
+    /// The proof is relative colorimetric, so a profile without the perceptual PCS-to-device
+    /// table (`B2A0`) still works; one without any such table is refused.
+    #[test]
+    fn only_the_tables_the_proof_uses_are_required() {
+        let without = |tags: &[&[u8]]| {
+            let mut bytes = Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+            let count = u32::from_be_bytes(bytes[128..132].try_into().unwrap()) as usize;
+            for entry in bytes[132..132 + count * 12].as_chunks_mut::<12>().0 {
+                if tags.iter().any(|t| entry.starts_with(t)) {
+                    entry[..4].copy_from_slice(b"zzzz");
+                }
+            }
+            SimulationProfile::from_bytes(&bytes)
+        };
+        without(&[b"B2A0"]).unwrap();
+        assert!(without(&[b"B2A0", b"B2A1", b"B2A2"]).unwrap_err().contains("can't simulate"));
     }
 
     #[test]

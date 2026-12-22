@@ -38,15 +38,22 @@ impl Document {
             let catalog = cos.root().and_then(|r| cos.get(r).as_dict().cloned()).unwrap_or_default();
             let intents = catalog.get(b"OutputIntents").and_then(|o| cos.resolve(o).as_array().cloned()).unwrap_or_default();
             let mut refused = None;
+            // For all the intents together, so a crafted file can't make each cost the maximum.
+            let mut budget = MAX_SIMULATION_PROFILE_BYTES;
             for intent in intents.iter().take(MAX_OUTPUT_INTENTS) {
                 let intent = cos.resolve(intent);
                 let Some(profile) = intent.as_dict().and_then(|d| d.get(b"DestOutputProfile")) else { continue };
                 let Object::Stream(stream) = &*cos.resolve(profile) else { continue };
-                let parsed = stream
-                    .decoded_within(MAX_SIMULATION_PROFILE_BYTES)
-                    .map_err(|e| format!("the output intent's profile can't be read: {e}"))
-                    .and_then(|bytes| SimulationProfile::from_bytes(&bytes));
-                match parsed {
+                let bytes = match stream.decoded_within(budget) {
+                    Ok(bytes) => bytes,
+                    // A failed decode doesn't say what it cost, so it is the last one.
+                    Err(e) => {
+                        refused = Some(format!("the output intent's profile can't be read: {e}"));
+                        break;
+                    }
+                };
+                budget = budget.saturating_sub(bytes.len());
+                match SimulationProfile::from_bytes(&bytes) {
                     Ok(p) => return Ok(p.from_output_intent()),
                     Err(e) => refused = Some(e),
                 }
