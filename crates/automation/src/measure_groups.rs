@@ -54,6 +54,17 @@ fn scale_json(s: &GroupScale) -> Value {
     out
 }
 
+/// A stored scale this build can't read is only ever replaced whole: the caller must name the
+/// unit and the state (or `units_per_point`), so a formatting-only edit never writes defaults.
+fn replacement_given(a: &Args) -> Result<()> {
+    if unit(a)?.is_some() && (a.opt_str("state")?.is_some() || a.opt_num("units_per_point")?.is_some()) {
+        return Ok(());
+    }
+    Err(failed(
+        "this group's stored scale can't be read, so it is left as it is; to replace it, pass unit with state (never, one or calibrated) or units_per_point",
+    ))
+}
+
 /// `current` with the arguments of `measure_group_scale` applied: a new unit first, converting a
 /// calibrated scale so lengths stay the same, then the state and format.
 fn scale_args(a: &Args, current: GroupScale) -> Result<GroupScale> {
@@ -123,8 +134,14 @@ impl Automation {
                 let group = group_id(a, "group")?;
                 let listed = self.doc(a)?.measurement_groups().map_err(failed)?;
                 let current = listed.groups.iter().find(|g| g.id == group).ok_or_else(|| failed("there is no such measurement group"))?;
-                // A stored scale this build can't read is replaced whole.
-                GroupEdit::SetScale { group, scale: scale_args(a, current.scale.unwrap_or_default())? }
+                let base = match current.scale {
+                    Some(stored) => stored,
+                    None => {
+                        replacement_given(a)?;
+                        GroupScale::default()
+                    }
+                };
+                GroupEdit::SetScale { group, scale: scale_args(a, base)? }
             }
             "measure_group_calibrate" => GroupEdit::Calibrate { group: group_id(a, "group")?, entry: self.scale_entry(a)? },
             _ => GroupEdit::Assign { group: group_id(a, "group")?, members: members(a)? },

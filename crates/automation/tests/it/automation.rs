@@ -12212,6 +12212,89 @@ fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A group saved with a stored scale this build can't read lists `scale: null`.
+fn group_with_unreadable_scale(dir: &Path) -> (Automation, u64, u64) {
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"scaled.pdf"}));
+    let mut saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("scaled.pdf")).unwrap())).unwrap();
+    let record = saved.scan_objects().find_map(|(r, o)| o.as_dict().is_some_and(|d| d.get(b"Private").is_some()).then_some(r)).expect("the record");
+    // A state this build doesn't know.
+    saved
+        .update_dict(record, |d| {
+            let Some(pdfcraft_cos::Object::Dict(private)) = d.get(b"Private").cloned() else { panic!("private") };
+            let mut private = private;
+            let Some(pdfcraft_cos::Object::Array(groups)) = private.get(b"Groups").cloned() else { panic!("groups") };
+            let groups = groups
+                .into_iter()
+                .map(|g| match g {
+                    pdfcraft_cos::Object::Dict(mut g) if g.get(b"Id").is_some_and(|id| id.as_int() == Some(i64::try_from(group).unwrap())) => {
+                        g.set(b"Scale".to_vec(), pdfcraft_cos::Object::name("sometimes"));
+                        pdfcraft_cos::Object::Dict(g)
+                    }
+                    other => other,
+                })
+                .collect();
+            private.set(b"Groups".to_vec(), pdfcraft_cos::Object::Array(groups));
+            d.set(b"Private".to_vec(), pdfcraft_cos::Object::Dict(private));
+        })
+        .unwrap();
+    std::fs::write(dir.join("unreadable.pdf"), pdfcraft_cos::write_full(&saved, &Default::default()).unwrap()).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"unreadable.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert!(site["scale"].is_null(), "{site}");
+    (a, doc, group)
+}
+
+/// A formatting-only edit of a group whose stored scale can't be read is refused and the saved
+/// scale is untouched; stating the unit and the state replaces it whole.
+#[test]
+fn a_formatting_only_edit_of_an_unreadable_group_scale_is_refused() {
+    let dir = workdir("measure-group-unreadable");
+    let (mut a, doc, group) = group_with_unreadable_scale(&dir);
+    let stored = |a: &mut Automation| {
+        let listed = ok(a, "measure_groups", json!({"doc":doc}));
+        listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap().clone()
+    };
+    let before = stored(&mut a);
+    for partial in [
+        json!({"comma":true}),
+        json!({"places":3}),
+        json!({"denominator":8}),
+        json!({"unit":"mm"}),
+        json!({"state":"never"}),
+        json!({"units_per_point":2.0}),
+    ] {
+        let mut args = json!({"doc":doc,"group":group});
+        args.as_object_mut().unwrap().extend(partial.as_object().unwrap().clone());
+        let refused = err(&mut a, "measure_group_scale", args);
+        assert!(refused.to_string().contains("can't be read"), "{partial}: {refused}");
+        assert_eq!(stored(&mut a), before, "{partial}");
+    }
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["document"]["dirty"], false, "nothing was changed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_explicit_replacement_recovers_an_unreadable_group_scale() {
+    let dir = workdir("measure-group-recover");
+    let (mut a, doc, group) = group_with_unreadable_scale(&dir);
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"ft","units_per_point":0.5,"comma":true}));
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "calibrated", "{site}");
+    assert_eq!(site["scale"]["unit"], "ft");
+    assert_eq!(site["scale"]["comma"], true);
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"mm","state":"never"}));
+    let listed = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    let site = listed["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "never", "a reset recovers it too: {site}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A locked member refuses its group's scale change as a whole: the member measured before it and
 /// the group's stored scale are as they were.
 #[test]
