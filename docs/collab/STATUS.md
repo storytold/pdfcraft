@@ -8331,29 +8331,33 @@ wasm (33 crates), i18n-report, license-check, deny and parity green; nextest 111
 
 Both branches pushed to the fork; `#9753`/`#9770` MERGEABLE. Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the local page-room slice 1.37–1.43 is closed.
 
-## Drift `origin/main` `36a9dfb57` merged (2026-12-22)
+## Drift `origin/main` `8dab4aab8` merged (2026-12-22)
 
-`origin/main` moved 14 commits past `1d7417859` to `36a9dfb57` (M8 redaction mark too
-long for the drawn-page check #10725; forms script box scroll and ten-line cap #7294;
-rejected image replacement in `content_update` changes nothing #7252; JS `util.printd`
-month overflow #8708 and ignored export options #8712, proxy `globals.rs` fix; merges
-#7364/#7255/#10725; 14 files +300/−23: automation, engine, js, ui-egui prepare, parity;
-`.github` and `Cargo.toml`/`Cargo.lock` untouched). `merge-tree` rc 0 for both branches;
-merged `--no-ff` as `31debacfa` (`feat/collab-adapter-projection`) and `f2e764364`
-(`collab/integration`). The merged #7252 test called `png::Encoder` without a `png`
-dev-dependency (dropped by the codec cutover #7326), so the merge commit rewrites its
+`origin/main` moved 28 commits past `1d7417859` to `8dab4aab8` — first to `36a9dfb57`
+(M8 redaction mark too long for the drawn-page check #10725; forms script box scroll and
+ten-line cap #7294; rejected image replacement in `content_update` changes nothing
+#7252; JS `util.printd` month overflow #8708, ignored attachment export options #8712
+and proxy `globals.rs` fix; merges #7364/#7255/#10725), then to `8dab4aab8` (Reduce
+File Size quality choice #2148 and its polish: JPEG masks, warning frame, image policy
+text, automation no-copy results; 19 files +442/−46). Whole drift: 31 files +742/−69
+(automation, engine, js, optimize, ui-egui, parity); `.github` and
+`Cargo.toml`/`Cargo.lock` untouched, `merge-tree` rc 0 for both branches. Merged
+`--no-ff` in two steps: `31debacfa` then `bad38b6fe` on
+`feat/collab-adapter-projection`, `f2e764364` then `35b265644` on
+`collab/integration`. The merged #7252 test called `png::Encoder` without a `png`
+dev-dependency (dropped by the codec cutover #7326), so the merge commits rewrite its
 fixture to the file's `encode_png` helper over `craft_image_codecs`; no Cargo change.
 Both heads are 0 behind `origin/main` and their trees match before this docs commit
-(`0526cac31`); `.github` (fork base), `Cargo.toml`/`Cargo.lock` and pins (upstream
+(`c2bd238a2`); `.github` (fork base), `Cargo.toml`/`Cargo.lock` and pins (upstream
 `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`) are untouched.
 
 Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
-`CARGO_BUILD_JOBS=4`, umask 022) at `31debacfa`: `cargo xtask ci` 10/11 — fmt, pdf-deps,
+`CARGO_BUILD_JOBS=4`, umask 022) at `bad38b6fe`: `cargo xtask ci` 9/11 — fmt, pdf-deps,
 cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and
-parity green; nextest 11152 run, 11152 passed (6 slow), 33 skipped, 0 failed (including
-`automation::a_rejected_image_replacement_changes_nothing`); the one red is the known
-host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x
-(identical in `origin/main`). Both branches pushed to the fork.
+parity green; nextest 11159 run, 11158 passed (12 slow), 33 skipped, 1 failed — the
+known load-bounded sign case `shared_annotation_arrays_are_judged_in_bounded_time` (23.3 s),
+green isolated on the same tree (11.38 s); clippy red is the known host-env
+upstream `crates/render` `src/text/layout.rs:291` under stable 1.99.x (identical in
+`origin/main`). Both branches pushed to the fork.
 
-Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both
-OPEN); the local page-room slice 1.37–1.43 is closed.
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the local page-room slice 1.37–1.43 is closed.
