@@ -52,3 +52,46 @@ fn file_identifier_requires_two_non_empty_strings() {
         assert!(report.violations.iter().any(|v| v.check == CheckId::TrailerId), "{trailer}");
     }
 }
+
+fn with_stream(extra: &str) -> Document {
+    let stream = format!("<< /Length 0 {extra} >>\nstream\n\nendstream");
+    let objects = [OBJECTS[0], OBJECTS[1], "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", &stream];
+    build(b"%PDF-1.7\n", &objects, VALID_ID, objects.len())
+}
+
+#[test]
+fn external_stream_keys_are_rejected_even_when_null() {
+    for key in ["F", "FFilter", "FDecodeParams"] {
+        let report = verify(&with_stream(&format!("/{key} null")));
+        assert_eq!(check(&report, CheckId::ExternalStream), Status::Failed, "{key}");
+        let violation = report.violations.iter().find(|v| v.check == CheckId::ExternalStream).unwrap();
+        assert_eq!(violation.object, Some(pdfcraft_cos::ObjRef::new(4, 0)), "{key}");
+    }
+    assert_eq!(check(&verify(&with_stream("/Filter /FlateDecode /DecodeParms null")), CheckId::ExternalStream), Status::Passed);
+}
+
+#[test]
+fn external_stream_check_excludes_objects_absent_from_xref() {
+    let objects = [OBJECTS[0], OBJECTS[1], OBJECTS[2], "<< /Length 0 /F (orphan) >>\nstream\n\nendstream"];
+    let doc = build(b"%PDF-1.7\n", &objects, VALID_ID, 3);
+    let report = verify(&doc);
+    assert_eq!(check(&report, CheckId::ExternalStream), Status::Passed);
+    assert!(report.violations.iter().all(|v| v.check != CheckId::ExternalStream));
+}
+
+#[test]
+fn unreadable_objects_make_stream_coverage_unavailable_without_hiding_findings() {
+    let objects = [
+        OBJECTS[0],
+        OBJECTS[1],
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        "<< /Length 0 /F null >>\nstream\n\nendstream",
+        "<< /Title (broken) /Author ) >>",
+    ];
+    let doc = build(b"%PDF-1.7\n", &objects, VALID_ID, objects.len());
+    let report = verify(&doc);
+    assert_eq!(check(&report, CheckId::ExternalStream), Status::Unavailable);
+    assert!(report.violations.iter().any(|v| v.check == CheckId::ExternalStream && v.object == Some(pdfcraft_cos::ObjRef::new(4, 0))));
+    assert_eq!(check(&report, CheckId::HeaderOffset), Status::Passed);
+    assert_eq!(check(&report, CheckId::TrailerId), Status::Passed);
+}

@@ -9,23 +9,26 @@ pub enum CheckId {
     HeaderOffset,
     /// ISO 24517-1 clause 6.2: the trailer has two non-empty file identifier strings.
     TrailerId,
+    /// ISO 24517-1 clause 6.7: streams do not refer to external files.
+    ExternalStream,
 }
 
 impl CheckId {
     /// Every implemented check, in report order.
-    pub const ALL: [Self; 2] = [Self::HeaderOffset, Self::TrailerId];
+    pub const ALL: [Self; 3] = [Self::HeaderOffset, Self::TrailerId, Self::ExternalStream];
 
     /// Maps this check to its stable diagnostic identifier.
     ///
     /// # Returns
     ///
-    /// `"PDFE1-6.1"` for [`CheckId::HeaderOffset`] and `"PDFE1-6.2"` for
-    /// [`CheckId::TrailerId`].
+    /// `"PDFE1-6.1"` for [`CheckId::HeaderOffset`], `"PDFE1-6.2"` for
+    /// [`CheckId::TrailerId`] and `"PDFE1-6.7-External"` for [`CheckId::ExternalStream`].
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
             Self::HeaderOffset => "PDFE1-6.1",
             Self::TrailerId => "PDFE1-6.2",
+            Self::ExternalStream => "PDFE1-6.7-External",
         }
     }
 
@@ -33,12 +36,14 @@ impl CheckId {
     ///
     /// # Returns
     ///
-    /// `"6.1"` for [`CheckId::HeaderOffset`] and `"6.2"` for [`CheckId::TrailerId`].
+    /// `"6.1"` for [`CheckId::HeaderOffset`], `"6.2"` for [`CheckId::TrailerId`] and `"6.7"` for
+    /// [`CheckId::ExternalStream`].
     #[must_use]
     pub fn clause(self) -> &'static str {
         match self {
             Self::HeaderOffset => "6.1",
             Self::TrailerId => "6.2",
+            Self::ExternalStream => "6.7",
         }
     }
 }
@@ -139,16 +144,39 @@ pub fn verify(doc: &Document) -> Report {
         }),
         None => {}
     }
-    finish(violations)
+    for (object_ref, object) in crate::objects(doc) {
+        let pdfcraft_cos::Object::Stream(stream) = &*object else { continue };
+        for (key, message) in [
+            (b"F".as_slice(), "The stream dictionary contains the external-file key F"),
+            (b"FFilter".as_slice(), "The stream dictionary contains the external-file key FFilter"),
+            (b"FDecodeParams".as_slice(), "The stream dictionary contains the external-file key FDecodeParams"),
+        ] {
+            if stream.dict.get(key).is_some() {
+                violations.push(Violation { check: CheckId::ExternalStream, message, object: Some(object_ref) });
+            }
+        }
+    }
+    let streams_unavailable = !doc.unreadable_objects().is_empty();
+    finish(violations, streams_unavailable)
 }
 
-fn finish(mut violations: Vec<Violation>) -> Report {
+fn finish(mut violations: Vec<Violation>, streams_unavailable: bool) -> Report {
     violations.sort_by_key(|v| (v.check, v.object, v.message));
     let checks = CheckId::ALL
         .into_iter()
         .map(|id| {
             let failed = violations.iter().any(|v| v.check == id);
-            Check { id, status: if failed { Status::Failed } else { Status::Passed } }
+            let unavailable = id == CheckId::ExternalStream && streams_unavailable;
+            Check {
+                id,
+                status: if unavailable {
+                    Status::Unavailable
+                } else if failed {
+                    Status::Failed
+                } else {
+                    Status::Passed
+                },
+            }
         })
         .collect();
     Report { profile: "PDF/E-1", coverage: "partial", checks, violations }
