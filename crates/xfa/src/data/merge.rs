@@ -520,8 +520,12 @@ mod work_tests {
         assert_eq!(removed.len(), 3, "{warnings:?}");
         assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
-        merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
-        assert!(removed.len() < 3, "stopped before the last op");
+        let cut = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
+        assert_eq!(removed.len(), 2, "the first two removals stay applied: {warnings:?}");
+        assert!(
+            cut.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),
+            "the packet keeps what the last op would have removed"
+        );
         assert!(warnings.iter().any(|w| w.contains("too large for this many edits")), "{warnings:?}");
     }
 }

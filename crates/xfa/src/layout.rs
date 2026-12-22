@@ -72,8 +72,10 @@ const MAX_DATA_IMAGE: usize = 32 << 20;
 /// (a failed allocation aborts the app); a real form's logos and photos stay far below.
 const MAX_IMAGE_BYTES: usize = 256 << 20;
 
-/// Bytes of tooltip, value, default and name text the widgets of one layout may carry in all: each
-/// widget holds its own copy of a field's text, so many widgets of one long tooltip multiply it.
+/// Bytes of text the widgets of one layout may carry in all: their tooltip, value, default, names,
+/// check box and radio values and display pattern, and the text in their kind (choice options, date
+/// and time patterns, radio group, button caption) and action (URL or script). Each widget holds its
+/// own copy of a field's text, so many widgets of one long tooltip multiply it.
 const MAX_WIDGET_TEXT_BYTES: usize = 256 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
