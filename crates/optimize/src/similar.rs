@@ -53,24 +53,28 @@ pub(crate) fn search(ceiling: u8, target: f64, when_missed: WhenMissed, mut scor
 }
 
 /// The quality to write `px` (8-bit, `n` components, `w` × `h`) at, searched below `ceiling`
-/// for `similarity`; `None` when the target isn't a fraction above 0 and at most 1, and the
-/// ceiling is written as without a target.
+/// for `similarity`; [`Unsearched::Invalid`] when the target isn't a fraction above 0 and at most
+/// 1 (the ceiling is written as without a target), [`Unsearched::Interrupted`] when the allowance
+/// cut the search short (no verdict, so no replacement).
 pub(crate) fn jpeg_quality(
     px: &[u8],
     (n, w, h): (usize, u32, u32),
     ceiling: u8,
     similarity: JpegSimilarity,
     budget: &mut ImageBudget,
-) -> Option<Found> {
+) -> Result<Found, Unsearched> {
     let target = similarity.target;
     if !(target.is_finite() && target > 0.0 && target <= 1.0) {
-        return None;
+        return Err(Unsearched::Invalid);
     }
-    let bytes = u64::try_from(px.len()).ok()?;
+    let bytes = u64::try_from(px.len()).map_err(|_| Unsearched::Invalid)?;
     let mut refused = false;
     let score = |q: u8| {
+        if refused {
+            return None;
+        }
         let data = crate::images::jpeg(px, n, w, h, q)?;
-        if refused || !budget.pay_jpeg(bytes, &data) {
+        if !budget.pay_jpeg(bytes, &data) {
             refused = true;
             return None;
         }
@@ -79,7 +83,16 @@ pub(crate) fn jpeg_quality(
     };
     let found = search(ceiling, target, similarity.when_missed, score);
     // A search the allowance cut short has no verdict: the image is refused, not dissimilar.
-    (!refused).then_some(found)
+    if refused { Err(Unsearched::Interrupted) } else { Ok(found) }
+}
+
+/// Why [`jpeg_quality`] has no verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsearched {
+    /// The target isn't a fraction above 0 and at most 1.
+    Invalid,
+    /// The allowance ran out part-way through the trials.
+    Interrupted,
 }
 
 #[cfg(test)]
@@ -120,7 +133,7 @@ mod tests {
         let mut budget = ImageBudget::with_work(u64::MAX);
         for target in [0.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
             let s = JpegSimilarity { target, when_missed: WhenMissed::KeepImage };
-            assert_eq!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut budget), None, "{target}");
+            assert_eq!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut budget), Err(Unsearched::Invalid), "{target}");
         }
     }
 
@@ -129,8 +142,8 @@ mod tests {
         let px: Vec<u8> = (0..64 * 64).map(|i| (i * 7 % 251) as u8).collect();
         let s = JpegSimilarity { target: 0.5, when_missed: WhenMissed::KeepImage };
         let mut spent = ImageBudget::with_work(0);
-        assert_eq!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut spent), None, "refused, not dissimilar");
+        assert_eq!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut spent), Err(Unsearched::Interrupted), "refused, not dissimilar");
         let mut ample = ImageBudget::with_work(u64::MAX);
-        assert!(matches!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut ample), Some(Found { pick: Pick::Quality(_), missed: false })));
+        assert!(matches!(jpeg_quality(&px, (1, 64, 64), 60, s, &mut ample), Ok(Found { pick: Pick::Quality(_), missed: false })));
     }
 }

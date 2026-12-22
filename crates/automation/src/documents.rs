@@ -617,7 +617,8 @@ impl Automation {
                 };
             }
         }
-        if let Some(v) = a.get("jpeg_similarity") {
+        // An explicit null is not an omission: it fails the object check.
+        if let Some(v) = a.0.get("jpeg_similarity") {
             settings.jpeg_similarity = Some(jpeg_similarity(v)?);
         }
         if let Some(p) = a.opt_str("flate_predictor")? {

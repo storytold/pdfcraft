@@ -10252,7 +10252,9 @@ fn detail_jpeg_would_smear_stays_under_a_similarity_target_through_tools() {
     let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf", "jpeg_similarity": target }));
     assert!(!jpeg("kept.pdf"), "{kept}");
     assert_eq!((kept["images_dissimilar"].as_u64(), kept["images_recompressed"].as_u64()), (Some(1), Some(0)), "{kept}");
-    for bad in [json!(0), json!({ "target": 1.5 }), json!({ "target": 0.9, "when_missed": "drop" }), json!({ "target": 0.9, "threshold": 1 })] {
+    for bad in
+        [json!(0), json!(null), json!({ "target": 1.5 }), json!({ "target": 0.9, "when_missed": "drop" }), json!({ "target": 0.9, "threshold": 1 })]
+    {
         let refused = err(&mut a, "doc_optimize", json!({ "doc": doc, "path": "x.pdf", "jpeg_similarity": bad }));
         assert!(matches!(refused, ToolError::InvalidArgs(_)), "{bad}: {refused:?}");
     }

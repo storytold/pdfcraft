@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
 use crate::predict::{self, FlatePredictor, Layout};
-use crate::similar::{self, Found, Pick};
+use crate::similar::{self, Found, Pick, Unsearched};
 use crate::{Compression, ImageSettings, JpegSimilarity, MonoCompression, MonoSettings, OptimizeError, Report, Settings, Stage};
 
 /// Images with more pixels than this are left alone (memory).
@@ -866,15 +866,17 @@ fn process(
     let px = if (nw, nh) != (w, h) { resample(&px, n, w, h, nw, nh)? } else { px };
     let compression = match (settings.compression, similarity) {
         (Compression::Jpeg(q), Some(target)) => match similar::jpeg_quality(&px, (n, nw, nh), q, target, budget) {
-            Some(Found { pick: Pick::Keep, .. }) => {
+            Ok(Found { pick: Pick::Keep, .. }) => {
                 *dissimilar = true;
                 return None;
             }
-            Some(Found { pick: Pick::Quality(q), missed }) => {
+            Ok(Found { pick: Pick::Quality(q), missed }) => {
                 *dissimilar = missed;
                 Compression::Jpeg(q)
             }
-            None => settings.compression,
+            // No verdict: the image stays, and the allowance has counted it refused.
+            Err(Unsearched::Interrupted) => return None,
+            Err(Unsearched::Invalid) => settings.compression,
         },
         (c, _) => c,
     };
@@ -1878,6 +1880,10 @@ fn decide(
         None => s.dict.reference(b"SMask").map(mask_len),
     };
     let total = |new: &Stream, smask: Option<&(ObjRef, Stream)>| Some(crate::stored_len(new)?.saturating_add(smask_len(smask).unwrap_or(0)));
+    // A JPEG that missed the target under `KeepImage` leaves the image as it is, a resampled
+    // packing included; only a lossless packing may still replace it.
+    let keep_as_is = dissimilar && processed.is_none();
+    let packed = packed.filter(|(_, resampled, _)| !(keep_as_is && *resampled));
     let packed_wins = packed.as_ref().is_some_and(|(p, _, _)| {
         processed.as_ref().is_none_or(|(new, smask)| total(p, None).zip(total(new, smask.as_ref())).is_some_and(|(a, b)| a <= b))
     });
@@ -2511,6 +2517,72 @@ mod dimension_tests {
         let mut report = Report::default();
         run(&mut doc, &[page], &Settings::default(), &mut report, &mut |_| true, &mut ImageBudget::with_work(u64::MAX)).unwrap();
         assert_eq!((report.images, report.images_refused), (1, 0), "{report:?}");
+    }
+
+    /// A one-page document drawing one 8-bit `colorspace` image of `side` × `side` samples at
+    /// `points` × `points`; returns the document, the page and the image.
+    fn drawn_image(colorspace: &str, side: i64, points: u32, px: &[u8]) -> (Document, ObjRef, ObjRef) {
+        let mut doc = Document::new_empty();
+        let mut dict = Dict::new();
+        for (k, v) in [("Width", side), ("Height", side), ("BitsPerComponent", 8)] {
+            dict.set(k.as_bytes().to_vec(), Object::Int(v));
+        }
+        dict.set(b"Type".to_vec(), Object::name("XObject"));
+        dict.set(b"Subtype".to_vec(), Object::name("Image"));
+        dict.set(b"ColorSpace".to_vec(), Object::name(colorspace));
+        let image = doc.add(Object::Stream(Stream::flate(dict, px)));
+        let mut xobjects = Dict::new();
+        xobjects.set(b"I0".to_vec(), Object::Ref(image));
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        let content = doc.add(Object::Stream(Stream::flate(Dict::new(), format!("q {points} 0 0 {points} 0 0 cm /I0 Do Q").as_bytes())));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Resources".to_vec(), Object::Dict(resources));
+        page.set(b"Contents".to_vec(), Object::Ref(content));
+        let page = doc.add(Object::Dict(page));
+        (doc, page, image)
+    }
+
+    fn similar_settings(target: f64, when_missed: crate::WhenMissed) -> Settings {
+        let jpeg = ImageSettings { downsample: false, compression: Compression::Jpeg(60), ..ImageSettings::REDUCE };
+        Settings { color: jpeg, gray: jpeg, jpeg_similarity: Some(JpegSimilarity { target, when_missed }), ..Settings::default() }
+    }
+
+    /// A similarity search the allowance cuts short has no verdict: the image stays as it was and
+    /// is counted refused, not written at its configured quality.
+    #[test]
+    fn a_search_the_allowance_cuts_short_leaves_the_image_alone() {
+        let px: Vec<u8> = (0..64 * 64).flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 128]).collect();
+        let settings = similar_settings(0.5, crate::WhenMissed::KeepImage);
+        let (mut doc, page, _) = drawn_image("DeviceRGB", 64, 64, &px);
+        let mut ample = ImageBudget::with_work(u64::MAX);
+        run(&mut doc, &[page], &settings, &mut Report::default(), &mut |_| true, &mut ample).unwrap();
+        let spent = u64::MAX - ample.work_left();
+        let (mut doc, page, image) = drawn_image("DeviceRGB", 64, 64, &px);
+        let before = doc.get(image).clone();
+        let mut report = Report::default();
+        let mut budget = ImageBudget::with_work(spent - 1);
+        run(&mut doc, &[page], &settings, &mut report, &mut |_| true, &mut budget).unwrap();
+        assert_eq!((report.images_refused, report.images_recompressed, report.images_dissimilar), (1, 0, 0), "{report:?}");
+        assert_eq!(*doc.get(image), *before, "as it was");
+    }
+
+    /// Under `KeepImage`, a JPEG that misses the target keeps the image as it is, even where the
+    /// 1-bit packing of a two-valued grey image would shrink it by resampling.
+    #[test]
+    fn a_missed_target_does_not_let_a_resampled_packing_replace_the_image() {
+        // Vertical bars, as ruled text has: averaged down they stay mostly
+        // one tone, so the 1-bit packing does resample them.
+        let px: Vec<u8> = (0..256 * 256).map(|i| if ((i % 256) / 13) % 2 == 0 { 0 } else { 255 }).collect();
+        // 256 samples over 36 points: 512 ppi, above the 450 ppi the mono settings resample from.
+        let settings = similar_settings(0.999, crate::WhenMissed::KeepImage);
+        let (mut doc, page, image) = drawn_image("DeviceGray", 256, 36, &px);
+        let before = doc.get(image).clone();
+        let mut report = Report::default();
+        run(&mut doc, &[page], &settings, &mut report, &mut |_| true, &mut ImageBudget::with_work(u64::MAX)).unwrap();
+        assert_eq!((report.images_dissimilar, report.images_resampled), (1, 0), "{report:?}");
+        assert_eq!(*doc.get(image), *before, "as it was");
     }
 
     /// A JPEG pays for its samples before it is decoded, however few bytes it takes: past what is
