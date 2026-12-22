@@ -171,8 +171,9 @@ pub struct PrintDraft {
     /// Compatibility recovery offered after a Windows print job fails with an interface/DXGI error
     /// (#8527): `(job_ticket, printer_name, error_message)`. Never triggers a silent retry.
     pub compat_recovery: Option<(u64, String, String)>,
-    /// Highest print job ticket that succeeded per printer in this session, so an older failing
-    /// job finishing out of order does not resurface stale compatibility recovery (#8527).
+    /// Highest print job ticket that succeeded or had its compatibility recovery accepted per
+    /// printer in this session, so an older failing job finishing out of order does not resurface
+    /// stale compatibility recovery (#8527).
     pub compat_last_success_ticket: std::collections::BTreeMap<String, u64>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
@@ -519,6 +520,23 @@ impl PrintDraft {
         self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
     }
 
+    /// Accept the pending compatibility recovery for `target_printer`, enabling per-printer
+    /// compatibility mode and advancing its ticket high-water mark so an older slower vector job
+    /// finishing afterwards does not reopen the same recovery offer (#8527).
+    pub fn accept_compat_recovery(&mut self, target_printer: &str) -> bool {
+        let Some((failed_ticket, failed_printer)) =
+            self.compat_recovery.as_ref().and_then(|(ticket, p, _)| setups::printer_name_eq(p, target_printer).then(|| (*ticket, p.clone())))
+        else {
+            return false;
+        };
+        self.compat_recovery = None;
+        self.remember_compat_as_image(&failed_printer);
+        let key = setups::printer_name_key(&failed_printer);
+        let entry = self.compat_last_success_ticket.entry(key).or_insert(failed_ticket);
+        *entry = (*entry).max(failed_ticket);
+        true
+    }
+
     /// Record a successful print job for `printer` at `ticket`, advancing its high-water mark and
     /// clearing any compatibility recovery for that printer from an earlier or equal ticket (#8527).
     pub fn record_print_success(&mut self, ticket: u64, printer: &str) {
@@ -533,10 +551,14 @@ impl PrintDraft {
     }
 
     /// Record a compatibility-eligible print failure for `printer` at `ticket` (#8527). Returns
-    /// `false` if a newer or equal job has already succeeded on `printer` or a newer recovery is
+    /// `false` if compatibility mode is already enabled for `printer`, a newer or equal job has
+    /// already succeeded or had its recovery accepted on `printer`, or a newer recovery is
     /// already pending.
     pub fn record_compat_failure(&mut self, ticket: u64, printer: &str, error: String) -> bool {
         if printer.trim().is_empty() {
+            return false;
+        }
+        if self.compat_as_image_printers.iter().any(|name| setups::printer_name_eq(name, printer)) {
             return false;
         }
         let key = setups::printer_name_key(printer);

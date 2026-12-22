@@ -2513,3 +2513,43 @@ fn compat_printer_matching_is_unicode_case_insensitive_and_preserves_display_cas
     h.settle();
     assert!(h.state().print_draft.compat_as_image_printers.is_empty());
 }
+
+#[test]
+fn older_vector_failure_after_accepting_recovery_keeps_error_without_reopening_offer() {
+    use pdfcraft_ui_egui::PrintDraft;
+
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: older job 1 failure (0x80004005)".into())));
+
+    // Queue slower vector Job 1 (ticket 0) without running it yet.
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+
+    // Newer vector Job 2 (ticket 1) fails first and user accepts recovery before Job 1 finishes.
+    assert!(h.state_mut().print_draft.record_compat_failure(1, "Shared", "DXGI print context error: newer job 2 failure (0x80004005)".into()));
+    h.open();
+    h.action("compat.as_image:Shared");
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared"]);
+    h.close();
+
+    // Slower older vector Job 1 now finishes failing: original error is shown, recovery is not reopened.
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "older vector failure must not reopen an already-handled recovery offer");
+    assert!(h.query_by_label_contains("older job 1 failure").is_some(), "original error remains visible via notify_error");
+
+    // Even if the user manually unchecks compatibility mode after accepting recovery for ticket 2,
+    // an older ticket (1) remains suppressed while a genuinely newer ticket (3) can still offer recovery.
+    let mut draft = PrintDraft::default();
+    assert!(draft.record_compat_failure(2, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert!(draft.accept_compat_recovery("Shared"));
+    draft.compat_as_image_printers.clear();
+    assert!(!draft.record_compat_failure(1, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert!(draft.compat_recovery.is_none());
+    assert!(draft.record_compat_failure(3, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert_eq!(draft.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
+}

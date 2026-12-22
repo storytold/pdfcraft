@@ -351,12 +351,7 @@ impl PdfCraftApp {
 
         let d = &mut self.print_draft;
         if let Some(target_printer) = action.strip_prefix(body::COMPAT_ACTION_PREFIX) {
-            if let Some(failed_printer) =
-                d.compat_recovery.as_ref().and_then(|(_, p, _)| super::printer_name_eq(p, target_printer).then(|| p.clone()))
-            {
-                d.compat_recovery = None;
-                d.remember_compat_as_image(&failed_printer);
-            }
+            d.accept_compat_recovery(target_printer);
             return;
         }
         match action {
