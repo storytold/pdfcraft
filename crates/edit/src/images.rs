@@ -1213,14 +1213,31 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     if let Some(r) = form.obj {
                         forms.path.push(r);
                     }
-                    let bounds =
+                    let bbox =
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
                             let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
+                            Some([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?])
                         });
+                    let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
+                    if let Some([x0, y0, x1, y1]) = bbox {
+                        // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
+                        // Keep every ancestor clip too: the next nested Form inherits this exact shape.
+                        let (Some(p0), Some(p1), Some(p2), Some(p3)) =
+                            (inner.point(x0, y0), inner.point(x1, y0), inner.point(x1, y1), inner.point(x0, y1))
+                        else {
+                            return Err(EditError::Invalid("the Form BBox contains invalid coordinates".into()));
+                        };
+                        let mut path = BezPath::new();
+                        path.move_to(p0);
+                        path.line_to(p1);
+                        path.line_to(p2);
+                        path.line_to(p3);
+                        path.close_path();
+                        inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
+                    }
                     let drawn_by = page_do(i, op);
                     walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
                     if form.obj.is_some() {
