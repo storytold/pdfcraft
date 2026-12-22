@@ -7,6 +7,7 @@
 
 use super::host::{error, function, s, text};
 use super::{Context, JsArray, JsObject, JsResult, JsValue, NativeFunction, js_string};
+use boa_engine::object::builtins::JsWeakMap;
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 
 /// Deepest nesting written.
@@ -18,22 +19,23 @@ const MAX_BYTES: usize = 1 << 20;
 
 /// Install `toSource` on `Object.prototype` (arrays inherit it), not enumerable, as in the
 /// engines that had it.
-pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let to_source = function(ctx, NativeFunction::from_fn_ptr(to_source));
+pub(crate) fn install(ctx: &mut Context, targets: JsWeakMap) -> JsResult<()> {
+    let to_source = function(ctx, NativeFunction::from_copy_closure_with_captures(to_source, targets));
     let prototype = ctx.intrinsics().constructors().object().prototype();
     prototype
         .insert_property(js_string!("toSource"), PropertyDescriptor::builder().value(to_source).writable(true).configurable(true).enumerable(false));
     Ok(())
 }
 
-fn to_source(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let mut writer = Writer { values: MAX_VALUES, bytes: MAX_BYTES, open: Vec::new() };
+fn to_source(this: &JsValue, _: &[JsValue], targets: &JsWeakMap, ctx: &mut Context) -> JsResult<JsValue> {
+    let mut writer = Writer { targets: targets.clone(), values: MAX_VALUES, bytes: MAX_BYTES, open: Vec::new() };
     let out = writer.value(this, ctx)?;
     Ok(s(&out))
 }
 
 /// What is left of the bounds, and the objects being written (to refuse a cycle).
 struct Writer {
+    targets: JsWeakMap,
     values: usize,
     bytes: usize,
     open: Vec<JsObject>,
@@ -66,7 +68,9 @@ impl Writer {
         if self.open.len() >= MAX_DEPTH {
             return Err(error("toSource: the value is nested too deeply"));
         }
-        if !o.is_array() && !plain(o, ctx) {
+        // Only the native info getter can register a proxy. Identity lookup never
+        // invokes a trap. Keep reading through the original receiver for accessors.
+        if !o.is_array() && !plain(o, ctx) && !self.targets.get(o, ctx)?.as_object().is_some_and(|target| plain(&target, ctx)) {
             return Err(error("toSource: only plain objects, arrays, strings, numbers, booleans, null and undefined can be written"));
         }
         self.open.push(o.clone());
