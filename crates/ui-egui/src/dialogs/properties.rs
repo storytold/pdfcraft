@@ -3,7 +3,7 @@
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Gap, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
@@ -11,6 +11,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::text::TextField;
 use edit_session::EditSession;
 use pdfcraft_engine::Document;
@@ -250,7 +251,10 @@ impl PdfCraftApp {
         let fields = values.to_fields();
         self.props_session = Some(EditSession::new(values, context));
         let dialog = HostedParamDialog::new(ctx, PROPERTIES_KEY, fields, move |fields| {
-            PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs.clone(), Bind::bound(fields)).into_param_dialog()
+            PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs.clone(), Bind::bound(fields))
+                .into_param_dialog()
+                .row_gap(Gap::Item)
+                .shaped(|dialog| dialog.roomy(true).least_width(LeastWidth::WideDialog).initial_focus(Initial::Keep))
         })
         .tab(tab.index())
         .held_ok();
@@ -360,7 +364,7 @@ impl PdfCraftApp {
         let i = &doc.info;
         let mut rows = vec![value("File", doc.name.clone())];
         for key in crate::properties_session::INFO_KEYS {
-            let lines = matches!(key, "Subject" | "Keywords").then_some(1);
+            let lines = matches!(key, "Subject" | "Keywords").then_some(3);
             rows.push(text_row(&description_key(key), key, lines));
         }
         rows.push(value("Application", i.creator.clone().unwrap_or_default()));
