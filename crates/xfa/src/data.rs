@@ -204,10 +204,13 @@ pub enum GroupedAttributes {
     /// same-named attribute there), so a field bound to it reads the same value after saving.
     #[default]
     Promote,
-    /// The attributes stay as they are, and no field binds them once the value is a group. A
-    /// batch that sets one after giving its value children differs: [`DataNode::apply_with`]
-    /// adds an element for it, which a field reads, while the packet keeps it in the
-    /// attribute, which no field reads after reopening.
+    /// The attributes stay as they are, and no field binds them once the value is a group.
+    ///
+    /// This is the one exception to a form showing the same values before saving and after
+    /// reopening, and no ordinary edit uses it (every edit path takes [`Self::Promote`]). A
+    /// batch that sets an attribute after giving its value children differs:
+    /// [`DataNode::apply_with`] adds an element for it, which a field reads, while the packet
+    /// keeps it in the attribute, which no field reads after reopening.
     Keep,
 }
 

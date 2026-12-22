@@ -284,13 +284,14 @@ fn a_data_value_given_children_keeps_its_attributes_readable_as_elements() {
 }
 
 #[test]
-fn keep_reads_an_attribute_set_after_its_value_became_a_group_only_until_saving() {
+fn keep_is_the_opt_in_exception_where_a_live_value_does_not_survive_reopening() {
     use crate::data::{DataWriteOptions, GroupedAttributes};
     let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
     let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
     let keep = DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep);
-    // The difference `GroupedAttributes::Keep` documents: the live tree adds an element for the
-    // value, the packet keeps it in an attribute no field binds once `street` is a group.
+    // The documented exception, opt-in and never taken by an ordinary edit: the live tree adds an
+    // element for the value, the packet keeps it in an attribute no field binds once `street` is
+    // a group. The default (`Promote`) agrees live and saved, in the tests above.
     let (live, saved, xdp) = apt_after(&[line, apt], keep);
     assert_eq!((live.as_deref(), saved), (Some("3"), None), "{xdp}");
     assert!(xdp.contains(r#"apt="3""#) && !xdp.contains("<apt>"), "{xdp}");
@@ -512,4 +513,51 @@ fn a_picture_chosen_under_a_data_value_in_a_match_template_form_promotes_none_of
     let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
     crate::write_data_image(&mut doc, &path, "image/png", b"x", None).unwrap();
     assert!(!saved(&doc).contains(r#"apt="2""#), "{}", saved(&doc));
+}
+
+/// The registration form with a picture field `photo` after `city`.
+fn with_photo_field(merge_mode: &str) -> String {
+    registration(merge_mode).replace("</subform>", r#"<field name="photo" w="72pt" h="72pt"><ui><imageEdit/></ui></field></subform>"#)
+}
+
+#[test]
+fn a_chosen_picture_is_shown_in_its_own_field_after_saving_and_reopening() {
+    let path = som_to_path("registration[0].photo[0]");
+    let png = crate::fixtures::tiny_png();
+    for mode in ["", r#"mergeMode="matchTemplate""#] {
+        let mut doc = Document::open(Arc::new(shell(&with_photo_field(mode)))).unwrap();
+        let w = crate::write_data_image(&mut doc, &path, "image/png", &png, None).unwrap();
+        assert!(w.written, "{mode}: {w:?}");
+        let doc = reopened(&doc);
+        let xdp = saved(&doc);
+        let form = layout_xml(&xdp).unwrap();
+        let items = &form.pages[0].items;
+        let field = items.iter().find_map(|i| match i {
+            Item::Widget(w) if w.som.ends_with(".photo[0]") => Some(w.rect),
+            _ => None,
+        });
+        let field = field.unwrap_or_else(|| panic!("{mode}: no photo field in {xdp}"));
+        let pictures: Vec<_> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Image { rect, data, content_type } => Some((*rect, data.to_vec(), content_type.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures.len(), 1, "{mode}: {xdp}");
+        let (rect, data, _) = &pictures[0];
+        // The laid-out picture carries no content type of its own; the packet does (below).
+        assert_eq!(data, &png, "{mode}: the picture the user chose");
+        assert!(xdp.contains(r#"contentType="image/png""#), "{mode}: {xdp}");
+        // Drawn inside the photo field's box, not beside another field.
+        let eps = 1e-6;
+        assert!(rect.x >= field.x - eps && rect.y >= field.y - eps, "{mode}: {rect:?} in {field:?}");
+        assert!(rect.x + rect.w <= field.x + field.w + eps && rect.y + rect.h <= field.y + field.h + eps, "{mode}: {rect:?} in {field:?}");
+        // The text fields keep what they showed.
+        // The default mode binds `apt` to the attribute; `matchTemplate` binds no attribute.
+        let apt = if mode.is_empty() { Some("2") } else { None };
+        assert_eq!(widget_value(&xdp, "apt").as_deref().filter(|v| !v.is_empty()), apt, "{mode}");
+        assert_eq!(widget_value(&xdp, "city").as_deref(), Some("London"), "{mode}");
+        assert!(xdp.contains(r#"apt="2""#), "{mode}: {xdp}");
+    }
 }
