@@ -409,7 +409,8 @@ fn png_claiming(w: u32, h: u32) -> Vec<u8> {
 fn a_tiny_png_claiming_huge_dimensions_is_refused_before_allocating() {
     // 68 bytes claiming 13 GiB (and 1 TiB) of pixels: refused before anything is allocated,
     // where it used to abort the process when the allocation failed.
-    for (w, h) in [(60_000, 60_000), (1 << 20, 1 << 18)] {
+    // The last claims 2^65 bytes, which wraps a plain product.
+    for (w, h) in [(60_000, 60_000), (1 << 20, 1 << 18), (1 << 30, 1 << 30)] {
         let png = png_claiming(w, h);
         assert_eq!(png.len(), 68);
         let r = from_images(&[("huge.png".into(), png)]);
