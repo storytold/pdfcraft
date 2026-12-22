@@ -435,6 +435,60 @@ fn reading_click_on_a_photo_in_the_page_still_picks_the_photo() {
     assert!(h.state().views[0].session.picked_image.is_some(), "an ordinary inset photo");
 }
 
+/// A 300×400 page drawn by one Form at twice the Form's size, as programs that place a page on another write it. `art`
+/// draws the pictures /Main (3×2 pixels) and /Small (one pixel).
+fn page_from_a_form(art: &str) -> Vec<u8> {
+    let picture = |width: usize, height: usize| {
+        let samples = "A".repeat(width * height);
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{samples}\nendstream",
+            samples.len()
+        )
+    };
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 150 200] /Matrix [2 0 0 2 0 0] /Resources << /XObject << /Main 6 0 R /Small 7 0 R >> >> /Length {} >>\nstream\n{art}\nendstream",
+        art.len()
+    );
+    pdf(&[
+        CATALOG,
+        PAGES,
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Art 5 0 R >> >> >>",
+        &stream("/Art Do"),
+        &form,
+        &picture(3, 2),
+        &picture(1, 1),
+    ])
+}
+
+/// Artwork as large as the page is no backdrop in itself: a click picks the picture in it that Copy takes.
+#[test]
+fn reading_click_on_a_photo_in_page_sized_artwork_picks_the_photo() {
+    // A part of a page-sized picture shows on the page at x 60..240, y 115..265, and another picture at x 20..80, y 340..380.
+    let mut h = open(page_from_a_form("q 30 57.5 90 75 re W n 150 0 0 200 0 0 cm /Main Do Q q 30 0 0 20 10 170 cm /Small Do Q"), "150", false);
+    let photo = at(&h, 150.0, 200.0);
+    mouse_click(&mut h, photo);
+    let [left, bottom, right, top] = h.state().views[0].session.picked_image.expect("a photo smaller than the page").rect;
+    assert!(left > 50.0 && bottom > 105.0 && right < 250.0 && top < 275.0, "the photo is marked, not the page: {left} {bottom} {right} {top}");
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let (_, file) = h.state().last_copied_file.clone().expect("the photo was copied");
+    assert_eq!(image::load_from_memory(&file).unwrap().width(), 3, "Copy gives the picture that was clicked");
+    // Copy would give the photo here too, so these clicks pick nothing.
+    for beside in [at(&h, 50.0, 360.0), at(&h, 150.0, 60.0)] {
+        mouse_click(&mut h, beside);
+        assert!(h.state().views[0].session.picked_image.is_none(), "the other picture, and a gap");
+    }
+}
+
+#[test]
+fn reading_click_on_a_scan_in_page_sized_artwork_leaves_it_unselected() {
+    let mut h = open(page_from_a_form("q 150 0 0 200 0 0 cm /Main Do Q q 90 0 0 75 30 57.5 cm /Small Do Q"), "150", false);
+    for spot in [at(&h, 150.0, 60.0), at(&h, 150.0, 200.0)] {
+        mouse_click(&mut h, spot);
+        assert!(h.state().views[0].session.picked_image.is_none(), "the scan, and a picture on it");
+    }
+}
+
 #[test]
 fn a_click_on_text_does_not_select_the_page_image() {
     for mode in [0, 3] {

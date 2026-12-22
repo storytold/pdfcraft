@@ -47,9 +47,10 @@ pub struct PageImage {
     pub width: u32,
     pub height: u32,
     /// The content stream its `Do` (its first token) is in, and the `Do`'s index among the
-    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]).
+    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]). For an image inside a
+    /// form ([`reading_images`]), those of the page's `Do` that draws the form.
     pub stream: usize,
-    pub(crate) op: usize,
+    pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
     draw_matrix: [f64; 6],
     clips: Vec<ClipPath>,
@@ -1196,7 +1197,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         ops: &[Op],
         resources: &Dict,
         st: &mut ImageState,
-        stream: &dyn Fn(&Op) -> usize,
+        page_do: &dyn Fn(usize, &Op) -> (usize, usize),
         forms: &mut Forms,
         out: &mut Vec<PageImage>,
     ) -> Result<(), EditError> {
@@ -1220,8 +1221,8 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                         });
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
-                    let piece = stream(op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
+                    let drawn_by = page_do(i, op);
+                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1236,6 +1237,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 if out.len() >= MAX_PAGE_IMAGES {
                     return Err(too_many_images());
                 }
+                let (stream, op) = page_do(i, op);
                 out.push(PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
@@ -1246,8 +1248,8 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     is_form: false,
                     width: pixels(doc, &s.dict, b"Width"),
                     height: pixels(doc, &s.dict, b"Height"),
-                    stream: stream(op),
-                    op: i,
+                    stream,
+                    op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
                 });
@@ -1262,7 +1264,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
     Ok(out)
 }
 
