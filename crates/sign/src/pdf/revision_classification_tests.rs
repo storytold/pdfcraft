@@ -397,3 +397,28 @@ fn a_widget_rect_saved_back_as_integers_is_a_form_fill() {
     let moved = save(Some(20.5));
     assert_eq!(verdict(&moved, signed.open(), Some(2)), Modification::Disallowed(vec![super::kind::PAGE_CONTENT]));
 }
+
+/// #9796: under a no-changes certification, many invisible widgets added later that all name one
+/// signature value pass as invisible timestamps, whether the value is one byte or 2 MB (the value
+/// is read in place, not copied per widget, see `only_invisible_timestamps_added`). Nothing here is
+/// timed: a loaded runner would make that flaky (autocraft-bot on #9909).
+#[test]
+fn many_widgets_naming_one_large_value_pass_as_invisible_timestamps() {
+    const WIDGETS: u32 = 60_000;
+    let judge = |contents_bytes: usize| {
+        let signed = File::new().revision(&[
+            (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, Row::Obj(0, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (3, Row::Obj(0, 0, &page(""))),
+        ]);
+        let value = format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /Contents <{}> >>", "00".repeat(contents_bytes));
+        let widget = "<< /Subtype /Widget /FT /Sig /V 4 0 R /Rect [0 0 0 0] >>";
+        let mut later: Vec<(u32, Row<'_>)> = vec![(4, Row::Obj(0, 0, &value))];
+        later.extend((0..WIDGETS).map(|i| (10 + i, Row::Obj(0, 0, widget))));
+        let now = signed.clone().revision(&later);
+        let (doc, old) = (now.open(), signed.open());
+        assert_eq!(verdict(&doc, old, Some(1)), Modification::Allowed(vec![super::kind::SIGNATURE]), "{contents_bytes}-byte value");
+    };
+    judge(1);
+    judge(2 << 20);
+}
