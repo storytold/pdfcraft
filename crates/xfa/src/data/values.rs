@@ -248,16 +248,23 @@ pub fn read_values(doc: &Document, fields: &[FieldDatum]) -> Vec<(String, FieldD
 /// [`read_values`] with the form's parsed template when the caller has it; `None` parses the
 /// document's.
 pub fn read_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
-    with_template(doc, tpl, |t| values_at(doc, t, fields))
+    with_template(doc, tpl, |t| values_at(doc, t, fields)).into_iter().map(|(i, v)| (fields[i].name.clone(), v)).collect()
+}
+
+/// [`read_values_with`] naming each field by its object, for forms where several fields share a
+/// name.
+pub fn read_field_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(ObjRef, FieldData)> {
+    with_template(doc, tpl, |t| values_at(doc, t, fields)).into_iter().map(|(i, v)| (fields[i].obj, v)).collect()
 }
 
 /// The values the document's datasets hold for `fields`, read in each field's data picture and
-/// shown in its own pattern; only fields the data mentions.
-fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
+/// shown in its own pattern; only fields the data mentions. Each is given with the index of its
+/// field in `fields`.
+fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(usize, FieldData)> {
     let Ok(Some(p)) = crate::read_packets(doc) else { return Vec::new() };
     let Some(data) = parse_datasets(&p.xdp) else { return Vec::new() };
     let mut out = Vec::new();
-    for f in fields {
+    for (index, f) in fields.iter().enumerate() {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
         let Some(text) = data.value_at(&path) else { continue };
@@ -275,7 +282,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
             FieldData::Radio(_) => FieldData::Radio((!text.trim().is_empty()).then(|| text.trim().to_string())),
             FieldData::None => continue,
         };
-        out.push((f.name.clone(), value));
+        out.push((index, value));
     }
     out
 }
