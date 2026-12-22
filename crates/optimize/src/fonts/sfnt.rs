@@ -16,8 +16,9 @@
 //! emptied finds `.notdef` instead of an empty glyph: nothing a page of the document draws, as the
 //! subset kept what it draws.
 //!
-//! Anything this doesn't read with certainty (a collection, CFF outlines, a malformed directory, a
-//! `cmap` subtable format other than 0, 4, 6 and 12) leaves the font, or that table, as it is.
+//! Anything this doesn't read with certainty (a collection, CFF outlines, a malformed directory,
+//! tables that overlap, a `cmap` subtable format other than 0, 4, 6 and 12, a `cmap` that maps a
+//! character twice or to a glyph the font doesn't have) leaves the font, or that table, as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +27,9 @@ const UNREAD: [&[u8; 4]; 7] = [b"GSUB", b"GPOS", b"GDEF", b"BASE", b"JSTF", b"ke
 
 /// More tables than any font has: the directory of a hostile file is read no further.
 const MAX_TABLES: usize = 256;
+
+/// More `cmap` subtables than any font has.
+const MAX_SUBTABLES: usize = 64;
 
 /// The font program `data` slimmed, or `None` when there is nothing to take out or it can't be read
 /// with certainty. With `trim_maps`, `cmap` and `post` are trimmed too (see the module notes).
@@ -82,8 +86,8 @@ fn sfnt_version(data: &[u8]) -> Option<u32> {
     (v == 0x0001_0000 || v == u32::from_be_bytes(*b"true")).then_some(v)
 }
 
-/// The tables of `data` by tag, each within the file; `None` for anything malformed, a tag twice
-/// among them.
+/// The tables of `data` by tag, each within the file and apart from the others, so together no longer
+/// than it; `None` for anything malformed, a tag twice among them.
 fn read_tables(data: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
     sfnt_version(data)?;
     let n = usize::from(u16_at(data, 4)?);
@@ -91,17 +95,24 @@ fn read_tables(data: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
         return None;
     }
     let mut tables = BTreeMap::new();
+    let mut ranges = Vec::with_capacity(n);
     for i in 0..n {
         let rec = 12usize.checked_add(i.checked_mul(16)?)?;
         let tag: [u8; 4] = data.get(rec..rec.checked_add(4)?)?.try_into().ok()?;
         let off = usize::try_from(u32_at(data, rec.checked_add(8)?)?).ok()?;
         let len = usize::try_from(u32_at(data, rec.checked_add(12)?)?).ok()?;
-        let body = data.get(off..off.checked_add(len)?)?;
+        let end = off.checked_add(len)?;
+        let body = data.get(off..end)?;
         if tables.insert(tag, body).is_some() {
             return None;
         }
+        if len > 0 {
+            ranges.push((off, end));
+        }
     }
-    Some(tables)
+    ranges.sort_unstable();
+    let apart = ranges.windows(2).all(|w| matches!(w, [a, b] if a.1 <= b.0));
+    apart.then_some(tables)
 }
 
 /// For each glyph, whether its outline is empty, from `head`, `maxp` and `loca`.
@@ -139,7 +150,19 @@ fn blank(c: u32) -> bool {
         | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFF | 0xE0000..=0xE0FFF)
 }
 
-/// One `cmap` subtable's mappings, character to glyph, for formats 0, 4, 6 and 12.
+/// The `cmap` subtable at `off`, as long as it says it is.
+fn subtable(cmap: &[u8], off: usize) -> Option<&[u8]> {
+    let t = cmap.get(off..)?;
+    let len = match u16_at(t, 0)? {
+        0 | 4 | 6 => usize::from(u16_at(t, 2)?),
+        12 => usize::try_from(u32_at(t, 4)?).ok()?,
+        _ => return None,
+    };
+    t.get(..len)
+}
+
+/// One `cmap` subtable's mappings, character to glyph, for formats 0, 4, 6 and 12. Segments and
+/// groups are in order and apart, as the formats ask, so each character is read once.
 fn read_subtable(t: &[u8]) -> Option<BTreeMap<u32, u16>> {
     let mut map = BTreeMap::new();
     match u16_at(t, 0)? {
@@ -157,15 +180,18 @@ fn read_subtable(t: &[u8]) -> Option<BTreeMap<u32, u16>> {
             let starts = ends.checked_add(segs * 2 + 2)?;
             let deltas = starts.checked_add(segs * 2)?;
             let ranges = deltas.checked_add(segs * 2)?;
+            let mut last: Option<u16> = None;
             for s in 0..segs {
                 let end = u16_at(t, ends + s * 2)?;
                 let start = u16_at(t, starts + s * 2)?;
                 let delta = u16_at(t, deltas + s * 2)?;
                 let range_at = ranges + s * 2;
                 let range = usize::from(u16_at(t, range_at)?);
-                if start > end {
+                // Some fonts end with U+FFFF twice; it maps nothing.
+                if start > end || (start != 0xFFFF && last.is_some_and(|l| start <= l)) {
                     return None;
                 }
+                last = Some(end);
                 for c in start..=end {
                     if c == 0xFFFF {
                         break;
@@ -201,20 +227,19 @@ fn read_subtable(t: &[u8]) -> Option<BTreeMap<u32, u16>> {
             if groups > t.len() / 12 {
                 return None;
             }
+            let mut last: Option<u32> = None;
             for i in 0..groups {
                 let at = 16 + i * 12;
                 let (start, end, first) = (u32_at(t, at)?, u32_at(t, at + 4)?, u32_at(t, at + 8)?);
-                if start > end || end > 0x10_FFFF {
+                if start > end || end > 0x10_FFFF || last.is_some_and(|l| start <= l) {
                     return None;
                 }
+                last = Some(end);
                 for c in start..=end {
                     let g = u16::try_from(first.checked_add(c - start)?).ok()?;
                     if g != 0 {
                         map.insert(c, g);
                     }
-                }
-                if map.len() > 0x11_0000 {
-                    return None;
                 }
             }
         }
@@ -294,6 +319,9 @@ fn trim_cmap(cmap: &[u8], empty: &[bool]) -> Option<(Vec<u8>, BTreeSet<u16>)> {
         return None;
     }
     let n = usize::from(u16_at(cmap, 2)?);
+    if n > MAX_SUBTABLES {
+        return None;
+    }
     let mut records = Vec::with_capacity(n);
     for i in 0..n {
         let at = 4 + i * 8;
@@ -302,13 +330,18 @@ fn trim_cmap(cmap: &[u8], empty: &[bool]) -> Option<(Vec<u8>, BTreeSet<u16>)> {
     let mut kept = BTreeSet::new();
     // Each subtable once, by where it was: records may share one.
     let mut bodies: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
-    for &(platform, encoding, off) in &records {
+    for &(_, _, off) in &records {
         if bodies.contains_key(&off) {
             continue;
         }
-        let t = cmap.get(off..)?;
+        let t = subtable(cmap, off)?;
         let map = read_subtable(t)?;
-        let unicode = platform == 0 || (platform == 3 && matches!(encoding, 1 | 10));
+        // A glyph the font doesn't have: this may be reading the table wrong.
+        if map.values().any(|&g| usize::from(g) >= empty.len()) {
+            return None;
+        }
+        // Every record that shares the subtable reads it as Unicode.
+        let unicode = records.iter().filter(|r| r.2 == off).all(|&(p, e, _)| p == 0 || (p == 3 && matches!(e, 1 | 10)));
         let format = u16_at(t, 0)?;
         let body = if unicode && format != 0 {
             let map: BTreeMap<u32, u16> = map.into_iter().filter(|&(c, g)| empty.get(usize::from(g)).is_some_and(|e| !e || blank(c))).collect();
@@ -316,12 +349,7 @@ fn trim_cmap(cmap: &[u8], empty: &[bool]) -> Option<(Vec<u8>, BTreeSet<u16>)> {
             if map.keys().all(|&c| c < 0xFFFF) && format != 12 { format4(&map)? } else { format12(&map)? }
         } else {
             kept.extend(map.values().copied());
-            // As it was, to its end as its format gives it.
-            let len = match format {
-                0 | 4 | 6 => usize::from(u16_at(t, 2)?),
-                _ => usize::try_from(u32_at(t, 4)?).ok()?,
-            };
-            t.get(..len)?.to_vec()
+            t.to_vec()
         };
         bodies.insert(off, body);
     }
@@ -458,6 +486,103 @@ mod tests {
         let map: BTreeMap<u32, u16> = [(0x20, 3), (0x41, 10), (0x42, 11), (0x43, 12), (0x61, 40), (0x2019, 7)].into_iter().collect();
         assert_eq!(read_subtable(&format4(&map).unwrap()).unwrap(), map);
         assert_eq!(read_subtable(&format12(&map).unwrap()).unwrap(), map);
+    }
+
+    /// Four glyphs, the third (2) empty.
+    const EMPTY: [bool; 4] = [false, false, true, false];
+
+    /// A `cmap` table of `records` (platform, encoding, which of `bodies`), the bodies in order.
+    fn cmap(records: &[(u16, u16, usize)], bodies: &[Vec<u8>]) -> Vec<u8> {
+        let mut t = vec![0, 0];
+        t.extend_from_slice(&(records.len() as u16).to_be_bytes());
+        for &(p, e, i) in records {
+            let at = 4 + records.len() * 8 + bodies[..i].iter().map(Vec::len).sum::<usize>();
+            t.extend_from_slice(&p.to_be_bytes());
+            t.extend_from_slice(&e.to_be_bytes());
+            t.extend_from_slice(&(at as u32).to_be_bytes());
+        }
+        bodies.iter().for_each(|b| t.extend_from_slice(b));
+        t
+    }
+
+    fn map(pairs: &[(u32, u16)]) -> BTreeMap<u32, u16> {
+        pairs.iter().copied().collect()
+    }
+
+    /// A format 12 subtable of `groups` as given.
+    fn groups(groups: &[(u32, u32, u32)]) -> Vec<u8> {
+        let mut t = vec![0, 12, 0, 0];
+        t.extend_from_slice(&(16 + groups.len() as u32 * 12).to_be_bytes());
+        t.extend_from_slice(&[0; 4]);
+        t.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+        groups.iter().flat_map(|g| [g.0, g.1, g.2]).for_each(|v| t.extend_from_slice(&v.to_be_bytes()));
+        t
+    }
+
+    #[test]
+    fn a_character_mapped_twice_leaves_the_cmap() {
+        assert!(read_subtable(&groups(&[(0x41, 0x42, 1), (0x43, 0x43, 3)])).is_some());
+        assert_eq!(read_subtable(&groups(&[(0x41, 0x43, 1), (0x43, 0x43, 3)])), None);
+        assert_eq!(read_subtable(&groups(&[(0x43, 0x43, 3), (0x41, 0x42, 1)])), None, "out of order");
+        // Thousands of groups over the same characters are refused at the second.
+        assert_eq!(read_subtable(&groups(&vec![(0, 65_534, 1); 4096])), None);
+
+        // Two format 4 segments: the second one's start is moved into the first.
+        let mut t = format4(&map(&[(0x41, 1), (0x50, 3)])).unwrap();
+        assert!(read_subtable(&t).is_some());
+        let second_start = 14 + 3 * 2 + 2 + 2;
+        t[second_start..second_start + 2].copy_from_slice(&0x41u16.to_be_bytes());
+        assert_eq!(read_subtable(&t), None);
+    }
+
+    #[test]
+    fn more_subtables_than_any_font_has_leave_the_cmap() {
+        let body = || vec![format4(&map(&[(0x41, 1), (0x42, 2)])).unwrap()];
+        assert!(trim_cmap(&cmap(&[(3, 1, 0); MAX_SUBTABLES], &body()), &EMPTY).is_some());
+        assert_eq!(trim_cmap(&cmap(&[(3, 1, 0); MAX_SUBTABLES + 1], &body()), &EMPTY), None);
+    }
+
+    #[test]
+    fn a_subtable_shared_with_a_symbol_record_stays() {
+        let body = format4(&map(&[(0x41, 1), (0x42, 2)])).unwrap();
+        for records in [[(0, 3, 0), (3, 0, 0)], [(3, 0, 0), (3, 1, 0)]] {
+            let t = cmap(&records, std::slice::from_ref(&body));
+            let (new, kept) = trim_cmap(&t, &EMPTY).unwrap();
+            assert_eq!(new, t, "{records:?}");
+            assert_eq!(kept, [1, 2].into());
+        }
+        let (new, kept) = trim_cmap(&cmap(&[(0, 3, 0), (3, 1, 0)], &[body]), &EMPTY).unwrap();
+        assert_eq!(kept, [1].into(), "two Unicode records share the trimmed one");
+        assert_eq!(read_subtable(subtable(&new, 20).unwrap()).unwrap(), map(&[(0x41, 1)]));
+    }
+
+    #[test]
+    fn a_subtable_is_read_to_its_own_end() {
+        // U+0041's glyph is looked up four bytes past its range offset, where the next subtable is.
+        let mut first = format4(&map(&[(0x41, 1)])).unwrap();
+        assert_eq!(first.len(), 32);
+        first[28..30].copy_from_slice(&4u16.to_be_bytes());
+        let next = format4(&map(&[(0x41, 3)])).unwrap();
+        assert_eq!(trim_cmap(&cmap(&[(0, 3, 0), (3, 1, 1)], &[first, next]), &EMPTY), None);
+    }
+
+    #[test]
+    fn a_character_on_a_glyph_past_the_last_leaves_the_cmap() {
+        let t = |g| cmap(&[(3, 1, 0)], &[format4(&map(&[(0x41, 1), (0x42, 2), (0x43, g)])).unwrap()]);
+        assert!(trim_cmap(&t(3), &EMPTY).is_some());
+        assert_eq!(trim_cmap(&t(4), &EMPTY), None);
+    }
+
+    #[test]
+    fn tables_that_overlap_leave_the_font() {
+        let mut f = font(&[(b"GPOS", vec![7; 400]), (b"GSUB", vec![7; 400]), (b"head", vec![0; 54])]);
+        assert!(slim(&f, false).is_some());
+        // GSUB's record names GPOS's body, then half of it.
+        let at = u32_at(&f, 12 + 8).unwrap();
+        for at in [at, at + 200] {
+            f[12 + 16 + 8..12 + 16 + 12].copy_from_slice(&at.to_be_bytes());
+            assert_eq!(slim(&f, false), None);
+        }
     }
 
     #[test]

@@ -243,6 +243,76 @@ fn without_a_to_unicode_map_the_font_keeps_its_cmap_and_names() {
     assert_eq!(render(&doc), before_page);
 }
 
+/// Whether the program of `doc`'s fonts lost the map entry of its emptied glyph.
+fn trims_the_maps(mut doc: Document, file: ObjRef) -> bool {
+    let report = optimize(&mut doc, &slim()).unwrap();
+    assert_eq!(report.fonts_slimmed, 1, "{report:?}");
+    let after = program(&doc, file);
+    FontRef::new(&after).unwrap().charmap().map('B').is_none()
+}
+
+/// Moves the font `f` out of its own object, for a test to write directly somewhere else.
+fn taken(doc: &mut Document, f: ObjRef) -> Object {
+    let obj = doc.get(f).as_ref().clone();
+    doc.set(f, Object::Null);
+    obj
+}
+
+/// A resource dictionary with `font` written directly in it.
+fn direct_in_resources(font: Object) -> Object {
+    let mut fonts = Dict::new();
+    fonts.set(b"D".to_vec(), font);
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    Object::Dict(res)
+}
+
+#[test]
+fn a_font_written_in_a_resource_dictionary_counts() {
+    for to_unicode in [true, false] {
+        let (doc, file) = document(|doc, file| {
+            let direct = truetype(doc, file, to_unicode);
+            let direct = taken(doc, direct);
+            doc.add(direct_in_resources(direct));
+            vec![truetype(doc, file, true)]
+        });
+        assert_eq!(trims_the_maps(doc, file), to_unicode);
+    }
+}
+
+#[test]
+fn a_descendant_written_in_its_type_0_font_counts() {
+    for (to_unicode, trims) in [(Some("Identity-H"), true), (Some("Other"), false), (None, false)] {
+        let (doc, file) = document(|doc, file| {
+            let kid = truetype(doc, file, false);
+            let Object::Dict(mut kid) = taken(doc, kid) else { panic!() };
+            kid.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+            let mut parent = Dict::new();
+            parent.set(b"Type".to_vec(), Object::name("Font"));
+            parent.set(b"Subtype".to_vec(), Object::name("Type0"));
+            parent.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(kid)]));
+            if let Some(name) = to_unicode {
+                parent.set(b"ToUnicode".to_vec(), Object::name(name));
+            }
+            doc.add(Object::Dict(parent));
+            vec![truetype(doc, file, true)]
+        });
+        assert_eq!(trims_the_maps(doc, file), trims, "{to_unicode:?}");
+    }
+}
+
+#[test]
+fn a_to_unicode_no_reader_uses_counts_as_none() {
+    for map in [Object::Null, Object::name("Identity-H")] {
+        let (doc, file) = document(|doc, file| {
+            let f = truetype(doc, file, false);
+            doc.update_dict(f, |d| d.set(b"ToUnicode".to_vec(), map.clone())).unwrap();
+            vec![f]
+        });
+        assert!(!trims_the_maps(doc, file), "{map:?}");
+    }
+}
+
 #[test]
 fn a_damaged_font_program_stays_as_it_is() {
     let (mut doc, file) = document(|doc, file| vec![truetype(doc, file, true)]);

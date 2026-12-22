@@ -3,14 +3,15 @@
 //! glyphs its subset left empty ([`sfnt::slim`]).
 //!
 //! The `cmap` and `post` are trimmed only when every font that uses the program has a `/ToUnicode`
-//! map: without one, a reader may take a character's meaning, for copying and searching, from the
-//! font's own `cmap` or glyph names. A program no font is found using keeps them as well.
+//! map a reader can use: without one, a reader may take a character's meaning, for copying and
+//! searching, from the font's own `cmap` or glyph names. A program no font is found using, or one
+//! something other than a TrueType or CID font names, keeps them as well.
 
 mod sfnt;
 
 use std::collections::HashMap;
 
-use pdfcraft_cos::{Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::{OptimizeError, Report, Settings, Stage};
 
@@ -27,39 +28,7 @@ pub(crate) fn run(
     if !settings.slim_fonts {
         return Ok(());
     }
-    // For each font program (by number), whether every font found using it has a `/ToUnicode`.
-    let mut programs: HashMap<u32, (ObjRef, bool)> = HashMap::new();
-    // A CID font's `/ToUnicode` is on the Type 0 font above it.
-    let mut parent_maps: HashMap<u32, bool> = HashMap::new();
-    for num in doc.object_numbers() {
-        let r = ObjRef { num, generation: doc.generation(num) };
-        let obj = doc.get(r);
-        let Some(d) = obj.as_dict() else { continue };
-        if d.name(b"Subtype") == Some(b"Type0") {
-            let maps = d.contains(b"ToUnicode");
-            let kids = d.get(b"DescendantFonts").map(|k| doc.resolve(k));
-            for kid in kids.as_deref().and_then(Object::as_array).into_iter().flatten() {
-                if let Object::Ref(k) = kid {
-                    let e = parent_maps.entry(k.num).or_insert(true);
-                    *e &= maps;
-                }
-            }
-        }
-    }
-    for num in doc.object_numbers() {
-        let r = ObjRef { num, generation: doc.generation(num) };
-        let obj = doc.get(r);
-        let Some(d) = obj.as_dict() else { continue };
-        let maps = match d.name(b"Subtype") {
-            Some(b"TrueType") => d.contains(b"ToUnicode"),
-            Some(b"CIDFontType2") => parent_maps.get(&num).copied().unwrap_or(false),
-            _ => continue,
-        };
-        let Some(fd) = d.get(b"FontDescriptor").map(|f| doc.resolve(f)) else { continue };
-        let Some(Object::Ref(file)) = fd.as_dict().and_then(|fd| fd.get(b"FontFile2")).cloned() else { continue };
-        let e = programs.entry(file.num).or_insert((file, true));
-        e.1 &= maps;
-    }
+    let mut programs = programs_in_use(doc);
     // Font programs no font is found using are slimmed too, keeping their maps.
     for num in doc.object_numbers() {
         let r = ObjRef { num, generation: doc.generation(num) };
@@ -83,6 +52,79 @@ pub(crate) fn run(
         doc.set(r, Object::Stream(new));
     }
     Ok(())
+}
+
+/// The font programs the fonts of `doc` use, by number, each with whether every one of those fonts
+/// has a `/ToUnicode` map. Fonts written directly in a resource dictionary count too.
+fn programs_in_use(doc: &Document) -> HashMap<u32, (ObjRef, bool)> {
+    let mut programs: HashMap<u32, (ObjRef, bool)> = HashMap::new();
+    let mut note = |font: &Dict, maps: bool| {
+        let Some(fd) = font.get(b"FontDescriptor").map(|f| doc.resolve(f)) else { return };
+        if let Some(Object::Ref(file)) = fd.as_dict().and_then(|fd| fd.get(b"FontFile2")) {
+            programs.entry(file.num).or_insert((*file, true)).1 &= maps;
+        }
+    };
+    // A CID font's `/ToUnicode` is on the Type 0 font above it.
+    let mut parent_maps: HashMap<u32, bool> = HashMap::new();
+    for num in doc.object_numbers() {
+        let obj = doc.get(ObjRef { num, generation: doc.generation(num) });
+        each_dict(&obj, &mut |d, _| {
+            if d.name(b"Subtype") != Some(b"Type0") {
+                return;
+            }
+            let maps = has_map(doc, d, true);
+            let kids = d.get(b"DescendantFonts").map(|k| doc.resolve(k));
+            for kid in kids.as_deref().and_then(Object::as_array).into_iter().flatten() {
+                match kid {
+                    Object::Ref(k) => *parent_maps.entry(k.num).or_insert(true) &= maps,
+                    Object::Dict(kid) => note(kid, maps),
+                    _ => {}
+                }
+            }
+        });
+    }
+    for num in doc.object_numbers() {
+        let obj = doc.get(ObjRef { num, generation: doc.generation(num) });
+        each_dict(&obj, &mut |d, whole| {
+            let maps = match d.name(b"Subtype") {
+                Some(b"TrueType") => has_map(doc, d, false),
+                Some(b"CIDFontType2") if whole => parent_maps.get(&num).copied().unwrap_or(false),
+                _ => false,
+            };
+            note(d, maps);
+        });
+    }
+    programs
+}
+
+/// Calls `f` with each dictionary of the object `obj`, and whether it is the whole object rather than
+/// one written inside it. A Type 0 font's descendants are left to its caller.
+fn each_dict(obj: &Object, f: &mut impl FnMut(&Dict, bool)) {
+    let mut stack = vec![obj];
+    while let Some(o) = stack.pop() {
+        let d = match o {
+            Object::Dict(d) => d,
+            Object::Stream(s) => &s.dict,
+            Object::Array(a) => {
+                stack.extend(a);
+                continue;
+            }
+            _ => continue,
+        };
+        f(d, std::ptr::eq(o, obj));
+        let type0 = d.name(b"Subtype") == Some(b"Type0");
+        stack.extend(d.iter().filter(|(k, _)| !(type0 && k.as_slice() == b"DescendantFonts")).map(|(_, v)| v));
+    }
+}
+
+/// Whether `font` has a `/ToUnicode` readers use: a stream, or, for a composite font, one of the
+/// identity names (as `pdfcraft_fonts` reads them).
+fn has_map(doc: &Document, font: &Dict, composite: bool) -> bool {
+    match font.get(b"ToUnicode").map(|t| doc.resolve(t)).as_deref() {
+        Some(Object::Stream(_)) => true,
+        Some(Object::Name(n)) => composite && matches!(n.as_slice(), b"Identity-H" | b"Identity-V"),
+        _ => false,
+    }
 }
 
 /// Font program `s` slimmed and stored with Flate, when that is smaller than it is.
