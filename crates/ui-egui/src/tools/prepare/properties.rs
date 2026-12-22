@@ -6,7 +6,9 @@ use std::ops::RangeInclusive;
 use craft::behavior::{SelectionChange, Value, keyed};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, FieldLayout, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
@@ -78,10 +80,12 @@ pub(super) fn text_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value
     });
 }
 
-/// A labelled multi-line field for script text: monospaced, and Tab types a tab.
-pub(super) fn code_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String, lines: usize) {
-    Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
-        TextField::new(label.to_owned(), Bind::bound(&mut *value)).lines(lines).mono().tab_inserts(true).show(ui);
+/// A labelled multi-line field for script text: monospaced, and Tab types a tab. It starts `lines` tall and grows
+/// with its text to `max_lines`, then scrolls inside; the label sits above so a scrolled script's baseline cannot
+/// push the box and the dialog's buttons off screen (#7294).
+pub(super) fn code_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String, lines: usize, max_lines: usize) {
+    Field::new(label.to_owned()).id_salt(salt).layout(FieldLayout::Above).show(ui, |ui, _| {
+        TextField::new(label.to_owned(), Bind::bound(&mut *value)).lines(lines).max_lines(max_lines).mono().tab_inserts(true).show(ui);
     });
 }
 
@@ -143,7 +147,7 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
         .shown(d.tab)
         .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|(tab, _)| tab == key).map_or("", |(_, label)| tl!(label))));
     for event in strip.response.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(picked)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(picked), .. } = event
             && let Some(tab) = picked.last()
         {
             d.tab = *tab;
