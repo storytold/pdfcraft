@@ -223,6 +223,15 @@ pub(crate) fn release_fields(ctx: &Context) {
     }
 }
 
+/// Switch both the script's `event` and the host's event-specific behaviour.
+fn bind_event(ctx: &mut Context, event: &Event) -> JsResult<(JsObject, JsObject)> {
+    let (object, store) = event_object(ctx, event)?;
+    let mut h = host(ctx)?.borrow_mut();
+    h.event_name.clone_from(&event.name);
+    h.current_event = object.clone().into();
+    Ok((object, store))
+}
+
 pub(crate) fn run_in_context(
     ctx: &mut Context,
     script: &str,
@@ -255,7 +264,7 @@ pub(crate) fn run_in_context(
         cached_keys.unwrap_or_else(|| fields.iter().map(|f| crate::host::field_cache_key(&f.name, f.object_id, f.instance_id)).collect());
     objects.retain(|key, _| field_keys.contains(key));
     ctx.insert_data(RefCell::new(Host {
-        event_name: event.name.clone(),
+        event_name: String::new(),
         fields,
         icons,
         objects,
@@ -284,10 +293,6 @@ pub(crate) fn run_in_context(
     let result = (|| -> JsResult<()> {
         if setup.initialize {
             install(ctx)?;
-        }
-        let (ev, value_store) = event_object(ctx, event)?;
-        host(ctx)?.borrow_mut().current_event = ev.clone().into();
-        if setup.initialize {
             let get = crate::host::function(ctx, NativeFunction::from_fn_ptr(get_event));
             let set = crate::host::function(ctx, NativeFunction::from_fn_ptr(set_event));
             ctx.global_object().define_property_or_throw(
@@ -296,13 +301,19 @@ pub(crate) fn run_in_context(
                 ctx,
             )?;
         }
-        // An initializer that throws or reaches a VM limit must not block later scripts.
-        // Definitions it made before the error stay available to field scripts (#3940).
-        for &(i, d) in setup.doc_scripts {
-            if let Err(e) = ctx.eval(Source::from_bytes(d)) {
-                doc_errors.push((i, doc_error(i, &e)));
+        // Fresh runs (including the English-date retry) evaluate the document scripts
+        // and the requested action here. The initialisers must not borrow its target.
+        if !setup.doc_scripts.is_empty() {
+            bind_event(ctx, &Event::doc("Open"))?;
+            // An initializer that throws or reaches a VM limit must not block later scripts.
+            // Definitions it made before the error stay available to field scripts (#3940).
+            for &(i, d) in setup.doc_scripts {
+                if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+                    doc_errors.push((i, doc_error(i, &e)));
+                }
             }
         }
+        let (ev, value_store) = bind_event(ctx, event)?;
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
