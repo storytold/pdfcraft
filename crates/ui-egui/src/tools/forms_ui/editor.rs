@@ -12,7 +12,9 @@ use std::sync::Arc;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::view::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
@@ -21,6 +23,7 @@ use pdfcraft_render::DocInfo;
 
 use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
 use crate::canvas::{PageGeometry, PageSession};
+use crate::tools::caret_rows;
 
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
 #[derive(Clone, Copy)]
@@ -103,9 +106,12 @@ impl FieldLayout {
         }
         let row_height = galley.pos_from_cursor(CCursor::new(0)).height().max(1.0);
 
-        let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| inner_w / n as f32);
+        // The page's combs divide the whole width from the field's edge, with no margin.
+        let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| upright.width() / n as f32);
         let mut origin = upright.min + vec2(3.0, 1.0);
-        if cell.is_none() {
+        if cell.is_some() {
+            origin.x = upright.min.x;
+        } else {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
             if multiline {
@@ -119,6 +125,11 @@ impl FieldLayout {
 
     fn last_row(&self) -> usize {
         self.rows.len().saturating_sub(1)
+    }
+
+    /// The chars of each row.
+    fn row_chars(&self) -> Vec<Range<usize>> {
+        self.rows.iter().map(|row| row.chars.clone()).collect()
     }
 
     /// The line `offset` starts (the later one at a soft wrap).
@@ -221,7 +232,7 @@ impl TextEditorHost for FieldHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
         let len = self.text.chars().count();
         if range.start > range.end || range.end > len {
             return None;
@@ -245,16 +256,17 @@ impl TextEditorHost for FieldHost<'_> {
         let kept = after.chars().count().saturating_sub(len - range.len()).min(text.chars().count());
         *self.text = after;
         self.laid = None;
-        Some(kept)
+        let end = range.start + kept;
+        Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
         self.with(|laid, view| laid.hit_box(laid.frame.in_box(view.to_screen(at))))
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         self.with(|laid, view| {
-            let [top, bottom] = laid.caret_box(offset, line.unwrap_or_else(|| laid.row_of(offset)));
+            let [top, bottom] = laid.caret_box(offset, caret_rows::row_at(&laid.row_chars(), offset, affinity));
             Some(CaretLine::new(Self::doc(laid, view, top), Self::doc(laid, view, bottom)))
         })
     }
@@ -296,17 +308,24 @@ impl TextEditorHost for FieldHost<'_> {
         self.with(|laid, _| laid.rows.get(line.min(laid.last_row())).map_or(0..0, |row| row.chars.clone()))
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         self.with(|laid, _| {
-            let row = laid.row_of(offset);
+            let chars = laid.row_chars();
+            let row = caret_rows::row_at(&chars, offset, affinity);
             let target = (row as i64 + i64::from(lines)).clamp(0, laid.last_row() as i64) as usize;
-            let Some(line) = laid.rows.get(target) else { return offset };
-            laid.hit_box(pos2(laid.x_of(offset, row), laid.origin.y + line.top + laid.row_height / 2.0)).0
+            let Some(line) = laid.rows.get(target) else { return (offset, affinity) };
+            let at = laid.hit_box(pos2(laid.x_of(offset, row), laid.origin.y + line.top + laid.row_height / 2.0)).0;
+            (at, caret_rows::affinity_on(&chars, at, target))
         })
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        self.with(|laid, _| laid.rows.get(laid.row_of(offset)).map_or(offset, |row| if end { row.chars.end } else { row.chars.start }))
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        self.with(|laid, _| {
+            let chars = laid.row_chars();
+            let row = caret_rows::row_at(&chars, offset, affinity);
+            let at = chars.get(row).map_or(offset, |range| if end { range.end } else { range.start });
+            (at, caret_rows::affinity_on(&chars, at, row))
+        })
     }
 }
 
@@ -433,4 +452,68 @@ pub(crate) fn show(
         commit(session, form);
     }
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 200 x 25 pt comb field of 10 cells holding `ABCDEFGHIJ`, with one widget on page 0.
+    fn comb() -> FormField {
+        let obj = pdfcraft_cos::ObjRef::new(4, 0);
+        FormField {
+            name: "comb".into(),
+            obj,
+            kind: FormFieldKind::Text,
+            value: vec!["ABCDEFGHIJ".into()],
+            default: Vec::new(),
+            flags: field_flags::COMB,
+            max_len: Some(10),
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: "/Helv 10 Tf 0 g".into(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![FormWidget {
+                mouse_up_script: None,
+                mouse_down: false,
+                obj,
+                page: Some(0),
+                rect: [20.0, 20.0, 220.0, 45.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    /// The editor's combs are the appearance's: `W / n` wide from the field's left edge, at every zoom (#10242).
+    #[test]
+    fn the_editor_lays_combs_out_as_the_appearance_does() {
+        let f = comb();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        for zoom in [1.0_f32, 4.0] {
+            let upright = Rect::from_min_size(pos2(50.0, 30.0), vec2(200.0 * zoom, 25.0 * zoom));
+            let frame = TextFrame { upright, turn: 0 };
+            let laid = FieldLayout::build(&ctx, &f, &f.widgets[0], Geometry { frame, zoom }, "ABCDEFGHIJ", 10);
+            let cell = laid.cell.unwrap_or(0.0);
+            for i in 0..10 {
+                let centre = laid.x_of(i, 0) + cell / 2.0 - upright.min.x;
+                let page = (i as f32 + 0.5) * (200.0 * zoom / 10.0);
+                assert!((centre - page).abs() < 0.01, "zoom {zoom}, comb {i}: editor {centre}, appearance {page}");
+            }
+        }
+        ctx.end_pass().textures_delta.clear();
+    }
 }

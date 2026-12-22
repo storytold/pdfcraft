@@ -2395,7 +2395,8 @@ fn outline_items_carry_their_colour_and_style() {
 /// go-to's `/D` is a page of this document: a remote go-to's names a page or destination of the
 /// other file (§12.6.4.3), so `[0 /FitH 200]` there is not this file's first page. A web address,
 /// another PDF, a PDF attached to this one (GoToE, §12.6.4.4) and actions PdfCraft doesn't run
-/// are kept for the bookmark to run or report. An action without a type is still read as the go-to its `/D` suggests.
+/// are kept for the bookmark to run or report. An action without a type is still read as the go-to
+/// its `/D` suggests, unless it names a usable file (`/F`): then it is a remote go-to.
 #[test]
 fn bookmark_actions_are_read_as_links_read_them() {
     use DestView::*;
@@ -2409,6 +2410,8 @@ fn bookmark_actions_are_read_as_links_read_them() {
         ("Menu item", "/A << /S /Named /N /NextPage >>"),
         ("Script", "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
         ("No type", "/A << /D [3 0 R /Fit] >>"),
+        ("No type, other file", "/A << /F (other.pdf) /D [0 /FitH 500] >>"),
+        ("No type, no usable file", "/A << /F () /D [3 0 R /Fit] >>"),
     ];
     let n = actions.len();
     let items: Vec<String> = actions
@@ -2449,6 +2452,8 @@ fn bookmark_actions_are_read_as_links_read_them() {
             ("Menu item", None, Top, Some(LinkTarget::Other("Named".into()))),
             ("Script", None, Top, Some(LinkTarget::Other("JavaScript".into()))),
             ("No type", Some(0), Fit, None),
+            ("No type, other file", None, Top, remote(RemoteDestination::Page { page: 0, view: FitH { top: Some(500.0) } }, None)),
+            ("No type, no usable file", Some(0), Fit, None),
         ]
     );
 }
@@ -3235,6 +3240,38 @@ fn efopen_filters_named_by_the_file_open_and_older_handlers_do_not() {
     assert!(attachment_data(&named, None, &note).is_err());
     let legacy = Arc::new(efopen_pdf_with("EFOpen", false, "/V 2 /R 3 /Length 128"));
     assert!(matches!(check_pages(legacy, None, 1), Err(OpenError::NeedsPassword)));
+}
+
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` (Algorithm 13, ISO 32000-2
+/// §7.6.4.4.12, a "should") is noted in the document model's repair log, but nothing it reads
+/// changes: the lazy structure reader still takes the file, as it takes any file read as it is.
+#[test]
+fn a_perms_note_leaves_the_lazy_structure_reader_in_use() {
+    use pdfcraft_cos::{Algorithm, NewEncryption, SaveOptions, write_full};
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdf.as_bytes().to_vec())).unwrap();
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    };
+    doc.set_encryption(&params).unwrap();
+    let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    for (bytes, notes) in [(saved, 0), (edited, 1)] {
+        let model = pdfcraft_cos::Document::open(Arc::new(bytes.clone())).unwrap();
+        assert_eq!(model.repair_log().len(), notes, "{:?}", model.repair_log());
+        assert!(LazyStructure::new(Arc::new(bytes), None).is_ok(), "{notes}");
+    }
 }
 
 #[cfg(test)]

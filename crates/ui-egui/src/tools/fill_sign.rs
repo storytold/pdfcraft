@@ -132,6 +132,33 @@ pub struct TypeBox {
     pub focus: bool,
 }
 
+/// What opens after the current type box's queued placement succeeds. The submitted draft
+/// stays in `fill_text` until then, so a refusal cannot replace or consume it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TextPlacement {
+    pub next: Option<TypeBox>,
+}
+
+fn submit_text(
+    fill_text: &mut Option<TypeBox>,
+    placement: &mut Option<TextPlacement>,
+    next: Option<TypeBox>,
+    info: &DocInfo,
+    author: &str,
+) -> Option<Edit> {
+    if placement.is_some() {
+        return None;
+    }
+    let Some(tb) = fill_text.as_ref().filter(|tb| !tb.text.trim().is_empty()) else {
+        *fill_text = next;
+        return None;
+    };
+    let look = TypedLook { color: tb.color, border: tb.border };
+    let edit = typed_with(tb.page, tb.at, &tb.text, tb.size, crate::comments::page_rotation(info, tb.page), author, look);
+    *placement = Some(TextPlacement { next });
+    Some(edit)
+}
+
 /// The border around typed text: its width in points (0: none), its own colour (`None`: the
 /// text's) and its shape (an oval or a circle goes around the text).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -381,6 +408,7 @@ pub(crate) struct FillInput<'a> {
     pub author: &'a str,
     pub date_text: &'a Result<String, String>,
     pub fill_text: &'a mut Option<TypeBox>,
+    pub(crate) fill_placement: &'a mut Option<TextPlacement>,
     pub member: &'a mut Option<(CellAt, CellAt)>,
 }
 
@@ -443,26 +471,8 @@ impl<'a> FillSignTool<'a> {
                 // deselects, as a comment tool's note or text box does: Escape then closes the box and
                 // leaves the tool in two presses.
                 *self.input.member = None;
-                let open = self.input.fill_text.replace(TypeBox {
-                    page,
-                    at: top,
-                    text: String::new(),
-                    size: text_size,
-                    color: text_color,
-                    border: text_border,
-                    focus: true,
-                });
-                open.filter(|tb| !tb.text.trim().is_empty()).map(|tb| {
-                    FillOutcome::Edit(Box::new(typed_with(
-                        tb.page,
-                        tb.at,
-                        &tb.text,
-                        tb.size,
-                        crate::comments::page_rotation(info, tb.page),
-                        author,
-                        TypedLook { color: tb.color, border: tb.border },
-                    )))
-                })
+                let next = TypeBox { page, at: top, text: String::new(), size: text_size, color: text_color, border: text_border, focus: true };
+                submit_text(self.input.fill_text, self.input.fill_placement, Some(next), info, author).map(|edit| FillOutcome::Edit(Box::new(edit)))
             }
             FillTool::Date => Some(match date_text {
                 Ok(text) => FillOutcome::Edit(Box::new(typed_with(page, top, text, text_size, rotation, author, look))),

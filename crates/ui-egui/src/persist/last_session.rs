@@ -4,9 +4,51 @@
 
 use craft::platform::session::{self, MAX_DOCUMENTS, Session, SessionDocument};
 
-use crate::PdfCraftApp;
+use crate::{PdfCraftApp, TabGroupId, panes::Place};
+
+/// A file can join a group that already exists, or create one shared with other session opens.
+pub(crate) enum OpenGroup {
+    Existing((TabGroupId, Place)),
+    #[cfg(not(target_arch = "wasm32"))]
+    Restored(std::sync::Arc<RestoredGroup>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedGroup {
+    id: u64,
+    title: String,
+    color: crate::TabGroupColor,
+    collapsed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct RestoredGroup {
+    saved: SavedGroup,
+    live: std::sync::OnceLock<TabGroupId>,
+}
 
 impl PdfCraftApp {
+    pub(crate) fn group_destination(&mut self, group: OpenGroup) -> (TabGroupId, Place) {
+        match group {
+            OpenGroup::Existing(group) => group,
+            #[cfg(not(target_arch = "wasm32"))]
+            OpenGroup::Restored(group) => {
+                // A missing file, failed open or cancelled password must not create an empty group.
+                let id = group.live.get_or_init(|| {
+                    let saved = &group.saved;
+                    let id = self.create_tab_group(saved.title.clone(), saved.color);
+                    if let Some(g) = self.group_mut(id) {
+                        g.collapsed = saved.collapsed;
+                        g.open_progress = if saved.collapsed { 0.0 } else { 1.0 };
+                    }
+                    id
+                });
+                (*id, Place::Main)
+            }
+        }
+    }
+
     /// The files open now. Documents that were never saved to a file are left out (crash
     /// recovery keeps their unsaved work), and so is everything on the web, which has no paths.
     pub(crate) fn open_session(&self) -> Session {
@@ -16,7 +58,14 @@ impl PdfCraftApp {
             let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute);
             let documents = self
                 .first_views()
-                .filter_map(|v| Some(SessionDocument { path: path(v)?, window: None, view: serde_json::json!({ "page": v.current() }) }))
+                .filter_map(|v| {
+                    let path = path(v)?;
+                    let mut view = serde_json::json!({ "page": v.current() });
+                    if let Some(g) = v.group.and_then(|id| self.group(id)) {
+                        view["group"] = serde_json::json!(SavedGroup { id: g.id.0, title: g.title.clone(), color: g.color, collapsed: g.collapsed });
+                    }
+                    Some(SessionDocument { path, window: None, view })
+                })
                 .take(MAX_DOCUMENTS)
                 .collect();
             let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
@@ -53,11 +102,16 @@ impl PdfCraftApp {
             };
             // The opens are queued: each takes the page it showed with it, and only the session's active file comes
             // to the front.
+            let mut groups = std::collections::HashMap::new();
             for document in last.to_reopen(&skip, is_open) {
                 let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
                 let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
                 let front = last.active.as_deref().is_none_or(|active| active == document.path);
-                self.reopen_path(&document.path, place, front);
+                let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
+                    let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
+                    OpenGroup::Restored(std::sync::Arc::clone(shared))
+                });
+                self.reopen_path(&document.path, place, front, group);
             }
         }
         #[cfg(target_arch = "wasm32")]

@@ -535,7 +535,7 @@ mod sidecar_tests {
         }
         assert_eq!(h.state().views.len(), 1);
         let chosen = dir.path().join("chosen.pdf");
-        files.queue(craft::host::Picked::Paths(vec![chosen.clone()]));
+        files.queue(craft::host::Picked::Saved { path: chosen.clone(), file_type: None });
 
         assert!(!h.state_mut().save_active(ctx, SaveTarget::InPlace), "Save asks instead of writing the sidecar's path");
         for _ in 0..20 {

@@ -466,12 +466,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                             && gap < sa.h * 1.2
                             && sa.barcode == sb.barcode
                             && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
+                            // Last, as it scans the host's glyphs: only pairs that pass the geometry checks pay for it.
+                            && sa.covered(&glyphs, sb.bbox[0], sb.bbox[2]) <= (sb.bbox[2] - sb.bbox[0]) * 0.5
                     })
                     .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
                 if let Some(a) = best_host {
                     let sb = segs.remove(b);
                     let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
+                    segs[a].attach(sb);
                     merged = true;
                 } else {
                     b += 1;
