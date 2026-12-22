@@ -333,13 +333,13 @@ impl PageReports {
                 let newest = r.region_drawn.entry((page, region)).or_insert(0);
                 *newest = (*newest).max(serial);
             }
+            let tiled = region.1.is_some();
             if off.is_none() {
-                // Tiles of an older zoom are not on screen any more: a later draw of this zoom ends their notes.
-                r.region_drawn.retain(|(p, other), at| *p != page || other.0 == region.0 || *at > serial);
+                // Pictures of its own kind at an older zoom are not on screen any more; the other kind's stay.
+                r.region_drawn.retain(|(p, other), at| *p != page || other.0 == region.0 || other.1.is_some() != tiled || *at > serial);
             }
             let notes = r.preview_off.entry(page).or_default();
             // A draw ends the older notes of its own picture kind only: a tile never retires the whole page's note.
-            let tiled = region.1.is_some();
             notes.retain(|n| n.serial > serial || (n.region != region && (off.is_some() || n.region.0 == region.0 || n.region.1.is_some() != tiled)));
             if off.is_none() {
                 // Another tile's Busy fallback not yet asked for again is asked for now.
@@ -889,6 +889,20 @@ mod tests {
         tile.preview(None);
         whole.preview(Some(busy()));
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "the whole page's fallback is kept");
+    }
+
+    /// A whole-page preview draws, a tile at another zoom draws, then an older whole-page render reports Busy:
+    /// the tile's draw must not forget the whole page's, so the late fallback writes no note.
+    #[test]
+    fn a_tile_at_another_zoom_does_not_make_a_late_whole_page_fallback_current() {
+        let reports = RenderReports::default();
+        let older = reports.at(0, (256, None));
+        let whole = reports.at(0, (256, None));
+        let tile = reports.at(0, (1024, Some([0; 4])));
+        whole.preview(None);
+        tile.preview(None);
+        older.preview(Some(busy()));
+        assert!(reports.warned_pages().is_empty(), "the late whole-page fallback is stale");
     }
 
     /// The other completion order of the whole page and a tile at different sizes: the whole page falls back
