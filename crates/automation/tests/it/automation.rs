@@ -5691,7 +5691,8 @@ fn an_inserted_field_keeps_its_font_when_filled() {
     for source in ["same-alias.pdf", "own-alias.pdf"] {
         let doc = ok(&mut a, "doc_open", json!({ "path": "dest.pdf" }))["doc"].as_u64().unwrap();
         ok(&mut a, "page_insert_file", json!({ "doc": doc, "path": source, "at": 2 }));
-        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "imported": "MMMM iii 123" } }));
+        // Both are filled, so both appearances are redrawn from the saved form's fonts.
+        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "imported": "MMMM iii 123", "destination": "MMMM iii 123" } }));
         let out = format!("out/{source}");
         ok(&mut a, "doc_save", json!({ "doc": doc, "path": out }));
         let saved = std::fs::read(dir.join(&out)).unwrap();

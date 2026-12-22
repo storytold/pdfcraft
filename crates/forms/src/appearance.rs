@@ -275,6 +275,8 @@ pub(crate) fn set_form_box(d: &mut Dict, place: Placement) {
 /// A parsed default appearance string: font resource name, size (0 = auto) and colour operator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Da {
+    /// The font resource name. A name whose bytes are not UTF-8 is here as it is written in a
+    /// `/DA`, escaped (`A#FF`): that is not its `/DR` key and must not be used as one.
     pub font: String,
     pub size: f64,
     /// The colour operation as written (`0 g`, `1 0 0 rg`, `0 0 0 1 k`).
@@ -309,6 +311,8 @@ fn parse_da_raw(da: &str) -> ParsedDa {
     out
 }
 
+/// The font, size and colour a `/DA` sets. [`Da::font`] is for showing and comparing names: one
+/// whose bytes are not UTF-8 is returned escaped and must not be used as a `/DR` key.
 pub fn parse_da(da: &str) -> Da {
     let raw = parse_da_raw(da);
     let font = String::from_utf8(raw.font).unwrap_or_else(|e| name_token(&e.into_bytes()));

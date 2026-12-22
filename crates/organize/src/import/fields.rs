@@ -1,4 +1,6 @@
-use super::copy::WIDGET_KEYS;
+use pdfcraft_cos::PdfString;
+
+use super::copy::{MAX_COPY_DEPTH, WIDGET_KEYS};
 use super::{Copier, Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError, walk};
 
 /// Rename the top-level fields about to be registered in `dst` whose fully-qualified names
@@ -12,7 +14,7 @@ pub(super) fn resolve_field_conflicts(dst: &mut Document, fields: &[ObjRef]) -> 
     let planned = plan_renames(dst, fields, &mut taken);
     let mut renamed = Vec::new();
     for (node, new_t, old, new) in planned {
-        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::text(&new_t))))?;
+        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(PdfString::text(&new_t))))?;
         renamed.push((old, new));
     }
     Ok(renamed)
@@ -328,9 +330,11 @@ pub(super) fn register_fields(dst: &mut Document, fields: &[ObjRef]) -> Result<(
 /// PdfCraft patch (#7279): bring the fonts the imported fields' default appearances (`/DA`) name
 /// from the source form's `/DR` into the destination's, so editing a value redraws it in the
 /// field's own font rather than in whatever the destination calls by that name (or Helvetica).
-/// A name the destination already gives to another font is renamed to the first free `Name_1`,
-/// `Name_2`… and the `/DA` follows. A top-level field that took its `/DA` from the source form
-/// gets it written on itself, since the destination form's may differ.
+/// A name the destination already gives to another font, or that its own `/DA`s use without its
+/// `/DR` defining it (see [`used_fonts`]), is renamed to `Name_1`, `Name_2`… and the `/DA`
+/// follows: the first of these that already holds the same font, or else is free. A top-level
+/// field that took its `/DA` from the source form gets it written on itself, since the
+/// destination form's may differ.
 ///
 /// Every font is copied before anything is written, and the call comes before
 /// [`register_fields`]: a source font graph too deep to copy then refuses the import while the
@@ -359,6 +363,15 @@ pub(super) fn carry_form_fonts(dst: &mut Document, copier: &mut Copier<'_>, root
     for &root in roots {
         field_nodes(dst, root, 0, &mut seen, &mut nodes);
     }
+    // Names no font may be copied under. Only a source with fonts can bring one.
+    let mut used = HashSet::new();
+    if !src_fonts.is_empty() {
+        used = used_fonts(dst)?;
+        // An imported field may likewise name a font its own form lacks: a renamed one must not
+        // land on that name either.
+        let own = nodes.iter().filter_map(|n| dst.get(*n).as_dict().and_then(|d| da_of(dst, d)));
+        used.extend(own.chain(src_da.clone()).map(|da| da_font(&da)).filter(|name| !src_fonts.contains(name)));
+    }
     // Read and copy first, write second: the loop below only adds objects, so a refusal while
     // copying leaves the destination's form untouched.
     let mut planned = Vec::new();
@@ -375,27 +388,24 @@ pub(super) fn carry_form_fonts(dst: &mut Document, copier: &mut Copier<'_>, root
             None => continue,
         };
         let mut new_da = da.clone();
-        if let Some((at, name)) = da_font(&da) {
-            let target = match names.get(&name) {
-                Some(t) => t.clone(),
-                None => {
-                    let t = place_font(dst, copier, &src_fonts, &mut fonts, &name, &mut fonts_changed)?;
-                    names.insert(name.clone(), t.clone());
-                    t
-                }
-            };
-            if let Some(t) = target.filter(|t| *t != name) {
-                // The `/DA` is a string: the new name needs the escapes a name in a dictionary
-                // would have been parsed with.
-                new_da.splice(at, encode_name(&t));
+        let name = da_font(&da);
+        let target = match names.get(&name) {
+            Some(t) => t.clone(),
+            None => {
+                let t = place_font(dst, copier, &src_fonts, &mut fonts, &used, &name, &mut fonts_changed)?;
+                names.insert(name.clone(), t.clone());
+                t
             }
+        };
+        if let Some(t) = target.filter(|t| *t != name) {
+            new_da = da_naming(&da, &t);
         }
         if new_da != da || (inherited && dst_da.as_ref() != Some(&new_da)) {
             planned.push((node, new_da));
         }
     }
     for (node, new_da) in planned {
-        dst.update_dict(node, |f| f.set(b"DA".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(new_da))))?;
+        dst.update_dict(node, |f| f.set(b"DA".to_vec(), Object::String(PdfString::literal(new_da))))?;
     }
     if fonts_changed { set_form_fonts(dst, fonts) } else { Ok(Vec::new()) }
 }
@@ -498,26 +508,30 @@ pub(crate) fn share_fields_with_originals(dst: &mut Document, page: ObjRef, befo
 }
 
 /// The destination name for the source form's font `name`, copying the font into `fonts` when
-/// the destination lacks it: `name` itself when free or already the same font, else the first
-/// free `name_N`. `None` when the source form has no font of that name (nothing to bring).
+/// the destination lacks it. The names tried are `name`, `name_1`, `name_2`…: the first that
+/// already holds the same font, or that is free (not in `fonts`, nor `used` by a `/DA`). `None`
+/// when the source form has no font of that name (nothing to bring).
 fn place_font(
     dst: &mut Document,
     copier: &mut Copier<'_>,
     src_fonts: &Dict,
     fonts: &mut Dict,
+    used: &HashSet<Vec<u8>>,
     name: &[u8],
     changed: &mut bool,
 ) -> Result<Option<Vec<u8>>, OrganizeError> {
     let Some(entry) = src_fonts.get(name).cloned() else { return Ok(None) };
     let mut budget = SAME_FONT_BUDGET;
-    if let Some(theirs) = fonts.get(name)
-        && same_object(dst, theirs, copier.src, &entry, 0, &mut budget)
-    {
-        return Ok(Some(name.to_vec()));
-    }
     let mut target = name.to_vec();
     let mut n = 0u32;
-    while fonts.contains(&target) {
+    loop {
+        match fonts.get(&target) {
+            Some(theirs) if same_object(dst, theirs, copier.src, &entry, 0, &mut budget, &mut HashSet::new()) => {
+                return Ok(Some(target));
+            }
+            None if !used.contains(&target) => break,
+            _ => {}
+        }
         n = n.saturating_add(1);
         target = [name, b"_", n.to_string().as_bytes()].concat();
     }
@@ -527,26 +541,86 @@ fn place_font(
     Ok(Some(target))
 }
 
-/// How many objects [`same_object`] compares before calling two fonts different.
-const SAME_FONT_BUDGET: usize = 4096;
+/// The font names `dst`'s default appearances draw with: its form's `/DA`, that of each of its
+/// fields and widgets (their own, an ancestor's or else the form's, as the appearance reads it),
+/// and that of its pages' other annotations. A font copied in under one of them, when the `/DR`
+/// lacks it, would change how that text is drawn.
+fn used_fonts(dst: &Document) -> Result<HashSet<Vec<u8>>, OrganizeError> {
+    let form_da = form_of(dst).and_then(|f| da_of(dst, &f));
+    let mut used: HashSet<Vec<u8>> = form_da.iter().map(|da| da_font(da)).collect();
+    let mut nodes = Vec::new();
+    let mut seen = HashSet::new();
+    for root in field_roots(dst)? {
+        field_nodes(dst, root, 0, &mut seen, &mut nodes);
+    }
+    let mut dicts: Vec<Dict> = nodes.into_iter().filter_map(|n| dst.get(n).as_dict().cloned()).collect();
+    // A widget its parent's `/Kids` leaves out is still drawn, as are annotations with a `/DA`
+    // of their own (free text, redaction marks).
+    for (page, _) in walk(dst)? {
+        let annots = dst.get(page).as_dict().and_then(|d| d.get(b"Annots").map(|a| dst.resolve(a)));
+        for a in annots.as_deref().and_then(Object::as_array).into_iter().flatten() {
+            let Some(d) = dst.resolve(a).as_dict().cloned() else { continue };
+            if d.name(b"Subtype") == Some(b"Widget") {
+                dicts.push(d);
+            } else if let Some(da) = da_of(dst, &d) {
+                used.insert(da_font(&da));
+            }
+        }
+    }
+    for d in dicts {
+        let da = inherited_da(dst, d).or_else(|| form_da.clone());
+        used.insert(da_font(&da.unwrap_or_default()));
+    }
+    Ok(used)
+}
+
+/// The `/DA` of field or widget `d`, or of its nearest ancestor that has one, climbing `/Parent`
+/// at most as far as [`field_nodes`] walks down.
+fn inherited_da(doc: &Document, mut d: Dict) -> Option<Vec<u8>> {
+    for _ in 0..=64 {
+        if let Some(da) = da_of(doc, &d) {
+            return Some(da);
+        }
+        d = doc.get(d.reference(b"Parent")?).as_dict()?.clone();
+    }
+    None
+}
+
+/// The most values [`same_object`] compares, over all the names tried for one font, before
+/// calling two fonts different: far more than the widest font lists (a width for each of 65,536
+/// CIDs), so that only a hostile file reaches it.
+const SAME_FONT_BUDGET: usize = 1 << 22;
 
 /// Whether `a` (of `a_doc`) and `b` (of `b_doc`) are the same value, following references on
-/// both sides. Bounded in depth and in work; past either, they count as different.
-fn same_object(a_doc: &Document, a: &Object, b_doc: &Document, b: &Object, depth: u8, budget: &mut usize) -> bool {
-    if depth > 16 || *budget == 0 {
+/// both sides. `seen` holds the pairs of references already taken up, so shared objects are
+/// compared once and cycles end (a difference anywhere fails the whole comparison). Bounded in
+/// depth, as a copy is, and in work; past either, they count as different.
+fn same_object(
+    a_doc: &Document,
+    a: &Object,
+    b_doc: &Document,
+    b: &Object,
+    depth: usize,
+    budget: &mut usize,
+    seen: &mut HashSet<(ObjRef, ObjRef)>,
+) -> bool {
+    if let (Object::Ref(x), Object::Ref(y)) = (a, b)
+        && !seen.insert((*x, *y))
+    {
+        return true;
+    }
+    if depth > MAX_COPY_DEPTH || *budget == 0 {
         return false;
     }
     *budget -= 1;
     let (a, b) = (a_doc.resolve(a), b_doc.resolve(b));
-    let same_dict = |x: &Dict, y: &Dict, budget: &mut usize| {
-        x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same_object(a_doc, v, b_doc, w, depth + 1, budget)))
-    };
+    let mut same = |v: &Object, w: &Object, budget: &mut usize| same_object(a_doc, v, b_doc, w, depth + 1, budget, seen);
     match (a.as_ref(), b.as_ref()) {
-        (Object::Dict(x), Object::Dict(y)) => same_dict(x, y, budget),
-        (Object::Stream(x), Object::Stream(y)) => x.raw == y.raw && same_dict(&x.dict, &y.dict, budget),
-        (Object::Array(x), Object::Array(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| same_object(a_doc, v, b_doc, w, depth + 1, budget))
+        (Object::Dict(x), Object::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w, budget))),
+        (Object::Stream(x), Object::Stream(y)) => {
+            x.raw == y.raw && x.dict.len() == y.dict.len() && x.dict.iter().all(|(k, v)| y.dict.get(k).is_some_and(|w| same(v, w, budget)))
         }
+        (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| same(v, w, budget)),
         (Object::Ref(_), _) | (_, Object::Ref(_)) => false,
         (x, y) => x == y,
     }
@@ -584,31 +658,42 @@ fn da_of(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
     d.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.bytes.clone()))
 }
 
-/// The font a `/DA` sets, as the appearance reads it (the name two tokens before the last
-/// `Tf`): where its name starts in `da` (after the `/`) and its name. A `/DA` is a string, so a
+/// Where the `/DA` text `da` names its font: the token two before the last `Tf`, with any
+/// slash, split at the whitespace the appearance splits at (`pdfcraft_forms`' `parse_da`).
+/// `None` when no `Tf` has two tokens before it.
+fn da_font_token(da: &str) -> Option<std::ops::Range<usize>> {
+    let tokens: Vec<&str> = da.split_whitespace().collect();
+    let tf = tokens.iter().rposition(|t| *t == "Tf")?;
+    let token = tokens.get(tf.checked_sub(2)?)?;
+    let start = token.as_ptr().addr().checked_sub(da.as_ptr().addr())?;
+    Some(start..start.saturating_add(token.len()))
+}
+
+/// The font a `/DA` draws with, as the appearance reads it: the name [`da_font_token`] finds,
+/// with or without its slash, or `Helv` when the string sets none. A `/DA` is a string, so a
 /// name written in it keeps the `#xx` escapes a name in a dictionary loses: they are decoded
-/// here, to look the font up, while the range still names the bytes written in `da`.
-fn da_font(da: &[u8]) -> Option<(std::ops::Range<usize>, Vec<u8>)> {
-    let mut tokens = Vec::new();
-    let mut start = None;
-    for (i, b) in da.iter().enumerate().chain(std::iter::once((da.len(), &b' '))) {
-        match (b.is_ascii_whitespace(), start) {
-            (true, Some(s)) => {
-                tokens.push(s..i);
-                start = None;
-            }
-            (false, None) => start = Some(i),
-            _ => {}
+/// here, to look the font up.
+fn da_font(da: &[u8]) -> Vec<u8> {
+    let text = PdfString::literal(da.to_vec()).to_text();
+    da_font_token(&text).and_then(|at| text.get(at)).map_or_else(|| b"Helv".to_vec(), |token| decode_name(token.trim_start_matches('/').as_bytes()))
+}
+
+/// `da` drawing with the font `name`: its font token replaced, or a `Tf` of automatic size added
+/// when it sets no font. The name is written with its slash and escapes.
+fn da_naming(da: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut text = PdfString::literal(da.to_vec()).to_text();
+    // Whether the string's bytes are its text, so that the new ones can be written the same way.
+    let plain = text.as_bytes() == da;
+    let token = format!("/{}", String::from_utf8_lossy(&encode_name(name)));
+    match da_font_token(&text) {
+        Some(at) => text.replace_range(at, &token),
+        None => {
+            text.push(' ');
+            text.push_str(&token);
+            text.push_str(" 0 Tf");
         }
     }
-    let tf = tokens.iter().rposition(|t| da.get(t.clone()) == Some(b"Tf".as_slice()))?;
-    let name = tokens.get(tf.checked_sub(2)?)?.clone();
-    if da.get(name.start) != Some(&b'/') {
-        return None;
-    }
-    let name = name.start + 1..name.end;
-    let bytes = da.get(name.clone())?.to_vec();
-    Some((name, decode_name(&bytes)))
+    if plain { text.into_bytes() } else { PdfString::text(&text).bytes }
 }
 
 /// `name` as a PDF name means it (ISO 32000-2 §7.3.5): every `#xx` of two hex digits is the byte
@@ -684,8 +769,10 @@ fn set_form_fonts(dst: &mut Document, fonts: Dict) -> Result<Vec<ObjRef>, Organi
             owners.push(r);
         }
         None => {
-            // A form that was not there is a new object, and so is the reference the catalog gains
-            // to it: deduplication rewrites both already, so neither is an owner.
+            // A form that was not an object of its own (missing, or written in the catalog) is a
+            // new one now, which deduplication rewrites with the rest of what the import added.
+            // The catalog's reference to it needs no rewriting: a form dictionary is not a
+            // resource type and is not listed in any `/Resources`, so it is never merged away.
             let r = dst.add(form);
             dst.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(r)))?;
         }
@@ -892,7 +979,7 @@ mod tests {
                 continue;
             }
             let da = da_of(doc, &d).expect("the field has a /DA");
-            let (_, font) = da_font(&da).expect("the /DA sets a font");
+            let font = da_font(&da);
             let base = fonts
                 .get(&font)
                 .and_then(|f| doc.resolve(f).as_dict().and_then(|f| f.name(b"BaseFont")).map(|b| String::from_utf8_lossy(b).into_owned()));
@@ -1056,14 +1143,82 @@ mod tests {
 
     #[test]
     fn da_font_finds_the_name_the_last_tf_sets() {
-        assert_eq!(da_font(b"/F1 12 Tf 0 g"), Some((1..3, b"F1".to_vec())));
-        assert_eq!(da_font(b"0 g /A 9 Tf\n/Cour 0 Tf"), Some((13..17, b"Cour".to_vec())));
+        assert_eq!(da_font(b"/F1 12 Tf 0 g"), b"F1");
+        assert_eq!(da_font(b"0 g /A 9 Tf\n/Cour 0 Tf"), b"Cour");
         // The `/DA` is a string, so a name in it keeps the escapes a name in a dictionary loses.
-        assert_eq!(da_font(b"/F#31 12 Tf 0 g"), Some((1..5, b"F1".to_vec())));
-        assert_eq!(da_font(b"/F#2 12 Tf 0 g"), Some((1..4, b"F#2".to_vec())), "a malformed escape is kept");
-        assert_eq!(da_font(b"12 Tf 0 g"), None);
-        assert_eq!(da_font(b"F1 12 Tf"), None);
-        assert_eq!(da_font(b""), None);
+        assert_eq!(da_font(b"/F#31 12 Tf 0 g"), b"F1");
+        assert_eq!(da_font(b"/F#2 12 Tf 0 g"), b"F#2", "a malformed escape is kept");
+        // As the appearance reads it: the slash may be missing, any whitespace separates, and a
+        // `/DA` that sets no font draws with `Helv`.
+        assert_eq!(da_font(b"F1 12 Tf"), b"F1");
+        assert_eq!(da_font(b"/F1\x0b12 Tf"), b"F1");
+        assert_eq!(da_font(b"12 Tf 0 g"), b"Helv");
+        assert_eq!(da_font(b""), b"Helv");
+    }
+
+    #[test]
+    fn an_imported_font_leaves_alone_the_names_the_destination_draws_with() {
+        // The destination has no `/DR`, so each of these names is drawn in the fallback font:
+        // the imported font of that name must not take it over.
+        let widget = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (destination) /Rect [0 0 10 10] /P 3 0 R";
+        let cases = [
+            ("F1", "/Fields [4 0 R]", format!("{widget} /DA (/F1 12 Tf 0 g) >>")),
+            ("F1", "/Fields [4 0 R] /DA (/F1 12 Tf 0 g)", format!("{widget} >>")),
+            // A widget the form doesn't list.
+            ("F1", "/Fields []", format!("{widget} /DA (/F1 12 Tf 0 g) >>")),
+            // A `/DA` that sets no font draws with `Helv`.
+            ("Helv", "/Fields [4 0 R]", format!("{widget} /DA (0 g) >>")),
+            ("F1", "/Fields []", "<< /Type /Annot /Subtype /FreeText /Rect [0 0 10 10] /DA (/F1 12 Tf 0 g) >>".to_string()),
+        ];
+        for (alias, form, annot) in cases {
+            let src = font_form("Courier", "imported", alias, &format!("/DA (/{alias} 12 Tf 0 g)"));
+            let mut dst = build(&[
+                &format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << {form} >> >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+                &annot,
+            ]);
+            crate::import::import_pages_with(&mut dst, &src, &[0], 1, crate::import::FieldConflicts::Rename).expect("imports");
+            let renamed = (format!("/{alias}_1 12 Tf 0 g"), Some("Courier".into()), 1);
+            assert_eq!(field_font(&dst, "imported"), renamed, "{form} {annot}");
+        }
+    }
+
+    #[test]
+    fn a_wide_font_is_listed_once_however_often_it_is_imported() {
+        // A composite font lists a width for each of its thousands of glyphs: it is still the
+        // same font on every Duplicate, and on every Insert under the name it was given first.
+        let widths = "500 ".repeat(20_000);
+        let wide = |alias: &str, field: &str| {
+            build(&[
+                &format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR << /Font << /{alias} 4 0 R >> >> >> >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+                &format!("<< /Type /Font /Subtype /Type0 /BaseFont /Wide /DescendantFonts [<< /W [0 [{widths}]] >>] >>"),
+                &format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({field}) /DA (/{alias} 12 Tf 0 g) /Rect [0 0 10 10] /P 3 0 R >>"),
+            ])
+        };
+        let mut dst = wide("F1", "destination");
+        for _ in 0..3 {
+            let src = dst.clone();
+            crate::import::import_pages(&mut dst, &src, &[0], 1).expect("duplicates");
+        }
+        assert_eq!(field_font(&dst, "destination"), ("/F1 12 Tf 0 g".into(), Some("Wide".into()), 1));
+        let mut dst = font_form("Helvetica", "destination", "F1", "/DA (/F1 12 Tf 0 g)");
+        for _ in 0..3 {
+            crate::import::import_pages_with(&mut dst, &wide("F1", "imported"), &[0], 1, crate::import::FieldConflicts::Rename).expect("inserts");
+        }
+        assert_eq!(field_font(&dst, "imported"), ("/F1_1 12 Tf 0 g".into(), Some("Wide".into()), 2));
+    }
+
+    #[test]
+    fn a_renamed_font_reaches_a_da_without_a_slash_or_a_font() {
+        for (alias, da, renamed) in [("F1", "F1 12 Tf 0 g", "/F1_1 12 Tf 0 g"), ("Helv", "0 g", "0 g /Helv_1 0 Tf")] {
+            let src = font_form("Courier", "imported", alias, &format!("/DA ({da})"));
+            let mut dst = font_form("Helvetica", "destination", alias, &format!("/DA (/{alias} 12 Tf 0 g)"));
+            crate::import::import_pages_with(&mut dst, &src, &[0], 1, crate::import::FieldConflicts::Rename).expect("imports");
+            assert_eq!(field_font(&dst, "imported"), (renamed.into(), Some("Courier".into()), 2));
+        }
     }
 
     #[test]
