@@ -13,7 +13,17 @@ enum Change {
     Directory(PathBuf),
     Enable(String),
     Removed(String),
+    /// A pack to delete once the user confirms.
+    Confirm(Deletion),
 }
+
+/// A pack the user is asked about deleting.
+struct Deletion {
+    id: String,
+    /// The file as it was when the user was asked: no other is deleted.
+    fingerprint: String,
+}
+
 type Outcome = Result<Change, String>;
 
 #[derive(Default)]
@@ -22,7 +32,7 @@ pub(crate) struct Manager {
     work: Option<Receiver<Outcome>>,
     selected: String,
     second: String,
-    confirm: Option<String>,
+    confirm: Option<Deletion>,
     message: String,
 }
 
@@ -83,6 +93,10 @@ impl Manager {
                     set_enabled(d, "en", true);
                 }
                 format!("Removed the {} pack.", packs::label(&id))
+            }
+            Ok(Change::Confirm(deletion)) => {
+                self.confirm = Some(deletion);
+                String::new()
             }
             Err(e) => e,
         };
@@ -183,8 +197,13 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                         if !enabled && ui.button(tl!("Enable")).clicked() {
                             set_enabled(d, &id, true);
                         }
-                        if ui.button(tl!("Delete pack…")).clicked() {
-                            m.confirm = Some(id.clone());
+                        if let Some(dir) = &dir
+                            && ui.button(tl!("Delete pack…")).clicked()
+                        {
+                            let (dir, id) = (dir.clone(), id.clone());
+                            m.start(tl!("Checking the pack…"), move || {
+                                packs::fingerprint(&dir, pack).map(|fingerprint| Change::Confirm(Deletion { id, fingerprint }))
+                            });
                         }
                     }
                     if enabled {
@@ -199,15 +218,22 @@ fn body(ui: &mut egui::Ui, m: &mut Manager, d: &mut OcrDraft) -> bool {
                         }
                     }
                 });
-                if let Some(dir) = dir.as_ref().filter(|_| m.confirm.as_ref() == Some(&id)) {
+                if let Some(dir) = &dir
+                    && let Some(fingerprint) = m.confirm.as_ref().filter(|c| c.id == id).map(|c| c.fingerprint.clone())
+                {
                     ui.label(format!("Delete {}.traineddata from Tesseract? Other apps using this pack will also lose access.", pack.model));
+                    ui.label(if packs::is_downloadable(pack, &fingerprint) {
+                        tl!("You can download this pack again here.")
+                    } else {
+                        tl!("This is not the version PdfCraft downloads. Only the program that installed it can bring it back.")
+                    });
                     ui.horizontal(|ui| {
                         if ui.button(tl!("Confirm deletion")).clicked() {
                             m.confirm = None;
                             let dir = dir.clone();
                             let id = id.clone();
                             m.start("Deleting pack…", move || {
-                                packs::remove(&dir, pack)?;
+                                packs::remove(&dir, pack, &fingerprint)?;
                                 pdfcraft_engine::ocr::refresh_ocr_language_packs();
                                 Ok(Change::Removed(id))
                             });
@@ -303,5 +329,44 @@ mod tests {
         h.get_by_label("Enable built-in English").click();
         h.run_steps(2);
         assert!(h.state().1.choices().contains(&"en".to_owned()));
+    }
+
+    /// Deleting another program's version of a pack says that PdfCraft cannot bring it back, and a file
+    /// replaced while the question was open is left alone.
+    #[test]
+    fn deleting_a_pack_warns_about_a_foreign_file_and_spares_a_replaced_one() {
+        use egui_kittest::kittest::Queryable as _;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("deu.traineddata");
+        std::fs::write(&file, "one version").unwrap();
+        let manager = Manager { dir: Some(folder.path().into()), selected: "de".into(), second: "en".into(), ..Default::default() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, (m, d): &mut (Manager, OcrDraft)| {
+                body(ui, m, d);
+            },
+            (manager, OcrDraft::default()),
+        );
+        crate::PdfCraftApp::install_runtime(&h.ctx);
+        let settle = |h: &mut egui_kittest::Harness<'_, (Manager, OcrDraft)>| {
+            for _ in 0..500 {
+                h.run_steps(2);
+                if !h.state().0.busy() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the worker never finished");
+        };
+        settle(&mut h);
+        h.get_by_label("Delete pack…").click();
+        h.run_steps(1);
+        settle(&mut h);
+        assert!(h.query_by_label_contains("not the version PdfCraft downloads").is_some());
+        std::fs::write(&file, "two version").unwrap();
+        h.get_by_label("Confirm deletion").click();
+        h.run_steps(1);
+        settle(&mut h);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two version");
+        assert!(h.query_by_label_contains("was not deleted").is_some(), "and the dialog says so");
     }
 }

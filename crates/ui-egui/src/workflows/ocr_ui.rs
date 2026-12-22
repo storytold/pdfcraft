@@ -268,6 +268,8 @@ pub struct OcrRun {
 /// What an Edit-started run needs to know to refuse a result that no longer fits its document.
 #[derive(Clone, Copy, Debug)]
 pub struct AutoOcr {
+    /// The view it was started in ([`crate::canvas::DocView::view_key`]): split view may show the document twice.
+    pub view: u64,
     /// The page it reads (0-based), when it was started.
     pub page: usize,
     /// The document's edit generation when it was started: a result is for those bytes only, and
@@ -675,7 +677,7 @@ impl PdfCraftApp {
             OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
         };
         let settings = d.settings();
-        self.start_ocr_pages(ctx, id, &pages, settings, false);
+        self.start_ocr_pages(ctx, id, &pages, settings, None);
         Ok(())
     }
 
@@ -697,12 +699,13 @@ impl PdfCraftApp {
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
+        let view = self.views[scan.view].view_key();
         // Only a page with no text of its own is read. Comments and text boxes over the picture do
         // not count as its text (a scan with a few comments is still a scan, as in Acrobat), but
         // a page with real text and a background picture is left alone.
         settings.skip_text_pages = true;
         settings.native_text_only = true;
-        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
+        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, Some(view));
     }
 
     /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
@@ -725,6 +728,24 @@ impl PdfCraftApp {
             view.auto_ocr_awaiting_models.clear();
             for page in std::mem::take(&mut view.auto_ocr_failed) {
                 view.auto_ocr_tried.remove(&page);
+            }
+        }
+    }
+
+    /// Edit's run could not read its page: the view that started it may try again after Manage Languages.
+    fn auto_ocr_could_not_read(&mut self, run: AutoOcr) {
+        if let Some(view) = self.views.iter_mut().find(|v| v.view_key() == run.view) {
+            view.auto_ocr_failed.insert(run.page);
+        }
+    }
+
+    /// `pages` of `doc` were applied. Edit's earlier failure on those that were read is over, in every
+    /// view: after an Undo, closing Manage Languages must not have them read again.
+    pub(crate) fn ocr_was_read(&mut self, doc: DocId, pages: &[OcrPage]) {
+        for view in self.views.iter_mut().filter(|v| v.id == doc) {
+            // A page skipped by the run may have been read again in its review.
+            for page in pages.iter().filter(|p| p.skipped.is_none() || !p.words.is_empty()) {
+                view.auto_ocr_failed.remove(&page.page);
             }
         }
     }
@@ -775,14 +796,15 @@ impl PdfCraftApp {
         Some(ScanToRead { view, doc, page, generation })
     }
 
-    /// Recognize `pages` (0-based; empty = all) of document `id` in the background.
-    fn start_ocr_pages(&mut self, ctx: &egui::Context, id: DocId, pages: &[usize], settings: OcrSettings, automatic: bool) {
+    /// Recognize `pages` (0-based; empty = all) of document `id` in the background. `edited_in`: the
+    /// key of the view whose Edit started it, `None` for a run the user asked for.
+    fn start_ocr_pages(&mut self, ctx: &egui::Context, id: DocId, pages: &[usize], settings: OcrSettings, edited_in: Option<u64>) {
         // What an automatic run's result must still fit when it arrives (see `AutoOcr`).
-        let auto = if automatic {
-            pages.first().map(|&page| AutoOcr { page, generation: self.session.get(id).map_or(0, |d| d.edit_generation()) })
-        } else {
-            None
-        };
+        let auto = edited_in.zip(pages.first()).map(|(view, &page)| AutoOcr {
+            view,
+            page,
+            generation: self.session.get(id).map_or(0, |d| d.edit_generation()),
+        });
         let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
         let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let guard = job.guard.clone();
@@ -1170,7 +1192,7 @@ impl PdfCraftApp {
         if let Some(a) = auto
             && self.session.get(doc).map(|d| d.edit_generation()) != Some(a.generation)
         {
-            if let Some(view) = self.views.iter_mut().find(|v| v.id == doc) {
+            if let Some(view) = self.views.iter_mut().find(|v| v.view_key() == a.view) {
                 view.auto_ocr_tried.remove(&a.page);
             }
             return;
@@ -1180,15 +1202,19 @@ impl PdfCraftApp {
             Err(e) => {
                 // Nothing was read, for want of a language pack, say: the page counts as tried, so an
                 // edit doesn't bring the error back, until Manage Languages may have added the pack.
-                if let Some(a) = auto
-                    && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
-                {
-                    view.auto_ocr_failed.insert(a.page);
+                if let Some(a) = auto {
+                    self.auto_ocr_could_not_read(a);
                 }
                 self.notify_error(e);
                 return;
             }
         };
+        // The run went through but the engine failed on the page itself.
+        if let Some(a) = auto
+            && found.iter().any(|p| p.page == a.page && p.failed)
+        {
+            self.auto_ocr_could_not_read(a);
+        }
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
@@ -1208,6 +1234,7 @@ impl PdfCraftApp {
         // redacted, while the worker was out); its reason says so.
         match self.session.apply_ocr_checked(doc, &found, &guard) {
             Ok(words) => {
+                self.ocr_was_read(doc, &found);
                 if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
                     && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
                 {
@@ -1400,7 +1427,7 @@ mod tests {
             confidence,
             source: "ocrs".into(),
         };
-        OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes }
+        OcrPage { page: 0, words: vec![word], already_on_page: 0, failed: false, skipped: None, notes }
     }
 
     /// A run on the active document, as the start of one leaves it.
@@ -1412,7 +1439,7 @@ mod tests {
             count: Arc::default(),
             guard: app.session.ocr_guard(doc).unwrap(),
             generation: app.session.get(doc).unwrap().content_generation(),
-            automatic: automatic.then_some(AutoOcr { page: 0, generation }),
+            automatic: automatic.then_some(AutoOcr { view: app.views[0].view_key(), page: 0, generation }),
             editable,
             language: "en".into(),
         }
@@ -1499,9 +1526,13 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_page_edit_could_not_read_is_tried_again_after_manage_languages() {
-        for (result, again) in
-            [(Err("Install the deu.traineddata language pack".to_string()), Some(0)), (Ok(vec![one_word_page(None, Vec::new())]), None)]
-        {
+        let unread = |failed| OcrPage { words: Vec::new(), failed, skipped: Some("why".into()), ..one_word_page(None, Vec::new()) };
+        for (result, again) in [
+            (Err("Install the deu.traineddata language pack".to_string()), Some(0)),
+            (Ok(vec![unread(true)]), Some(0)),
+            (Ok(vec![unread(false)]), None),
+            (Ok(vec![one_word_page(None, Vec::new())]), None),
+        ] {
             let (mut app, jobs) = app_on_manual_jobs();
             let id = app.active_ids().unwrap().1;
             app.ocr_run = Some(run_of(&app, true, false));
@@ -1510,6 +1541,50 @@ mod tests {
             app.poll_ocr(&egui::Context::default());
             close_dialogs(&mut app);
             assert_eq!(found(&mut app), None, "not again by itself");
+            app.ocr_models_loaded();
+            assert_eq!(found(&mut app), again);
+        }
+    }
+
+    /// Split view: the failure belongs to the view whose Edit started the run, not to the document's first.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_automatic_run_is_remembered_in_the_view_that_started_it() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        app.split_tab(&egui::Context::default(), 0, false);
+        assert_eq!(app.views.iter().filter(|v| v.id == id).count(), 2, "the document shows twice");
+        let mut run = run_of(&app, true, false);
+        run.automatic = run.automatic.map(|a| AutoOcr { view: app.views[1].view_key(), ..a });
+        app.views[1].auto_ocr_tried.insert(0);
+        app.ocr_run = Some(run);
+        deliver(&app, &jobs, id, Err("no pack".into()));
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.views[0].auto_ocr_failed.is_empty(), "the other view started nothing");
+        app.ocr_models_loaded();
+        assert!(app.views[1].auto_ocr_tried.is_empty(), "the view that started it may try again");
+    }
+
+    /// Edit could not read the page, the user recognized it and undid that: it stays undone after Manage
+    /// Languages. A page the user's own run could not read either is still tried again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_page_recognized_by_hand_is_not_read_again_after_undo() {
+        for (failed, again) in [(false, None), (true, Some(0))] {
+            let (mut app, jobs) = app_on_manual_jobs();
+            let id = app.active_ids().unwrap().1;
+            app.views[0].auto_ocr_tried.insert(0);
+            app.views[0].auto_ocr_failed.insert(0);
+            app.ocr_run = Some(run_of(&app, false, false));
+            let mut page = one_word_page(None, Vec::new());
+            if failed {
+                page = OcrPage { words: Vec::new(), failed, skipped: Some("no pack".into()), ..page };
+            }
+            deliver(&app, &jobs, id, Ok(vec![page]));
+            app.poll_ocr(&egui::Context::default());
+            if !failed {
+                assert!(app.session.undo(id).is_ok(), "the recognition is undone");
+            }
             app.ocr_models_loaded();
             assert_eq!(found(&mut app), again);
         }

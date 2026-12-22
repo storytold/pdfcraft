@@ -68,10 +68,7 @@ pub fn install(dir: &Path, p: &Pack) -> Result<(), String> {
         .limit(p.bytes as u64 + 1)
         .read_to_vec()
         .map_err(|e| e.to_string())?;
-    let mut hash = Sha1::new();
-    hash.update(format!("blob {}\0", data.len()));
-    hash.update(&data);
-    if data.len() != p.bytes || hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>() != p.blob {
+    if data.len() != p.bytes || !is_downloadable(p, &blob_id(&data)) {
         return Err("Language pack did not match the pinned Tesseract release.".into());
     }
     tmp.write_all(&data).and_then(|()| tmp.as_file().sync_all()).map_err(|e| e.to_string())?;
@@ -79,7 +76,31 @@ pub fn install(dir: &Path, p: &Pack) -> Result<(), String> {
     Ok(())
 }
 
-pub fn remove(dir: &Path, p: &Pack) -> Result<(), String> {
+/// Git's blob id of `data`, as the catalog names its files.
+fn blob_id(data: &[u8]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", data.len()));
+    hash.update(data);
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Identifies the contents of the installed file of `p`, for [`remove`] and [`is_downloadable`].
+pub fn fingerprint(dir: &Path, p: &Pack) -> Result<String, String> {
+    fs::read(dir.join(format!("{}.traineddata", p.model))).map(|data| blob_id(&data)).map_err(|e| e.to_string())
+}
+
+/// Whether the file with this [`fingerprint`] is the one [`install`] downloads, so that it can be
+/// had again after a deletion. Another program's version of the model is not.
+pub fn is_downloadable(p: &Pack, fingerprint: &str) -> bool {
+    fingerprint == p.blob
+}
+
+/// Deletes the installed file of `p`, if it is still the one with this [`fingerprint`]: other
+/// programs share Tesseract's folder and may have replaced it since.
+pub fn remove(dir: &Path, p: &Pack, expected: &str) -> Result<(), String> {
+    if fingerprint(dir, p)? != expected {
+        return Err(format!("{}.traineddata has changed, so it was not deleted.", p.model));
+    }
     fs::remove_file(dir.join(format!("{}.traineddata", p.model))).map_err(|e| e.to_string())
 }
 
@@ -95,7 +116,24 @@ mod tests {
         assert!(installed(dir.path(), german));
         assert!(install(dir.path(), german).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        remove(dir.path(), german).unwrap();
+        let id = fingerprint(dir.path(), german).unwrap();
+        assert!(is_downloadable(german, &id));
+        remove(dir.path(), german, &id).unwrap();
+        assert!(!installed(dir.path(), german));
+    }
+    /// Only the file that was looked at is deleted, not one another program has put in its place.
+    #[test]
+    fn a_pack_replaced_since_it_was_looked_at_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let german = pack("de").unwrap();
+        let file = dir.path().join("deu.traineddata");
+        fs::write(&file, "one version").unwrap();
+        let seen = fingerprint(dir.path(), german).unwrap();
+        assert!(!is_downloadable(german, &seen), "not the catalog's file");
+        fs::write(&file, "two version").unwrap();
+        assert!(remove(dir.path(), german, &seen).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "two version", "left alone");
+        remove(dir.path(), german, &fingerprint(dir.path(), german).unwrap()).unwrap();
         assert!(!installed(dir.path(), german));
     }
     #[test]
