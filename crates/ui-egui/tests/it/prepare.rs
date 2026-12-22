@@ -152,6 +152,15 @@ fn card_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
+/// Click the calculation notice's Undo button even when the main toolbar also offers Undo.
+fn undo_calculation_card(h: &Harness<'static, PdfCraftApp>) {
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    let mut buttons = h.query_all_by_role_and_label(Role::Button, "Undo").filter(|button| !toolbar.contains_rect(button.rect()));
+    let button = buttons.next().expect("the calculation notice offers Undo");
+    assert!(buttons.next().is_none(), "only one calculation notice offers Undo");
+    button.click();
+}
+
 fn text_center_near(h: &Harness<'static, PdfCraftApp>, label: &str, expected: Pos2) -> Option<Pos2> {
     h.output()
         .shapes
@@ -1884,7 +1893,7 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_some());
     assert!(h.query_by_label("Fix order").is_none());
     // Its Undo takes Fix order back.
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     assert_eq!(order(&h), ["other", "total", "sub"]);
     // A row selects its field.
@@ -2141,7 +2150,7 @@ fn a_formula_reading_a_missing_field_has_its_own_card() {
     h.state_mut().apply_edit(&ctx_h, Edit::SetCalculationOrder { names: vec!["rows".into(), "sub".into()] });
     h.run_steps(3);
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_none(), "still no all-clear");
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     let order: Vec<String> = {
         let s = h.state();
