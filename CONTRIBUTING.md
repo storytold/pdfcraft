@@ -2,7 +2,7 @@
 
 Thanks for helping. This page is the short version. The full rules live in
 [`CLAUDE.md`](CLAUDE.md), [`AGENTS.md`](AGENTS.md) and the
-[pull request template](.github/pull_request_template.md); where they differ from this page, they
+[pull request template](https://github.com/storytold/.github/blob/main/.github/pull_request_template.md); where they differ from this page, they
 win.
 
 ## Workflow
@@ -16,7 +16,8 @@ win.
    ```
    If an open PR already covers it, review or build on that PR instead of opening a competing
    one. If a merged fix is already on `main`, the report likely came from an older build.
-3. **Fork** if you do not have write access: `gh repo fork --remote`.
+3. **Fork** if you do not have write access: `gh repo fork storytold/pdfcraft --clone`, then work
+   in the `pdfcraft` folder it creates. In a checkout you already have, use `gh repo fork --remote`.
 4. **Branch** from an up-to-date `main` as `<type>/<slug>` (`feat/`, `fix/`, `docs/`, `chore/`,
    `refactor/`), for example `fix/radio-delete`. `main` is never pushed to directly.
 5. **Make the change.** New behaviour needs a test at the right scale: property, unit, crate
@@ -37,16 +38,17 @@ win.
    `timeout` stops a build that hangs. Linux has it. On macOS, `brew install coreutils` provides
    it as `gtimeout` (and as `timeout` when Homebrew's `gnubin` directory is on your `PATH`). On
    Windows, `timeout` is a different command: leave the prefix off and watch the build yourself.
-7. **Open a PR into `main`** with `gh pr create`, fill in the template's checklists, and add
+   In PowerShell, set the package with `$CRATE = "pdfcraft-sign"`.
+7. **Open a PR into `main`** with `gh pr create`, fill in the template, and add
    `Fixes #123` if there is an issue. Merge only when CI is green.
-8. **Rebase on the same day that `main` moves.** `main` takes hundreds of commits a day, so a PR
-   that sits goes stale quickly.
+8. **Merge `main` into your PR only when a reviewer or maintainer asks.** Every push reruns CI and
+   resets reviews, and a conflict alone is not a reason to push.
 
 ## Hard rules
 
 These are the reasons a PR gets rejected.
 
-- **Provenance.** Read [`AGENTS.md`](AGENTS.md) §1 before adding any asset.
+- **Provenance.** Read "Clean room and licences" in [`AGENTS.md`](AGENTS.md) before adding any asset.
   - No assets from Adobe products, and no Adobe icon recreated, traced or imitated.
   - Do not add font files here; new fonts go to
     [storytold/craft-fonts](https://github.com/storytold/craft-fonts). The Latin UI fonts already
@@ -56,8 +58,7 @@ These are the reasons a PR gets rejected.
   - Behaviour comes from the specification (ISO 32000-2, the Arlington model) or black-box
     observation, never from reading another implementation's source.
   - Every new asset has an entry in `ATTRIBUTION.toml`.
-- **Never crash.** Every PDF, script, MCP call, settings file and keystroke is untrusted input
-  ([`AGENTS.md`](AGENTS.md) §4).
+- **Never crash.** Every PDF, script, MCP call, settings file and keystroke is untrusted input.
   - No `unwrap`/`expect`/`panic!`/`unreachable!`/`todo!`/`unimplemented!` outside tests
     unless provably infallible, with a comment saying why.
   - No indexing or slicing with input-derived positions; use `get`, and slice strings only at
