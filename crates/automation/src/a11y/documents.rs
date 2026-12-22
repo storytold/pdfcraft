@@ -309,7 +309,7 @@ impl Automation {
             crate::Content::Json(json!({
                 "page": new_page + 1,
                 "other_page": old_page + 1,
-                "new_page_at": [-image.request.origin[0], -image.request.origin[1]],
+                "new_page_at": image.request.origin.map(|v| 0.0 - v),
                 "warnings": warnings,
             })),
         ])

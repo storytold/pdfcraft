@@ -208,17 +208,20 @@ struct Extent {
 impl Extent {
     /// Of pages of these display sizes, in points, at `scale`; no `old` when it isn't drawn.
     fn of(new: [f32; 2], old: Option<[f32; 2]>, placement: Placement, scale: f32) -> Self {
-        let Placement { scale: s, offset } = placement;
         let old = old.filter(|_| placement.usable());
+        let px = |points: f64| points * f64::from(scale);
         let mut extent = Self { origin: [0.0; 2], size: [0.0; 2] };
         for i in 0..2 {
-            let (mut lo, mut hi) = (0.0, f64::from(new[i]));
+            let (mut lo, mut hi) = (0.0, px(f64::from(new[i])));
             if let Some(old) = old {
-                (lo, hi) = (offset[i].min(lo), (offset[i] + s * f64::from(old[i])).max(hi));
+                let at = px(placement.offset[i]);
+                // Drawing takes the placement to a whole pixel, up to half of one either way.
+                let slack = if (at - at.round()).abs() < 0.01 { 0.0 } else { 0.5 };
+                (lo, hi) = ((at - slack).min(lo), (at + px(placement.scale * f64::from(old[i])) + slack).max(hi));
             }
-            extent.origin[i] = (lo * f64::from(scale)).floor();
-            // Rounded up as `device_pixels` does, float noise aside.
-            extent.size[i] = (hi * f64::from(scale) - extent.origin[i] - 0.01).ceil().max(1.0);
+            // Out to whole pixels, float noise aside, as `device_pixels` does.
+            extent.origin[i] = (lo + 0.01).floor();
+            extent.size[i] = (hi - extent.origin[i] - 0.01).ceil().max(1.0);
         }
         extent
     }
@@ -317,7 +320,12 @@ impl OverlayRenderer {
                 // the nearest: a hair short of one, rounding down would shift a whole pixel.
                 let [ox, oy] = req.placement.offset.map(|o| (o * f64::from(scale)).round());
                 let region = Region { x: x - ox, y: y - oy, w: mw, h: mh };
-                ink_of(&mut self.old, req.old_page, size, req.placement.old_scale(scale), region, true, &mut out)
+                if region.x.is_finite() && region.y.is_finite() {
+                    ink_of(&mut self.old, req.old_page, size, req.placement.old_scale(scale), region, true, &mut out)
+                } else {
+                    out.errors.push(UNPLACED.into());
+                    None
+                }
             }
             None => {
                 out.errors.push(format!("the old file has no page {}", req.old_page.saturating_add(1)));
@@ -996,5 +1004,46 @@ mod tests {
         let left_out = at(500.0);
         assert_eq!((left_out.width, left_out.height), (200, 100), "no blank room for it");
         assert_eq!(left_out.errors.len(), 1, "{:?}", left_out.errors);
+    }
+
+    #[test]
+    fn a_placement_past_any_number_says_so() {
+        let (s, old, new) = revisions();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let placement = Placement { scale: 1.0, offset: [1e308, 0.0] };
+        let style = OverlayStyle { solid_lines: false, ..Default::default() };
+        let req = OverlayRequest { old_page: 0, new_page: 0, scale: 2.0, origin: [0.0, 0.0], size: [400, 200], placement, style };
+        let image = r.render(req);
+        assert_eq!(image.errors, [UNPLACED]);
+        assert_eq!(px(&image.rgba, 400, 300, 100), [0, 128, 128], "the new revision is still drawn");
+    }
+
+    #[test]
+    fn no_edge_of_a_placed_page_is_cut_off() {
+        // The old page is black to its edges; drawn with room to spare, it shows nothing past
+        // what the whole-page image covers, wherever it is placed and however fine the ink.
+        let mut s = Session::new();
+        let (old, new) = (open(&mut s, 31, 23, "0 0 0 rg 0 0 31 23 re f\n"), open(&mut s, 30, 20, ""));
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        for dpi in [36.0, 72.0, 100.0, 144.0] {
+            for solid_lines in [false, true] {
+                for at in [-7.3, -0.5, -0.26, 0.0, 0.3, 0.5, 0.74, 5.9] {
+                    for size in [0.97, 1.0, 1.013] {
+                        let placement = Placement { scale: size, offset: [at, -at] };
+                        let style = OverlayStyle { solid_lines, ..Default::default() };
+                        let whole = s.overlay_page(old, new, PageOverlay { old_page: 0, new_page: 0, dpi, placement, style }).unwrap();
+                        let [ox, oy] = whole.request.origin;
+                        let (w, h) = (whole.width + 8, whole.height + 8);
+                        let roomy = r.render(OverlayRequest { origin: [ox - 4.0, oy - 4.0], size: [w, h], ..whole.request });
+                        for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                            let inside = (4..w - 4).contains(&x) && (4..h - 4).contains(&y);
+                            let want = if inside { px(&whole.rgba, whole.width, x - 4, y - 4) } else { [255; 3] };
+                            let near = px(&roomy.rgba, w, x, y).iter().zip(want).all(|(a, b)| a.abs_diff(b) < 6);
+                            assert!(near, "{dpi} dpi, solid {solid_lines}, at {at}, size {size}: pixel {x}, {y}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
