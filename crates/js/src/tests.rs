@@ -3716,6 +3716,11 @@ fn layer_page_filter_reports_document_wide_results() {
         assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
         assert!(o.layers.is_empty(), "{script}");
     }
+    // Reading page by page reports the limitation once (#10855).
+    let script = "getOCGs(0); getOCGs(1); getOCGs(0)[0].name";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1, "{:?}", o.console);
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
