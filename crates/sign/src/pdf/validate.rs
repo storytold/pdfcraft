@@ -484,12 +484,23 @@ fn push_modification_detail(info: &mut SignatureInfo) -> bool {
     }
 }
 
+/// Appends the explanation for locked fields that could not be compared with the signed version.
+fn push_unchecked_locks_detail(info: &mut SignatureInfo) {
+    info.details.push(Detail::of(
+        "The signature could not be checked ({}).",
+        Fill::Reason("the fields this signature locks could not all be compared with the signed version".into()),
+    ));
+}
+
 /// Classifies later revisions and appends their explanation without changing `info.status`.
 /// Used on early exits once the byte range has checked out so a refused signature over an earlier
 /// revision never falsely reports `Modification::None`.
 fn record_later_revisions(doc: &Document, bytes: &[u8], covered: usize, info: &mut SignatureInfo, cache: &DigestCache) {
-    let _ = classify_later_revisions(doc, bytes, covered, info, cache);
-    push_modification_detail(info);
+    let locks = classify_later_revisions(doc, bytes, covered, info, cache);
+    let disallowed = push_modification_detail(info);
+    if locks == Locked::Unchecked && !disallowed {
+        push_unchecked_locks_detail(info);
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
@@ -529,10 +540,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     // A lock that could not be read or compared proves nothing either way: the changes may touch
     // a field it locks, so the signature is not Valid.
     if locks == Locked::Unchecked && !problems {
-        info.details.push(Detail::of(
-            "The signature could not be checked ({}).",
-            Fill::Reason("the fields this signature locks could not all be compared with the signed version".into()),
-        ));
+        push_unchecked_locks_detail(info);
         if !revoked {
             info.status = Status::Unknown;
         }

@@ -263,3 +263,59 @@ fn an_unreadable_lock_leaves_a_later_fill_unknown() {
     let s = approval(&edit_after(&bytes, fill(AMOUNT, "999999")), &trust);
     assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
 }
+
+/// Early refusals (e.g. unreadable CMS, unknown digest OID) still explain when locked fields
+/// could not be compared, without changing the existing `Invalid` or `Unknown` status.
+#[test]
+fn early_refusal_keeps_unchecked_lock_explanation() {
+    let (bytes, trust) = signed("/Lock << /Type /SigFieldLock /Action /Include /Fields (amount) >>");
+    let altered = edit_after(&bytes, fill(AMOUNT, "999999"));
+    let doc = open(&altered);
+    let br = doc
+        .scan_objects()
+        .find_map(|(_, o)| {
+            let d = o.as_dict()?;
+            let Object::Array(a) = d.get(b"ByteRange")? else { return None };
+            Some(a.iter().filter_map(|x| x.as_f64().map(|n| n as usize)).collect::<Vec<_>>())
+        })
+        .expect("expected ByteRange array");
+    let (start, end) = (br[1] + 1, br[2] - 1);
+
+    // 1. Unreadable CMS: flip leading ContentInfo tag 0x30 -> 0x31 (status Invalid).
+    let mut unreadable = altered.clone();
+    assert_eq!(&unreadable[start..start + 2], b"30");
+    unreadable[start + 1] = b'1';
+    let s = approval(&unreadable, &trust);
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    assert_eq!(s.modification, Modification::Allowed(vec![kind::FORM_FILL]), "{:?}", s.details);
+    assert!(
+        s.details.iter().any(|d| d.message.contains("the fields this signature locks could not all be compared")),
+        "missing unchecked-lock detail: {:?}",
+        s.details
+    );
+
+    // 2. Unknown digest OID: change SHA-256 (..04 02 01) to ..04 02 7F (status Unknown).
+    let mut unknown = altered.clone();
+    let needle = b"608648016503040201";
+    let mut replaced = 0;
+    let mut i = start;
+    while i + needle.len() <= end {
+        if unknown[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            unknown[i + needle.len() - 2] = b'7';
+            unknown[i + needle.len() - 1] = b'f';
+            replaced += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    assert!(replaced > 0, "expected SHA-256 OID in /Contents");
+    let s = approval(&unknown, &trust);
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert_eq!(s.modification, Modification::Allowed(vec![kind::FORM_FILL]), "{:?}", s.details);
+    assert!(
+        s.details.iter().any(|d| d.message.contains("the fields this signature locks could not all be compared")),
+        "missing unchecked-lock detail: {:?}",
+        s.details
+    );
+}
