@@ -16,6 +16,8 @@ pub(super) mod marks_picture;
 pub(super) mod marks_ui;
 pub(crate) mod page_dialogs;
 pub(crate) mod page_props;
+pub(super) mod page_scale_shared_ui;
+pub(super) mod page_scale_ui;
 pub(super) mod pageboxes;
 pub(crate) use pageboxes::unit_kind;
 mod pin_tools;

@@ -54,6 +54,8 @@ pub enum RightPanel {
     Search,
     /// Compare files: the differences.
     Compare,
+    /// Properties of the selected object.
+    Properties,
 }
 
 /// Quick-action bar tools (the vertical floating strip).
