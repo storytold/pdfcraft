@@ -142,7 +142,8 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
     rises with quality). An image that misses even at the setting's quality stays as it was
     (`WhenMissed::KeepImage`, the default: not resampled either) or is written at that quality
     (`WriteAtQuality`); `Report::images_dissimilar` counts both. Trial JPEGs are paid from the
-    allowance; a search it cuts short counts the image as refused, not dissimilar.
+    allowance; a search it cuts short counts the image as refused, not dissimilar. An image whose setting-quality trial can't be made (a side the JPEG encoder
+    rejects, say) is written as without a target, and isn't counted dissimilar.
 - **Threads**: pictures are worked out on up to half the machine's processors (at most 8, one on
   the web), and as many as 1 GiB holds of the largest picture. Those threads go at low priority
   where the system allows it, so other programs go first; pictures done on the calling thread keep

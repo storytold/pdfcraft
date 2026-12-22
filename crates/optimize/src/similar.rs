@@ -27,17 +27,19 @@ pub(crate) struct Found {
 }
 
 /// The lowest quality in `1..=ceiling` whose `score` reaches `target`, by bisection; `score(q)`
-/// is `None` when the trial couldn't be made. A ceiling that misses (or can't be scored) is
-/// `missed`, and then `when_missed` says what to do.
-pub(crate) fn search(ceiling: u8, target: f64, when_missed: WhenMissed, mut score: impl FnMut(u8) -> Option<f64>) -> Found {
+/// is `None` when the trial couldn't be made. A ceiling that scores below `target` is `missed`,
+/// and then `when_missed` says what to do; a ceiling that can't be scored at all has no verdict
+/// ([`Unsearched::Unscored`]). A failed trial below the ceiling counts as not passing.
+pub(crate) fn search(ceiling: u8, target: f64, when_missed: WhenMissed, mut score: impl FnMut(u8) -> Option<f64>) -> Result<Found, Unsearched> {
     let ceiling = ceiling.clamp(1, 100);
     let passes = |s: Option<f64>| s.is_some_and(|s| s >= target);
-    if !passes(score(ceiling)) {
+    let top = score(ceiling).ok_or(Unsearched::Unscored)?;
+    if top < target {
         let pick = match when_missed {
             WhenMissed::KeepImage => Pick::Keep,
             WhenMissed::WriteAtQuality => Pick::Quality(ceiling),
         };
-        return Found { pick, missed: true };
+        return Ok(Found { pick, missed: true });
     }
     let (mut lo, mut hi) = (1u8, ceiling);
     while lo < hi {
@@ -49,13 +51,14 @@ pub(crate) fn search(ceiling: u8, target: f64, when_missed: WhenMissed, mut scor
             lo = mid.saturating_add(1);
         }
     }
-    Found { pick: Pick::Quality(hi), missed: false }
+    Ok(Found { pick: Pick::Quality(hi), missed: false })
 }
 
 /// The quality to write `px` (8-bit, `n` components, `w` × `h`) at, searched below `ceiling`
 /// for `similarity`; [`Unsearched::Invalid`] when the target isn't a fraction above 0 and at most
-/// 1 (the ceiling is written as without a target), [`Unsearched::Interrupted`] when the allowance
-/// cut the search short (no verdict, so no replacement).
+/// 1, [`Unsearched::Unscored`] when the ceiling trial can't be made (both: the ceiling is written
+/// as without a target), [`Unsearched::Interrupted`] when the allowance cut the search short (no
+/// verdict, so no replacement).
 pub(crate) fn jpeg_quality(
     px: &[u8],
     (n, w, h): (usize, u32, u32),
@@ -83,7 +86,7 @@ pub(crate) fn jpeg_quality(
     };
     let found = search(ceiling, target, similarity.when_missed, score);
     // A search the allowance cut short has no verdict: the image is refused, not dissimilar.
-    if refused { Err(Unsearched::Interrupted) } else { Ok(found) }
+    if refused { Err(Unsearched::Interrupted) } else { found }
 }
 
 /// Why [`jpeg_quality`] has no verdict.
@@ -93,6 +96,8 @@ pub(crate) enum Unsearched {
     Invalid,
     /// The allowance ran out part-way through the trials.
     Interrupted,
+    /// The ceiling trial couldn't be encoded, decoded or scored: similarity was never measured.
+    Unscored,
 }
 
 #[cfg(test)]
@@ -110,21 +115,36 @@ mod tests {
             trials += 1;
             linear(q)
         });
-        assert_eq!(found, Found { pick: Pick::Quality(95), missed: false });
+        assert_eq!(found, Ok(Found { pick: Pick::Quality(95), missed: false }));
         assert!(trials <= 8, "{trials}");
     }
 
     #[test]
     fn a_missed_target_keeps_the_image_or_writes_the_ceiling() {
-        assert_eq!(search(60, 0.99, WhenMissed::KeepImage, linear), Found { pick: Pick::Keep, missed: true });
-        assert_eq!(search(60, 0.99, WhenMissed::WriteAtQuality, linear), Found { pick: Pick::Quality(60), missed: true });
-        assert_eq!(search(60, 0.5, WhenMissed::KeepImage, |_| None), Found { pick: Pick::Keep, missed: true }, "nothing scored");
+        assert_eq!(search(60, 0.99, WhenMissed::KeepImage, linear), Ok(Found { pick: Pick::Keep, missed: true }));
+        assert_eq!(search(60, 0.99, WhenMissed::WriteAtQuality, linear), Ok(Found { pick: Pick::Quality(60), missed: true }));
+    }
+
+    #[test]
+    fn a_ceiling_that_cannot_be_scored_is_no_verdict_not_a_miss() {
+        assert_eq!(search(60, 0.5, WhenMissed::KeepImage, |_| None), Err(Unsearched::Unscored));
+        assert_eq!(search(60, 0.5, WhenMissed::WriteAtQuality, |_| None), Err(Unsearched::Unscored));
+    }
+
+    #[test]
+    fn a_wide_image_the_encoder_rejects_is_not_dissimilar() {
+        // 70000 wide: past the JPEG codec's 65535 side limit, so no trial can be made; a codec
+        // that lifts the limit makes this test stale, not the code wrong.
+        let px = vec![128u8; 70_000 * 64];
+        let s = JpegSimilarity { target: 0.9, when_missed: WhenMissed::KeepImage };
+        let mut budget = ImageBudget::with_work(u64::MAX);
+        assert_eq!(jpeg_quality(&px, (1, 70_000, 64), 60, s, &mut budget), Err(Unsearched::Unscored));
     }
 
     #[test]
     fn a_target_met_only_at_the_ceiling_picks_the_ceiling() {
-        assert_eq!(search(60, 0.6, WhenMissed::KeepImage, linear), Found { pick: Pick::Quality(60), missed: false });
-        assert_eq!(search(1, 0.01, WhenMissed::KeepImage, linear), Found { pick: Pick::Quality(1), missed: false });
+        assert_eq!(search(60, 0.6, WhenMissed::KeepImage, linear), Ok(Found { pick: Pick::Quality(60), missed: false }));
+        assert_eq!(search(1, 0.01, WhenMissed::KeepImage, linear), Ok(Found { pick: Pick::Quality(1), missed: false }));
     }
 
     #[test]

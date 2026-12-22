@@ -876,7 +876,7 @@ fn process(
             }
             // No verdict: the image stays, and the allowance has counted it refused.
             Err(Unsearched::Interrupted) => return None,
-            Err(Unsearched::Invalid) => settings.compression,
+            Err(Unsearched::Invalid | Unsearched::Unscored) => settings.compression,
         },
         (c, _) => c,
     };
