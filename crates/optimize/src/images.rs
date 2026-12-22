@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
+use crate::predict::{self, FlatePredictor, Layout};
 use crate::{Compression, ImageSettings, MonoCompression, MonoSettings, OptimizeError, Report, Settings, Stage};
 
 /// Images with more pixels than this are left alone (memory).
@@ -72,7 +73,9 @@ struct Walk<'a> {
     budget: DecodeBudget,
     /// False once a use may have been missed (depth or work limit).
     complete: bool,
-    out: HashMap<ObjRef, f64>,
+    out: HashMap<ObjRef, ImageMeasurement>,
+    /// Reports retain measurable uses separately from unusable transforms.
+    reporting: bool,
     /// Images drawn or listed at least once where `/DefaultGray` or `/DefaultRGB` is in force, by
     /// object number: a reference with another generation reaches the same image.
     defaults: HashSet<u32>,
@@ -147,11 +150,31 @@ impl Walk<'_> {
                         Some(b"Image") => {
                             let (w, h) = (s.dict.int(b"Width").unwrap_or(0) as f64, s.dict.int(b"Height").unwrap_or(0) as f64);
                             let [a, b, c, d, ..] = top.0;
-                            let (sx, sy) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());
-                            if w > 0.0 && h > 0.0 && sx > 1e-6 && sy > 1e-6 {
-                                let ppi = (w / (sx / 72.0)).min(h / (sy / 72.0));
-                                let e = self.out.entry(r).or_insert(f64::INFINITY);
-                                *e = e.min(ppi);
+                            let (sx, sy) = (a.hypot(b), c.hypot(d));
+                            let measurable = w > 0.0 && h > 0.0 && sx > 1e-6 && sy > 1e-6;
+                            let ppi = (w / (sx / 72.0)).min(h / (sy / 72.0));
+                            let measurement = ImageMeasurement {
+                                ppi,
+                                pixels: [
+                                    s.dict.int(b"Width").and_then(|n| n.try_into().ok()).unwrap_or(0),
+                                    s.dict.int(b"Height").and_then(|n| n.try_into().ok()).unwrap_or(0),
+                                ],
+                                size_pt: [sx, sy],
+                                in_form: !self.path.is_empty(),
+                                unmeasurable: 0,
+                            };
+                            if self.reporting && (!measurable || !ppi.is_finite() || !sx.is_finite() || !sy.is_finite()) {
+                                // An overflowing use must not erase a known low-resolution use.
+                                // Direct unusable placements are counted by the page inventory.
+                                let e = self.out.entry(r).or_insert(ImageMeasurement { ppi: f64::NAN, ..measurement });
+                                if measurement.in_form {
+                                    e.unmeasurable = e.unmeasurable.saturating_add(1);
+                                }
+                            } else if measurable {
+                                let e = self.out.entry(r).or_insert(measurement);
+                                if ppi < e.ppi || (self.reporting && !e.ppi.is_finite()) {
+                                    *e = ImageMeasurement { unmeasurable: e.unmeasurable, ..measurement };
+                                }
                             }
                             if defaults {
                                 self.defaults.insert(r.num);
@@ -261,20 +284,42 @@ fn remaps_device_spaces(doc: &Document, resources: &Dict) -> bool {
 /// decode within its budget or is damaged partway, every image is given `INFINITY` (never
 /// resampled), since its largest use may be among those missed.
 pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, f64> {
-    let Ok((ppi, ..)) = walk_pages(doc, pages, &mut |_| true) else { return HashMap::new() };
-    ppi
+    let Ok((images, ..)) = walk_pages(doc, pages, false, &mut |_| true) else { return HashMap::new() };
+    images.into_iter().map(|(r, image)| (r, image.ppi)).collect()
+}
+
+/// An image's lowest-resolution placement, with dimensions from that same use.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageMeasurement {
+    /// Minimum pixels per inch over measurable uses; NaN if none, infinity if the walk was incomplete.
+    pub ppi: f64,
+    /// Pixel dimensions, or zero for a dimension outside the supported `u32` range.
+    pub pixels: [u32; 2],
+    /// Length of each transformed image axis in physical points, including the page's UserUnit.
+    pub size_pt: [f64; 2],
+    /// Whether the selected placement is inside a Form rather than directly on the page.
+    pub in_form: bool,
+    /// Unmeasurable Form placements encountered separately from the selected finite use.
+    pub unmeasurable: usize,
+}
+
+/// The lowest-ppi measurable placement, retaining its dimensions and counting unusable Form uses.
+/// On a tie the first placement wins. Dimensions must not be used when `ppi` is not finite.
+pub fn image_measurements(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, ImageMeasurement> {
+    let Ok((images, ..)) = walk_pages(doc, pages, true, &mut |_| true) else { return HashMap::new() };
+    images
 }
 
 /// What a walk of the pages found: each image's resolution, the images under remapped device
 /// spaces, and the references followed.
-type PagesWalked = (HashMap<ObjRef, f64>, HashSet<u32>, Read);
+type PagesWalked = (HashMap<ObjRef, ImageMeasurement>, HashSet<u32>, Read);
 
 /// [`effective_resolutions`], the images drawn or listed where `/DefaultGray` or `/DefaultRGB` is
 /// in force, by object number (all of them when a use may have been missed), and the references
 /// followed to reach them.
 ///
 /// `tick` hears how many pages are done, and stops the walk by returning false.
-fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
+fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
     let mut walk = Walk {
         doc,
         path: Vec::new(),
@@ -284,6 +329,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> b
         budget: DecodeBudget::page(),
         complete: true,
         out: HashMap::new(),
+        reporting,
         defaults: HashSet::new(),
         read: Read::default(),
     };
@@ -306,7 +352,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], tick: &mut dyn FnMut(usize) -> b
         walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
     }
     if !walk.complete {
-        walk.out.values_mut().for_each(|v| *v = f64::INFINITY);
+        walk.out.values_mut().for_each(|v| v.ppi = f64::INFINITY);
         walk.defaults.extend(walk.out.keys().map(|r| r.num));
     }
     Ok((walk.out, walk.defaults, walk.read))
@@ -588,10 +634,15 @@ const MAX_HEADER_STEPS: usize = 4096;
 /// by the step count, not by the size of the stream. That matters: Optimize asks again for every
 /// group of fragments it tries, and the same image can be drawn many times.
 fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
+    jpeg_header_info(data).map(|(flag, _)| flag)
+}
+
+fn jpeg_header_info(data: &[u8]) -> Option<(Option<u8>, bool)> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
     let mut flag = None;
+    let mut rgb_ids = false;
     let mut i = 2usize;
     // Reading past the end returns.
     for _ in 0..MAX_HEADER_STEPS {
@@ -606,7 +657,7 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
             // A fill byte before the marker.
             0xFF => i = i.checked_add(1)?,
             // The first scan (or the end): no header segments after it.
-            0xDA | 0xD9 => return Some(flag),
+            0xDA | 0xD9 => return Some((flag, rgb_ids)),
             // Markers without a segment: TEM, RSTn, SOI.
             0x01 | 0xD0..=0xD8 => i = i.checked_add(2)?,
             _ => {
@@ -619,6 +670,8 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
                 {
                     // Version, flags0 and flags1 (two bytes each), then the transform flag.
                     flag = Some(*rest.get(6)?);
+                } else if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && segment.get(5) == Some(&3) {
+                    rgb_ids = [segment.get(6).copied(), segment.get(9).copied(), segment.get(12).copied()] == [Some(b'R'), Some(b'G'), Some(b'B')];
                 }
                 i = end;
             }
@@ -632,27 +685,21 @@ fn adobe_transform(data: &[u8]) -> Option<Option<u8>> {
 /// of components), is too large, or its decoder reads the samples otherwise (for example
 /// components named R, G and B, which decoders take as stored, while `ycc` says YCbCr).
 fn jpeg_samples(data: &[u8], w: usize, h: usize, n: usize, ycc: bool) -> Option<Vec<u8>> {
-    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     if (w.checked_mul(h)? as u64) > MAX_PIXELS {
         return None;
     }
-    let options = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::from(u16::MAX)).set_max_height(usize::from(u16::MAX));
-    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);
-    dec.decode_headers().ok()?;
-    if dec.dimensions()? != (w, h) || usize::from(dec.info()?.components) != n {
+    if ycc && n == 3 && jpeg_header_info(data)?.1 {
         return None;
     }
-    let out = match (n, ycc, dec.input_colorspace()?) {
-        (1, _, ColorSpace::Luma) => ColorSpace::Luma,
-        (3, true, ColorSpace::YCbCr) => ColorSpace::RGB,
-        // As stored: no conversion either way. The decoder reports an Adobe marker's 0 as CMYK
-        // until it decodes, and then reads three such components as RGB.
-        (3, false, ColorSpace::YCbCr) => ColorSpace::YCbCr,
-        (3, false, ColorSpace::RGB | ColorSpace::CMYK) => ColorSpace::RGB,
-        _ => return None,
+    let mut limits = craft_jpeg::Limits::default();
+    limits.max_pixels = MAX_PIXELS;
+    let dec = craft_jpeg::decode(data, &limits, if ycc { Some(1) } else { Some(0) }).ok()?;
+    if (dec.width as usize, dec.height as usize) != (w, h) || usize::from(dec.components) != n {
+        return None;
+    }
+    let craft_jpeg::Samples::U8(px) = dec.samples else {
+        return None;
     };
-    dec.set_options(options.jpeg_set_out_colorspace(out));
-    let px = dec.decode().ok()?;
     (px.len() == w.checked_mul(h)?.checked_mul(n)?).then_some(px)
 }
 
@@ -681,11 +728,16 @@ fn scaled<P: image::Pixel<Subpixel = u8> + 'static>(img: &image::ImageBuffer<P, 
 }
 
 pub(crate) fn jpeg(px: &[u8], n: usize, w: u32, h: u32, quality: u8) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
-    let ty = if n == 1 { image::ExtendedColorType::L8 } else { image::ExtendedColorType::Rgb8 };
-    enc.encode(px, w, h, ty).ok()?;
-    Some(out)
+    let layout = if n == 1 { craft_image_codecs::ChannelLayout::Gray } else { craft_image_codecs::ChannelLayout::Rgb };
+    let img = craft_image_codecs::Image::from_u8(w, h, layout, px.to_vec()).ok()?;
+    let opts = craft_image_codecs::EncodeOptions {
+        jpeg_quality: quality.clamp(1, 100),
+        jpeg_format: craft_image_codecs::JpegFormat::Optimized,
+        embed_icc: false,
+        embed_metadata: false,
+        ..Default::default()
+    };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &opts).ok()
 }
 
 /// Whether [`pixels`] reads `s` as it is drawn: a codec it decodes, no decode array that
@@ -712,8 +764,17 @@ pub(crate) fn is_identity_decode(doc: &Document, decode: &Object, n: usize) -> b
 /// A new image stream from 8-bit samples: the original dictionary with the new size and filter.
 /// A decode array is dropped: only images without one, or with the default one, get here. So are
 /// the filter parameters: the samples are decoded, and a JPEG written here is plain YCbCr with no
-/// Adobe marker, which is what a missing /ColorTransform means.
-fn image_stream(old: &Dict, px: &[u8], n: usize, w: u32, h: u32, compression: Compression, was_dct: bool) -> Option<Stream> {
+/// Adobe marker, which is what a missing /ColorTransform means. Flate output is PNG-predicted as
+/// `predictor` says.
+fn image_stream(
+    old: &Dict,
+    px: &[u8],
+    n: usize,
+    (w, h): (u32, u32),
+    compression: Compression,
+    was_dct: bool,
+    predictor: FlatePredictor,
+) -> Option<Stream> {
     let mut d = old.clone();
     for k in [&b"Filter"[..], b"DecodeParms", b"Decode", b"Length", b"DL"] {
         d.remove(k);
@@ -735,7 +796,8 @@ fn image_stream(old: &Dict, px: &[u8], n: usize, w: u32, h: u32, compression: Co
         d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
         Some(Stream::from_raw(d, data))
     } else {
-        Some(Stream::flate(d, px))
+        let layout = Layout { colors: u32::try_from(n).ok()?, bpc: 8, columns: w, rows: h };
+        Some(predict::flate_image(d, px, layout, predictor))
     }
 }
 
@@ -745,13 +807,17 @@ fn is_stencil(doc: &Document, mask: &Object) -> bool {
 }
 
 /// One image: resample and/or recompress per `settings`; `ppi` is its effective resolution.
-/// Returns the new image and its new soft mask, if the result is smaller.
+/// Returns the new image and its new soft mask, if the result is smaller. With a `predictor`, an
+/// image set to Flate is stored again at its size to be predicted; a JPEG one is converted to
+/// Flate even without one. `keeps_mask` says the soft mask it replaces stays in the file, for
+/// another image uses it too.
 fn process(
     doc: &Document,
     s: &Stream,
     ppi: f64,
-    settings: &ImageSettings,
+    (settings, predictor): (&ImageSettings, FlatePredictor),
     n: usize,
+    keeps_mask: bool,
     budget: &mut ImageBudget,
 ) -> Option<(Stream, Option<(ObjRef, Stream)>)> {
     let d = &s.dict;
@@ -774,7 +840,8 @@ fn process(
         return None;
     }
     let resize = settings.downsample && ppi.is_finite() && ppi > settings.above_ppi && settings.target_ppi > 0.0 && settings.target_ppi.is_finite();
-    let recompress = matches!(settings.compression, Compression::Jpeg(_)) || (matches!(settings.compression, Compression::Flate) && was_dct);
+    let to_flate = matches!(settings.compression, Compression::Flate) && (was_dct || predictor != FlatePredictor::Off);
+    let recompress = matches!(settings.compression, Compression::Jpeg(_)) || to_flate;
     let (nw, nh) = if resize {
         // Downsampling never enlarges: a target above the image's own resolution (or a hostile
         // settings value) must not size a buffer from the setting.
@@ -794,29 +861,63 @@ fn process(
     }
     let px = pixels(doc, s, n, budget)?;
     let px = if (nw, nh) != (w, h) { resample(&px, n, w, h, nw, nh)? } else { px };
-    let new = image_stream(d, &px, n, nw, nh, settings.compression, was_dct)?;
-    // A soft mask must keep the image's dimensions: resample it with the image (lossless).
-    let mut smask = None;
-    if let Some(mr) = d.reference(b"SMask") {
-        let mobj = doc.get(mr);
-        let Object::Stream(m) = &*mobj else { return None };
-        if (nw, nh) != (w, h) {
-            if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Matte") || m.dict.contains(b"Decode") {
-                return None;
-            }
-            let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
-            let mpx = pixels(doc, m, 1, budget)?;
-            let mpx = resample(&mpx, 1, mw, mh, nw, nh)?;
-            smask = Some((mr, image_stream(&m.dict, &mpx, 1, nw, nh, Compression::Flate, false)?));
-        }
+    let mask = resampled_mask(doc, d, (w, h), (nw, nh), budget)?;
+    let build = |predictor| {
+        let new = image_stream(d, &px, n, (nw, nh), settings.compression, was_dct, predictor)?;
+        let smask = match &mask {
+            Some((r, m, mpx)) => Some((*r, image_stream(m, mpx, 1, (nw, nh), Compression::Flate, false, predictor)?)),
+            None => None,
+        };
+        Some((new, smask))
+    };
+    let first = build(predictor)?;
+    if smaller(doc, s, &first, keeps_mask)? {
+        return Some(first);
     }
-    let before = s.raw.len()
-        + smask.as_ref().map_or(0, |(r, _)| match &*doc.get(*r) {
-            Object::Stream(m) => m.raw.len(),
-            _ => 0,
-        });
-    let after = new.raw.len() + smask.as_ref().map_or(0, |(_, m)| m.raw.len());
-    (after < before).then_some((new, smask))
+    // Predicted output that isn't smaller may still be with the image, its mask or both plain.
+    let predicted = predict::is_predicted(&first.0) || first.1.as_ref().is_some_and(|(_, m)| predict::is_predicted(m));
+    let best = (predictor == FlatePredictor::Png && predicted).then(|| build(FlatePredictor::Auto)).flatten()?;
+    smaller(doc, s, &best, keeps_mask)?.then_some(best)
+}
+
+/// A soft mask must keep the image's dimensions: resampled to `(nw, nh)` with the image
+/// (lossless), it is returned with its dictionary and samples. `Some(None)` when the image has no
+/// mask or keeps its size; `None` when the mask can't be resampled, and the image stays.
+fn resampled_mask(
+    doc: &Document,
+    d: &Dict,
+    (w, h): (u32, u32),
+    (nw, nh): (u32, u32),
+    budget: &mut ImageBudget,
+) -> Option<Option<(ObjRef, Dict, Vec<u8>)>> {
+    let Some(mr) = d.reference(b"SMask") else { return Some(None) };
+    let mobj = doc.get(mr);
+    let Object::Stream(m) = &*mobj else { return None };
+    if (nw, nh) == (w, h) {
+        return Some(None);
+    }
+    if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Matte") || m.dict.contains(b"Decode") {
+        return None;
+    }
+    let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
+    let mpx = pixels(doc, m, 1, budget)?;
+    Some(Some((mr, m.dict.clone(), resample(&mpx, 1, mw, mh, nw, nh)?)))
+}
+
+/// Whether the replacement `(new, smask)` is smaller as stored than image `s` and the soft mask
+/// it resamples, counting the dictionaries: a predicted stream's /DecodeParms among them. A soft
+/// mask that stays in the file (`keeps_mask`) still counts after.
+fn smaller(doc: &Document, s: &Stream, (new, smask): &(Stream, Option<(ObjRef, Stream)>), keeps_mask: bool) -> Option<bool> {
+    let old_mask = smask.as_ref().map_or(Some(0), |(r, _)| match &*doc.get(*r) {
+        Object::Stream(m) => crate::stored_len(m),
+        _ => Some(0),
+    });
+    let old_mask = old_mask?;
+    let new_mask = smask.as_ref().map_or(Some(0), |(_, m)| crate::stored_len(m))?;
+    let kept = if keeps_mask { old_mask } else { 0 };
+    let before = crate::stored_len(s)?.checked_add(old_mask)?;
+    let after = crate::stored_len(new)?.checked_add(new_mask)?.checked_add(kept)?;
+    Some(after < before)
 }
 
 /// Whether colour space `cs` has one colour component, so a 1-bit image in it has one bit per
@@ -1177,7 +1278,7 @@ fn mono(
     s: &Stream,
     ppi: f64,
     defaults: bool,
-    settings: &MonoSettings,
+    (settings, predictor): (&MonoSettings, FlatePredictor),
     budget: &mut ImageBudget,
 ) -> Option<(Stream, bool, Option<Vec<u8>>)> {
     let d = &s.dict;
@@ -1260,7 +1361,8 @@ fn mono(
     } else {
         None
     };
-    let flate = ((resampled || packed_from_more) && !(retain && (ccitt || jbig2))).then(|| Stream::flate(dict, &data));
+    let flate = ((resampled || packed_from_more) && !(retain && (ccitt || jbig2)))
+        .then(|| predict::flate_one_bit(dict, &data, (nw, nh), predictor, crate::stored_len(s)));
     // Smaller as stored, counting the dictionary: a tiny image can lose by Group 4's parameters.
     let best = [g4, jbig, flate].into_iter().flatten().filter_map(|c| Some((crate::stored_len(&c)?, c))).min_by_key(|(len, _)| *len)?;
     let shareable = settings.compression == MonoCompression::Jbig2 && best.1.dict.name(b"Filter") == Some(b"JBIG2Decode");
@@ -1375,7 +1477,7 @@ pub(crate) fn run(
     progress: &mut dyn FnMut(Stage) -> bool,
     budget: &mut ImageBudget,
 ) -> Result<(), OptimizeError> {
-    let (ppi, mut defaults, read) = walk_pages(doc, pages, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?;
+    let (ppi, mut defaults, read) = walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?;
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise, and an
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
@@ -1391,7 +1493,7 @@ pub(crate) fn run(
             _ => None,
         })
         .collect();
-    let mut refs: Vec<(ObjRef, f64)> = ppi.into_iter().filter(|(r, _)| !masks.contains(r)).collect();
+    let mut refs: Vec<(ObjRef, f64)> = ppi.into_iter().filter(|(r, _)| !masks.contains(r)).map(|(r, image)| (r, image.ppi)).collect();
     refs.sort_by_key(|(r, _)| (r.num, r.generation));
     // Then the pictures' masks of one bit a sample, each once ([`decide_mask`]).
     let mask_refs = picture_masks(doc, &refs);
@@ -1411,7 +1513,7 @@ pub(crate) fn run(
         &mut out,
         &pictures,
         &|doc, rest| batch_len(doc, rest, &smask_uses, holds),
-        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, budget),
+        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget),
         progress,
     )?;
     share(out.doc, &mut out.group, out.report);
@@ -1575,7 +1677,7 @@ fn decide_mask(doc: &Document, r: ObjRef, settings: &Settings, budget: &mut Imag
     let refused = budget.refused();
     // Its resolution unmeasured, it isn't resampled. As where a default colour space is in force:
     // at one bit a sample that changes nothing, and nothing is packed.
-    match mono(doc, s, f64::NAN, true, &settings.mono, budget) {
+    match mono(doc, s, f64::NAN, true, (&settings.mono, settings.flate_predictor), budget) {
         Some((new, _, _)) => Decision::Replace { image: r, before: s.raw.len(), new, resampled: false, smask: None, bits: None },
         None => Decision::Stays { refused: budget.refused() > refused },
     }
@@ -1600,8 +1702,7 @@ fn batch_len(doc: &Document, rest: &[(ObjRef, f64)], smask_uses: &HashMap<u32, u
         .take_while(|(r, _)| {
             // Results wait for the end of the batch, samples kept to share a dictionary with them.
             samples = samples.saturating_add(if holds_samples { held_samples(doc, *r) } else { 0 });
-            // A soft mask two pictures share is changed by the first of them, and the second must
-            // see that, so they don't run beside others.
+            // Pictures sharing a soft mask don't run beside others.
             samples <= SHARED_BYTES
                 && !smask_uses.contains_key(&r.num)
                 && numbers.insert(r.num)
@@ -1690,6 +1791,7 @@ fn apply(doc: &mut Document, decision: Decision, report: &mut Report, jbig2: &mu
     *jbig2 |= new.dict.name(b"Filter") == Some(b"JBIG2Decode");
     report.image_bytes_before += before;
     report.image_bytes_after += new.raw.len();
+    report.images_predicted += usize::from(predict::is_predicted(&new)) + usize::from(smask.as_ref().is_some_and(|(_, m)| predict::is_predicted(m)));
     if resampled {
         report.images_resampled += 1;
     } else {
@@ -1697,10 +1799,13 @@ fn apply(doc: &mut Document, decision: Decision, report: &mut Report, jbig2: &mu
     }
     let side = |key: &[u8]| new.dict.int(key).and_then(|v| u32::try_from(v).ok());
     let held = bits.zip(side(b"Width")).zip(side(b"Height"));
-    doc.set(image, Object::Stream(new));
-    if let Some((mr, m)) = smask {
-        doc.set(mr, Object::Stream(m));
+    // The resized mask is a new object: other images may share the original, which must stay as it was.
+    let mut new = new;
+    if let Some((_, m)) = smask {
+        let mask = doc.add(Object::Stream(m));
+        new.dict.set(b"SMask".to_vec(), Object::Ref(mask));
     }
+    doc.set(image, Object::Stream(new));
     // A JBIG2 image waits for `share`, which codes the group once it is full.
     if let Some(((bits, width), height)) = held {
         hold_in(group, Held { image, bits, width, height }, SHARED_BYTES, |group| share(doc, group, report));
@@ -1708,14 +1813,22 @@ fn apply(doc: &mut Document, decision: Decision, report: &mut Report, jbig2: &mu
 }
 
 /// Work out what's to become of picture `r`, changing nothing yet.
-fn decide(doc: &Document, r: ObjRef, ppi: f64, defaults: bool, settings: &Settings, budget: &mut ImageBudget) -> Decision {
+fn decide(
+    doc: &Document,
+    r: ObjRef,
+    ppi: f64,
+    defaults: bool,
+    settings: &Settings,
+    smask_uses: &HashMap<u32, usize>,
+    budget: &mut ImageBudget,
+) -> Decision {
     let obj = doc.get(r);
     let Object::Stream(s) = &*obj else { return Decision::NotAnImage };
     let refused = budget.refused();
     // Packed from more bits a sample, it is lossless at one bit, but the grey or colour
     // settings can make it smaller still (below).
     let packed_from_more = s.dict.int(b"BitsPerComponent").is_some_and(|b| b > 1);
-    let (packed, mono) = match mono(doc, s, ppi, defaults, &settings.mono, budget) {
+    let (packed, mono) = match mono(doc, s, ppi, defaults, (&settings.mono, settings.flate_predictor), budget) {
         Some(m) if packed_from_more => (Some(m), None),
         m => (None, m),
     };
@@ -1724,15 +1837,19 @@ fn decide(doc: &Document, r: ObjRef, ppi: f64, defaults: bool, settings: &Settin
         return Decision::Replace { image: r, before: s.raw.len(), new, resampled, smask: None, bits };
     }
     let n = s.dict.get(b"ColorSpace").and_then(|cs| components(doc, cs));
-    let processed = n.and_then(|n| process(doc, s, ppi, if n == 1 { &settings.gray } else { &settings.color }, n, budget));
+    // Another picture using its soft mask keeps it in the file, whatever this one does.
+    let keeps_mask = smask_of(doc, r).is_some_and(|m| smask_uses.get(&m.num).is_some_and(|uses| *uses > 1));
+    let processed = n
+        .and_then(|n| process(doc, s, ppi, (if n == 1 { &settings.gray } else { &settings.color }, settings.flate_predictor), n, keeps_mask, budget));
     // A dithered scan, say, downsampled and JPEG-compressed: the smaller wins, counting a soft
-    // mask resampled with it.
+    // mask resampled with it, and the one it replaces if that stays.
+    let mask_len = |m: ObjRef| match &*doc.get(m) {
+        Object::Stream(m) => crate::stored_len(m).unwrap_or(0),
+        _ => 0,
+    };
     let smask_len = |smask: Option<&(ObjRef, Stream)>| match smask {
-        Some((_, m)) => Some(m.raw.len()),
-        None => s.dict.reference(b"SMask").map(|m| match &*doc.get(m) {
-            Object::Stream(m) => m.raw.len(),
-            _ => 0,
-        }),
+        Some((m, new)) => Some(crate::stored_len(new).unwrap_or(0) + if keeps_mask { mask_len(*m) } else { 0 }),
+        None => s.dict.reference(b"SMask").map(mask_len),
     };
     let total = |new: &Stream, smask: Option<&(ObjRef, Stream)>| Some(crate::stored_len(new)?.saturating_add(smask_len(smask).unwrap_or(0)));
     let packed_wins = packed.as_ref().is_some_and(|(p, _, _)| {
@@ -1832,7 +1949,7 @@ pub fn recolour_image(doc: &Document, s: &Stream, target: ImageTarget) -> Option
         }),
     );
     let compression = if want == 4 { Compression::Flate } else { Compression::Retain };
-    image_stream(&dict, &out, want, w, h, compression, was_dct)
+    image_stream(&dict, &out, want, (w, h), compression, was_dct, FlatePredictor::Off)
 }
 
 #[cfg(test)]
@@ -2037,7 +2154,7 @@ mod dimension_tests {
         let settings = MonoSettings { compression: MonoCompression::CcittG4, ..MonoSettings::REDUCE };
         let decoded = |s: &Stream, settings: &MonoSettings| {
             DECODED_PIXELS.with(|c| c.set(0));
-            mono(&Document::new_empty(), s, 300.0, false, settings, &mut ImageBudget::with_work(u64::MAX));
+            mono(&Document::new_empty(), s, 300.0, false, (settings, FlatePredictor::Off), &mut ImageBudget::with_work(u64::MAX));
             DECODED_PIXELS.with(|c| c.get())
         };
         let alone = image(Object::name("JBIG2Decode"), coded.clone());
@@ -2379,7 +2496,7 @@ mod dimension_tests {
         dict.set(b"Height".to_vec(), Object::Int(8));
         dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
         dict.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
-        let jpeg = image_stream(&dict, &[120; 16 * 8 * 3], 3, 16, 8, Compression::Jpeg(60), false).expect("a JPEG");
+        let jpeg = image_stream(&dict, &[120; 16 * 8 * 3], 3, (16, 8), Compression::Jpeg(60), false, FlatePredictor::Off).expect("a JPEG");
         let doc = Document::new_empty();
         let cost = 2 * 16 * 8 * 3 + 4 * jpeg.raw.len() as u64;
         let mut budget = ImageBudget::with_work(cost);
@@ -2419,7 +2536,7 @@ mod dimension_tests {
         with_mask.dict.set(b"SMask".to_vec(), Object::Ref(masked));
         let spent = |s: &Stream| {
             let mut budget = ImageBudget::with_work(u64::MAX);
-            process(&doc, s, 720.0, &Settings::default().gray, 1, &mut budget).expect("resampled, and smaller");
+            process(&doc, s, 720.0, (&Settings::default().gray, FlatePredictor::Off), 1, false, &mut budget).expect("resampled, and smaller");
             u64::MAX - budget.work_left()
         };
         assert_eq!(spent(&with_mask), spent(&image("DeviceGray")) + cost);
@@ -2443,7 +2560,7 @@ mod dimension_tests {
         let spent_at = |target_ppi: f64, s: &Stream, defaults: bool| {
             let settings = MonoSettings { compression: MonoCompression::Retain, above_ppi: 100.0, target_ppi, ..MonoSettings::REDUCE };
             let mut budget = ImageBudget::with_work(u64::MAX);
-            let _ = mono(&Document::new_empty(), s, 720.0, defaults, &settings, &mut budget);
+            let _ = mono(&Document::new_empty(), s, 720.0, defaults, (&settings, FlatePredictor::Off), &mut budget);
             u64::MAX - budget.work_left()
         };
         let spent = |s: &Stream, defaults: bool| spent_at(300.0, s, defaults);
