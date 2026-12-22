@@ -34,6 +34,9 @@ pub struct SignerInfo {
     pub signing_time: Option<Time>,
     /// ESS signing-certificate(-v2) present (CAdES).
     pub signing_certificate: bool,
+    /// The digest and value the first `ESSCertID` of that attribute names for the signer's
+    /// certificate, when it could be read: the certificate that verifies the signature must match.
+    pub signing_certificate_hash: Option<(DigestAlg, Vec<u8>)>,
     pub scheme: Scheme,
     /// The digest named by the signature algorithm, when it names one.
     pub scheme_digest: Option<DigestAlg>,
@@ -191,6 +194,13 @@ impl SignedData {
     /// disagreement it tolerated. Only meaningful when it returns `Ok(true)`.
     pub fn verify_signature_noting(&self, cert: &Certificate, content_digest: &[u8], notes: &mut Vec<&'static str>) -> Result<bool, SignError> {
         let s = &self.signer;
+        // A signing-certificate attribute names the certificate the signer signed for: a different
+        // one verifying the signature (a substitute with the same key and name) is not it.
+        if let Some((alg, hash)) = &s.signing_certificate_hash
+            && alg.digest(&[&cert.raw]) != *hash
+        {
+            return Ok(false);
+        }
         // EdDSA signs the message itself: with signed attributes, their DER encoding.
         if s.scheme == Scheme::Ed25519 {
             let Some(attrs) = &s.signed_attrs else {
@@ -265,7 +275,25 @@ fn parse_signer_id(sid: &Tlv<'_>) -> Result<SignerId, SignError> {
     }
 }
 
-type SignedAttrs = (Vec<u8>, Option<Vec<u8>>, Option<String>, Option<Time>, bool);
+type SignedAttrs = (Vec<u8>, Option<Vec<u8>>, Option<String>, Option<Time>, bool, Option<(DigestAlg, Vec<u8>)>);
+
+/// The digest and hash the first `ESSCertID` of a SigningCertificate(V2) attribute value holds:
+/// `ESSCertIDv2` is `{ hashAlgorithm DEFAULT sha256, certHash, .. }`, `ESSCertID` is `{ certHash, .. }`
+/// (SHA-1). `None` for a form or a digest this does not read.
+fn ess_cert_hash(value: &Tlv<'_>, v2: bool) -> Option<(DigestAlg, Vec<u8>)> {
+    let certs = value.children().ok()?;
+    let id = certs.first()?.children().ok()?.into_iter().next()?.children().ok()?;
+    let mut fields = id.into_iter().peekable();
+    let alg = if v2 {
+        match fields.peek() {
+            Some(f) if f.tag == tag::SEQUENCE => DigestAlg::from_oid(&fields.next()?.children().ok()?.first()?.oid().ok()?)?,
+            _ => DigestAlg::Sha256,
+        }
+    } else {
+        DigestAlg::Sha1
+    };
+    Some((alg, fields.next()?.octets("certHash").ok()?.into_owned()))
+}
 
 fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, SignError> {
     // Signed over the DER SET OF, i.e. the same contents with the universal SET tag.
@@ -275,6 +303,7 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, SignError> {
         *t = tag::SET;
     }
     let (mut message_digest, mut content_type, mut signing_time, mut signing_certificate) = (None, None, None, false);
+    let mut certificate_hash = None;
     let (mut seen_type, mut seen_digest) = (false, false);
     for a in attrs.children()? {
         let p = a.children()?;
@@ -298,11 +327,17 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, SignError> {
             // A value that is not an OID would skip every content-type check after this.
             (CONTENT_TYPE, Some(v)) => content_type = Some(v.oid()?),
             (SIGNING_TIME, Some(v)) => signing_time = v.time().ok(),
-            (SIGNING_CERT_V2 | SIGNING_CERT, _) => signing_certificate = true,
+            (SIGNING_CERT_V2 | SIGNING_CERT, value) => {
+                // The first such attribute names the certificate.
+                if !signing_certificate {
+                    certificate_hash = value.and_then(|v| ess_cert_hash(&v, o.as_str() == SIGNING_CERT_V2));
+                }
+                signing_certificate = true;
+            }
             _ => {}
         }
     }
-    Ok((set, message_digest, content_type, signing_time, signing_certificate))
+    Ok((set, message_digest, content_type, signing_time, signing_certificate, certificate_hash))
 }
 
 fn parse_signer(si: &Tlv<'_>) -> Result<SignerInfo, SignError> {
@@ -315,9 +350,11 @@ fn parse_signer(si: &Tlv<'_>) -> Result<SignerInfo, SignError> {
     let digest = DigestAlg::from_oid(&d_oid).ok_or_else(|| SignError::Unsupported(format!("digest {d_oid}")))?;
     let mut next = it.next().ok_or_else(|| bad("signatureAlgorithm"))?;
     let (mut signed_attrs, mut message_digest, mut content_type, mut signing_time, mut signing_certificate) = (None, None, None, None, false);
+    let mut signing_certificate_hash = None;
     if next.tag == tag::ctx(0) {
-        let (set, md, ct, st, sc) = parse_signed_attrs(&next)?;
+        let (set, md, ct, st, sc, sh) = parse_signed_attrs(&next)?;
         (signed_attrs, message_digest, content_type, signing_time, signing_certificate) = (Some(set), md, ct, st, sc);
+        signing_certificate_hash = sh;
         next = it.next().ok_or_else(|| bad("signatureAlgorithm"))?;
     }
     let (scheme, scheme_digest) = signature_algorithm(&next)?;
@@ -331,6 +368,7 @@ fn parse_signer(si: &Tlv<'_>) -> Result<SignerInfo, SignError> {
         content_type,
         signing_time,
         signing_certificate,
+        signing_certificate_hash,
         scheme,
         scheme_digest,
         signature,

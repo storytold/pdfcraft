@@ -629,6 +629,13 @@ impl Iterator for DssEvidence<'_> {
             // A stream past the evidence cap would not parse as evidence either.
             let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else {
                 self.skipped = true;
+                // A stream that fails still cost a decode up to the evidence cap, so it spends
+                // that much of the byte allowance: many such streams cannot be decoded for free.
+                self.left = self.left.saturating_sub(crate::revocation::MAX_EVIDENCE);
+                if self.left == 0 {
+                    self.cut = true;
+                    return None;
+                }
                 continue;
             };
             let Some(left) = self.left.checked_sub(bytes.len()) else {
