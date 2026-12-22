@@ -349,9 +349,23 @@ fn a_signature_added_with_respelled_strings_is_signing() {
     ]);
     let catalog =
         |lang: &str, da: &str| format!("<< /Type /Catalog /Pages 2 0 R /Lang {lang} /AcroForm << /DA {da} /Fields [5 0 R 6 0 R] /SigFlags 3 >> >>");
-    let sig = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 4 0 R >>";
+    let sig = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /V 7 0 R /Rect [0 0 0 0] /P 4 0 R >>";
+    // The signature value signs the revision that adds it: its /ByteRange ends where that
+    // revision ends. Written once with a placeholder range of the same width to learn the end.
     let now = |lang: &str, da: &str| {
-        signed.clone().revision(&[(1, Row::Obj(0, 0, &catalog(lang, da))), (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))), (6, Row::Obj(0, 0, sig))])
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>"
+            );
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, &catalog(lang, da))),
+                (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+                (6, Row::Obj(0, 0, sig)),
+                (7, Row::Obj(0, 0, &value)),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
     };
     let respelled = now("<656E2D5553>", "<2F48656C76203020546620302067>");
     assert_eq!(verdict(&respelled.open(), signed.open(), Some(2)), Modification::Allowed(vec![super::kind::SIGNATURE]));
@@ -396,4 +410,68 @@ fn a_widget_rect_saved_back_as_integers_is_a_form_fill() {
     assert_eq!(verdict(&filled, signed.open(), Some(2)), Modification::Allowed(vec![super::kind::FORM_FILL]));
     let moved = save(Some(20.5));
     assert_eq!(verdict(&moved, signed.open(), Some(2)), Modification::Disallowed(vec![super::kind::PAGE_CONTENT]));
+}
+
+/// From review: a value many widgets inherit from their field is compared once, not once per
+/// widget, so a large value on a field with many rewritten kids costs no more to judge than one
+/// kid would. Counted, not timed: each comparison of two values would otherwise read the whole
+/// value again.
+#[test]
+fn a_value_many_widgets_inherit_is_compared_once() {
+    const WIDGETS: u32 = 100;
+    let widget = |state: &str| format!("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 20 40 40] /P 3 0 R /AS /{state} >>");
+    let kids: String = (0..WIDGETS).map(|i| format!("{} 0 R ", 10 + i)).collect();
+    let mut rows = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_string()),
+        (2, PAGES.to_string()),
+        (3, page(&format!("/Annots [{kids}]"))),
+        (4, page("/Annots []")),
+        (5, format!("<< /FT /Tx /T (Name) /V (old) /Kids [{kids}] >>")),
+    ];
+    rows.extend((0..WIDGETS).map(|i| (10 + i, widget("Off"))));
+    let signed = File::new().revision(&rows.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>());
+    let mut rewritten = vec![(5, format!("<< /FT /Tx /T (Name) /V (new) /Kids [{kids}] >>"))];
+    rewritten.extend((0..WIDGETS).map(|i| (10 + i, widget("On"))));
+    let filled = signed.clone().revision(&rewritten.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>());
+    super::changes::VALUES_COMPARED.with(|n| n.set(0));
+    let verdict = classify_changes(&filled.open(), Some(signed.open()), Some(2));
+    let compared = super::changes::VALUES_COMPARED.with(std::cell::Cell::get);
+    assert_eq!(verdict, Modification::Allowed(vec![super::kind::FORM_FILL]));
+    assert!(compared < WIDGETS as usize, "{compared} comparisons for {WIDGETS} widgets sharing one value");
+}
+
+/// From review: a signature value that many new widgets name, each listed on the page and in the
+/// form, is read once, not once per widget or entry: its `/Contents` can be large. Counted, not
+/// timed.
+#[test]
+fn a_signature_value_many_widgets_name_is_read_once() {
+    const WIDGETS: u32 = 100;
+    let kids: String = (0..WIDGETS).map(|i| format!("{} 0 R ", 10 + i)).collect();
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots []"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+    ]);
+    // The value signs the revision that adds it: its range ends where that revision ends, so
+    // every widget naming it gains a signature and none of the checks stops early. The numbers
+    // are written ten digits wide, so the file is as long whatever they are.
+    let sign = |second_start: usize| {
+        let mut rows = vec![
+            (1, format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{kids}] /SigFlags 3 >> >>")),
+            (3, page(&format!("/Annots [{kids}]"))),
+            (9, format!("<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 0000000001 {second_start:010} 0000000010] /Contents <00> >>")),
+        ];
+        rows.extend(
+            (0..WIDGETS).map(|i| (10 + i, format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T (S{i}) /V 9 0 R /Rect [0 0 0 0] /P 3 0 R >>"))),
+        );
+        signed.clone().revision(&rows.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>())
+    };
+    let end = sign(0).bytes.len() - 1;
+    let signing = sign(end - 10);
+    super::changes::SIGNED_REVISIONS_READ.with(|n| n.set(0));
+    let verdict = classify_changes(&signing.open(), Some(signed.open()), Some(2));
+    let read = super::changes::SIGNED_REVISIONS_READ.with(std::cell::Cell::get);
+    assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]));
+    assert!(read < WIDGETS as usize, "{read} reads for {WIDGETS} widgets naming one signature value");
 }
