@@ -6,9 +6,12 @@
 //! document, while the objects it refers to are unchanged, a paste draws them again from the same
 //! fonts and images; otherwise it first copies them over ([`pdfcraft_organize::import_value`]):
 //! each once, through cycles, sharing what the target already holds, and within a size limit.
+//! Onto a page shown turned otherwise (`/Rotate`), or at another `/UserUnit`, the copy is turned
+//! and scaled so that it looks as it did.
 
 use std::sync::Arc;
 
+use pdfcraft_content::Matrix;
 use pdfcraft_cos::Object;
 
 use crate::{DocId, Document, Edit, EditError, EditableObject, ObjectTarget};
@@ -62,6 +65,24 @@ impl ObjectClip {
         self.copied.rect
     }
 
+    /// From the user space of the page the objects came from to that of `page` of `doc`, such that
+    /// they look the same there, as far from the top left of the page as displayed. Between pages
+    /// shown the same way up at the same unit, the user space stays as it is.
+    fn onto(&self, doc: &pdfcraft_cos::Document, page: usize) -> Matrix {
+        let (Some(from), Some(to)) = (pdfcraft_model::page_at(&self.source, self.page), pdfcraft_model::page_at(doc, page)) else {
+            return Matrix::IDENTITY;
+        };
+        if from.rotation(&self.source) == to.rotation(doc) && from.user_unit(&self.source) == to.user_unit(doc) {
+            return Matrix::IDENTITY;
+        }
+        // Display space starts at the bottom left, so what counts from the top moves by the
+        // difference in height.
+        let down = to.display_size(doc).1 - from.display_size(&self.source).1;
+        Matrix(from.view_matrix(&self.source))
+            .invert()
+            .map_or(Matrix::IDENTITY, |shown| shown.then(&Matrix::translate(0.0, down)).then(&Matrix(to.view_matrix(doc))))
+    }
+
     /// The document and page the objects were copied from.
     pub fn source(&self) -> (DocId, usize) {
         (self.doc, self.page)
@@ -79,14 +100,14 @@ impl Document {
     }
 
     /// Where Paste puts `clip` on `page`: the user-space offset that moves it `steps` × 18 pt down
-    /// and to the right as displayed, or, when that leaves nothing of it on the page's crop box,
-    /// the offset that centres it there.
+    /// and to the right as displayed from where it was, or, when that leaves nothing of it on the
+    /// page's crop box, the offset that centres it there.
     pub fn object_paste_offset(&self, page: usize, clip: &ObjectClip, steps: u32) -> Result<[f64; 2], String> {
         let step = STEP * f64::from(steps);
         let offset = self.object_move_offset(page, [step, step])?;
         let p = self.info.pages.get(page).ok_or("the page no longer exists")?;
         let crop = p.crop.map(f64::from);
-        let r = clip.rect();
+        let r = self.editor.as_ref().map_or(clip.rect(), |e| clip.onto(&e.cos, page).bbox(clip.rect()));
         let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
         if moved[0] < crop[2] && moved[2] > crop[0] && moved[1] < crop[3] && moved[3] > crop[1] {
             return Ok(offset);
@@ -202,7 +223,8 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &Object
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("the copied objects' resources could not be copied".into())));
     };
     let copied = pdfcraft_edit::CopiedObjects { resources, ..clip.copied.clone() };
-    pdfcraft_edit::paste_objects(doc, page, &copied, offset)?;
+    let place = clip.onto(doc, page).then(&Matrix::translate(offset[0], offset[1]));
+    pdfcraft_edit::paste_objects(doc, page, &copied, place)?;
     Ok(())
 }
 

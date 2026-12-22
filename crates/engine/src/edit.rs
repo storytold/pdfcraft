@@ -672,7 +672,7 @@ pub enum Edit {
         file: Option<(String, Arc<Vec<u8>>)>,
     },
     /// Edit ▸ Paste of objects copied together in Edit a PDF ([`Document::copy_objects`](crate::Document::copy_objects)), in this
-    /// document or another: drawn on top of `page` as they were, moved by `offset` (user space).
+    /// document or another: drawn on top of `page` as they looked, moved by `offset` (user space).
     PasteObjects {
         page: usize,
         clip: Arc<crate::ObjectClip>,

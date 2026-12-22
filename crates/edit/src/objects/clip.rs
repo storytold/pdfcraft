@@ -12,7 +12,7 @@
 //!
 //! A paste draws that stream on top of the page through Ungroup's merge ([`ungroup_ops`]): the
 //! copy is read as Form artwork whose resources join the page's under names that don't clash,
-//! moved by the offset, with the patterns it paints moved along. Its resources must already be
+//! placed by a matrix, with the patterns it paints moved along. Its resources must already be
 //! the target document's: the engine copies them over first when the copy came from another
 //! document.
 
@@ -217,13 +217,11 @@ fn used_resources(doc: &Document, res: &Dict, ops: &[Op]) -> Dict {
     out
 }
 
-/// Paste `copied` on top of `page`, moved by `offset` (user space), as one change: its content
-/// and the page's resources merged with its own. Its resources must be this document's.
-pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, offset: [f64; 2]) -> Result<(), EditError> {
-    let r = copied.rect;
-    if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)
-        || !valid_rect([r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]])
-    {
+/// Paste `copied` on top of `page` as one change: its content, placed by `place` (from the user
+/// space of the page it came from to this one's), and the page's resources merged with its own.
+/// Its resources must be this document's.
+pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, place: Matrix) -> Result<(), EditError> {
+    if !place.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || !valid_rect(place.bbox(copied.rect)) {
         return Err(EditError::Invalid("the paste position is out of range".into()));
     }
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
@@ -242,7 +240,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     form.set(b"Subtype".to_vec(), Object::name("Form"));
     // Nothing of the copy is clipped: its glyphs and strokes may reach past its objects' boxes.
     form.set(b"BBox".to_vec(), Object::Array([-MAX_COORDINATE, -MAX_COORDINATE, MAX_COORDINATE, MAX_COORDINATE].map(number).to_vec()));
-    form.set(b"Matrix".to_vec(), Object::Array(Matrix::translate(offset[0], offset[1]).0.map(number).to_vec()));
+    form.set(b"Matrix".to_vec(), Object::Array(place.0.map(number).to_vec()));
     form.set(b"Resources".to_vec(), Object::Dict(copied.resources.clone()));
     xobjects.set(name.clone(), Object::Stream(Stream::from_raw(form, copied.content.clone())));
     let mut with_copy = res;
@@ -252,7 +250,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     let draw = [Op::new("Do", vec![Object::Name(name.clone())])];
     let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_FORM_BYTES, 0);
     let Ungrouped { ops, resources: mut merged, patterns, .. } =
-        ungroup_ops(doc, &with_copy, &draw, 0, space.as_ref(), Matrix::translate(offset[0], offset[1]), &mut budget).map_err(|r| match r.error {
+        ungroup_ops(doc, &with_copy, &draw, 0, space.as_ref(), place, &mut budget).map_err(|r| match r.error {
             EditError::Invalid(why) => {
                 EditError::Invalid(why.replacen("this artwork can't be ungrouped", "the copied objects can't be pasted here", 1))
             }
