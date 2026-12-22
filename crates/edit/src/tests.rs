@@ -10361,7 +10361,7 @@ fn range_noop_weight_preserves_calibration_while_face_change_resets_it() {
     let original = text::text_lines(&doc, 0).unwrap()[0].clone();
     let original_width = original.rect[2] - original.rect[0];
 
-    // No-op override (bold: false on upright Helvetica) keeps the face and its ~0.9 calibration.
+    // No-op override (bold: false on upright Helvetica) keeps the face and the source's calibration.
     let noop = BlockStyle { ranges: vec![base_range(false)], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &noop).unwrap();
     let reopened = reopen(&doc);
@@ -10720,6 +10720,89 @@ fn a_range_with_only_font_resource_reaches_resource_resolution() {
             assert!(message.contains("the bundled Thai font"), "{message}");
             assert!(!message.contains("cannot change"), "{message}");
         }
+    }
+}
+
+/// Adds `fonts` to the first page's `/Font` dictionary, after the ones it lists.
+fn add_page_fonts(doc: &mut Document, fonts: impl IntoIterator<Item = (String, Object)>) {
+    let page = pdfcraft_model::pages(doc)[0].clone();
+    let mut resources = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().clone();
+    let mut listed = doc.resolve(resources.get(b"Font").unwrap()).as_dict().unwrap().clone();
+    for (name, font) in fonts {
+        listed.set(name.into_bytes(), font);
+    }
+    resources.set(b"Font".to_vec(), Object::Dict(listed));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+}
+
+/// #7275 review: a font resource that can't be drawn with is refused as that, not as a face the
+/// range can't change on it, whether the range or the paragraph selects it.
+#[test]
+fn an_unknown_resource_is_named_as_such_when_a_range_asks_for_a_face() {
+    let range_resource = BlockStyle { ranges: vec![weight_range(Some(true), None, Some("Nope"))], ..Default::default() };
+    let paragraph_resource = BlockStyle { resource: Some("Nope".into()), ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    for style in [range_resource, paragraph_resource] {
+        let mut doc = styled_text_page("Helvetica");
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+            panic!("an unknown font_resource must be refused");
+        };
+        assert!(message.contains("Nope") && message.contains("not one of the page's fonts"), "{message}");
+    }
+}
+
+/// #7275 review: the generated fallback glyphs are upright, so a range that asks for italic on a
+/// character only they have is refused; the bundled Latin face does have a bold.
+#[test]
+fn a_range_italic_that_the_fallback_glyphs_cannot_draw_is_refused() {
+    let style = |range| BlockStyle { ranges: vec![range], ..Default::default() };
+    let named = RangeStyle { family: Some((Family::Helvetica, false, true)), ..weight_range(None, None, None) };
+    for refused in [weight_range(None, Some(true), None), named] {
+        let mut doc = styled_text_page("Helvetica");
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(refused)) else {
+            panic!("an upright fallback glyph must not stand in for italic");
+        };
+        assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    }
+    for kept in [weight_range(Some(true), None, None), weight_range(None, Some(false), None)] {
+        let mut doc = styled_text_page("Helvetica");
+        text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(kept)).unwrap();
+    }
+}
+
+/// #7275 review: a page may already use the name a range's face would take for another font,
+/// which other text on the page may be drawn with: that entry is left as it is.
+#[test]
+fn a_range_face_does_not_replace_a_font_the_page_already_names() {
+    let mut doc = styled_text_page("Helvetica");
+    add_page_fonts(&mut doc, [("PCRangeHelveticaBold".to_owned(), Object::Dict(type1_font("Courier")))]);
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+    let fonts = page_fonts(&doc, &pdfcraft_model::pages(&doc)[0]);
+    let kept = doc.resolve(fonts.get(b"PCRangeHelveticaBold").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(kept, type1_font("Courier"));
+}
+
+/// #7275 review: a selected resource and a range's face are drawn with however many fonts the
+/// page lists before them.
+#[test]
+fn a_range_face_is_drawn_on_a_page_that_lists_many_fonts() {
+    let many = || {
+        let mut doc = styled_text_page("Helvetica");
+        let filler = (0..300).map(|i| (format!("X{i}"), Object::Ref(pdfcraft_cos::ObjRef::new(6, 0))));
+        add_page_fonts(&mut doc, filler.chain([("Late".to_owned(), Object::Dict(type1_font("Courier-Bold")))]));
+        doc
+    };
+    for (range, face) in [(weight_range(None, None, Some("Late")), "Courier-Bold"), (weight_range(Some(true), None, None), "Helvetica-Bold")] {
+        let mut doc = many();
+        let style = BlockStyle { ranges: vec![range], ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.base_font == face), "{face}: {lines:?}");
     }
 }
 

@@ -179,11 +179,7 @@ impl CharacterPreparation<'_> {
             // Interface fallback fonts never enter a PDF.
             let selected_resource = overrides.get(&index).and_then(|r| r.resource.as_deref()).or(style.resource.as_deref());
             let use_thai_outlines = if selected_resource == Some(thai_choice.as_str()) {
-                let face = pdfcraft_fonts::document_thai_font().ok_or_else(|| {
-                    EditError::Invalid(format!(
-                        "the bundled Thai font ({thai_choice}) is not in this build, which has no craft-fonts Thai face; load a complete Thai font or choose one the page lists"
-                    ))
-                })?;
+                let face = pdfcraft_fonts::document_thai_font().ok_or_else(|| thai_face_missing(&thai_choice))?;
                 if !covers_rows(face.bytes, span) {
                     let missing = span.chars().find(|&c| !row_break(c) && !pdfcraft_fonts::embedding::covers(face.bytes, c.encode_utf8(&mut [0; 4])));
                     return Err(EditError::Invalid(match missing {
@@ -202,10 +198,10 @@ impl CharacterPreparation<'_> {
             let existing_thai = if !use_thai_outlines {
                 let chosen = match selected_resource {
                     None => Some(source.clone()),
-                    Some(resource) => resolver.fonts.get(resource.as_bytes()).and_then(|f| resolver.doc.dict(f)).map(|font| {
+                    Some(resource) => resolver.fonts.get(resource.as_bytes()).and(resolver.metrics.get(resource)).map(|metrics| {
                         let mut chosen = source.clone();
                         chosen.font = resource.to_owned();
-                        chosen.base_font = Metrics::from_dict(resolver.doc, &font).base_font;
+                        chosen.base_font.clone_from(&metrics.base_font);
                         chosen
                     }),
                 };
@@ -273,7 +269,7 @@ impl CharacterPreparation<'_> {
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
                 } else if needs_type3(&text) {
-                    fallback.prepare(source, ch, &text, chars.len())?
+                    fallback.prepare(source, overrides.get(&index).copied(), ch, &text, chars.len())?
                 } else {
                     let name = resolver.substitute_font(source);
                     substituted = Some(source_family(&source.base_font).base_font(source.bold, source.italic).to_owned());
@@ -315,7 +311,7 @@ impl FallbackBuilder {
         }
     }
 
-    fn prepare(&mut self, source: &TextLine, ch: char, text: &str, position: usize) -> Result<String, EditError> {
+    fn prepare(&mut self, source: &TextLine, range: Option<&RangeStyle>, ch: char, text: &str, position: usize) -> Result<String, EditError> {
         let key = (source.base_font.clone(), source.bold, ch);
         let group_index = if let Some(index) = self.names.get(&key) {
             *index
@@ -331,6 +327,19 @@ impl FallbackBuilder {
             index
         };
         let group = self.groups.get_mut(group_index).ok_or_else(|| EditError::Invalid("the fallback face is missing".into()))?;
+        // The generated fonts are upright, and not every face has a bold: what a range asks of a
+        // visible character and they can't draw is refused, not dropped (#7275).
+        if let Some(range) = range.filter(|_| !ch.is_whitespace()) {
+            let (bold, italic) = range.family.map_or((range.bold == Some(true), range.italic == Some(true)), |(_, b, i)| (b, i));
+            let lost = if italic { Some("italic") } else { (bold && !group.face.style.contains("Bold")).then_some("bold") };
+            if let Some(lost) = lost {
+                return Err(EditError::Invalid(format!(
+                    "a range's {lost} can't be drawn on {ch} (U+{:04X}): its fallback glyphs from {} have no {lost}; set font_resource on the range to a font that has it, or leave {lost} off",
+                    u32::from(ch),
+                    group.face.family
+                )));
+            }
+        }
         if group.seen.insert(ch) {
             if self.glyphs >= self.budget {
                 return Err(EditError::Invalid(format!(
@@ -693,12 +702,7 @@ fn page_font_metrics(
     // one an earlier edit named `PCRange…`, is kept as it is (#7275).
     for (name, base_font) in synthesized {
         cached.remove(name);
-        let mut font = Dict::new();
-        font.set(b"Type".to_vec(), Object::name("Font"));
-        font.set(b"Subtype".to_vec(), Object::name("Type1"));
-        font.set(b"BaseFont".to_vec(), Object::name(base_font));
-        font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-        fonts.set(name.as_bytes().to_vec(), Object::Dict(font));
+        fonts.set(name.as_bytes().to_vec(), Object::Dict(standard_face(base_font)));
     }
     let mut metrics = std::collections::BTreeMap::new();
     for (name, object) in fonts.iter().take(256) {
@@ -709,18 +713,40 @@ fn page_font_metrics(
             metrics.insert(key, Metrics::from_dict(doc, font));
         }
     }
-    for index in &block.lines {
-        if let Some(line) = lines.get(*index)
-            && !metrics.contains_key(&line.font)
-        {
-            if let Some(m) = cached.remove(&line.font) {
-                metrics.insert(line.font.clone(), m);
-            } else if let Some(font) = fonts.get(line.font.as_bytes()).and_then(|resource| doc.resolve(resource).as_dict().cloned()) {
-                metrics.insert(line.font.clone(), Metrics::from_dict(doc, &font));
-            }
+    // The paragraph's runs, the ranges' faces and the selected resources have metrics however
+    // many fonts the page lists.
+    let runs = block.lines.iter().filter_map(|index| lines.get(*index)).map(|line| &line.font);
+    for name in runs.chain(synthesized.keys()) {
+        if metrics.contains_key(name) {
+            continue;
+        }
+        if let Some(m) = cached.remove(name) {
+            metrics.insert(name.clone(), m);
+        } else if let Some(font) = fonts.get(name.as_bytes()).and_then(|resource| doc.resolve(resource).as_dict().cloned()) {
+            metrics.insert(name.clone(), Metrics::from_dict(doc, &font));
         }
     }
+    // What is left of `cached` is what `resource_faces` read: the selected resources among it.
+    for (name, m) in cached {
+        metrics.entry(name).or_insert(m);
+    }
     (fonts, metrics)
+}
+
+/// The font dictionary of a standard face a range sets.
+fn standard_face(base_font: &str) -> Dict {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name(base_font));
+    font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    font
+}
+
+fn thai_face_missing(choice: &str) -> EditError {
+    EditError::Invalid(format!(
+        "the bundled Thai font ({choice}) is not in this build, which has no craft-fonts Thai face; load a complete Thai font or choose one the page lists"
+    ))
 }
 
 fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
@@ -885,7 +911,7 @@ fn apply_range_styles<'a>(
     sources: Vec<(std::ops::Range<usize>, usize)>,
     ranges: &[&'a RangeStyle],
     style: &BlockStyle,
-    resource_faces: &HashMap<String, ResourceFace>,
+    page: &PageFaces<'_>,
 ) -> Result<StyledLines<'a>, EditError> {
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
@@ -924,8 +950,13 @@ fn apply_range_styles<'a>(
                 let range = selected.unwrap_or(&default_range);
                 let original = lines.get(source).unwrap_or(first);
                 let original_style =
-                    resource_faces.get(&original.font).map_or(FontStyle { bold: original.bold, italic: original.italic }, |face| face.style);
+                    page.faces.get(&original.font).map_or(FontStyle { bold: original.bold, italic: original.italic }, |face| face.style);
                 let mut line = original.clone();
+                // A substitute for a character the run's font lacks is chosen by these.
+                if range.bold.is_some() || range.italic.is_some() {
+                    line.bold = original_style.bold;
+                    line.italic = original_style.italic;
+                }
                 let block = style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, original_style.italic)));
                 // A font resource, the range's own or else the paragraph's, is one concrete font,
                 // and it is the font each glyph is asked of, so a range's face asked of it is kept
@@ -937,11 +968,18 @@ fn apply_range_styles<'a>(
                         (None, Some(resource)) => (resource, "the paragraph's"),
                         (None, None) => return Ok(false),
                     };
-                    let has = resource_faces.get(resource).is_some_and(|face| {
-                        family.is_none_or(|family| face.family == Some(family))
-                            && bold.is_none_or(|bold| bold == face.style.bold)
-                            && italic.is_none_or(|italic| italic == face.style.italic)
-                    });
+                    // A resource that can't be drawn with at all is its own refusal, not a matter
+                    // of which face was asked of it.
+                    let Some(face) = page.faces.get(resource) else {
+                        return Err(if *resource == page.thai_choice {
+                            thai_face_missing(resource)
+                        } else {
+                            EditError::Invalid(format!("the selected font resource {resource:?} is not one of the page's fonts"))
+                        });
+                    };
+                    let has = family.is_none_or(|family| face.family == Some(family))
+                        && bold.is_none_or(|bold| bold == face.style.bold)
+                        && italic.is_none_or(|italic| italic == face.style.italic);
                     if has {
                         Ok(true)
                     } else {
@@ -971,11 +1009,13 @@ fn apply_range_styles<'a>(
                         if resource_face(None, range.bold, range.italic)? || unchanged {
                             None
                         } else {
-                            // The range alone asks for a new face. It keeps the source's family,
-                            // which only a face the document really names can give it: a guess from
-                            // another name would set the range in a different typeface (#7275).
-                            // The recognised family is used as it is: a guess from the whole name
-                            // would read a subset tag such as `MONOAA+` as a hint.
+                            // The range asks for a new face. When the paragraph sets a family or
+                            // bold, it goes on the paragraph's face, in that face's family. Alone,
+                            // it keeps the source's family, which only a face the document really
+                            // names can give it: a guess from another name would set the range in a
+                            // different typeface (#7275). The recognised family is used as it is:
+                            // a guess from the whole name would read a subset tag such as
+                            // `MONOAA+` as a hint.
                             let family = match block {
                                 Some((family, _, _)) => family,
                                 None => named_family(&original.base_font).ok_or_else(|| {
@@ -996,7 +1036,7 @@ fn apply_range_styles<'a>(
                     let base = family.base_font(bold, italic);
                     face_changed =
                         range.family.is_some() || base != original.base_font || bold != original_style.bold || italic != original_style.italic;
-                    line.font = format!("PCRange{}", base.replace('-', ""));
+                    line.font = page.range_face_name(base);
                     line.base_font = base.to_owned();
                     line.bold = bold;
                     line.italic = italic;
@@ -1382,19 +1422,43 @@ struct ResourceFace {
     style: FontStyle,
 }
 
+/// What the ranges' formatting is checked against and their faces are named from: the page's
+/// fonts as they were before the edit.
+struct PageFaces<'a> {
+    doc: &'a Document,
+    fonts: &'a Dict,
+    /// The name that selects the bundled Thai face on this page ([`builtin_thai_choice`]).
+    thai_choice: String,
+    /// By resource name; one that can't be drawn with is left out ([`resource_faces`]).
+    faces: HashMap<String, ResourceFace>,
+}
+
+impl PageFaces<'_> {
+    /// The resource name a range's standard face is drawn with: one the page doesn't use, or
+    /// already uses for exactly that font (an earlier edit's), so no other text's font is replaced.
+    fn range_face_name(&self, base_font: &str) -> String {
+        let face = standard_face(base_font);
+        let mut name = format!("PCRange{}", base_font.replace('-', ""));
+        while self.fonts.get(name.as_bytes()).is_some_and(|font| self.doc.resolve(font).as_dict() != Some(&face)) {
+            name.push('_');
+        }
+        name
+    }
+}
+
 /// The faces of the paragraph's, the ranges', and the source runs' font resources, read as
 /// drawing reads them: the bundled Thai choice is its upright regular face when this build has it,
 /// and a page font is judged by [`FontStyle`], not by a descriptor flag exporters set on upright
 /// faces. A name that resolves to neither is left out, so asking it for a face is refused. The
 /// parsed [`Metrics`] are returned alongside so [`page_font_metrics`] can reuse them.
-fn resource_faces(
-    doc: &Document,
-    page_fonts: &Dict,
+fn resource_faces<'a>(
+    doc: &'a Document,
+    page_fonts: &'a Dict,
     first: &TextLine,
     lines: &[TextLine],
     sources: &[(std::ops::Range<usize>, usize)],
     style: &BlockStyle,
-) -> (HashMap<String, ResourceFace>, HashMap<String, Metrics>) {
+) -> (PageFaces<'a>, HashMap<String, Metrics>) {
     let thai_choice = builtin_thai_choice(page_fonts);
     let mut faces = HashMap::new();
     let mut parsed = HashMap::new();
@@ -1422,7 +1486,7 @@ fn resource_faces(
         parsed.insert(name.clone(), metrics);
         faces.insert(name.clone(), face);
     }
-    (faces, parsed)
+    (PageFaces { doc, fonts: page_fonts, thai_choice, faces }, parsed)
 }
 
 /// `text` shaped by `font`'s embedded program with its own layout, when the program covers it and
