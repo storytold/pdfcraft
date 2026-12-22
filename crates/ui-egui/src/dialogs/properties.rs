@@ -11,6 +11,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
 use craft::ui::runtime::env::Label;
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use edit_session::EditSession;
 use pdfcraft_engine::Document;
@@ -248,9 +249,17 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(id) else { return };
         let (values, context, tabs) = (Values::read(doc), Context::read(doc), self.properties_tabs(doc, space));
         let fields = values.to_fields();
-        self.props_session = Some(EditSession::new(values, context));
+        self.props_session = Some(EditSession::new(values.clone(), context));
         let dialog = HostedParamDialog::new(ctx, PROPERTIES_KEY, fields, move |fields| {
-            PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs.clone(), Bind::bound(fields)).into_param_dialog()
+            let unchanged = Values::from_fields(fields, &values).as_ref() == Some(&values);
+            let dialog =
+                PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs.clone(), Bind::bound(fields)).into_param_dialog();
+            if unchanged {
+                let close = tl!("Close").to_string();
+                dialog.ok_label(Label::from(close.clone())).shaped(move |d| d.buttons([FooterButton::new(close, DialogRole::Accept)]))
+            } else {
+                dialog
+            }
         })
         .tab(tab.index())
         .held_ok();
