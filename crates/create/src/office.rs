@@ -51,6 +51,7 @@ pub fn office_to_pdf(name: &str, _bytes: &[u8]) -> Result<Vec<u8>, CreateError> 
 /// Convert the Office document `bytes` named `name` to PDF bytes with LibreOffice.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
+    native::check_override(name, std::env::var_os("PDFCRAFT_SOFFICE").as_deref())?;
     let program = native::libreoffice().ok_or_else(|| {
         CreateError::Office(format!(
             "{name}: opening Word, Excel and PowerPoint files needs LibreOffice, which isn't installed (get it free from libreoffice.org)"
@@ -60,7 +61,9 @@ pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
 }
 
 /// Where LibreOffice is installed, if it is: `PDFCRAFT_SOFFICE`, then the `PATH`, then the
-/// usual install folders.
+/// usual install folders. A `PDFCRAFT_SOFFICE` or `PATH` entry that isn't a full path is skipped
+/// here without an error; only [`office_to_pdf`] reports a `PDFCRAFT_SOFFICE` that isn't a full
+/// path as an error.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn libreoffice() -> Option<std::path::PathBuf> {
     native::libreoffice()
@@ -86,11 +89,48 @@ mod native {
         candidates(std::env::var_os("PDFCRAFT_SOFFICE"), std::env::var_os("PATH"), defaults).into_iter().find(|p| p.is_file())
     }
 
-    /// Where to look, in order: the override, each `PATH` folder, then `defaults`.
+    /// A full path to soffice on this platform, for the advice in [`check_override`]'s error.
+    #[cfg(windows)]
+    pub(super) const EXAMPLE: &str = r"C:\Program Files\LibreOffice\program\soffice.exe";
+    #[cfg(target_os = "macos")]
+    pub(super) const EXAMPLE: &str = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub(super) const EXAMPLE: &str = "/usr/bin/soffice";
+
+    /// Refuse a `PDFCRAFT_SOFFICE` that isn't a full path with an error that says what to fix,
+    /// rather than skipping it and reporting that LibreOffice is missing. That covers a relative
+    /// path, a Windows path from the root folder without its drive (`\Program Files\…`), and a
+    /// value with quotes around it, which the environment keeps as part of the path. (A relative
+    /// `PATH` entry is still skipped silently: it is common and not something the user set for
+    /// PdfCraft.)
+    pub(super) fn check_override(name: &str, override_path: Option<&std::ffi::OsStr>) -> Result<(), CreateError> {
+        match override_path {
+            Some(p) if !p.is_empty() && !Path::new(p).is_absolute() => Err(CreateError::Office(format!(
+                "{name}: PDFCRAFT_SOFFICE is \"{}\", which isn't a full path. Set it to the full path of soffice, from the {} and without quotes, such as {EXAMPLE}",
+                p.to_string_lossy(),
+                if cfg!(windows) { "drive letter" } else { "root folder (/)" },
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The `PATH` LibreOffice runs with: the absolute entries of `path`, in order, or `None` (no
+    /// `PATH` at all) when there are none. A relative entry would resolve against the folder the
+    /// launcher runs in, and the work folder's parent may be a shared temporary folder, where
+    /// anyone can plant a `dirname` for the launcher script to run.
+    pub(super) fn child_path(path: Option<OsString>) -> Option<OsString> {
+        let path = path?;
+        let kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute() && std::env::join_paths([d]).is_ok()).collect();
+        if kept.is_empty() { None } else { std::env::join_paths(kept).ok() }
+    }
+
+    /// Where to look, in order: the override, each `PATH` folder, then `defaults`. A relative
+    /// override or `PATH` entry is skipped: it would resolve against the working folder, where a
+    /// planted program could run instead of LibreOffice.
     pub(super) fn candidates(override_path: Option<OsString>, path: Option<OsString>, defaults: Vec<PathBuf>) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = override_path.filter(|p| !p.is_empty()).map(PathBuf::from).into_iter().collect();
+        let mut out: Vec<PathBuf> = override_path.filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()).into_iter().collect();
         if let Some(path) = path {
-            for dir in std::env::split_paths(&path) {
+            for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
                 out.extend(PATH_NAMES.iter().map(|name| dir.join(name)));
             }
         }
@@ -104,7 +144,11 @@ mod native {
         ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
             .iter()
             .filter_map(|key| env(key))
-            .map(|dir| PathBuf::from(dir).join("LibreOffice").join("program").join("soffice.exe"))
+            .map(PathBuf::from)
+            // A relative folder would resolve against the working folder, as a relative override
+            // or `PATH` entry would: it is skipped.
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("LibreOffice").join("program").join("soffice.exe"))
             .collect()
     }
 
@@ -113,7 +157,8 @@ mod native {
     pub(super) fn default_locations(env: &dyn Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
         let app = Path::new("LibreOffice.app/Contents/MacOS/soffice");
         let mut out = vec![Path::new("/Applications").join(app)];
-        out.extend(env("HOME").map(|home| PathBuf::from(home).join("Applications").join(app)));
+        // A relative `HOME` is skipped, as a relative override or `PATH` entry is.
+        out.extend(env("HOME").map(PathBuf::from).filter(|home| home.is_absolute()).map(|home| home.join("Applications").join(app)));
         out
     }
 
@@ -153,10 +198,16 @@ mod native {
 
     impl WorkDir {
         pub(super) fn new() -> std::io::Result<Self> {
+            Self::in_folder(&std::env::temp_dir())
+        }
+
+        /// A new folder in `base`, named by its full path: LibreOffice runs in it, so a relative
+        /// path (a relative `TMPDIR`) would name a folder inside itself in LibreOffice's arguments.
+        pub(super) fn in_folder(base: &Path) -> std::io::Result<Self> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-            let dir = std::env::temp_dir().join(format!("pdfcraft-office-{}-{n}-{nanos}", std::process::id()));
+            let dir = std::path::absolute(base.join(format!("pdfcraft-office-{}-{n}-{nanos}", std::process::id())))?;
             // Not recursive: a folder that already exists is not ours. Owner-only on Unix, where the
             // temporary folder is shared: the document and its PDF are not for other users.
             #[cfg_attr(not(unix), allow(unused_mut))]
@@ -173,7 +224,17 @@ mod native {
 
     impl Drop for WorkDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // On Windows a `soffice.bin` that outlives the launcher can still hold the folder as
+            // its current folder (or hold files in it) for a moment, so a first removal may fail.
+            // Retry briefly; a folder that still can't be removed stays in the temporary folder.
+            for attempt in 0..5 {
+                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    break;
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
         }
     }
 
@@ -250,6 +311,18 @@ mod native {
         }
     }
 
+    /// Windows' own `taskkill`, not one the PATH or the working folder holds: under `SystemRoot`
+    /// when that is a full path. Otherwise (unset, or relative, which would name a folder under
+    /// wherever the process runs) the bare name, which `Command` looks up in the program's own
+    /// folder and the system folder before the PATH.
+    #[cfg(windows)]
+    pub(super) fn taskkill(system_root: Option<OsString>) -> PathBuf {
+        match system_root.map(PathBuf::from) {
+            Some(root) if root.is_absolute() => root.join("System32").join("taskkill.exe"),
+            _ => PathBuf::from("taskkill.exe"),
+        }
+    }
+
     /// Kill `child` and every process it started, then reap it.
     fn kill_tree(child: &mut Child) {
         #[cfg(unix)]
@@ -264,10 +337,7 @@ mod native {
         {
             use std::os::windows::process::CommandExt;
             // `/T` walks the tree from the child's id, so it runs while the child is still alive.
-            // Windows' own copy, not whatever `taskkill` the PATH finds first.
-            let taskkill = std::env::var_os("SystemRoot")
-                .map_or_else(|| PathBuf::from("taskkill.exe"), |root| PathBuf::from(root).join("System32").join("taskkill.exe"));
-            let _ = Command::new(taskkill)
+            let _ = Command::new(taskkill(std::env::var_os("SystemRoot")))
                 .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -304,6 +374,15 @@ mod native {
         prepared.map_err(|e| failed(format!("couldn't prepare the conversion: {e}")))?;
 
         let mut command = Command::new(program);
+        // Run in the private folder, not the caller's: LibreOffice's launcher is a script that runs
+        // bare commands (`dirname`, `basename`), which a relative `PATH` entry would otherwise find
+        // in the caller's folder. Relative `PATH` entries are dropped too: from the work folder,
+        // `..` names the temporary folder it sits in.
+        command.current_dir(&work.0);
+        match child_path(std::env::var_os("PATH")) {
+            Some(path) => command.env("PATH", path),
+            None => command.env_remove("PATH"),
+        };
         command
             .arg(format!("-env:UserInstallation={}", file_url(&profile)))
             .args(["--headless", "--invisible", "--nologo", "--norestore", "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir"])
@@ -381,6 +460,12 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::time::Duration;
 
+        /// The temporary folder by its full path, as the fixtures below need, even when `TMPDIR`
+        /// is relative.
+        fn temp() -> PathBuf {
+            std::path::absolute(std::env::temp_dir()).unwrap()
+        }
+
         #[test]
         fn file_urls_escape_spaces_and_keep_drive_letters() {
             assert_eq!(file_url(Path::new("/tmp/a b/profile")), "file:///tmp/a%20b/profile");
@@ -390,19 +475,84 @@ mod tests {
 
         #[test]
         fn the_override_comes_first_then_the_path_then_the_defaults() {
-            let path = std::env::join_paths([Path::new("first"), Path::new("second")]).unwrap();
-            let found = candidates(Some(OsString::from("custom/soffice")), Some(path), vec![PathBuf::from("default/soffice")]);
-            assert_eq!(found.first(), Some(&PathBuf::from("custom/soffice")));
-            assert!(found.get(1).is_some_and(|p| p.starts_with("first")));
-            assert_eq!(found.last(), Some(&PathBuf::from("default/soffice")));
+            let base = temp();
+            let (first, second, custom) = (base.join("first"), base.join("second"), base.join("custom").join("soffice"));
+            let default = base.join("default").join("soffice");
+            let path = std::env::join_paths([first.as_path(), second.as_path()]).unwrap();
+            let found = candidates(Some(custom.clone().into_os_string()), Some(path), vec![default.clone()]);
+            assert_eq!(found.first(), Some(&custom));
+            assert!(found.get(1).is_some_and(|p| p.starts_with(&first)));
+            assert_eq!(found.last(), Some(&default));
             // An empty override is no override.
             assert_eq!(candidates(Some(OsString::new()), None, Vec::new()), Vec::<PathBuf>::new());
+        }
+
+        #[test]
+        fn relative_path_entries_and_a_relative_override_are_ignored() {
+            let abs = temp().join("bin");
+            let path = std::env::join_paths([Path::new("."), Path::new("planted"), abs.as_path()]).unwrap();
+            let found = candidates(Some(OsString::from("./soffice")), Some(path), Vec::new());
+            assert!(!found.is_empty() && found.iter().all(|p| p.is_absolute()), "{found:?}");
+            assert!(found.iter().all(|p| p.starts_with(&abs)), "{found:?}");
+        }
+
+        #[test]
+        fn a_relative_override_is_an_error_that_names_the_fix() {
+            use std::ffi::OsStr;
+            let Err(crate::CreateError::Office(msg)) = check_override("a.docx", Some(OsStr::new("./soffice"))) else {
+                panic!("a relative override must be refused");
+            };
+            assert!(msg.contains("PDFCRAFT_SOFFICE") && msg.contains("isn't a full path") && msg.contains(EXAMPLE), "{msg}");
+            // A quoted value, as `setx` habits give, is told to drop the quotes.
+            let quoted = format!("\"{EXAMPLE}\"");
+            let Err(crate::CreateError::Office(msg)) = check_override("a.docx", Some(OsStr::new(&quoted))) else {
+                panic!("a quoted override must be refused");
+            };
+            assert!(msg.contains("without quotes"), "{msg}");
+            // On Windows, a path from the root folder without its drive is told to start at the drive.
+            #[cfg(windows)]
+            {
+                let Err(crate::CreateError::Office(msg)) =
+                    check_override("a.docx", Some(OsStr::new(r"\Program Files\LibreOffice\program\soffice.exe")))
+                else {
+                    panic!("a path without its drive must be refused");
+                };
+                assert!(msg.contains("drive letter") && msg.contains(r"C:\"), "{msg}");
+            }
+            assert!(check_override("a.docx", Some(temp().as_os_str())).is_ok());
+            assert!(check_override("a.docx", Some(OsStr::new(""))).is_ok());
+            assert!(check_override("a.docx", None).is_ok());
+        }
+
+        /// LibreOffice runs with only the absolute `PATH` entries, in their order: from its work
+        /// folder a relative one (`..`) would name the shared temporary folder around it.
+        #[test]
+        fn the_converter_gets_only_the_absolute_path_entries() {
+            let (one, two) = (temp().join("one"), temp().join("two"));
+            let path = std::env::join_paths([Path::new(".."), one.as_path(), Path::new("bin"), two.as_path(), Path::new("")]).unwrap();
+            let kept: Vec<PathBuf> = std::env::split_paths(&child_path(Some(path)).unwrap()).collect();
+            assert_eq!(kept, vec![one, two]);
+            assert_eq!(child_path(Some(std::env::join_paths([Path::new(".."), Path::new("bin")]).unwrap())), None, "nothing absolute: no PATH");
+            assert_eq!(child_path(None), None);
         }
 
         #[test]
         fn default_locations_read_only_the_given_environment() {
             let found = default_locations(&|_| None);
             assert!(found.iter().all(|p| p.is_absolute()), "{found:?}");
+        }
+
+        /// A default built from an environment variable (`ProgramFiles`, `HOME`) is held to the
+        /// same rule as the override and `PATH`: a relative value is skipped, an absolute one used.
+        #[test]
+        fn defaults_from_a_relative_environment_value_are_skipped() {
+            let relative = default_locations(&|_| Some(OsString::from("planted")));
+            assert!(relative.iter().all(|p| p.is_absolute()), "{relative:?}");
+            let base = temp();
+            let absolute = default_locations(&|_| Some(base.clone().into_os_string()));
+            assert!(absolute.len() >= relative.len(), "an absolute value gives no fewer places: {absolute:?} vs {relative:?}");
+            #[cfg(any(windows, target_os = "macos"))]
+            assert!(absolute.iter().any(|p| p.starts_with(&base)), "an absolute value is used: {absolute:?}");
         }
 
         /// Each setting the fresh profile makes, as (path, property, value).
@@ -445,6 +595,43 @@ mod tests {
             let program = std::env::current_exe().unwrap();
             let error = convert_with(&program, "Report.docx", DOCX_HEAD, Duration::from_secs(60)).unwrap_err();
             assert!(error.to_string().contains("LibreOffice"), "{error}");
+        }
+
+        /// The converter runs in its private folder, not the caller's, so the bare commands
+        /// LibreOffice's launcher script runs aren't found there through a relative `PATH` entry.
+        /// The stand-in writes its PDF by a path relative to where it runs.
+        #[test]
+        fn the_converter_runs_in_its_private_folder() {
+            let dir = WorkDir::new().unwrap();
+            #[cfg(windows)]
+            let program = {
+                let program = dir.0.join("soffice.cmd");
+                std::fs::write(&program, "@echo %%PDF-1.7 from the work folder> out\\document.pdf\r\n").unwrap();
+                program
+            };
+            #[cfg(unix)]
+            let program = {
+                use std::os::unix::fs::PermissionsExt;
+                let program = dir.0.join("soffice");
+                std::fs::write(&program, "#!/bin/sh\nprintf '%%PDF-1.7 from the work folder' > out/document.pdf\n").unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+                program
+            };
+            let pdf = convert_with(&program, "Report.docx", DOCX_HEAD, Duration::from_secs(60));
+            assert!(pdf.as_ref().is_ok_and(|pdf| pdf.starts_with(b"%PDF-")), "{pdf:?}");
+        }
+
+        /// `taskkill` is taken from `SystemRoot` only when that is a full path: a relative one
+        /// would name a folder under wherever the process runs.
+        #[cfg(windows)]
+        #[test]
+        fn taskkill_comes_from_a_full_system_root_only() {
+            let full = taskkill(Some(OsString::from(r"C:\Windows")));
+            assert!(full.is_absolute() && full.starts_with(r"C:\Windows"), "{full:?}");
+            for root in [Some("."), Some(r"Windows"), Some(r"\Windows"), Some(""), None] {
+                let path = taskkill(root.map(OsString::from));
+                assert_eq!(path.components().count(), 1, "{root:?} gives a bare name to look up, not a path: {path:?}");
+            }
         }
 
         #[test]
@@ -582,6 +769,16 @@ mod tests {
             std::fs::write(dir.join("document.docx"), DOCX_HEAD).unwrap();
             drop(work);
             assert!(!dir.exists());
+        }
+
+        /// A relative temporary folder (`TMPDIR=tmp`) still gives a work folder named by its full
+        /// path: LibreOffice runs inside it, where a relative name for the document, profile and
+        /// output would point inside the work folder itself.
+        #[test]
+        fn a_work_folder_in_a_relative_folder_is_named_by_its_full_path() {
+            let work = WorkDir::in_folder(Path::new(".")).unwrap();
+            assert!(work.0.is_absolute(), "{:?}", work.0);
+            assert!(work.0.is_dir(), "{:?}", work.0);
         }
 
         /// A real conversion, when LibreOffice is installed (skipped otherwise).

@@ -698,7 +698,7 @@ fn same_blend_space(doc: &Document, cs: &Object, page_space: Option<&Object>) ->
 
 /// Whether `d`'s `key` is the name `want`, directly or through an indirect object (any value may
 /// be one, ISO 32000-2 §7.3.10).
-fn is_name(doc: &Document, d: &Dict, key: &[u8], want: &[u8]) -> bool {
+pub(crate) fn is_name(doc: &Document, d: &Dict, key: &[u8], want: &[u8]) -> bool {
     d.get(key).is_some_and(|v| doc.resolve(v).as_name() == Some(want))
 }
 

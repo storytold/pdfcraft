@@ -298,5 +298,10 @@ pub(super) fn filter_names(d: &Dict) -> Vec<Vec<u8>> {
 
 /// Image codecs: their data is pixels, still encoded.
 pub(super) fn image_codec(d: &Dict) -> bool {
-    filter_names(d).iter().any(|n| matches!(n.as_slice(), b"DCTDecode" | b"DCT" | b"JPXDecode" | b"CCITTFaxDecode" | b"CCF" | b"JBIG2Decode"))
+    filter_names(d).iter().any(|n| image_codec_name(n))
+}
+
+/// Is `n` the name of an image codec filter?
+pub(super) fn image_codec_name(n: &[u8]) -> bool {
+    matches!(n, b"DCTDecode" | b"DCT" | b"JPXDecode" | b"CCITTFaxDecode" | b"CCF" | b"JBIG2Decode")
 }

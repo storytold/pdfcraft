@@ -19,7 +19,10 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
 
 /// `event.target.exportDataObject(…)`: the document asks to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (name, open) = data_object(args, ctx)?;
+    let (name, open, ignored) = data_object(args, ctx)?;
+    if ignored {
+        host(ctx)?.borrow_mut().notice(crate::globals::IGNORED_OPTIONS);
+    }
     effect(ctx, XfaEffect::OpenAttachment { name, open })?;
     Ok(JsValue::undefined())
 }
@@ -203,7 +206,7 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 }
 
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
-/// `resolveNode` and more; `xfa.event`'s target is that node and its name the activity), a
+/// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
 /// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
 /// with `_name` for each repeatable one's instance manager.
@@ -256,7 +259,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(zero), js_string!("pageSpan"), 1)
         .property(js_string!("ready"), JsValue::from(true), Attribute::READONLY)
         .build();
-    // Two event objects: `xfa.event`, named by the activity, whose target is the form node the
+    // Two event objects: `xfa.event`, named by the XFA event, whose target is the form node the
     // event happened on, and the bare `event` another viewer gives XFA scripts, named as the
     // matching field event ([`field_event`]), whose target is the document
     // (`event.target.exportDataObject(…)` is how forms open their attached files). The
@@ -290,8 +293,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         }
         o.build()
     };
-    let ev = event_object(ctx, &event.activity, None, this_node.clone());
-    let (name, kind) = field_event(&event.activity);
+    let ev = event_object(ctx, event.script_name(), None, this_node.clone());
+    let (name, kind) = field_event(event.script_name());
     let acrobat_ev = event_object(ctx, name, kind, acrobat_doc.into());
     let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
     let template = sink(ctx)?;

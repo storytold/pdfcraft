@@ -2306,6 +2306,42 @@ fn move_bookmark_to_missing_parent_keeps_outline() {
     assert_eq!(titles(&crate::bookmarks(&d)), ["Intro", "Results"]);
 }
 
+/// A one-page file whose catalog's `/Outlines` points at object 3, which is `stray`; with `free`,
+/// object 3's cross-reference entry says it is free.
+fn stray_outlines(stray: &str, free: bool) -> Document {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        stray.into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+    ];
+    let mut bytes = build(&b, "/Root 1 0 R");
+    if free {
+        // Each cross-reference entry is 20 bytes; object 3's is the fourth after the subsection header.
+        let start = bytes.windows(9).position(|w| w == b"xref\n0 5\n").unwrap() + 9 + 3 * 20;
+        bytes.splice(start..start + 20, b"0000000000 00001 f \n".iter().copied());
+    }
+    open(bytes)
+}
+
+#[test]
+fn a_bookmark_is_added_when_outlines_points_at_no_dictionary() {
+    let stray = ObjRef::new(3, 0);
+    for (body, free) in [("null", false), ("[1 2 3]", false), ("null", true)] {
+        let mut d = stray_outlines(body, free);
+        let before = d.get(stray);
+        assert!(crate::bookmarks(&d).is_empty(), "{body} free={free}");
+        crate::add_bookmark(&mut d, &[], 0, "Intro", 0).unwrap_or_else(|e| panic!("{body} free={free}: {e}"));
+        let out = save_and_reopen(&d);
+        assert_eq!(titles(&crate::bookmarks(&out)), ["Intro"], "{body} free={free}");
+        let root = catalog(&out).reference(b"Outlines").unwrap();
+        assert_ne!(root, stray, "{body} free={free}: the catalog points at a new outline root");
+        let first = out.get(root).as_dict().and_then(|o| o.reference(b"First"));
+        assert!(first.is_some_and(|f| f != root), "{body} free={free}: the root is not the bookmark itself");
+        assert_eq!(d.get(stray), before, "{body} free={free}: the stray object is left alone");
+    }
+}
+
 #[test]
 fn bookmarks_add_rename_move_delete() {
     let mut d = doc_a();
@@ -3300,6 +3336,50 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
     assert!(p2.as_dict().unwrap().contains(b"Annots"), "the original page's annotations stay");
     let mut doc = doc;
     assert!(replace_pages(&mut doc, &[0, 1], &src, &[0]).is_err(), "counts must match");
+}
+
+/// Replace Pages takes only what the replacement page shows: none of the replacement file's
+/// fields joins the form, not one with a widget on no page, nor one reached only through a page
+/// key other than /Annots, even when they reuse the form's field names (#7920).
+#[test]
+fn replace_pages_adds_no_field_from_the_replacement_file() {
+    let form: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),                   // 3
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".into(),                         // 4
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (42) /Rect [10 10 90 30] /P 3 0 R >>".into(), // 5
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Payee) /V (user-value) /Rect [10 40 90 60] /P 3 0 R >>".into(), // 6
+        body("old"),                                                                      // 7
+    ];
+    let replacement: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Annots [5 0 R] /Zzz 7 0 R >>".into(), // 3
+        "<< /FT /Tx /T (Payee) /V (replacement-value) /Kids [5 0 R 6 0 R] >>".into(), // 4
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 40 90 60] /P 3 0 R >>".into(), // 5: on the page
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 0 0] >>".into(), // 6: on no page
+        "<< /FT /Tx /T (Total) /V (999) >>".into(),                                 // 7: no widget, reached only through /Zzz
+        body("new"),                                                                // 8
+    ];
+    let mut doc = open(build(&form, "/Root 1 0 R"));
+    let before = crate::import::listed_fields(&doc);
+    let src = open(build(&replacement, "/Root 1 0 R"));
+    replace_pages(&mut doc, &[1], &src, &[0]).unwrap();
+    assert_eq!(crate::import::listed_fields(&doc), before, "the form lists the same fields");
+    for saved in [save_and_reopen(&doc), full_roundtrip(&doc)] {
+        assert_eq!(labels(&saved), ["blank", "new"], "the page shows the replacement");
+        assert_eq!(form_field_names(&saved), ["Total", "Payee"]);
+        let form = catalog(&saved).get(b"AcroForm").map(|f| saved.resolve(f).as_dict().cloned().unwrap()).unwrap();
+        let values: Vec<String> = saved
+            .resolve(form.get(b"Fields").unwrap())
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| String::from_utf8_lossy(&saved.resolve(f).as_dict().unwrap().get(b"V").unwrap().as_string().unwrap().bytes).into_owned())
+            .collect();
+        assert_eq!(values, ["42", "user-value"], "the form keeps its values");
+    }
 }
 
 #[test]

@@ -188,6 +188,16 @@ fn smooth_curve(pts: &[(f64, f64)]) -> String {
 /// Bumps one cloudy outline draws at most (plus one per edge); past it the bumps grow.
 pub(crate) const MAX_CLOUD_BUMPS: usize = 20_000;
 
+/// Coordinates past this are not drawn as a cloud: every bump writes its coordinates in full, so an
+/// outline 1e300 across would be tens of megabytes of digits. PDF user space is far smaller. A circle
+/// is then drawn as a plain ellipse, any other outline with straight edges.
+pub(crate) const MAX_CLOUD_COORD: f64 = 1e7;
+
+/// Whether every coordinate in `coords` is within [`MAX_CLOUD_COORD`] (NaN is not).
+fn cloud_fits(coords: impl IntoIterator<Item = f64>) -> bool {
+    coords.into_iter().all(|v| v.abs() <= MAX_CLOUD_COORD)
+}
+
 /// A cloudy border's intensity (ISO 32000-2 §12.5.4, Table 169: `/BE /I`, "in the range 0 to 2.
 /// Default value: 0"), or `None` for no cloud: no `/BE`, a style other than `/C`, or intensity 0,
 /// which draws the border plain.
@@ -263,8 +273,11 @@ fn ellipse_points(r: [f64; 4], bump: f64) -> Vec<(f64, f64)> {
 }
 
 /// A closed cloudy outline through `pts` (§12.5.4 `/BE /S /C`): each edge becomes a row of
-/// half-circle bumps of about `r`, bulging outwards.
+/// half-circle bumps of about `r`, bulging outwards. Past [`MAX_CLOUD_COORD`] the edges are straight.
 pub fn cloud_path(pts: &[(f64, f64)], r: f64) -> String {
+    if !cloud_fits(pts.iter().flat_map(|p| [p.0, p.1])) {
+        return straight_outline(pts);
+    }
     let area: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
     // Outward normal of an edge: to the right of travel for counter-clockwise outlines.
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
@@ -291,6 +304,16 @@ pub fn cloud_path(pts: &[(f64, f64)], r: f64) -> String {
             let p1 = (a.0 + ux * step * (j + 1) as f64, a.1 + uy * step * (j + 1) as f64);
             c.push_str(&format!("{} {} {} {} {} {} c\n", n(p0.0 + nx * h), n(p0.1 + ny * h), n(p1.0 + nx * h), n(p1.1 + ny * h), n(p1.0), n(p1.1)));
         }
+    }
+    c.push_str("h\n");
+    c
+}
+
+/// The outline of `pts` with straight edges, closed.
+fn straight_outline(pts: &[(f64, f64)]) -> String {
+    let mut c = String::new();
+    for (i, p) in pts.iter().enumerate() {
+        c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
     }
     c.push_str("h\n");
     c
@@ -1106,12 +1129,15 @@ fn draw_box(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     if let Some(intensity) = context.cloud {
         let bump = cloud_bump(w, intensity);
         let inner = cloud_inner(d, rect, bump, w)?;
-        let pts = if subtype == b"Square" {
-            vec![(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])]
+        if subtype == b"Square" {
+            let pts = [(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])];
+            c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+        } else if cloud_fits(inner) {
+            c.push_str(&format!("1 j\n{}", cloud_path(&ellipse_points(inner, bump), bump)));
         } else {
-            ellipse_points(inner, bump)
-        };
-        c.push_str(&format!("1 j\n{}", cloud_path(&pts, bump)));
+            // Checked before `ellipse_points`, whose thousands of points would each be written in full.
+            c.push_str(&ellipse(x0, y0, x1, y1));
+        }
     } else if subtype == b"Square" {
         c.push_str(&format!("{} {} {} {} re\n", n(x0), n(y0), n(x1 - x0), n(y1 - y0)));
     } else {

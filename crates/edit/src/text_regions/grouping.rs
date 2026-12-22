@@ -308,7 +308,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 // A raised smaller run can overlap that edge by rounding its advance (#7190).
                 // Allow only 1% of its size, so overprinted text and truly stacked rows stay apart.
                 && (rise.abs() < smaller * 0.2
-                    || ((gap >= 0.0 || (gap >= -smaller * 0.01 && smaller_rise > 0.0))
+                    || ((gap >= -1e-6 || (gap >= -smaller * 0.01 && smaller_rise > 0.0))
                         && smaller < larger * 0.9
                         && rise.abs() < larger * 0.5))
                 && gap >= -smaller * 0.2

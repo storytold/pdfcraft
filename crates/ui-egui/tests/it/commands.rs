@@ -268,6 +268,31 @@ fn disabled_commands_explain_themselves() {
     assert!(!h.execute("no.such.command"));
 }
 
+#[test]
+fn disabled_view_history_and_comment_copy_explain_why_on_each_tab() {
+    for (command, active_reason) in
+        [("view.previous_view", "No previous view"), ("view.next_view", "No next view"), ("comment.copy", "Select a comment to copy")]
+    {
+        let mut h = harness_picking(None, |_| {});
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("Open a document first"), "{command}");
+
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "doc.pdf", None, fixture(2)).unwrap();
+        h.run_steps(2);
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some(active_reason), "{command}");
+
+        h.state_mut().active = None;
+        h.run_steps(2);
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("Switch to a document tab first"), "{command}");
+    }
+}
+
 /// An app on a file service that answers the first pick with `picked`, none queued when `None`.
 fn harness_picking(picked: Option<&std::path::Path>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
     let files = match picked {

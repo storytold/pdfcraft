@@ -273,6 +273,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// The thumbnail zoom the Pages panel last scrolled for.
     pub(crate) panel_zoom_followed: f32,
+    /// The view rotation the Pages panel last scrolled for.
+    pub(crate) panel_rotation_followed: u16,
     /// The page the grid scrolls into view on its next pass (Organize just opened on it).
     grid_reveal: Option<usize>,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
@@ -698,6 +700,7 @@ impl DocView {
             thumbnail_zoom: 1.0,
             panel_followed: None,
             panel_zoom_followed: 1.0,
+            panel_rotation_followed: 0,
             grid_reveal: None,
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
             redactions_applied: 0,
@@ -1373,14 +1376,26 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     // 2-3. Every part on the pages, in one control: hit priority ranks parts inside one control only.
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
-    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it.
-    if !session.forms.refocus
-        && session.pending_page.is_none()
-        && let Some(Owner::Field { field, widget }) = focus
-        && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
-        && !body.pages.iter().any(|p| p.page == page)
+    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
+    // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
+    // (`forms.scroll_commit`) and undo step. A position-dependent edit in the same pass can run first. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
+    // committed again (each try would say the refusal again) until its text changes or the focus moves elsewhere,
+    // however the user scrolls meanwhile.
+    if let Some((name, obj, widget, text)) = &session.forms.refused_off_screen
+        && !session.forms.focus.as_ref().is_some_and(|f| f.name == *name && f.obj == *obj && f.widget == *widget && f.text == *text)
     {
-        session.forms.focus = None;
+        session.forms.refused_off_screen = None;
+    }
+    if let Some(Owner::Field { field, widget }) = focus
+        && let Some(f) = cx.form.get(field)
+        && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
+        && !body.pages.iter().any(|p| p.page == page)
+        && !session.forms.refocus
+        && session.pending_page.is_none()
+        && session.forms.scroll_commit.is_none()
+        && session.forms.refused_off_screen.is_none()
+    {
+        crate::forms_ui::commit_off_screen(session, cx.form);
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
@@ -2375,6 +2390,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),
         Some(crate::edit_text_ui::ImageAction::Save(page, index)) => app.save_page_image(page, index),
+        Some(crate::edit_text_ui::ImageAction::Properties) => app.choose_right_panel(Some(crate::RightPanel::Properties)),
         Some(crate::edit_text_ui::ImageAction::Copy(page, index)) => {
             app.copy_page_image(page, index);
         }

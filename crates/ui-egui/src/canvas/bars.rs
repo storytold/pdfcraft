@@ -29,10 +29,25 @@ pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfc
     let left = (body.rect.min.x + 10.0).min(body.rect.max.x);
     let right = (body.rect.max.x - 10.0).max(left);
     let corner = egui::Rect::from_min_max(egui::pos2(left, body.rect.min.y), egui::pos2(right, (body.rect.max.y - 10.0).max(body.rect.min.y)));
-    let builder = egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::bottom_up(egui::Align::Min)).sense(egui::Sense::hover());
-    ui.scope_builder(builder, |ui| {
-        Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
-    });
+    // The corner is in this layer's space; an Area is placed in screen space, so carry the
+    // layer transform over (identity unless a caller set one on the page layer).
+    let corner =
+        ctx.layer_transform_to_global(layer).map_or(corner, |transform| egui::Rect::from_min_max(transform * corner.min, transform * corner.max));
+    // Painted only for the pointer: egui skips non-interactable areas in its hit test, so the
+    // page under the badge still takes presses and the badge's text takes no focus from them
+    // (#9968). Keyboard Tab focus is unchanged (it never went through the hit test). Middle order
+    // keeps it above the page and below tooltips; no fade, so entering the zone looks as before.
+    egui::Area::new(egui::Id::unique(("page-size-hint", ui.scope_id())))
+        .order(egui::Order::Middle)
+        .fixed_pos(corner.min)
+        .interactable(false)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            ui.set_max_size(corner.size());
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
+            });
+        });
 }
 
 /// What the notice bar's buttons ask for.

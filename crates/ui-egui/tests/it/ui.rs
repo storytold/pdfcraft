@@ -231,6 +231,7 @@ pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
         RightPanel::Tags,
         RightPanel::Search,
         RightPanel::Compare,
+        RightPanel::Properties,
     ]
     .into_iter()
     .find(|panel| format!("{panel:?}") == open)
@@ -1075,6 +1076,25 @@ fn a_toolbar_dragged_while_the_window_controls_are_hidden_stays_where_it_was_put
     h.run_steps(4);
     let after = toolbar(&h);
     assert!((after.left() - dragged.left()).abs() < 1.0, "the toolbar dragged to {dragged:?} moved to {after:?} once the controls came back");
+}
+
+/// In a short window the navigation controls must scroll independently of the document (#9685).
+#[test]
+fn navigation_rail_scrolls_to_both_ends_in_a_short_window() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let page = h.get_by_label("Current page").rect();
+    assert!(page.top() >= dock.top() && page.bottom() <= dock.bottom() && page.height() > 0.0, "page field {page:?} outside {dock:?}");
+    let over = egui::pos2(page.center().x, dock.center().y);
+    let last = "Show navigation controls at the Top";
+    let before = h.get_by_label(last).rect();
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let after = h.get_by_label(last).rect();
+    assert!(after.top() >= dock.top() && after.bottom() <= dock.bottom() && after.height() > 0.0, "last button {after:?} outside {dock:?}");
+    assert!(before.height() < 1.0 || after.top() < before.top(), "wheel did not move the rail");
+    wheel_down_tools(&mut h, over, -dock.height() * 2.0);
+    let back = h.get_by_label("Current page").rect();
+    assert!(back.top() >= dock.top() && back.bottom() <= dock.bottom() && back.height() > 0.0, "cannot return to the page field: {back:?}");
 }
 
 /// The view controls (page number, page stepping, zoom) can sit in a bar above the document instead of the rail
@@ -2727,6 +2747,31 @@ fn page_size_hint_stays_visible_under_a_stationary_pointer() {
     }
 }
 
+/// #9968: the badge is painted only. A press on its text takes no focus and a Hand drag from it
+/// still moves the page.
+#[test]
+fn page_size_hint_takes_no_pointer_input_or_focus() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Hand;
+    let corner = h.state().views[0].viewport_rect().left_bottom() + egui::vec2(80.0, -80.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(corner)]);
+    let badge = page_size_badge(&h).expect("the badge appears in the bottom-left hover zone");
+    let before = h.state().views[0].view.offset;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let grabbed = badge.center();
+    let released = grabbed + egui::vec2(0.0, -120.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(grabbed), button(grabbed, true)]);
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_none_or(|id| egui::text_edit::TextEditState::load(&h.ctx, id).is_none()), "the badge text takes no focus from the press");
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(released)]);
+    support::input::native_input(&mut h, [button(released, false)]);
+    h.run_steps(4);
+    let after = h.state().views[0].view.offset;
+    assert!(after.1 > before.1, "the Hand drag started on the badge moves the page down: {before:?} -> {after:?}");
+}
+
 #[test]
 fn page_size_hint_hides_under_a_covering_layer() {
     let mut app = crate::control::new_app();
@@ -2794,7 +2839,7 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
         let dock = rail(&h, dock_label);
         assert!(dock.top() >= page.bottom() && dock.bottom() <= height, "dock button {dock:?} stays below navigation and inside the window");
         assert!(rail(&h, "Comments").bottom() <= page.top(), "the first button sits above the page field");
-        assert!(rail(&h, "Tags").top() >= page.top(), "the window is short enough that the buttons must scroll");
+        assert!(rail(&h, "Properties").top() >= page.top(), "the window is short enough that the buttons must scroll");
         let first = rail(&h, "Comments");
         let over = first.center();
         h.event(egui::Event::PointerMoved(over));
@@ -2808,9 +2853,9 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
             });
             h.run_steps(4);
         }
-        let tags = rail(&h, "Tags");
-        assert!(tags.top() >= first.top(), "Tags {tags:?} is fully visible in the scrolling area");
-        assert!(tags.bottom() <= page.top(), "Tags {tags:?} scrolls into view above the page field {page:?}");
+        let tags = rail(&h, "Properties");
+        assert!(tags.top() >= first.top(), "Properties {tags:?} is fully visible in the scrolling area");
+        assert!(tags.bottom() <= page.top(), "Properties {tags:?} scrolls into view above the page field {page:?}");
         assert_eq!(h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect(), page, "navigation stays put");
     }
 }

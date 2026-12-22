@@ -182,6 +182,9 @@ struct Walker<'a> {
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
     events: Vec<ScriptEvent>,
+    /// An unnamed inactive template container cannot be reactivated through a SOM override:
+    /// it shares its parent's path. Its scripts must not be recorded against that parent.
+    suppress_events: bool,
     /// Remaining allowance for owned node values and event text.
     bytes_left: usize,
     /// Objects built so far.
@@ -216,6 +219,9 @@ impl Walker<'_> {
 
     /// Record the scripts of the object at `som` as events, within the event count and shared byte allowance.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+        if self.suppress_events {
+            return;
+        }
         if self.events.len() >= MAX_EVENTS {
             self.truncated = true;
             return;
@@ -338,8 +344,11 @@ impl Walker<'_> {
                         }
                         let index = sib + k;
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
+                        let suppress = self.suppress_events;
+                        self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
                         self.push_events(&som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
+                        self.suppress_events = suppress;
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
@@ -360,7 +369,10 @@ impl Walker<'_> {
                 }
                 Node::Area(a) => {
                     let som = child_som(parent_som, a.common.name.as_deref(), sib);
+                    let suppress = self.suppress_events;
+                    self.suppress_events |= a.common.name.is_none() && a.common.presence == Presence::Inactive;
                     let children = self.children(&a.children, &som, depth + 1);
+                    self.suppress_events = suppress;
                     out.push(FormNode {
                         name: a.common.name.clone().unwrap_or_else(|| "#area".into()),
                         som: som.clone(),
@@ -449,7 +461,7 @@ pub(crate) fn form_tree_with_byte_limit(
     uses: &HashMap<String, usize>,
     bytes_left: usize,
 ) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), bytes_left, nodes: 0, truncated: false };
+    let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();

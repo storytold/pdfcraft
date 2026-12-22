@@ -113,6 +113,8 @@ fn reduce(name: &'static str, bytes: Vec<u8>) -> (Harness<'static, PdfCraftApp>,
     h.run_steps(2);
     assert!(h.execute("optimize.reduce"));
     h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(2);
     jobs.run_all();
     h.run_steps(3);
     assert!(h.state().optimize_run.is_none(), "the run finished");

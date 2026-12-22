@@ -783,13 +783,13 @@ fn image_stream(
     d.set(b"Height".to_vec(), Object::Int(h as i64));
     d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
     let use_jpeg = match compression {
-        Compression::Jpeg(_) => true,
+        Compression::Jpeg(_) | Compression::JpegOnly(_) => true,
         Compression::Flate => false,
         Compression::Retain => was_dct,
     };
     if use_jpeg {
         let q = match compression {
-            Compression::Jpeg(q) => q,
+            Compression::Jpeg(q) | Compression::JpegOnly(q) => q,
             _ => 80,
         };
         let data = jpeg(px, n, w, h, q)?;
@@ -835,13 +835,18 @@ fn process(
         return None;
     }
     let was_dct = is_dct(s)?;
+    // Print keeps lossless samples and the alignment of every image with its mask.
+    let recompress = match settings.compression {
+        Compression::JpegOnly(_) if !was_dct || d.contains(b"SMask") || d.contains(b"Mask") => return None,
+        Compression::Jpeg(_) | Compression::JpegOnly(_) => true,
+        Compression::Flate => was_dct || predictor != FlatePredictor::Off,
+        Compression::Retain => false,
+    };
     let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
     if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
         return None;
     }
     let resize = settings.downsample && ppi.is_finite() && ppi > settings.above_ppi && settings.target_ppi > 0.0 && settings.target_ppi.is_finite();
-    let to_flate = matches!(settings.compression, Compression::Flate) && (was_dct || predictor != FlatePredictor::Off);
-    let recompress = matches!(settings.compression, Compression::Jpeg(_)) || to_flate;
     let (nw, nh) = if resize {
         // Downsampling never enlarges: a target above the image's own resolution (or a hostile
         // settings value) must not size a buffer from the setting.
@@ -1482,9 +1487,23 @@ pub(crate) fn run(
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
     let packs = settings.mono.compression != MonoCompression::Retain;
-    let checked: HashSet<u32> =
+    let mut checked: HashSet<u32> =
         ppi.keys().filter(|r| (packs && device_rgb(doc, **r)) || (settings.mono.downsample && indexed(doc, **r))).map(|r| r.num).collect();
-    defaults.extend(used_elsewhere(doc, &checked, &read));
+    let mut jpeg_only = HashSet::new();
+    if matches!(settings.color.compression, Compression::JpegOnly(_)) || matches!(settings.gray.compression, Compression::JpegOnly(_)) {
+        for r in ppi.keys() {
+            if let Object::Stream(s) = &*doc.get(*r)
+                && is_dct(s) == Some(true)
+                && let Some(n) = s.dict.get(b"ColorSpace").and_then(|cs| components(doc, cs))
+                && matches!((if n == 1 { &settings.gray } else { &settings.color }).compression, Compression::JpegOnly(_))
+            {
+                jpeg_only.insert(r.num);
+            }
+        }
+        checked.extend(&jpeg_only);
+    }
+    let elsewhere = used_elsewhere(doc, &checked, &read);
+    defaults.extend(&elsewhere);
     // Soft masks are processed with their image, not on their own.
     let masks: HashSet<ObjRef> = ppi
         .keys()
@@ -1513,7 +1532,14 @@ pub(crate) fn run(
         &mut out,
         &pictures,
         &|doc, rest| batch_len(doc, rest, &smask_uses, holds),
-        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget),
+        &|doc, r, ppi, budget| {
+            // A JPEG held outside the page walk can also mask a picture we never measured.
+            if jpeg_only.contains(&r.num) && elsewhere.contains(&r.num) {
+                Decision::Stays { refused: false }
+            } else {
+                decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget)
+            }
+        },
         progress,
     )?;
     share(out.doc, &mut out.group, out.report);

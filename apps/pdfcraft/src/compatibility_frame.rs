@@ -28,8 +28,10 @@ fn parse_build(value: &str) -> Option<u32> {
     value.trim_matches(|c: char| c.is_whitespace() || c == '\0').parse().ok()
 }
 
+/// Whether `renderer` needs the native frame on Windows `build`: OpenGL does on Windows 10 (#8845)
+/// and Windows 11 (#9841, #9040, #9548).
 pub(crate) fn requires_native_frame(build: Option<u32>, renderer: eframe::Renderer) -> bool {
-    renderer == eframe::Renderer::Glow && build.is_some_and(|build| (10240..22000).contains(&build))
+    renderer == eframe::Renderer::Glow && build.is_some_and(|build| build >= 10240)
 }
 
 /// Who draws the root window's frame for `renderer`, and whether the driver forces the native one.
@@ -41,13 +43,20 @@ pub(crate) fn frame_for(
     saved: craft::window::policy::TitleBarPref,
     backend: craft::window::policy::Backend,
 ) -> (craft::window::policy::Decision, bool) {
-    use craft::window::{
-        Prefix,
-        policy::{TitleBarPref, decide_for},
-    };
-    let requires_native_frame = requires_native_frame(build, renderer);
-    let pref = if requires_native_frame { TitleBarPref::System } else { saved };
+    use craft::window::{Prefix, policy::decide_for};
+    let (pref, requires_native_frame) = applied_title_bar(build, renderer, saved);
     (decide_for(Prefix::new("PDFCRAFT"), backend, pref), requires_native_frame)
+}
+
+/// The title-bar choice the frame is decided with, and whether the driver forced it. The forced
+/// frame is applied as the choice, so `PDFCRAFT_TITLEBAR`, which wins over the choice, still wins.
+fn applied_title_bar(
+    build: Option<u32>,
+    renderer: eframe::Renderer,
+    saved: craft::window::policy::TitleBarPref,
+) -> (craft::window::policy::TitleBarPref, bool) {
+    let requires_native_frame = requires_native_frame(build, renderer);
+    (if requires_native_frame { craft::window::policy::TitleBarPref::System } else { saved }, requires_native_frame)
 }
 
 #[cfg(test)]
@@ -61,8 +70,36 @@ mod tests {
             assert!(requires_native_frame(Some(build), Glow));
             assert!(!requires_native_frame(Some(build), Wgpu));
         }
-        for build in [None, Some(9600), Some(22000), Some(26100)] {
+        for build in [None, Some(9600)] {
             assert!(!requires_native_frame(build, Glow));
+        }
+    }
+
+    /// The same caption-height offset is reported with the OpenGL renderer on Windows 11 (#9841,
+    /// #9040, #9548), so the native frame is forced there too; wgpu keeps the app's own bar.
+    #[test]
+    fn windows_11_glow_uses_native_decorations() {
+        for build in [22000, 22631, 26100, 26300] {
+            assert!(requires_native_frame(Some(build), Glow));
+            assert!(!requires_native_frame(Some(build), Wgpu));
+        }
+    }
+
+    /// The forced frame replaces the saved choice, not `PDFCRAFT_TITLEBAR`: a person who asked for
+    /// the app's bar through the variable still gets it.
+    #[test]
+    fn the_title_bar_variable_wins_over_a_forced_native_frame() {
+        use craft::window::{
+            desktop::{Desktop, DesktopKind},
+            policy::{Backend, Frame, Os, Runtime, TitleBarPref, WindowKind, decide},
+        };
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = |pref, env| decide(Os::Windows, Runtime::Native, Backend::from_env(), &desktop, WindowKind::Main, pref, env).frame;
+        for build in [19045, 26100] {
+            let (pref, forced) = applied_title_bar(Some(build), Glow, TitleBarPref::Integrated);
+            assert!(forced);
+            assert_eq!(frame(pref, None), Frame::Native);
+            assert!(matches!(frame(pref, Some("app")), Frame::Integrated(_)));
         }
     }
 
@@ -91,6 +128,9 @@ mod tests {
             assert!(!forced);
             assert_eq!(frame, decide(saved));
             let (frame, forced) = frame_for(Some(26100), Glow, saved, backend);
+            assert!(forced);
+            assert_eq!(frame, decide(TitleBarPref::System));
+            let (frame, forced) = frame_for(Some(26100), Wgpu, saved, backend);
             assert!(!forced);
             assert_eq!(frame, decide(saved));
         }

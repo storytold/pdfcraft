@@ -377,7 +377,7 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
 
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
 /// `pattern`; anything else as it is.
-fn canonical_date_in(v: &str, pattern: &str) -> String {
+pub(super) fn canonical_date_in(v: &str, pattern: &str) -> String {
     match ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(v, p)) {
         Some(iso) => iso_to_pattern(&iso, pattern),
         None => v.to_string(),
