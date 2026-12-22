@@ -364,6 +364,43 @@ fn a_path_left_open_under_a_mark_by_other_content_refuses_the_page() {
     assert!(apply(&mut doc, None).is_err());
 }
 
+/// A path whose construction ends one content stream and whose paint (with or without a colour
+/// operator before it) starts the next is one path: it goes whole with its paint, instead of its
+/// outline staying in the first stream.
+#[test]
+fn a_path_split_across_content_streams_goes_whole_under_a_mark() {
+    for (first, second) in [
+        ("100 100 m 160 100 l 160 120 l 100 120 l h", "f"),
+        ("100 100 m 160 100 l 160 120 l 100 120 l h 1 0 0 rg", "f"),
+        ("100 100 m 160 100 l 160 120 l 100 120 l h", "1 0 0 rg f"),
+    ] {
+        let mut doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [4 0 R 5 0 R] /Resources << >> >>".to_vec(),
+            stream("", first.as_bytes()),
+            stream("", second.as_bytes()),
+        ]);
+        mark(&mut doc, 0, &[[90.0, 95.0, 170.0, 125.0]], "");
+        let r = apply(&mut doc, None).unwrap();
+        assert_eq!(r.paths_removed, 1, "{first} | {second}");
+        let c = content(&doc, 0);
+        assert!(!c.contains("160 100 l") && !c.contains("160 120 l") && !c.contains("100 100 m"), "{first} | {second}: {c}");
+    }
+    // Outside a mark the path is written as it was, in the pieces it was in.
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [4 0 R 5 0 R] /Resources << >> >>".to_vec(),
+        stream("", b"200 200 m 260 200 l 260 220 l h"),
+        stream("", b"1 0 0 rg f"),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 20.0, 20.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().paths_removed, 0);
+    let c = content(&doc, 0);
+    assert!(c.contains("260 220 l") && c.contains("rg") && c.contains('f'), "{c}");
+}
+
 fn content_of(doc: &Document) -> String {
     content(doc, 0)
 }

@@ -509,14 +509,27 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     }
     let (pieces, rewrite) = split_into_pieces(&joined, parsed.ops, streams.len(), forced_change);
     let mut processed = Vec::new();
-    for (piece, changed) in pieces.into_iter().zip(rewrite) {
-        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
+    let last = streams.len().saturating_sub(1);
+    let mut carried = false;
+    for (index, (piece, changed)) in pieces.into_iter().zip(rewrite).enumerate() {
+        // A path left open by the piece before is written, or removed, with its paint here, so
+        // this piece is rewritten too.
+        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed: changed || carried };
         for op in piece {
             walk.step(doc, scope, resources, op, &mut done);
         }
+        carried = false;
         if !walk.path.is_empty() {
-            done.ops.append(&mut walk.path);
-            done.ops.append(&mut walk.pending);
+            if index < last {
+                // The pieces are one content stream, so the path goes on into the next piece,
+                // whose painting operator is then tested against the whole path. Writing it out
+                // here would leave its outline in this piece when that paint is removed.
+                done.changed = true;
+                carried = true;
+            } else {
+                done.ops.append(&mut walk.path);
+                done.ops.append(&mut walk.pending);
+            }
         }
         processed.push((done.ops, done.changed));
     }
