@@ -18,6 +18,7 @@ use craft::ui::contract::{
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::windows::{self, WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
 use craft::window::policy::Frame;
@@ -101,6 +102,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
+    paint_active_tab(ui, selected.as_ref(), &output.tab_rects);
     let response = output.response.response.clone();
     handle_strip_output(app, ui, place, &entries, output);
     show_group_editor(app, ui, place, &seen_groups, &group_rects);
@@ -317,6 +319,39 @@ fn paint_group_overlays(app: &PdfCraftApp, ui: &egui::Ui, tab_rects: &[(StripTab
         }
     }
     group_rects
+}
+
+/// The height of the accent bar along the selected tab's bottom edge, in logical points.
+const ACTIVE_TAB_BAR_HEIGHT: f32 = 2.0;
+
+/// The accent bar along the bottom of `rect`, never taller than the tab itself.
+fn active_tab_bar(rect: egui::Rect) -> egui::Rect {
+    let height = ACTIVE_TAB_BAR_HEIGHT.min(rect.height().max(0.0));
+    egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - height), rect.right_bottom())
+}
+
+/// The theme's selected-indicator accent, the colour of the active tab's bar. This is the same token
+/// `tools/object_ui.rs::accent_ink` converts to `DataColor`; the local `Color32` keeps the paint simple.
+fn accent_color(ui: &egui::Ui) -> egui::Color32 {
+    let [r, g, b, a] = Env::of(ui).tokens.color.accent.solid.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// Paints the bar along the selected tab's bottom edge. `selected` is the key the strip was built with, so
+/// the paint follows the same tab as the framework's fill and the overflow menu.
+///
+/// If a future tab look adds a focus ring, the bar covers its bottom 2 pt; the ring's top and sides stay
+/// visible, and the bar is the stronger mark. The pinned look has no ring today. Group pills paint their
+/// colour at the top, so the two never collide. The rect
+/// comes from `tab_rects` and is already physical, so right-to-left needs no branch. Document tabs set no
+/// `Tab::progress` today; if one ever does, that bar owns the bottom edge and `strip` must skip its key.
+fn paint_active_tab(ui: &egui::Ui, selected: Option<&StripTab>, tab_rects: &[(StripTab, egui::Rect)]) {
+    let Some(selected) = selected else { return };
+    let Some((_, rect)) = tab_rects.iter().find(|(key, _)| key == selected) else { return };
+    let bar = active_tab_bar(*rect);
+    if bar.height() > 0.0 {
+        ui.painter().rect_filled(bar, egui::CornerRadius::ZERO, accent_color(ui));
+    }
 }
 
 fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
@@ -572,7 +607,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
 
 #[cfg(test)]
 mod tests {
-    use super::open_button_label;
+    use super::*;
     use crate::i18n;
 
     #[test]
@@ -591,5 +626,19 @@ mod tests {
         i18n::set_current(fixture);
         assert_eq!(open_button_label(), "Öffnen", "the command's @id row, not the generic Open or Open… translation");
         i18n::set_current(i18n::Lang::EN);
+    }
+
+    #[test]
+    fn the_active_bar_lies_inside_the_tab_at_its_bottom() {
+        let tab = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(120.0, 30.0));
+        let bar = active_tab_bar(tab);
+        assert!(tab.contains_rect(bar), "the bar stays in the tab: {bar:?} in {tab:?}");
+        assert_eq!(bar.x_range(), tab.x_range(), "the bar spans the tab's width");
+        assert_eq!(bar.bottom(), tab.bottom(), "the bar sits on the tab's bottom edge");
+        assert!(bar.height() > 0.0 && bar.height() < tab.height() / 2.0, "a thin band, not a fill: {bar:?}");
+
+        let short = egui::Rect::from_min_size(tab.min, egui::vec2(12.0, 1.0));
+        let bar = active_tab_bar(short);
+        assert!(short.contains_rect(bar) && bar.height() <= short.height(), "a short tab clamps the bar: {bar:?}");
     }
 }
