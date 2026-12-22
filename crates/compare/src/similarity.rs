@@ -150,7 +150,7 @@ fn plane_ink(a: &[u8], b: &[u8], w: usize, h: usize) -> InkSimilarity {
 
 /// [`sample_similarity`] with the ink-only scores beside it; components are handled the same
 /// way, a plane count other than 1 or 3 taking the lowest of each field over its planes (the
-/// ink share, the highest). `None` for the same inputs.
+/// ink share, the highest). `None` for the same inputs as [`sample_similarity`].
 pub fn sample_ink_similarity(a: &[u8], b: &[u8], (width, height): (u32, u32), components: usize) -> Option<InkSimilarity> {
     let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
     let len = w.checked_mul(h)?.checked_mul(components)?;

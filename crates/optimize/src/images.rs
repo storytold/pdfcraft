@@ -1554,7 +1554,7 @@ pub(crate) fn run(
         &|doc, r, ppi, budget| {
             // A JPEG held outside the page walk can also mask a picture we never measured.
             if jpeg_only.contains(&r.num) && elsewhere.contains(&r.num) {
-                Decision::Stays { refused: false }
+                Decision::Stays { refused: false, dissimilar: false }
             } else {
                 decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget)
             }
