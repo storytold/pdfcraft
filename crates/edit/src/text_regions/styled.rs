@@ -264,6 +264,10 @@ impl CharacterPreparation<'_> {
                     chars.push((if crlf { '\r' } else { '\n' }, index, source.font.clone()));
                     continue;
                 }
+                // No font has a glyph for a tab, a form feed or other control white space (a list's
+                // tab after its bullet reads back as one, #6145): written as a space, as the
+                // paragraph rewritten in one style writes it, not handed to a font that can't show it.
+                let ch = if ch.is_whitespace() && ch.is_control() { ' ' } else { ch };
                 let text = ch.to_string();
                 let requested = overrides.get(&index).and_then(|range| range.resource.as_deref()).or(style.resource.as_deref());
                 let name = if let Some(name) = outline_name.as_ref().or(program_name.as_ref()) {
@@ -348,6 +352,9 @@ impl FallbackBuilder {
         Ok(String::new())
     }
 }
+
+/// The smallest size, in points, that rewritten text is drawn at.
+const MIN_SIZE: f64 = 0.1;
 
 struct StyledLines<'a> {
     lines: Vec<TextLine>,
@@ -683,7 +690,8 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     let invalid_range = ranges.iter().any(|range| {
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
-            || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
+            || [range.size, range.char_spacing, range.scale, range.rise].iter().flatten().any(|value| !value.is_finite())
+            || range.rise.is_some_and(|value| value.abs() > 14_400.0)
             || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
@@ -895,7 +903,8 @@ fn apply_range_styles<'a>(
     sources: Vec<(std::ops::Range<usize>, usize)>,
     ranges: &[&'a RangeStyle],
     style: &BlockStyle,
-) -> StyledLines<'a> {
+    phrase_size: Option<f64>,
+) -> Result<StyledLines<'a>, EditError> {
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
     let mut underlines = HashMap::new();
@@ -925,6 +934,7 @@ fn apply_range_styles<'a>(
                     underline: None,
                     char_spacing: None,
                     scale: None,
+                    rise: None,
                 };
                 let range = selected.unwrap_or(&default_range);
                 let mut line = lines.get(source).unwrap_or(first).clone();
@@ -953,6 +963,13 @@ fn apply_range_styles<'a>(
                 if let Some(scale) = range.scale {
                     line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
                 }
+                if let Some(rise) = range.rise {
+                    // The baseline read is the raised one; keep the line's own baseline where it was.
+                    let unraised = line.origin.baseline - line.rise();
+                    let drawn = range.size.or(style.size).or(phrase_size).unwrap_or(line.size);
+                    line.origin.state.rise = text_space_rise(&line, drawn, rise)?;
+                    line.origin.baseline = unraised + line.rise();
+                }
                 index = styled_lines.len();
                 styled_lines.push(line);
                 if let Some(range) = selected {
@@ -965,7 +982,25 @@ fn apply_range_styles<'a>(
             styled_spans.push((start..end, index));
         }
     }
-    StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides }
+    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides })
+}
+
+/// The `Ts` operand that raises `line` by `rise` points, drawn at `size` points, the size the run ends up with. An error when the
+/// page can't hold it: numbers are written rounded, so a rise or a text matrix too small is
+/// written as zero, a `Tf` size scaled into text space written as zero, and a size under [`MIN_SIZE`] is drawn larger than asked.
+fn text_space_rise(line: &TextLine, size: f64, rise: f64) -> Result<f64, EditError> {
+    if rise == 0.0 {
+        return Ok(0.0);
+    }
+    let written = |value: f64| pdfcraft_content::num(value).as_f64().unwrap_or(0.0);
+    let operand = rise / line.rise_scale();
+    let [_, _, c, d, _, _] = line.origin.tm;
+    let tf = size.max(MIN_SIZE) / line.origin.k.max(1e-6);
+    let lost = !operand.is_finite() || written(operand) == 0.0 || written(tf) == 0.0 || (written(c) == 0.0 && written(d) == 0.0);
+    if lost || size < MIN_SIZE {
+        return Err(EditError::Invalid("the text is too small to raise or lower".into()));
+    }
+    Ok(operand)
 }
 
 /// Select one existing subset of the exact source face for a Thai span. Never replace its
@@ -1957,7 +1992,7 @@ pub(crate) fn rewrite_styled_block(
     let sources = draft_sources(block, draft, style)?;
     let source_lines = lines;
     let source_block = block;
-    let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style);
+    let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style, block.phrase_size())?;
     let p = page_dict(doc, page)?;
     let mut crop = p.crop(doc);
     let mut axes = Matrix::IDENTITY;
@@ -2013,7 +2048,7 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
-        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
+        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(MIN_SIZE) / source.origin.k.max(1e-6)
     };
     // A source run may carry TJ kerning/justification that is absent from its text state.
     // Keep its measured advance when rebuilding the run instead of making it wrap on entry.
@@ -2258,8 +2293,10 @@ pub(crate) fn rewrite_styled_block(
                 }
                 let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
                 let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
+                // Under the run where it is drawn: a raised or lowered run's underline moves with it.
+                let y = baseline + source.rise() - layout_ctm[5] - underline_size * 0.12;
+                let (x0, y0) = back.apply(from - layout_ctm[4], y);
+                let (x1, y1) = back.apply(to - layout_ctm[4], y);
                 block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
                 block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
                 block_ops.push(Op::new("m", vec![n(x0), n(y0)]));

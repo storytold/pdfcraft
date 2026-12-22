@@ -196,10 +196,13 @@ fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &s
 }
 
 /// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a
-/// user does: the list lays out only the rows in view, so an option further down has no widget yet.
+/// user does: the list lays out only the rows in view, so an option out of view has no widget yet.
+/// The list opens scrolled to the picked option, so the option sought may be above it (English is
+/// the second row, above 日本語): the wheel goes down first, then back up past the start.
 fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
-    for _ in 0..40 {
+    for step in 0..80 {
+        let dy = if step < 40 { -60.0 } else { 60.0 };
         let shown = h.query_all_by_role_and_label(Role::ListBoxOption, label).next().map(|option| option.scroll_to_me()).is_some();
         if shown {
             h.run_steps(3);
@@ -209,7 +212,7 @@ fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
         h.event(egui::Event::PointerMoved(list.center()));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -60.0),
+            delta: egui::vec2(0.0, dy),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
             source: egui::MouseWheelSource::Unknown,
@@ -630,7 +633,13 @@ impl CanvasPosition {
     fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
-                let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
+                let cells = Self::grid_cells(h);
+                // AccessKit bounds are clamped into the clip a node shows under, so a first row scrolled partly out
+                // of view reports the clip's top edge, not its own. A later rendered row is inside the view: measure
+                // from it and count back its rows.
+                let first_top = cells.iter().map(|(_, top)| *top).fold(f32::INFINITY, f32::min);
+                let (page, top) =
+                    cells.iter().copied().find(|(_, top)| *top > first_top + 1.0).or_else(|| cells.first().copied()).expect("a rendered grid cell");
                 top - ((page - 1) / columns) as f32 * row_pitch
             }
             None => h.state().views[0].page_screen_rect(0).expect("the zoomed viewer page remains visible").top(),
@@ -1502,6 +1511,73 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     click(&mut h, &c, 30.0, 50.0);
     click(&mut h, &c, 130.0, 50.0);
     assert!((h.state().views[0].session.measure.drawing_points - 100.0).abs() < 0.01);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
+    use pdfcraft_engine::{
+        Style,
+        measure::{Kind, NewMeasurement, Scale},
+    };
+    let dir = std::env::temp_dir().join(format!("pdfcraft-measure-panel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("visible.csv");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![csv.clone()])]));
+    let (mut h, _) = harness_with_files(1, files.clone());
+    let ctx = h.ctx.clone();
+    for (label, y) in [("First segment", 40.0), ("Second segment", 80.0)] {
+        let edit = pdfcraft_engine::Edit::AddMeasurement(NewMeasurement {
+            page: 0,
+            kind: Kind::Distance,
+            points: vec![[20.0, y], [80.0, y]],
+            scale: Scale::default(),
+            style: Style::default(),
+            label: label.into(),
+            author: String::new(),
+        });
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+    }
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    assert!(h.execute("measure.scale"));
+    h.run_steps(5);
+    let list = h.get_by_label("Saved measurements").rect();
+    let first = h.get_by_label_contains("First segment").rect();
+    let second = h.get_by_label_contains("Second segment").rect();
+    assert!(
+        list.bottom() <= second.bottom() + second.height() && list.top() >= first.top() - first.height(),
+        "the list should fit its rows: {list:?}, {first:?}, {second:?}"
+    );
+    let export = h.get_by_label("Export measurements as CSV").rect();
+    assert!(
+        export.top() >= second.bottom() && export.is_positive() && h.ctx.content_rect().contains_rect(export),
+        "the export follows the measurements and fits: {export:?}"
+    );
+
+    // At a larger interface scale and in a shorter window, the whole panel can scroll.
+    h.set_size(egui::vec2(1250.0, 650.0));
+    h.set_option("ui-scale", "150").unwrap();
+    h.run_steps(5);
+    let scroll_area = h.get_by_label("Snap to drawing").rect().intersect(h.ctx.content_rect());
+    assert!(scroll_area.is_positive());
+    let export_visible = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_by_label("Export measurements as CSV").is_some_and(|node| {
+            let rect = node.rect();
+            rect.height() >= export.height() - 0.5 && h.ctx.content_rect().contains_rect(rect)
+        })
+    };
+    for _ in 0..15 {
+        if export_visible(&h) {
+            break;
+        }
+        wheel_over(&mut h, scroll_area, -180.0);
+    }
+    assert!(export_visible(&h), "the export can be scrolled fully into view");
+    h.get_by_label("Export measurements as CSV").click();
+    h.run_steps(4);
+    let written = files.file(&csv).or_else(|| std::fs::read(&csv).ok()).expect("the visible button exports the CSV");
+    let text = String::from_utf8(written).unwrap();
+    assert!(text.contains("First segment") && text.contains("Second segment"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
