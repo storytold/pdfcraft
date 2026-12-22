@@ -17,15 +17,19 @@
 //! - images: no `Interpolate`, no `Alternates`, no OPI; no PostScript XObjects;
 //! - embedded files: PDF/A-2 only allows embedded PDF/A files; PDF/A-3 needs `AFRelationship`.
 //!
-//! [`convert`] fixes what can be fixed without changing how pages look (XMP, the sRGB output
+//! [`convert`] fixes what can be fixed without changing how pages look (the sRGB output
 //! intent, forbidden actions, annotation flags, Interpolate, NeedAppearances, encryption) and
-//! returns what remains. Fonts that aren't embedded can't be fixed here.
+//! returns what remains. It identifies the file as PDF/A in its XMP only when nothing remains;
+//! otherwise the catalog keeps the metadata it had. Fonts that aren't embedded can't be fixed
+//! here.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod gstate;
 mod header;
 pub mod icc;
+mod inks;
+mod intents;
 mod limits;
 mod spot;
 mod trailer;
@@ -34,6 +38,7 @@ mod xmp;
 mod xmp_extension;
 mod xmp_types;
 
+pub use inks::{Ink, InkList, MAX_INKS, inks};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 /// The PDF/A part and conformance level.
@@ -177,6 +182,7 @@ pub const WORDINGS: &[&str] = &[
     "The file identifier (ID) in the trailer isn't two non-empty strings",
     "The document is encrypted",
     "An integer is outside the 32-bit range",
+    "Content nests graphics states (q) more than 28 deep",
     "A real number is outside ±3.403 × 10³⁸, or nonzero but within ±1.175 × 10⁻³⁸",
     "A CMap maps a character code to a CID above 65535",
     "A string is longer than 32767 bytes",
@@ -202,7 +208,12 @@ pub const WORDINGS: &[&str] = &[
     "The halftone for the colorant {} has no transfer function",
     "A graphics state has the rendering intent {}, which isn't a standard one",
     "A graphics state has a rendering intent that isn't a name",
+    "An image has the rendering intent {}, which isn't a standard one",
+    "An image has a rendering intent that isn't a name",
+    "Content sets the rendering intent {}, which isn't a standard one",
+    "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
+    "Some content could not be read for device colour",
     // Pages, actions, annotations and fields.
     "Page {} has additional actions",
     "A {} action isn't allowed",
@@ -229,7 +240,8 @@ pub struct Declared {
     /// `pdfaid:part` and `pdfaid:conformance`, e.g. (2, "B").
     pub pdfa: Option<(u8, String)>,
     pub pdfua: Option<u8>,
-    /// Output intents' condition identifiers.
+    /// Output intents' condition identifiers: every intent the document lists (each object
+    /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
 }
 
@@ -276,16 +288,41 @@ pub fn declared(doc: &Document) -> Declared {
         d.pdfua = xmp::identifier(&x, xmp::PDFUA_ID, "part").and_then(|p| p.parse().ok());
     }
     let cat = catalog(doc);
-    if let Some(list) = cat.get(b"OutputIntents").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()) {
-        for oi in list {
-            if let Some(od) = doc.resolve(&oi).as_dict() {
-                let id = od.get(b"OutputConditionIdentifier").and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).unwrap_or_default();
+    let list = cat.get(b"OutputIntents").map(|o| doc.resolve(o));
+    if let Some(list) = list.as_deref().and_then(Object::as_array) {
+        // One intent object listed again is one declaration: its identifier is not copied once
+        // per listing. Every distinct one is kept (verification reads them all too), and only
+        // the start of an identifier longer than any real one.
+        let mut seen = std::collections::HashSet::new();
+        for oi in list.iter().filter(|oi| oi.as_ref().is_none_or(|r| seen.insert(r))) {
+            if let Some(od) = doc.resolve(oi).as_dict() {
+                let id = od
+                    .get(b"OutputConditionIdentifier")
+                    .and_then(|v| {
+                        doc.resolve(v).as_string().map(|s| {
+                            if s.bytes.len() <= MAX_IDENTIFIER_BYTES {
+                                s.to_text()
+                            } else {
+                                // An even cut keeps UTF-16 text whole code units.
+                                pdfcraft_cos::PdfString { bytes: s.bytes[..MAX_IDENTIFIER_BYTES & !1].to_vec(), hex: s.hex }.to_text()
+                            }
+                        })
+                    })
+                    .unwrap_or_default();
                 d.output_intents.push(id);
             }
         }
     }
     d
 }
+
+/// The most bytes of an output condition identifier [`declared`] keeps (a real one is a few
+/// dozen).
+const MAX_IDENTIFIER_BYTES: usize = 1024;
+
+/// Decoded bytes one verification reads looking for device colour, all content streams
+/// together. Past it, content is not inspected, and the report says so.
+const MAX_COLOUR_DECODED: usize = 1 << 30;
 
 /// Every indirect object, with its reference.
 fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
@@ -361,6 +398,9 @@ struct DeviceColour {
     /// space, which PDF/A accepts whatever the output intent (ISO 19005-2 6.2.4.3).
     default_rgb: bool,
     default_cmyk: bool,
+    /// Content that could not be read (undecodable, or past [`MAX_COLOUR_DECODED`]) may use
+    /// device colour that was not seen.
+    incomplete: bool,
 }
 
 impl DeviceColour {
@@ -388,27 +428,35 @@ const MAX_DIRECT_DEPTH: u8 = 8;
 
 /// The glyph procedures of every Type 3 font in `d`: `d` itself, or a font held directly inside
 /// it (a font can sit inline in a resource dictionary).
-fn type3_procs(doc: &Document, d: &Dict, depth: u8, out: &mut std::collections::HashSet<ObjRef>) {
+fn type3_procs(doc: &Document, d: &Dict, depth: u8, read: &mut std::collections::HashSet<ObjRef>, out: &mut std::collections::HashSet<ObjRef>) {
     if d.name(b"Subtype") == Some(b"Type3")
-        && let Some(procs) = d.get(b"CharProcs").map(|c| doc.resolve(c))
-        && let Some(procs) = procs.as_dict()
+        && let Some(c) = d.get(b"CharProcs")
+        // One glyph dictionary shared by many fonts is read once: its entries are the same.
+        && c.as_ref().is_none_or(|r| read.insert(r))
+        && let Some(procs) = doc.resolve(c).as_dict()
     {
         out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()));
     }
     for (_, v) in d.iter() {
-        type3_procs_within(doc, v, depth.saturating_add(1), out);
+        type3_procs_within(doc, v, depth.saturating_add(1), read, out);
     }
 }
 
-fn type3_procs_within(doc: &Document, o: &Object, depth: u8, out: &mut std::collections::HashSet<ObjRef>) {
+fn type3_procs_within(
+    doc: &Document,
+    o: &Object,
+    depth: u8,
+    read: &mut std::collections::HashSet<ObjRef>,
+    out: &mut std::collections::HashSet<ObjRef>,
+) {
     if depth > MAX_DIRECT_DEPTH {
         return;
     }
     match o {
-        Object::Dict(d) => type3_procs(doc, d, depth, out),
+        Object::Dict(d) => type3_procs(doc, d, depth, read, out),
         Object::Array(a) => {
             for v in a {
-                type3_procs_within(doc, v, depth.saturating_add(1), out);
+                type3_procs_within(doc, v, depth.saturating_add(1), read, out);
             }
         }
         _ => {}
@@ -430,9 +478,10 @@ fn referenced_content(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
         };
         out.extend(contents.iter().filter_map(Object::as_ref));
     }
+    let mut read = std::collections::HashSet::new();
     for (_, o) in objs {
         if let Some(d) = dict_of(o) {
-            type3_procs(doc, d, 0, &mut out);
+            type3_procs(doc, d, 0, &mut read, &mut out);
         }
     }
     out
@@ -560,6 +609,7 @@ fn mark_cs_object(doc: &Document, cs: &Object, used: &mut DeviceColour, depth: u
 fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]) -> DeviceColour {
     let mut used = DeviceColour::default();
     let referenced = referenced_content(doc, objs);
+    let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_COLOUR_DECODED, usize::MAX);
     for (r, o) in objs {
         let Some(d) = dict_of(o) else { continue };
         // A resource dictionary's /ColorSpace, whether it is this object or the page's inline
@@ -586,9 +636,14 @@ fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
         if !(used.gray && used.rgb && used.cmyk)
             && let Object::Stream(s) = &**o
             && (referenced.contains(r) || is_content(&s.dict))
-            && let Ok(data) = s.decoded()
         {
-            let _ = content_colour(&data, &mut used);
+            match budget.decode(s) {
+                Ok(data) => {
+                    let _ = content_colour(&data, &mut used);
+                }
+                // Not read: it may draw in a device space nothing above saw.
+                Err(_) => used.incomplete = true,
+            }
         }
     }
     used
@@ -653,6 +708,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     check_limits(doc, &objs, &pages, &mut issue);
     check_spots(doc, &objs, &mut issue);
     check_graphics_states(doc, &mut issue);
+    check_intents(doc, &objs, &mut issue);
     // One message per kind of problem is enough for repeated ones (as preflight summaries do).
     let mut out = out.into_inner();
     let mut seen = std::collections::HashSet::new();
@@ -669,7 +725,9 @@ fn check_identification(doc: &Document, level: Level, issue: &mut impl FnMut(&'s
         Some(x) => {
             let part = xmp::identifier(&x, xmp::PDFA_ID, "part");
             let conf = xmp::identifier(&x, xmp::PDFA_ID, "conformance");
-            if part.as_deref() != Some(&level.part().to_string()) || conf.as_deref().map(str::to_uppercase).as_deref() != Some("B") {
+            // 6.6.4: the conformance is one of the capital letters A, B and U, and a level A or U
+            // file meets every level B requirement too, so any of the three is identified at level b.
+            if part.as_deref() != Some(&level.part().to_string()) || !matches!(conf.as_deref(), Some("A" | "B" | "U")) {
                 issue("6.6.4", "The metadata doesn't identify the file as {}", Some(level.label().to_owned()), None, true);
             }
             if let Some(title) = info(doc, "Title")
@@ -830,6 +888,9 @@ fn check_output_intent(
     issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
 ) {
     let used = uses_device_colour(doc, objs);
+    if used.incomplete {
+        issue("6.2.3", "Some content could not be read for device colour", None, None, false);
+    }
     match pdfa_intent_profile(doc) {
         None if used.any() => {
             issue("6.2.3", "Device colour is used, but there is no PDF/A output intent", None, None, !used.cmyk);
@@ -866,6 +927,22 @@ fn check_catalog_actions(doc: &Document, issue: &mut impl FnMut(&'static str, &'
     {
         issue("6.4.1", "The form asks viewers to make appearances (NeedAppearances)", None, None, true);
     }
+}
+
+/// Whether something the page `page` paints with can paint transparently: a graphics state with
+/// a soft mask, a constant alpha (`/CA`, `/ca`) below 1 or a blend mode other than `Normal` or
+/// `Compatible`, or an image with a soft mask. `page` is a page dictionary with its inherited
+/// attributes filled in, as [`pdfcraft_model::pages`] lists it.
+///
+/// The search is the one PDF/A verification makes (ISO 32000-1 11.6.4.4 to 11.6.6): through the
+/// page's resources, the form XObjects, tiling patterns and Type 3 fonts they hold, and its
+/// annotations' appearance streams, within the same budgets, so a page that nests deeper than
+/// those reports what was found within them. A resource the page holds counts whether or not its
+/// content uses it. Unlike PDF/A, a transparency group on its own doesn't count: opaque content
+/// with normal blending looks the same inside one as without it, and many producers (Microsoft
+/// Word among them) give every page a group.
+pub fn page_uses_transparency(doc: &Document, page: &Dict) -> bool {
+    transparency::page_painting(doc, page, &mut transparency::Shared::default()).paints_transparently
 }
 
 fn check_transparency(
@@ -912,6 +989,9 @@ fn check_limits(
     }
     if over.name {
         issue("6.1.13", "A name is longer than 127 bytes", None, None, false);
+    }
+    if over.q_depth {
+        issue("6.1.13", "Content nests graphics states (q) more than 28 deep", None, None, false);
     }
     for (i, p) in pages.iter().enumerate() {
         if limits::page_box_out_of_range(doc, &p.dict) {
@@ -962,11 +1042,34 @@ fn check_graphics_states(doc: &Document, issue: &mut impl FnMut(&'static str, &'
     for colorant in gs.missing_transfer {
         issue("6.2.5", "The halftone for the colorant {} has no transfer function", Some(colorant), None, false);
     }
+    // 6.2.6: rendering intents, in graphics states and everywhere else.
     for intent in gs.intents {
-        issue("6.2.5", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+        issue("6.2.6", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
     }
     if gs.intent_not_name {
-        issue("6.2.5", "A graphics state has a rendering intent that isn't a name", None, None, false);
+        issue("6.2.6", "A graphics state has a rendering intent that isn't a name", None, None, false);
+    }
+}
+
+/// 6.2.6: the rendering intents images and content give. Neither can be fixed without rewriting
+/// the image or the content.
+fn check_intents(
+    doc: &Document,
+    objs: &[(ObjRef, std::sync::Arc<Object>)],
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
+    let found = intents::check(doc, objs, &referenced_content(doc, objs));
+    for intent in found.image {
+        issue("6.2.6", "An image has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+    }
+    if found.image_not_name {
+        issue("6.2.6", "An image has a rendering intent that isn't a name", None, None, false);
+    }
+    for intent in found.content {
+        issue("6.2.6", "Content sets the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+    }
+    if found.content_not_name {
+        issue("6.2.6", "Content sets a rendering intent that isn't a name", None, None, false);
     }
 }
 
@@ -1199,22 +1302,56 @@ const MAX_ACTION_CHAIN: usize = 1024;
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
     let mut read = 0;
     let mut seen = std::collections::HashSet::new();
-    // Actions written in an indirect `/Next` array, copied out of it.
-    let mut held: Vec<Dict> = Vec::new();
+    // Objects `/Next` refers to (an action, or an array of them), each read once and borrowed:
+    // one array shared by many chains is not copied per chain.
+    let mut held: Vec<std::sync::Arc<Object>> = Vec::new();
     if let Some(s) = walk_chain(doc, a, &mut read, &mut seen, &mut held) {
         return Some(s);
     }
-    while let Some(d) = held.pop() {
-        if let Some(s) = walk_chain(doc, &d, &mut read, &mut seen, &mut held) {
-            return Some(s);
+    while let Some(o) = held.pop() {
+        let dicts: Vec<&Dict> = match &*o {
+            Object::Dict(d) => vec![d],
+            Object::Array(list) => {
+                // An array read is work too, with its entries: a chain of arrays alone must
+                // still reach the limit.
+                read = read.saturating_add(1 + list.len().min(MAX_ACTION_CHAIN));
+                if read > MAX_ACTION_CHAIN {
+                    return Some("too deeply chained".into());
+                }
+                // More than the chain limit can't be read anyway.
+                hold_referenced(doc, list, &mut seen, &mut held);
+                list.iter().filter_map(Object::as_dict).take(MAX_ACTION_CHAIN).collect()
+            }
+            _ => continue,
+        };
+        for d in dicts {
+            if let Some(s) = walk_chain(doc, d, &mut read, &mut seen, &mut held) {
+                return Some(s);
+            }
         }
     }
     None
 }
 
-/// [`chain_forbidden`] for the actions reachable from `a` through direct `/Next` entries. The
-/// actions of each indirect `/Next` array (each read once) go to `held`.
-fn walk_chain(doc: &Document, a: &Dict, read: &mut usize, seen: &mut std::collections::HashSet<ObjRef>, held: &mut Vec<Dict>) -> Option<String> {
+/// Queue the objects the references in a `/Next` array name, each once.
+fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections::HashSet<ObjRef>, held: &mut Vec<std::sync::Arc<Object>>) {
+    for r in list.iter().filter_map(Object::as_ref).take(MAX_ACTION_CHAIN) {
+        if seen.insert(r) {
+            // Resolved through any alias: a reference to a reference names its object's value.
+            held.push(doc.resolve(&Object::Ref(r)));
+        }
+    }
+}
+
+/// [`chain_forbidden`] for the actions reachable from `a` through direct `/Next` entries. What
+/// an indirect `/Next`, or a reference inside a `/Next` array, names goes to `held`.
+fn walk_chain(
+    doc: &Document,
+    a: &Dict,
+    read: &mut usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    held: &mut Vec<std::sync::Arc<Object>>,
+) -> Option<String> {
     let mut stack = vec![a];
     while let Some(d) = stack.pop() {
         *read += 1;
@@ -1226,13 +1363,16 @@ fn walk_chain(doc: &Document, a: &Dict, read: &mut usize, seen: &mut std::collec
         }
         match d.get(b"Next") {
             Some(Object::Dict(next)) => stack.push(next),
-            Some(Object::Array(list)) => stack.extend(list.iter().filter_map(Object::as_dict)),
-            Some(Object::Ref(r)) if seen.insert(*r) => {
-                if let Object::Array(list) = &*doc.get(*r) {
-                    // More than the chain limit can't be read anyway.
-                    held.extend(list.iter().filter_map(Object::as_dict).take(MAX_ACTION_CHAIN).cloned());
+            Some(Object::Array(list)) => {
+                *read = read.saturating_add(list.len().min(MAX_ACTION_CHAIN));
+                // A wide array is refused before any of it is queued.
+                if *read > MAX_ACTION_CHAIN {
+                    return Some("too deeply chained".into());
                 }
+                hold_referenced(doc, list, seen, held);
+                stack.extend(list.iter().filter_map(Object::as_dict));
             }
+            Some(Object::Ref(r)) if seen.insert(*r) => held.push(doc.resolve(&Object::Ref(*r))),
             _ => {}
         }
     }
@@ -1275,6 +1415,26 @@ fn strip_actions(doc: &Document, d: &mut Dict) -> bool {
     changed
 }
 
+/// Take the annotations `gone` off every page that lists them, each page's list rewritten once, and
+/// replace their indirect objects with `Null`.
+fn remove_from_pages(doc: &mut Document, gone: &std::collections::HashSet<ObjRef>) -> Result<(), pdfcraft_cos::CosError> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for p in pdfcraft_model::pages(doc) {
+        let annots = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        let listed = |a: &Object| a.as_ref().is_some_and(|r| gone.contains(&r));
+        if annots.iter().any(listed) {
+            let kept: Vec<Object> = annots.into_iter().filter(|a| !listed(a)).collect();
+            doc.update_dict(p.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?;
+        }
+    }
+    for r in gone {
+        doc.set(*r, Object::Null);
+    }
+    Ok(())
+}
+
 /// Collects every indirect annotation reference listed in any page's `/Annots` array.
 fn page_annot_refs(doc: &Document) -> std::collections::HashSet<ObjRef> {
     let mut refs = std::collections::HashSet::new();
@@ -1286,19 +1446,6 @@ fn page_annot_refs(doc: &Document) -> std::collections::HashSet<ObjRef> {
         }
     }
     refs
-}
-
-/// Removes annotation `r` from every page's `/Annots` list and replaces its indirect object with `Null`.
-fn remove_annot_from_pages(doc: &mut Document, r: ObjRef) -> Result<(), pdfcraft_cos::CosError> {
-    for p in pdfcraft_model::pages(doc) {
-        let annots = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
-        if annots.iter().any(|a| a.as_ref() == Some(r)) {
-            let kept: Vec<Object> = annots.into_iter().filter(|a| a.as_ref() != Some(r)).collect();
-            doc.update_dict(p.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?;
-        }
-    }
-    doc.set(r, Object::Null);
-    Ok(())
 }
 
 fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option<&[u8]>, actions: &mut usize, flags: &mut usize) -> bool {
@@ -1355,7 +1502,9 @@ fn convert_direct_page_annots(
     Ok(())
 }
 
-/// Make `doc` conform to `level` as far as possible, then re-check it.
+/// Make `doc` conform to `level` as far as possible, then re-check it. The XMP identification
+/// is kept only when that check finds nothing; otherwise the earlier metadata is put back and
+/// the problems returned are those of the document as left.
 pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos::CosError> {
     let mut fixed = Vec::new();
     if doc.trailer().get(b"Encrypt").is_some() {
@@ -1397,8 +1546,10 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         fixed.push("Cleared NeedAppearances".into());
     }
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
-    // needs a CMYK output condition, which only the user can choose (#667).
-    if !has_pdfa_intent(doc) && !uses_device_colour(doc, &objects(doc)).cmyk {
+    // needs a CMYK output condition, which only the user can choose (#667). Content that could
+    // not all be read may hold CMYK too, so it gets none either.
+    let colour = uses_device_colour(doc, &objects(doc));
+    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete {
         let mut icc = Dict::new();
         icc.set(b"N".to_vec(), Object::Int(3));
         let profile = doc.add(Object::Stream(Stream::flate(icc, &icc::srgb())));
@@ -1413,6 +1564,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         cat.set(b"OutputIntents".to_vec(), Object::Array(list));
         fixed.push("Added an sRGB output intent".into());
     }
+    // The catalog's metadata as it was, put back if problems remain: the claim is written only
+    // for a file that then passes the checks (#6845).
+    let earlier_metadata = cat.get(b"Metadata").cloned();
     let x = xmp::packet(doc, level);
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
@@ -1432,13 +1586,18 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         actions += changed as usize;
         convert_direct_page_annots(doc, &p, &mut actions, &mut flags, &mut removed)?;
     }
+    let mut forbidden_annots = std::collections::HashSet::new();
     for (r, o) in objects(doc) {
         let Some(d) = dict_of(&o).cloned() else { continue };
         let ty = d.name(b"Type").map(<[u8]>::to_vec);
         let sub = d.name(b"Subtype").map(<[u8]>::to_vec);
-        let is_annot = matches!(&*o, Object::Dict(_)) && is_annotation(doc, &d, ty.as_deref(), sub.as_deref(), page_annots.contains(&r));
+        let is_annot = matches!(&*o, Object::Dict(_))
+            // A widget is an annotation whether or not it says `/Type /Annot` (the form reader
+            // finds it by its field), so its actions go the same way.
+            && (is_annotation(doc, &d, ty.as_deref(), sub.as_deref(), page_annots.contains(&r)) || sub.as_deref() == Some(b"Widget"));
         if is_annot && sub.as_deref().is_some_and(|s| FORBIDDEN_ANNOTS.contains(&s)) {
-            remove_annot_from_pages(doc, r)?;
+            // Taken off its page below, all of them in one pass over the pages.
+            forbidden_annots.insert(r);
             removed += 1;
             continue;
         }
@@ -1473,6 +1632,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             files += 1;
         }
     }
+    remove_from_pages(doc, &forbidden_annots)?;
     // Forbidden actions left as objects of their own, or chained to by one, and those written
     // directly in an /A elsewhere (an outline item's, say).
     for (r, o) in objects(doc) {
@@ -1500,7 +1660,25 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             fixed.push(format!("{n}: {what}"));
         }
     }
-    let remaining = verify(doc, level);
+    // Checked with the identification in place, to learn whether the file can carry it.
+    let mut remaining = verify(doc, level);
+    if !remaining.is_empty() {
+        // Archives trust the identification, so a file that doesn't conform must not carry one
+        // this run wrote (#6845): the catalog keeps the metadata it had before.
+        doc.update_dict(root, |c| match earlier_metadata {
+            Some(earlier) => c.set(b"Metadata".to_vec(), earlier),
+            None => {
+                c.remove(b"Metadata");
+            }
+        })?;
+        doc.free(m);
+        let claim = format!("Identified the file as {} in its XMP metadata", level.label());
+        fixed.retain(|f| *f != claim);
+        // The list is taken from the document as it now is, without the identification a failed
+        // conversion takes back, so it names every problem the saved file has. When nothing
+        // remained the document is unchanged and the first check stands.
+        remaining = verify(doc, level);
+    }
     Ok(Report { fixed, remaining })
 }
 
