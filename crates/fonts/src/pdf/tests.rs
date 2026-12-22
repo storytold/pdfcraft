@@ -2360,3 +2360,29 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+#[test]
+fn a_to_unicode_map_needs_an_entry_the_reader_takes() {
+    for map in [
+        &b"1 beginbfchar <41> <0041> endbfchar"[..],
+        b"1 beginbfrange <41><42><0041> endbfrange",
+        b"1 beginbfrange <41> <42> [<0041> <0042>] endbfrange",
+        b"/CIDSystemInfo << /Ordering (a \\) %) >> def 1 beginbfchar % note\n<41> <0041> endbfchar",
+    ] {
+        assert!(to_unicode_maps_something(map), "{}", String::from_utf8_lossy(map));
+    }
+    for map in [
+        &b""[..],
+        b"begincmap 0 beginbfchar endbfchar endcmap",
+        b"1 beginbfchar <41> <> endbfchar",
+        b"1 beginbfchar <41> <0041",
+        b"1 beginbfchar <41> <00zz> endbfchar",
+        b"1 beginbfchar <41> endbfchar <0041>",
+        b"1 beginbfrange <41> <42> endbfrange",
+        b"1 beginbfrange <42> <41> <0041> endbfrange",
+        b"% 1 beginbfchar <41> <0041> endbfchar\n",
+        b"(1 beginbfchar <41> <0041> endbfchar)",
+    ] {
+        assert!(!to_unicode_maps_something(map), "{}", String::from_utf8_lossy(map));
+    }
+}

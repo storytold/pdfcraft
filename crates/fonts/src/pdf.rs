@@ -1678,6 +1678,14 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
     owner
 }
 
+/// Whether a decoded `/ToUnicode` CMap gives any code a meaning, as the metrics here read it.
+pub fn to_unicode_maps_something(data: &[u8]) -> bool {
+    let mut out = Unicode::default();
+    // Room for one entry of either kind: reading stops soon after it.
+    parse_to_unicode_within(data, &mut out, 2);
+    !out.explicit.is_empty() || !out.ranges.is_empty()
+}
+
 /// `bfchar`/`bfrange` entries of a ToUnicode CMap, at most [`MAX_CMAP_ENTRIES`] mappings of them.
 fn parse_to_unicode(data: &[u8], out: &mut Unicode) {
     parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES);

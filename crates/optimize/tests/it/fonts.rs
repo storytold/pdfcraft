@@ -316,6 +316,7 @@ fn a_to_unicode_no_reader_uses_counts_as_none() {
         Object::name("Identity-H"),
         Object::Stream(Stream::flate(Dict::new(), b"")),
         Object::Stream(Stream::flate(Dict::new(), b"begincmap endcmap")),
+        Object::Stream(Stream::flate(Dict::new(), b"1 beginbfchar <41> <0041")),
         Object::Stream(damaged),
     ];
     for map in maps {

@@ -139,7 +139,11 @@ impl Maps {
         let Some(entry) = font.get(b"ToUnicode") else { return false };
         match &*doc.resolve(entry) {
             Object::Stream(s) => {
-                let read = || doc.with_direct_parms(s).decoded_strict_within(MAX_MAP_BYTES).is_ok_and(|map| maps_something(&map));
+                let read = || {
+                    doc.with_direct_parms(s)
+                        .decoded_strict_within(MAX_MAP_BYTES)
+                        .is_ok_and(|map| pdfcraft_fonts::pdf::to_unicode_maps_something(&map))
+                };
                 match entry {
                     Object::Ref(r) => *self.0.entry(r.num).or_insert_with(read),
                     _ => read(),
@@ -149,58 +153,6 @@ impl Maps {
             _ => false,
         }
     }
-}
-
-/// Whether `cmap` (a ToUnicode CMap) has a `bfchar` or `bfrange` entry with a destination, outside
-/// comments and strings.
-fn maps_something(cmap: &[u8]) -> bool {
-    // The hex strings an entry of the open section takes, and how many have come.
-    let mut section: Option<(usize, usize)> = None;
-    let mut rest = cmap;
-    while let Some((&b, after)) = rest.split_first() {
-        let until = |end: &dyn Fn(u8) -> bool| after.iter().position(|&c| end(c)).unwrap_or(after.len());
-        let mut skip = 0;
-        match b {
-            b'%' => skip = until(&|c| matches!(c, b'\r' | b'\n')),
-            b'(' => {
-                let (mut depth, mut escaped) = (1usize, false);
-                for &c in after {
-                    skip += 1;
-                    match c {
-                        _ if escaped => escaped = false,
-                        b'\\' => escaped = true,
-                        b'(' => depth += 1,
-                        b')' if depth == 1 => break,
-                        b')' => depth -= 1,
-                        _ => {}
-                    }
-                }
-            }
-            b'<' if after.first() == Some(&b'<') => skip = 1,
-            b'<' => {
-                skip = until(&|c| c == b'>');
-                let digits = after.get(..skip).is_some_and(|hex| hex.iter().any(u8::is_ascii_hexdigit));
-                if let Some((takes, come)) = section.as_mut().filter(|_| digits) {
-                    *come += 1;
-                    if come == takes {
-                        return true;
-                    }
-                }
-            }
-            b if b.is_ascii_alphabetic() => {
-                skip = until(&|c| !c.is_ascii_alphanumeric());
-                match rest.get(..=skip) {
-                    Some(b"beginbfchar") => section = Some((2, 0)),
-                    Some(b"beginbfrange") => section = Some((3, 0)),
-                    Some(b"endbfchar" | b"endbfrange") => section = None,
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        rest = after.get(skip..).unwrap_or_default();
-    }
-    false
 }
 
 /// Font program `s` slimmed and stored with Flate, when that is smaller than it is.
@@ -220,31 +172,6 @@ fn slimmed(doc: &Document, s: &Stream, trim_maps: bool) -> Option<Stream> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_to_unicode_map_needs_an_entry() {
-        for map in [
-            &b"1 beginbfchar <41> <0041> endbfchar"[..],
-            b"1 beginbfrange <41><42><0041> endbfrange",
-            b"1 beginbfrange <41> <42> [<0041> <0042>] endbfrange",
-            b"/CIDSystemInfo << /Ordering (a \\) %) >> def 1 beginbfchar % note\n<41> <0041> endbfchar",
-        ] {
-            assert!(maps_something(map), "{}", String::from_utf8_lossy(map));
-        }
-        for map in [
-            &b""[..],
-            b"begincmap 0 beginbfchar endbfchar endcmap",
-            b"1 beginbfchar <41> <> endbfchar",
-            b"1 beginbfchar <41> endbfchar <0041>",
-            b"1 beginbfrange <41> <42> endbfrange",
-            b"% 1 beginbfchar <41> <0041> endbfchar\n",
-            b"(1 beginbfchar <41> <0041> endbfchar)",
-            b"beginbfchar <41",
-            b"(",
-        ] {
-            assert!(!maps_something(map), "{}", String::from_utf8_lossy(map));
-        }
-    }
 
     #[test]
     fn a_shared_to_unicode_stream_is_read_once() {
