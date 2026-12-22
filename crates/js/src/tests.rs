@@ -255,6 +255,38 @@ fn widget_rect_reads_and_writes_a_four_number_array() {
     assert!(o.changed.iter().all(|f| f.name != "total"));
 }
 
+/// Typed combo text outside the offered choices has no option index (#8700).
+#[test]
+fn unmatched_combo_text_has_index_minus_one() {
+    let o = go(
+        "var f=getField('size'); var before=f.currentValueIndices;
+        f.value='custom'; var typed=f.currentValueIndices;
+        f.value='s'; [before, typed, f.currentValueIndices].join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("1|-1|0"));
+    for (offered, expected) in [(false, "-1|-1"), (true, "1|1")] {
+        let mut combo = FieldState::new("blank", FieldType::ComboBox, Vec::new());
+        combo.options.push(("a".into(), "A".into()));
+        if offered {
+            combo.options.push((String::new(), "Blank".into()));
+        }
+        let o = run(
+            "var f=getField('blank'); var before=f.currentValueIndices; f.value=''; before+'|'+f.currentValueIndices",
+            &Event::doc("Open"),
+            &doc(),
+            &[combo],
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(expected));
+    }
+    let list = FieldState::new("empty", FieldType::ListBox, Vec::new());
+    let o = run("JSON.stringify(getField('empty').currentValueIndices)", &Event::doc("Open"), &doc(), &[list], &[], Limits::default());
+    assert_eq!(o.result.as_deref(), Some("[]"));
+}
+
 #[test]
 fn choice_and_check_box_object_model() {
     let o = go(
