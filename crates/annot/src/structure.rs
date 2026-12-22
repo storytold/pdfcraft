@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use crate::{annots, page_refs};
+use crate::annots;
+use crate::lookup::PageWalk;
 
 /// Maximum number of structure-tree references / walk steps inspected in a single cleanup pass.
 const MAX_STRUCT_REFS: usize = 2_000_000;
@@ -51,19 +52,8 @@ pub(crate) fn untag_removed_within(doc: &mut Document, gone: &[(ObjRef, Option<i
     for &(r, sp) in gone {
         gone_map.entry(r).and_modify(|existing| *existing = existing.or(sp)).or_insert(sp);
     }
-    if let Ok(pages) = page_refs(doc) {
-        for p in pages {
-            for entry in annots(doc, p) {
-                if let Some(r) = entry.as_ref() {
-                    gone_map.remove(&r);
-                }
-            }
-            if gone_map.is_empty() {
-                return;
-            }
-        }
-    }
-    if gone_map.is_empty() {
+    let Some(pages) = doc.get(catalog_ref).as_dict().and_then(|c| c.reference(b"Pages")) else { return };
+    if !drop_still_listed(doc, PageWalk::new(doc, pages), &mut gone_map) || gone_map.is_empty() {
         return;
     }
 
@@ -87,6 +77,23 @@ pub(crate) fn untag_removed_within(doc: &mut Document, gone: &[(ObjRef, Option<i
 /// Walk the structure tree from `/K`, `/ParentTree` and `/IDTree`, bounded by `seen` and `limit`,
 /// collecting indirect structure elements that reference any annotation in `gone_map` and the
 /// matching `(struct_parent, element)` pairs to prune from `/ParentTree`.
+/// Remove from `gone` every reference still listed in some page's `/Annots`. Returns false when
+/// the page walk stopped early: a page it never reached may still list a removed reference, so
+/// absence is unproven and the caller leaves the structure tree alone.
+pub(crate) fn drop_still_listed(doc: &Document, mut walk: PageWalk<'_>, gone: &mut HashMap<ObjRef, Option<i64>>) -> bool {
+    for p in walk.by_ref() {
+        for entry in annots(doc, p) {
+            if let Some(r) = entry.as_ref() {
+                gone.remove(&r);
+            }
+        }
+        if gone.is_empty() {
+            return true;
+        }
+    }
+    !walk.truncated
+}
+
 fn collect_hits(
     doc: &Document,
     root: &Dict,

@@ -6770,6 +6770,30 @@ fn untag_walk_skips_an_owner_over_budget_and_still_untags_a_smaller_one() {
     assert_eq!(doc_kids, Object::Array(vec![Object::Ref(ObjRef::new(8, 0))]), "the emptied link element is detached");
 }
 
+/// A page walk that stops at its limit cannot prove a removed annotation is listed on no page:
+/// one it never reached may still list it, so the structure tree is left alone.
+#[test]
+fn untag_skips_cleanup_when_the_page_walk_stops_early() {
+    let doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",                                       // 1
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>", // 2
+        b"<< /Type /Page /Parent 2 0 R /Annots [] >>",                              // 3 (link removed here)
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",                         // 4 (still lists it)
+        b"<< /Type /Annot /Subtype /Link /Rect [10 10 100 30] >>",                  // 5
+    ]);
+    let gone = || std::collections::HashMap::from([(ObjRef::new(5, 0), Some(1))]);
+    let pages = ObjRef::new(2, 0);
+
+    let mut full = gone();
+    assert!(crate::structure::drop_still_listed(&doc, PageWalk::new(&doc, pages), &mut full));
+    assert!(full.is_empty(), "page 2 still lists the link");
+
+    // Stop after the first page: page 2 is never reached, so absence is unproven.
+    let mut walk = PageWalk::new(&doc, pages);
+    walk.max_examined = 2;
+    let mut cut = gone();
+    assert!(!crate::structure::drop_still_listed(&doc, walk, &mut cut));
+}
 /// Geometry stored as indirect objects (`/Rect 5 0 R`) is valid. Moving the comment moves it,
 /// writes direct arrays, and leaves the shared source object as it was.
 #[test]
