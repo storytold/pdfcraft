@@ -197,6 +197,7 @@ impl PdfCraftApp {
             comments_panel_closed: Some(self.comments_panel_closed),
             right_panel_closed: Some(self.right_panel_closed),
             ocr: json_text(&self.ocr_draft.to_pref()),
+            reduce_quality: Some(self.reduce_quality.name().to_string()),
             default_zoom: Some(self.view_defaults.zoom_name().to_string()),
             language: Some(self.language.clone()),
             flatten_fill_sign: Some(self.flatten_fill_sign_on_save),
@@ -301,12 +302,14 @@ impl PdfCraftApp {
     }
 
     fn apply_dock(&mut self, s: &settings::Dock) {
-        if let Some(workspace) = parsed(&s.dock).and_then(|v| serde_json::from_value(v).ok()) {
-            std::sync::Arc::make_mut(&mut self.dock).replace(workspace);
-            self.toolbar_restored = true;
-        }
         if let Some(side) = s.rail_side.as_deref().and_then(from_name) {
             self.rail_side = side;
+        }
+        if let Some(workspace) = parsed(&s.dock).and_then(|v| serde_json::from_value(v).ok()) {
+            let dock = std::sync::Arc::make_mut(&mut self.dock);
+            dock.replace(workspace);
+            crate::side_panels::fit_restored(dock, self.rail_side);
+            self.toolbar_restored = true;
         }
         if let Some(top) = s.rail_controls_top {
             self.rail_controls_top = top;
@@ -494,6 +497,9 @@ impl PdfCraftApp {
 
     /// Switches for reopening, window chrome and file watching.
     fn apply_behavior(&mut self, b: &settings::Behavior) {
+        if let Some(quality) = &b.reduce_quality {
+            self.reduce_quality = pdfcraft_engine::optimize::ReduceQuality::from_name(quality).unwrap_or_default();
+        }
         if let Some(show) = b.default_page_gaps {
             self.view_defaults.page_gaps = show;
         }
