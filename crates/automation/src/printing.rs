@@ -625,16 +625,16 @@ mod tests {
         assert_eq!(job(json!({ "options": { "orientation-requested": "5" } }), &landscape), [chosen, media], "the caller's own choice, once");
     }
 
-    /// #7158: a page shown portrait (crop box 400 x 600) inside a landscape media box. The
-    /// marks need room above and below it, so the print copy's page grows to the media box's
-    /// width and 72 points taller: 800 x 672, landscape. The job to a printer follows the marked
-    /// sheet, not the page as the document shows it.
+    /// #7158: a page shown portrait (crop box 400 x 420) whose trim box is as wide as the page but
+    /// not as tall. The marks need room beside it and fit above and below, so the print copy's page
+    /// grows wider than tall: landscape. The job to a printer follows the marked sheet, not the page
+    /// as the document shows it.
     #[test]
     fn marks_that_turn_a_page_landscape_turn_its_printer_job_too() {
         let objs = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /CropBox [200 0 600 600] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /CropBox [200 0 600 420] /TrimBox [200 100 600 320] >>",
         ];
         let mut pdf = String::from("%PDF-1.7\n");
         let mut offsets = Vec::new();
@@ -650,7 +650,7 @@ mod tests {
         pdf.push_str(&format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
         let mut a = Automation::new();
         let id = a.session.open("tall.pdf", None, std::sync::Arc::new(pdf.into_bytes()), None).unwrap();
-        let sizes = [(400.0, 600.0)];
+        let sizes = [(400.0, 420.0)];
         let settings = print::Settings { pages: vec![0], ..Default::default() };
         let marks = PrinterMarks { color_bars: false, page_info: false, bleed: false, ..PrinterMarks::default() };
         let unmarked = a.printed_sheets(id, &sizes, &settings, None).unwrap();
