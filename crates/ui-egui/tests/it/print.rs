@@ -2438,6 +2438,49 @@ fn compat_recovery_is_not_offered_when_job_already_ran_as_image_or_on_bare_e_fai
     h.ok();
     h.run_print();
     assert!(h.state().print_draft.compat_recovery.is_none(), "job already running as_image must not offer Print as image");
+
+    // A DXGI print-control error when black_only already rasterized the job must not offer Print as image.
+    h.reopen();
+    h.settle();
+    h.set("as_image", json!(false));
+    h.set("black_only", json!(true));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "job already rasterized via black_only must not offer Print as image");
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+
+    // A document restricted to low-resolution printing (Table 22 bit 12 clear) already prints as
+    // pictures, so a DXGI print-control error must not offer Print as image even with as_image=false and black_only=false.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let low_res_bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let mut low_res = rig_on(ScriptedFiles::new(), move |app| {
+        app.open_bytes(&egui::Context::default(), "low-res.pdf", None, low_res_bytes).unwrap();
+    });
+    low_res.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    low_res.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: Failed to close print control (0x80004005)".into())));
+    low_res.open();
+    low_res.settle();
+    low_res.pick(Some("Shared"));
+    low_res.settle();
+    assert!(!low_res.state().print_draft.effective_as_image());
+    assert!(!low_res.state().print_draft.black_only);
+    low_res.ok();
+    low_res.run_print();
+    assert!(
+        low_res.state().print_draft.compat_recovery.is_none(),
+        "low-resolution-restricted PDF already rasterized in engine must not offer Print as image"
+    );
+    assert!(low_res.state().print_draft.compat_as_image_printers.is_empty());
 }
 
 #[test]
