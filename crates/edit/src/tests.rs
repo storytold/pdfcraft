@@ -14039,7 +14039,8 @@ fn page_drawings_box_every_painted_path_with_its_curves() {
          0 0 m 500 500 l W n\n\
          100 100 m 110 120 l S",
     );
-    let drawings = page_drawings(&doc, 0).unwrap();
+    let (drawings, more) = page_drawings(&doc, 0).unwrap();
+    assert!(!more);
     assert_eq!(
         drawings,
         [
@@ -14058,9 +14059,12 @@ fn page_drawings_box_every_painted_path_with_its_curves() {
 
 #[test]
 fn page_drawings_and_rules_each_stop_at_their_limit() {
-    let doc = image_page_with(&"0 0 m 0 100 l S\n".repeat(crate::rules::MAX_DRAWINGS + 10));
-    assert_eq!(page_drawings(&doc, 0).unwrap().len(), crate::rules::MAX_DRAWINGS);
-    assert_eq!(page_rules(&doc, 0).unwrap().len(), crate::rules::MAX_RULES);
+    for (extra, more) in [(0, false), (1, true)] {
+        let doc = image_page_with(&"0 0 m 0 100 l S\n".repeat(crate::rules::MAX_DRAWINGS + extra));
+        let (drawings, found_more) = page_drawings(&doc, 0).unwrap();
+        assert_eq!((drawings.len(), found_more), (crate::rules::MAX_DRAWINGS, more));
+        assert_eq!(page_rules(&doc, 0).unwrap().len(), crate::rules::MAX_RULES);
+    }
 }
 
 #[test]

@@ -46,9 +46,14 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
 
 /// Every path the page paints, stroked or filled, in content order: straight lines, curves and
 /// rectangles alike. Paths that are only clipped (`n`) are left out, and so are the contents of
-/// forms, as [`page_rules`] leaves them out. At most [`MAX_DRAWINGS`].
-pub fn page_drawings(doc: &Document, page: usize) -> Result<Vec<Drawing>, EditError> {
-    Ok(paths(doc, page, "its drawings", 0, MAX_DRAWINGS)?.1)
+/// forms, as [`page_rules`] leaves them out. At most [`MAX_DRAWINGS`], and whether the page paints
+/// more than that.
+pub fn page_drawings(doc: &Document, page: usize) -> Result<(Vec<Drawing>, bool), EditError> {
+    // One past the limit tells a page that has just that many from one that has more.
+    let (_, mut drawings) = paths(doc, page, "its drawings", 0, MAX_DRAWINGS + 1)?;
+    let more = drawings.len() > MAX_DRAWINGS;
+    drawings.truncate(MAX_DRAWINGS);
+    Ok((drawings, more))
 }
 
 /// One walk of the page's content for [`page_rules`] and [`page_drawings`], which ends when it has
@@ -198,11 +203,9 @@ fn grow(bounds: &mut Option<[f64; 4]>, p: Option<(f64, f64)>) {
     });
 }
 
-/// Records a painted path whose points span `bounds`, while there is room for it.
+/// Records a painted path whose points span `bounds`.
 fn painted(drawings: &mut Vec<Drawing>, bounds: Option<[f64; 4]>, stroked: bool, filled: bool) {
-    if let Some(rect) = bounds
-        && drawings.len() < MAX_DRAWINGS
-    {
+    if let Some(rect) = bounds {
         drawings.push(Drawing { rect, stroked, filled });
     }
 }

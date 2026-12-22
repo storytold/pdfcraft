@@ -8650,6 +8650,37 @@ fn a_detailed_export_lists_text_runs_and_drawings_on_the_displayed_page() {
 }
 
 #[test]
+fn a_detailed_export_lists_the_pages_whose_drawings_are_missing() {
+    let content = |dict: &str, data: &[u8]| {
+        let head = format!("<< /Length {} {dict} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    // A stored block that reads, then one of the reserved type (RFC 1951 §3.2.3).
+    let readable = b"BT /F1 12 Tf 72 700 Td (Damaged) Tj ET 10 10 m 90 90 l S\n";
+    let len = readable.len() as u16;
+    let damaged = [&[0x78, 0x01, 0x00][..], &len.to_le_bytes(), &(!len).to_le_bytes(), readable, &[0x07]].concat();
+    let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] {contents} >>").into_bytes();
+    let objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".to_vec(),
+        page("/Contents 7 0 R"),
+        page("/Contents 8 0 R"),
+        page("/Contents 9 0 R"),
+        page(""),
+        content("", b"10 10 m 90 90 l S"),
+        content("/Filter /FlateDecode", &damaged),
+        content("", &b"10 10 m 90 90 l S\n".repeat(20_000)),
+    ];
+    let mut s = Session::new();
+    let id = s.open("drawings.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let (pages, truncated) = d.export_pages_detailed();
+    assert_eq!(truncated, [1, 2], "the damaged page and the one with too many, not the whole or the blank one");
+    assert!(pages[1].drawings.is_empty() && !pages[2].drawings.is_empty());
+    assert!(d.export_office_checked(compare::OfficeFormat::Docx).truncated_pages.is_empty(), "other exports don't read drawings");
+}
+
+#[test]
 fn a_detailed_export_reads_upright_and_slanted_runs_on_a_turned_page() {
     for (turn, matrix) in [(0, "1 0 0 1"), (90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
         let content = format!(

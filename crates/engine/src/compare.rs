@@ -507,6 +507,7 @@ impl crate::Document {
     /// [`Self::export_pages_checked`] with pictures, and with each page's text runs and drawings
     /// ([`pdfcraft_export::Page::runs`], [`pdfcraft_export::Page::drawings`]) too, for an export
     /// that looks at how a page is set: its subscripts, the paths a figure is drawn with (#7196).
+    /// The pages it lists include those whose drawings could not be read, or not all of them.
     pub fn export_pages_detailed(&self) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
         let Some(editor) = self.editor.as_ref() else { return (Vec::new(), Vec::new()) };
         self.export_pages_with(true, MAX_EXPORT_IMAGE_BYTES, &mut pdfcraft_cos::ImageBudget::new(&editor.cos), true)
@@ -543,7 +544,8 @@ impl crate::Document {
             .collect()
     }
 
-    /// [`Self::export_pages_within`], and with `detail` the runs and drawings as well.
+    /// [`Self::export_pages_within`], and with `detail` the runs and drawings as well
+    /// ([`Self::export_pages_detailed`]).
     fn export_pages_with(
         &self,
         images: bool,
@@ -657,19 +659,20 @@ impl crate::Document {
                         })
                     })
                     .collect();
-                if forms_unread || over_budget {
+                // An unreadable page has no drawings, and says so like one with too many.
+                let (drawings, drawings_unread) =
+                    if detail { pdfcraft_edit::page_drawings(cos, i).unwrap_or((Vec::new(), true)) } else { (Vec::new(), false) };
+                let drawings = drawings
+                    .into_iter()
+                    .map(|d| pdfcraft_export::Drawing { rect: visible_rect(d.rect), stroked: d.stroked, filled: d.filled })
+                    .collect();
+                if forms_unread || over_budget || drawings_unread {
                     truncated.push(i);
                 }
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
                 let background = pdfcraft_edit::page_background(cos, i).ok().flatten();
                 // The ruled lines tell a drawn table from text that merely lines up (#5149).
                 let rules = pdfcraft_edit::page_rules(cos, i).unwrap_or_default().into_iter().map(visible_rect).collect();
-                let drawings = if detail {
-                    let drawings = pdfcraft_edit::page_drawings(cos, i).unwrap_or_default().into_iter();
-                    drawings.map(|d| pdfcraft_export::Drawing { rect: visible_rect(d.rect), stroked: d.stroked, filled: d.filled }).collect()
-                } else {
-                    Vec::new()
-                };
                 pdfcraft_export::Page { width: info.width as f64, height: info.height as f64, blocks, images, background, rules, runs, drawings }
             })
             .collect();
