@@ -64,7 +64,10 @@ source indexes. A selection frame does not create, remove or enlarge the PDF's c
 Use a fresh `page_images` result to find the image number: the list includes both
 raster images and Form artwork in drawing order, so the number can change after edits.
 For cropping, select a raster entry with `kind: "image"`; grouped Form artwork
-(`kind: "form"`) cannot be cropped with `image_edit`.
+(`kind: "form"`) cannot be cropped with `image_edit`. Even a raster entry can
+be rejected, for example if the image is drawn inside a PDF text object.
+Use a finite, non-empty box that intersects the image placement, and handle
+any error returned by the tool.
 For example, if document 1, page 1, raster image 1 has a full placement `rect` of
 `[5, 5, 25, 35]`, the following are arguments for `image_edit`:
 
