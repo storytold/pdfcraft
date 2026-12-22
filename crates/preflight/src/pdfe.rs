@@ -135,7 +135,7 @@ pub fn verify(doc: &Document) -> Report {
     }
     match crate::trailer::check(doc) {
         Some(crate::trailer::IdProblem::Missing) => {
-            violations.push(Violation { check: CheckId::TrailerId, message: "The trailer has no file identifier (ID)", object: None })
+            violations.push(Violation { check: CheckId::TrailerId, message: "The trailer has no file identifier (ID)", object: None });
         }
         Some(crate::trailer::IdProblem::Malformed) => violations.push(Violation {
             check: CheckId::TrailerId,
