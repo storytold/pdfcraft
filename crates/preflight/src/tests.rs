@@ -555,6 +555,18 @@ fn pdfe_identification_rejects_later_element_children() {
 }
 
 #[test]
+fn pdfe_identification_rejects_same_node_attribute_conflict() {
+    let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion pdfe:ISO_PDFEVersion="PDF/E-1">PDF/E-2</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(xml)).pdfe, None);
+}
+
+#[test]
+fn pdfe_identification_rejects_element_children_despite_attribute() {
+    let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion pdfe:ISO_PDFEVersion="PDF/E-1">PDF/<x/>E-1</pdfe:ISO_PDFEVersion></root>"#;
+    assert_eq!(declared(&with_xmp(xml)).pdfe, None);
+}
+
+#[test]
 fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
     fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
         let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();

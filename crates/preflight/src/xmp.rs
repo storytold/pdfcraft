@@ -112,12 +112,9 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
         if strict || found.is_none() {
             let candidate = if let Some(value) = scope.attr(el, namespace, local) {
                 Some(if strict { value.to_owned() } else { value.trim().to_owned() })
-            } else if scope.is(el, namespace, local) {
-                if strict && el.elements().next().is_some() {
-                    return Err(());
-                }
+            } else if !strict && scope.is(el, namespace, local) {
                 let value = el.text();
-                Some(if strict { value.into_owned() } else { value.trim().to_owned() })
+                Some(value.trim().to_owned())
             } else {
                 None
             };
@@ -132,6 +129,19 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> R
                 if !strict {
                     return Ok(());
                 }
+            }
+        }
+        if strict && scope.is(el, namespace, local) {
+            if el.elements().next().is_some() {
+                return Err(());
+            }
+            let value = el.text();
+            if let Some(previous) = found.as_ref() {
+                if previous.as_str() != value.as_ref() {
+                    return Err(());
+                }
+            } else {
+                *found = Some(value.into_owned());
             }
         }
         for child in el.elements() {
