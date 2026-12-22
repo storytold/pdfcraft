@@ -339,6 +339,14 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// [`Self::page_images`] for each of `pages`, from one walk of the page tree.
+    pub fn page_images_for(&self, pages: &[usize]) -> Vec<Vec<pdfcraft_edit::PageImage>> {
+        match &self.editor {
+            Some(e) => pdfcraft_edit::page_images_for(&e.cos, pages).into_iter().map(Result::unwrap_or_default).collect(),
+            None => vec![Vec::new(); pages.len()],
+        }
+    }
+
     /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
     /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {

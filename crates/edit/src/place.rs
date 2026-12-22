@@ -195,6 +195,10 @@ pub(crate) enum Isolation {
     /// The content is too large to read in full (too many streams, bytes or operators), so
     /// whether it leaves a marked-content sequence open is unknown.
     TooLarge,
+    /// A content entry is not a stream, does not decode, or has operators that do not parse, so
+    /// how many marked-content sequences it leaves open (some may be hidden optional content) is
+    /// unknown, not zero.
+    Unreadable,
 }
 
 pub(crate) const ISOLATION_MAX_STREAMS: usize = 100_000;
@@ -206,7 +210,6 @@ const ISOLATION_MAX_OPS: usize = 1_000_000;
 pub(crate) const ISOLATION_MAX_DEPTH: usize = 10_000;
 
 pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
-    let unknown = Isolation::Unknown { unclosed: 0, marked: 0 };
     if list.len() > ISOLATION_MAX_STREAMS {
         return Isolation::TooLarge;
     }
@@ -214,12 +217,12 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
     let mut data = Vec::with_capacity(list.len());
     for object in list {
         let resolved = doc.resolve(object);
-        let Object::Stream(stream) = &*resolved else { return unknown };
+        let Object::Stream(stream) = &*resolved else { return Isolation::Unreadable };
         // Past the byte allowance, as opposed to a stream that does not decode at all.
         let bytes = match stream.decoded_within(remaining) {
             Ok(bytes) => bytes,
             Err(e) if e.to_string().contains("exceeds the limit") => return Isolation::TooLarge,
-            Err(_) => return unknown,
+            Err(_) => return Isolation::Unreadable,
         };
         // Only decoded bytes count, so the limit is inclusive; the joins' separators are bounded by
         // ISOLATION_MAX_STREAMS.
@@ -233,7 +236,7 @@ pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
         return Isolation::TooLarge;
     }
     if parsed.skipped != 0 {
-        return unknown;
+        return Isolation::Unreadable;
     }
     let edges = pieces.comment_edges(&parsed);
     let (mut text_open, mut path_open, mut dirty, mut malformed) = (false, false, false, false);
@@ -426,8 +429,9 @@ fn place_tagged_sized(
             Isolation::Unknown { unclosed, marked } => (behind_marks < list.len()).then_some((behind_marks, unclosed, marked)),
             // Content left inside an optional-content sequence it cannot close could be hidden.
             Isolation::TooDeep => return Err(too_deep_on_top()),
-            Isolation::TooLarge if wrap_large => (behind_marks < list.len()).then_some((behind_marks, 0, 0)),
+            Isolation::TooLarge | Isolation::Unreadable if wrap_large => (behind_marks < list.len()).then_some((behind_marks, 0, 0)),
             Isolation::TooLarge => return Err(too_large_on_top()),
+            Isolation::Unreadable => return Err(unreadable_on_top()),
         }
     };
     let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
@@ -529,6 +533,10 @@ fn too_large_on_top() -> EditError {
     EditError::Invalid("the page's content is too large to check for open marked content before adding anything on top of it".into())
 }
 
+fn unreadable_on_top() -> EditError {
+    EditError::Invalid("the page's content cannot be read, so a mark added on top of it might be hidden by content it leaves open".into())
+}
+
 fn too_deep_on_top() -> EditError {
     EditError::Invalid("the page's marked content is nested too deeply to add anything on top of it".into())
 }
@@ -539,6 +547,7 @@ pub(crate) fn check_on_top(doc: &Document, page: &pdfcraft_model::Page) -> Resul
     match isolation(doc, &content_list(doc, page)) {
         Isolation::TooDeep => Err(too_deep_on_top()),
         Isolation::TooLarge => Err(too_large_on_top()),
+        Isolation::Unreadable => Err(unreadable_on_top()),
         _ => Ok(()),
     }
 }

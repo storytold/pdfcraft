@@ -2,7 +2,7 @@ use pdfcraft_content::Matrix;
 
 use super::draw::{draw, params};
 use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
-use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
+use super::types::{Added, AddedImage, AddedText, Align, CHAR_SPACING_LIMIT, Family, Ink, MAX_SCAN_BYTES, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
 /// A text item's gray or CMYK ink. Items written before inks, and an ink out of range or not
@@ -113,7 +113,10 @@ fn for_each_content_entry(doc: &Document, page: &pdfcraft_model::Page, mut visit
 /// Finds page marks and editable added content in one pass over the page content entries.
 pub fn scan_markers(doc: &Document) -> MarkerScan {
     let mut scan = MarkerScan::default();
+    let mut bytes = 0usize;
     for (pi, page) in page_list(doc).iter().enumerate() {
+        // An item listed twice on one page is one item.
+        let mut listed = std::collections::HashSet::new();
         for_each_content_entry(doc, page, |entry| {
             with_resolved(doc, entry, |resolved| {
                 let Some(dict) = resolved.as_dict() else { return };
@@ -136,7 +139,7 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                 }
 
                 let Some(obj) = Object::as_ref(entry) else { return };
-                if tag != Some(TAG.as_bytes()) {
+                if tag != Some(TAG.as_bytes()) || scan.truncated || !listed.insert(obj) {
                     return;
                 }
                 let Some(params_object) = dict.get(b"PCAdded") else { return };
@@ -156,6 +159,14 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                             && let Some(to_now) = Matrix(basis).then_into(&page.view_matrix(doc), now)
                         {
                             content = content.with_rect(to_now.bbox(content.rect()));
+                        }
+                        bytes = bytes.saturating_add(std::mem::size_of::<Added>()).saturating_add(match &content {
+                            Content::Text(t) => t.text.len().saturating_add(t.aligns.len() * std::mem::size_of::<Option<Align>>()),
+                            Content::Image(_) => 0,
+                        });
+                        if bytes > MAX_SCAN_BYTES {
+                            scan.truncated = true;
+                            return;
                         }
                         scan.added.push(Added { page: pi, obj, content });
                     }

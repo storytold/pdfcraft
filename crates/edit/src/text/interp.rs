@@ -189,6 +189,10 @@ fn path_points(op: &Op, ctm: &Matrix) -> Vec<Pt> {
     pts.into_iter().map(|(x, y)| ctm.apply(x, y)).map(|(x, y)| (tag, x, y)).collect()
 }
 
+/// Most `q` saves one interpreted content stream holds open at once; each keeps a copy of the
+/// text state.
+const MAX_SAVED_STATES: usize = 65_536;
+
 /// The transparency parameters of the graphics state: what the `gs` operators have set, resolved,
 /// so a repeated `gs` or two names with the same settings leave it as it was.
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +204,7 @@ pub(super) struct Gs {
     /// `BM`, the blend mode (`Compatible` is `Normal`).
     blend: Vec<u8>,
     /// `SMask`, when it is not `None`: the reference of an indirect soft mask, else the dictionary.
-    soft_mask: Option<Object>,
+    soft_mask: Option<std::sync::Arc<Object>>,
 }
 
 impl Default for Gs {
@@ -231,8 +235,8 @@ impl Gs {
         if let Some(mask) = params.get(b"SMask") {
             self.soft_mask = match (mask.as_ref(), &*doc.resolve(mask)) {
                 (_, Object::Name(_)) => None,
-                (Some(r), _) => Some(Object::Ref(r)),
-                (None, Object::Dict(d)) => Some(Object::Dict(d.clone())),
+                (Some(r), _) => Some(std::sync::Arc::new(Object::Ref(r))),
+                (None, Object::Dict(d)) => Some(std::sync::Arc::new(Object::Dict(d.clone()))),
                 (None, _) => None,
             };
         }
@@ -776,7 +780,15 @@ struct MarkedContent {
 }
 
 impl MarkedContent {
-    fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
+    fn begin(
+        &mut self,
+        doc: &Document,
+        op: &Op,
+        index: usize,
+        logical_text: Option<&Dict>,
+        shown_count: usize,
+        text_left: &mut usize,
+    ) -> Result<(), EditError> {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
         let region = matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"));
@@ -791,11 +803,18 @@ impl MarkedContent {
             Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
             other => other.and_then(Object::as_dict).cloned(),
         });
-        let logical = list.as_ref().and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
-            Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
+        // The text is untrusted and a named list can be used by any number of `BDC`s, so each
+        // copy is charged to the page-wide text budget, like glyph text.
+        let logical = match list.as_ref().and_then(|dict| dict.get(b"ActualText")) {
+            Some(Object::String(value)) if value.bytes.len() <= 4_000_000 => {
+                *text_left =
+                    text_left.checked_sub(value.bytes.len()).ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
+                Some(value.to_text())
+            }
             _ => None,
-        });
+        };
         self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        Ok(())
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
@@ -1201,12 +1220,17 @@ pub(super) fn interpret(
                     hard_break = true;
                     soft_break = false;
                 }
-                marked.begin(doc, op, i, logical_text, out.len());
+                marked.begin(doc, op, i, logical_text, out.len(), &mut carry.text_left)?;
             }
             b"EMC" => {
                 marked.end(i, &mut out);
             }
-            b"q" => stack.push((ts.clone(), tm, tlm)),
+            b"q" => {
+                if stack.len() >= MAX_SAVED_STATES {
+                    return Err(EditError::Invalid("the page's graphics states are nested too deeply".into()));
+                }
+                stack.push((ts.clone(), tm, tlm));
+            }
             b"Q" => {
                 if let Some(saved) = stack.pop() {
                     (ts, tm, tlm) = saved;

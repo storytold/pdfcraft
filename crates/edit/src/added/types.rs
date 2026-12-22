@@ -323,4 +323,10 @@ pub struct Added {
 pub struct MarkerScan {
     pub marks: Vec<MarkKind>,
     pub added: Vec<Added>,
+    /// The scan stopped listing items: they held more text than [`MAX_SCAN_BYTES`] in all.
+    pub truncated: bool,
 }
+
+/// Bytes of item text and records one [`MarkerScan`] keeps, so a page tree that lists one
+/// content stream on many pages cannot grow the scan without bound.
+pub const MAX_SCAN_BYTES: usize = 64 << 20;

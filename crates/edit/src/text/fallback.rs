@@ -134,10 +134,19 @@ fn fonts_shown(doc: &Document, page: &Dict, resources: &Dict) -> Option<std::col
         }
     }
     let mut shown = std::collections::HashSet::new();
+    // One allowance for all of them, and a stream listed again (a glyph procedure shared by
+    // many glyphs, a form reached twice) is read once.
+    let mut budget = pdfcraft_cos::DecodeBudget::page();
+    let mut read = std::collections::HashSet::new();
     for stream in streams {
+        if let Some(r) = stream.as_ref()
+            && !read.insert(r)
+        {
+            continue;
+        }
         let Object::Stream(s) = &*doc.resolve(&stream) else { return None };
         // Strict: a stream only partly read might name a font in the part that wasn't.
-        let data = s.decoded_strict().ok()?;
+        let data = budget.decode_strict(doc, s).ok()?;
         for op in parse(&data).ops {
             if op.is("Tf")
                 && let Some(name) = op.operands.first().and_then(|n| n.as_name())
