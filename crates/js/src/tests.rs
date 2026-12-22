@@ -3605,6 +3605,25 @@ fn an_empty_popup_menu_answers_null_without_asking() {
     assert!(o.error.as_deref().is_some_and(|e| e.contains("too many interactive prompts")), "{:?}", o.error);
 }
 
+/// A page request still returns every layer and reports the limitation (#8713).
+#[test]
+fn layer_page_filter_reports_document_wide_results() {
+    let d = DocInfo { layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }], ..doc() };
+    let o = run(
+        "getOCGs(); getOCGs(null); getOCGs(undefined); getOCGs(-1); getOCGs(0)[0].name",
+        &Event::doc("Console"),
+        &d,
+        &[],
+        &[],
+        Default::default(),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("Plan"));
+    assert_eq!(o.console.len(), 1);
+    assert!(o.console[0].contains("getOCGs"));
+    assert!(o.layers.is_empty());
+}
+
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
 /// a document without layers gives `null` (#169, from #4751).
 #[test]
