@@ -555,7 +555,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .property(js_string!("Symbol"), s("Symbol"), Attribute::READONLY)
         .property(js_string!("ZapfD"), s("ZapfDingbats"), Attribute::READONLY)
         .build();
-    ctx.register_global_property(js_string!("font"), font, Attribute::CONFIGURABLE)?;
+    ctx.register_global_property(js_string!("font"), font, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     let border = ObjectInitializer::new(ctx)
         .property(js_string!("s"), s("solid"), Attribute::all())
         .property(js_string!("d"), s("dashed"), Attribute::all())
