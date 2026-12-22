@@ -506,11 +506,17 @@ impl ItemSource<usize> for AuditRows<'_> {}
 fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Param {
     Param::custom("space-audit", tl!("Space Audit"), move |ui, _fields, _cx| {
         let pending = pending.load(Ordering::Acquire);
-        let lines = if pending { Vec::new() } else { audit_lines(&rows.read().unwrap_or_else(PoisonError::into_inner)) };
+        let lines = {
+            let rows = rows.read().unwrap_or_else(PoisonError::into_inner);
+            if pending || rows.is_empty() { Vec::new() } else { audit_lines(&rows) }
+        };
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
             if pending {
-                Text::new(tl!("Measuring…")).show(ui);
+                return Text::new(tl!("Measuring…")).show(ui);
+            }
+            if lines.is_empty() {
+                return Text::new(tl!("Space usage is unavailable for this file.")).show(ui);
             }
             let columns = vec![
                 ColumnSpec::new(DESCRIPTION, tl!("Description"), ColumnWidth::Content),
@@ -873,7 +879,10 @@ mod tests {
             std::fs::write(path, &pdf).unwrap();
             app.open_bytes(&ctx, path.file_name().unwrap().to_str().unwrap(), Some(path.to_string_lossy().into_owned()), pdf.clone()).unwrap();
         }
-        app.apply_edit(&ctx, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Chapter".into(), page: 0, left: None, top: None });
+        app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Chapter".into(), page: 0, left: None, top: None },
+        );
         let second_id = app.active_ids().unwrap().1;
         let second = (second_id, app.session.get(second_id).unwrap().edit_generation());
         app.intake.sender().open(vec![first_path]);
@@ -915,7 +924,10 @@ mod tests {
         pass(&mut app, &ctx);
         assert!(!app.space_audit_jobs.contains(&second), "an unchanged completed audit is not requeued every frame");
 
-        app.apply_edit(&ctx, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 1, title: "Another chapter".into(), page: 0, left: None, top: None });
+        app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 1, title: "Another chapter".into(), page: 0, left: None, top: None },
+        );
         let edited = (second_id, app.session.get(second_id).unwrap().edit_generation());
         assert_ne!(edited, second);
         pass(&mut app, &ctx);
@@ -936,6 +948,43 @@ mod tests {
     #[test]
     fn completed_optimizer_audit_follows_os_focus_and_edits() {
         completed_audit_follows_os_focus(true);
+    }
+
+    /// The engine returns an empty measurement when no editable COS is available. Feed that
+    /// worker outcome through the real queue and render it, rather than fabricating a zero-byte total.
+    #[test]
+    fn space_audit_distinguishes_pending_unavailable_and_measured_results() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let queue = jobs.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(queue).build();
+            let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&cc.egui_ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
+            open_space_audit(&mut app, &cc.egui_ctx, false);
+            app
+        });
+        h.run_steps(3);
+        h.get_by_label("Measuring…");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
+        let id = h.state().active_ids().unwrap().1;
+        let key = (id, h.state().session.get(id).unwrap().edit_generation());
+        jobs.run_all();
+        // The real measurement has finished, but neither result has been consumed by the UI yet.
+        h.state_mut().space_audit_jobs.submit(key, Priority::BACKGROUND, |_| Vec::new());
+        jobs.run_all();
+        h.run_steps(4);
+        h.get_by_label("Space usage is unavailable for this file.");
+        assert!(h.query_by_label("Measuring…").is_none());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
+        assert!(!h.state().space_audit_jobs.contains(&key), "unavailable is completed, not an endlessly retried pending result");
+        let job = h.state().session.get(id).unwrap().space_audit_job();
+        h.state_mut().space_audit_jobs.submit(key, Priority::BACKGROUND, move |_| job.run());
+        jobs.run_all();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Total");
+        assert!(h.query_by_label("Space usage is unavailable for this file.").is_none());
     }
 
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.
