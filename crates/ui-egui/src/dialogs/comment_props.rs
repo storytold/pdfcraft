@@ -403,7 +403,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                     }
                     if let Some(size) = e.font_size.as_mut() {
                         ui.label(tl!("Font size"));
-                        ui.add(egui::DragValue::new(size).range(1.0..=400.0).speed(0.5).suffix(" pt"));
+                        ui.add(egui::DragValue::new(size).range(1.0..=400.0).clamp_existing_to_range(false).speed(0.5).suffix(" pt"));
                         ui.end_row();
                     }
                     // One opacity for the whole comment, or each part's of its own: a text box's
