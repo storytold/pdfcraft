@@ -87,6 +87,10 @@ pub struct PendingSave {
     // The web asks nothing between the name and the write: its bytes go with the picker.
     #[cfg(not(target_arch = "wasm32"))]
     redactions: (bool, bool),
+    /// The save the person chose, which picks the picker's purpose: a plain Save that has to ask
+    /// where starts in the document's folder, not where the last Save As went (#9995).
+    #[cfg(not(target_arch = "wasm32"))]
+    chosen: SaveTarget,
     /// The changed-on-disk question on screen, answered in [`PdfCraftApp::save_flow_pass`].
     #[cfg(not(target_arch = "wasm32"))]
     prompt: Option<DialogId>,
@@ -132,6 +136,23 @@ impl PdfCraftApp {
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
         failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) -> bool {
+        self.save_chosen(ctx, index, target, target, after, failed)
+    }
+
+    /// [`Self::save_then`] with `target` and the save the person `chosen` apart: asking again for a
+    /// plain Save runs Save As and still starts in the document's folder (#9995).
+    fn save_chosen(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        target: SaveTarget,
+        chosen: SaveTarget,
+        after: impl FnOnce(&mut Self, &egui::Context) + 'static,
+        failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
+    ) -> bool {
+        // The web's picker has one purpose.
+        #[cfg(target_arch = "wasm32")]
+        let _ = chosen;
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
             && !self.commit_typing_in(ctx, id)
@@ -187,6 +208,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             redactions: (redacted, unredacted),
             #[cfg(not(target_arch = "wasm32"))]
+            chosen,
+            #[cfg(not(target_arch = "wasm32"))]
             prompt: None,
             #[cfg(target_arch = "wasm32")]
             browser: None,
@@ -215,7 +238,7 @@ impl PdfCraftApp {
             path,
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
-            purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
+            purpose: if pending.chosen == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
             saved: Some(saved),
             // The picker starts where the save flow's rule puts it, as before.
             directory: None,
@@ -429,12 +452,13 @@ impl PdfCraftApp {
                 .iter()
                 .position(|v| v.id == id && (v.redactions_applied > 0, restores_saved_redactions(v, self.session.get(v.id))) != asked)
         {
-            let (after, failed) = self.pending_save.take().map(|p| (p.after, p.failed)).unwrap_or_default();
+            let (after, failed, chosen) = self.pending_save.take().map_or((None, None, SaveTarget::As), |p| (p.after, p.failed, p.chosen));
             let _ = self.save_flow.cancel(self.host.files());
-            return self.save_then(
+            return self.save_chosen(
                 ctx,
                 index,
                 SaveTarget::As,
+                chosen,
                 move |app, ctx| {
                     if let Some(after) = after {
                         after(app, ctx);
