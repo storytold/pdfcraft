@@ -63,8 +63,6 @@ pub enum Claim {
 /// [`Server::connect`]. The intake exists before the window does, so files that a launch hands
 /// over at once are kept until the UI takes them.
 pub struct Server {
-    /// Feeds `intake`; the socket thread keeps a clone.
-    sender: IntakeSender,
     /// The window's context, set by [`Server::connect`]; a batch that arrives earlier wakes nothing.
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
@@ -72,8 +70,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// The server and the sender that feeds its intake, for the socket thread.
     #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn new() -> Self {
+    fn new() -> (Self, IntakeSender) {
         let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
         let woken = Arc::clone(&ctx);
         let wake = Wake::new(move || {
@@ -82,7 +81,7 @@ impl Server {
             }
         });
         let (intake, sender) = FileIntake::new(wake);
-        Self { sender, ctx, intake: Mutex::new(Some(intake)) }
+        (Self { ctx, intake: Mutex::new(Some(intake)) }, sender)
     }
 
     /// The intake the UI drains every frame. Files that arrived before the window existed are in
@@ -250,8 +249,10 @@ fn socket_name(session: Option<u32>, session_name: Option<&str>) -> String {
 /// however it ends. Best effort: without the lock the launch goes on as before.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn election(socket: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = socket.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("could not create {}: {error}", dir.display());
     }
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(socket.with_extension("lock")).ok()?;
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -306,6 +307,7 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                 }
             },
         }
+        // A failure to create the folder was already logged by `election`; `bind` reports the rest.
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -340,8 +342,7 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 /// Accept launches on a background thread for as long as the process runs.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
-    let server = Server::new();
-    let sender = server.sender.clone();
+    let (server, sender) = Server::new();
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
             let result = stream.and_then(|s| receive(&s, &sender));
@@ -545,6 +546,40 @@ mod tests {
         // `symlink_metadata`, not `exists`, which follows the socket's reparse point and can fail.
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
+    }
+
+    /// A folder that can't be created is logged once, by `election`; `claim_at`'s own attempt stays quiet.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_folder_that_cannot_be_created_is_logged_once() {
+        struct Capture(Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                if record.level() == log::Level::Warn {
+                    self.0.lock().unwrap_or_else(PoisonError::into_inner).push(record.args().to_string());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Warn);
+
+        // The folder is a dangling symlink: it can't be created, and a socket inside it is "not found",
+        // so `claim_at` goes on to its own attempt to create the folder.
+        let root = std::env::temp_dir().join(format!("pdfcraft-instance-{}-unwritable", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("folder");
+        std::os::unix::fs::symlink(root.join("missing"), &dir).unwrap();
+        let marker = format!("could not create {}", dir.display());
+        assert!(matches!(claim_at(&dir.join("instance.sock"), &[], true, false), Claim::Alone));
+        let logged = CAPTURE.0.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|m| m.starts_with(&marker)).count();
+        assert_eq!(logged, 1, "one warning for the folder");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]

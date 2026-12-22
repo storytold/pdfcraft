@@ -219,8 +219,11 @@ impl Automation {
         let id = doc.id;
         // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
         let running = doc.autotag_running_text().unwrap_or_default();
-        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
+        let mut warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
+        if let Some(listing) = tags["warnings"].as_array() {
+            warnings.extend(listing.iter().filter_map(Value::as_str).map(String::from));
+        }
         let listed: Vec<Value> =
             running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
         let note = format!(
@@ -230,7 +233,7 @@ impl Automation {
             running.len(),
             if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
         );
-        let out = json!({ "tags": tags["tags"], "count": tags["count"], "running_text": listed, "running_count": running.len(), "note": note });
+        let out = json!({ "tags": tags["tags"], "count": tags["count"], "truncated": tags["truncated"], "running_text": listed, "running_count": running.len(), "note": note });
         Ok(with_warnings(out, warnings))
     }
 
@@ -453,8 +456,9 @@ impl Automation {
 
     pub(crate) fn accessibility_figures(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
-        let list: Vec<Value> = doc
-            .figures()
+        let listing = doc.figure_listing();
+        let list: Vec<Value> = listing
+            .items
             .iter()
             .map(|f| {
                 // Top-left-origin points on the displayed page.
@@ -467,7 +471,7 @@ impl Automation {
                 json!({ "figure": f.obj.num, "page": f.page.map(|p| p + 1), "alt": f.alt, "rect": rect })
             })
             .collect();
-        Ok(json!({ "count": list.len(), "figures": list }))
+        Ok(with_warnings(json!({ "count": list.len(), "figures": list, "truncated": listing.truncated }), truncation_warning(listing.truncated)))
     }
 
     pub(crate) fn accessibility_set_alt(&mut self, a: &Args) -> Result<Value> {
@@ -502,9 +506,9 @@ impl Automation {
             .opt_int("max_depth")?
             .map(|d| usize::try_from(d).map_err(|_| ToolError::InvalidArgs("max_depth must be 0 or more".into())))
             .transpose()?;
-        let matching: Vec<_> = self
-            .doc(a)?
-            .tags()
+        let listing = self.doc(a)?.tag_listing();
+        let matching: Vec<_> = listing
+            .items
             .into_iter()
             .filter(|t| types.as_ref().is_none_or(|ty| ty.contains(&t.kind.as_str())))
             .filter(|t| pages.as_ref().is_none_or(|p| t.page.is_some_and(|page| p.contains(&page))))
@@ -525,7 +529,10 @@ impl Automation {
                 })
             })
             .collect();
-        Ok(json!({ "count": count, "tags": tags, "next": next }))
+        Ok(with_warnings(
+            json!({ "count": count, "tags": tags, "next": next, "truncated": listing.truncated }),
+            truncation_warning(listing.truncated),
+        ))
     }
 
     pub(crate) fn accessibility_tag_content(&self, a: &Args) -> Result<Value> {
@@ -567,6 +574,20 @@ impl Automation {
         let warnings =
             self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object: pdfcraft_cos::ObjRef::new(object, generation) })?;
         Ok(with_warnings(self.accessibility_tags(a)?, warnings))
+    }
+
+    /// Mark the untagged content of tagged pages as artifacts, in one undo step when anything
+    /// changes; reports what was marked, the pages skipped and what was left, with the
+    /// document's summary under `document`.
+    pub(crate) fn accessibility_mark_untagged_artifact(&mut self, a: &Args) -> Result<Value> {
+        let pages = a.opt_ints("pages")?.map(|_| self.pages(a, "pages")).transpose()?.unwrap_or_default();
+        let doc = self.doc(a)?;
+        let (id, plan) = (doc.id, doc.untagged_artifacts(&pages).map_err(|e| failed(e.to_string()))?);
+        let warnings =
+            if plan.sequences > 0 { self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkUntaggedArtifact { pages })? } else { Vec::new() };
+        let mut out = untagged_json(&plan);
+        out["document"] = crate::summary(self.doc(a)?);
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn accessibility_layout_table_to_blocks(&mut self, a: &Args) -> Result<Value> {
@@ -611,6 +632,25 @@ impl Automation {
         let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
         Ok(out.errors)
     }
+}
+
+/// The warning for a listing cut short at the structure tree's tag limit.
+fn truncation_warning(truncated: bool) -> Vec<String> {
+    let limit = pdfcraft_engine::a11y::MAX_STRUCTURE_ELEMENTS;
+    if truncated { vec![format!("the structure tree has more than {limit} tags; only the first {limit} were read")] } else { Vec::new() }
+}
+
+/// What marking untagged content as artifacts did, with 1-based pages.
+fn untagged_json(r: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Value {
+    let page = |p: usize| p.saturating_add(1);
+    json!({
+        "changed": r.sequences > 0,
+        "sequences": r.sequences,
+        "items": r.items,
+        "pages": r.marked.iter().map(|m| json!({ "page": page(m.page), "sequences": m.sequences, "items": m.items })).collect::<Vec<_>>(),
+        "skipped": r.skipped.iter().map(|s| json!({ "page": page(s.page), "reason": s.reason })).collect::<Vec<_>>(),
+        "notes": r.notes,
+    })
 }
 
 /// `out` with `warnings` added to its `warnings` list (made when it has none).
