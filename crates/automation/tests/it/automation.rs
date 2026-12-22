@@ -2593,8 +2593,8 @@ fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
 
 /// A comment's `font_size` is in displayed points, like its rectangle: on a `/UserUnit` page the
 /// text is written in user units, so it stays the requested physical size (#7277). A size that
-/// isn't positive takes the default in points too, and a page less than a point wide (which is
-/// shown a point wide) still takes 1 pt.
+/// isn't positive, or is left out, takes the default in points too, and a page less than a point
+/// wide (which is shown a point wide) still takes 1 pt.
 #[test]
 fn comment_font_sizes_are_points_on_a_user_unit_page() {
     use pdfcraft_cos::Object;
@@ -2675,15 +2675,17 @@ fn comment_font_sizes_are_points_on_a_user_unit_page() {
             "comment_add",
             json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 120, 300, 160], "font_size": 0, "contents": "Zero" }),
         );
+        // So does a text box with no size at all.
+        ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 165, 300, 195], "contents": "Unsized" }));
         ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
         let got = sizes(&dir, "added.pdf");
-        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit, 12.0 / unit]), "UserUnit {unit}: added at {got:?}");
+        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: added at {got:?}");
         ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": text_box["comment"]["index"], "font_size": 16 }));
         // Editing to 2 pt (0.8 user units on the 2.5 page) passes the writer's 1 pt check.
         ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": grow["comment"]["index"], "font_size": 2 }));
         ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
         let got = sizes(&dir, "edited.pdf");
-        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit, 12.0 / unit]), "UserUnit {unit}: edited to {got:?}");
+        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: edited to {got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
     for unit in [1.0, 2.5] {
