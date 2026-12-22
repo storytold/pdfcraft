@@ -119,7 +119,7 @@ impl FillTool {
     }
 }
 
-/// Text being typed onto a page: (page, top-left in user space, text, focus requested).
+/// Text being typed onto a page. The anchor is the displayed top right for Dhivehi and top left otherwise.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeBox {
     pub page: usize,
@@ -204,7 +204,7 @@ fn new(page: usize, shape: Shape, contents: String, author: &str) -> Edit {
     Edit::AddAnnotation(NewAnnotation { page, shape, style, contents, author: author.to_string() })
 }
 
-/// A typewriter annotation sized to its text, its displayed top-left at `at` on a page turned by
+/// A typewriter annotation sized to its text, its displayed leading corner at `at` on a page turned by
 /// `rotation` (its `/Rotate`), in black and without a border.
 pub fn typed(page: usize, at: [f64; 2], text: &str, size: f64, rotation: i64, author: &str) -> Edit {
     typed_with(page, at, text, size, rotation, author, TypedLook::default())
@@ -227,7 +227,14 @@ pub fn typed_with(page: usize, at: [f64; 2], text: &str, size: f64, rotation: i6
     } else {
         crate::comments::text_box_rect(at, text, size, rotation)
     };
-    let shape = Shape::Typewriter { rect: [x0 - width, y0 - width, x1 + width, y1 + width], font_size: size };
+    // A Dhivehi entry grows left from the click, in displayed coordinates even on a turned page.
+    let [dx, dy] = if pdfcraft_fonts::thaana_rtl(text) {
+        let span = if matches!(rotation, 90 | 270) { y1 - y0 } else { x1 - x0 };
+        pdfcraft_engine::displayed_offset(rotation, [0.0; 2], -span, 0.0)
+    } else {
+        [0.0; 2]
+    };
+    let shape = Shape::Typewriter { rect: [x0 + dx - width, y0 + dy - width, x1 + dx + width, y1 + dy + width], font_size: size };
     let style = Style {
         color: valid_text_color(look.color).unwrap_or([0.0; 3]),
         width,
@@ -236,6 +243,25 @@ pub fn typed_with(page: usize, at: [f64; 2], text: &str, size: f64, rotation: i6
         ..Style::default_for(&shape)
     };
     Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: text.to_string(), author: author.to_string() })
+}
+
+#[test]
+fn dhivehi_grows_left_from_the_click_on_turned_pages() {
+    let at = [150.0, 230.0];
+    for rotation in [0, 90, 180, 270] {
+        let edges = |text| {
+            let Edit::AddAnnotation(a) = typed(0, at, text, 12.0, rotation, "") else { panic!() };
+            let Shape::Typewriter { rect: [x0, y0, x1, y1], .. } = a.shape else { panic!() };
+            let [a, b, ..] = pdfcraft_model::view_matrix_for(rotation, [0.0; 4]);
+            let project = |x: f64, y: f64| a * (x - at[0]) + b * (y - at[1]);
+            let (p, q) = (project(x0, y0), project(x1, y1));
+            (p.min(q), p.max(q))
+        };
+        let (left, right) = edges("ދިވެހި 123");
+        assert!(left < 0.0 && right.abs() < 0.001);
+        let (left, right) = edges("ID 123");
+        assert!(left.abs() < 0.001 && right > 0.0);
+    }
 }
 
 /// Place a saved signature (strokes from the screen-space signature pad) with its left edge at `at`,

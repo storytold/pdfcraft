@@ -321,7 +321,7 @@ fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Re
     // `missing`: characters the standard fonts can't draw came out as `?`; the annotation is
     // marked with the first.
     let Built { mut stream, missing, rect, markup_rect, callout_rd } = built;
-    // A text box's Thai glyphs are streams of their own.
+    // A text box's shaped glyphs are streams of their own.
     pdfcraft_fonts::shaped_text::store_streams(doc, &mut stream.dict);
     let ap = doc.add(Object::Stream(stream));
     // A copy (a shared /AP is left alone) that keeps unknown entries; the old down and rollover

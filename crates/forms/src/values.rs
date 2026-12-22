@@ -324,9 +324,8 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             {
                 return invalid(format!("{:?} takes at most {max} characters", f.name));
             }
-            // Thai this build can't draw is refused (before any script runs), rather than stored
-            // and drawn as `?`.
-            if let Some(why) = appearance::thai_refusal(doc, f, t) {
+            // Check the required faces before a script can run or the value can change.
+            if let Some(why) = appearance::thaana_refusal(f, t).or_else(|| appearance::thai_refusal(doc, f, t)) {
                 return invalid(format!("{:?} can't take this text: {why}", f.name));
             }
             // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
@@ -459,7 +458,12 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                                     picked.push(i);
                                 }
                             }
-                            None if f.kind == FieldKind::Combo && f.has(flags::EDIT) => exports.push(v.clone()),
+                            None if f.kind == FieldKind::Combo && f.has(flags::EDIT) => {
+                                if let Some(why) = appearance::thaana_refusal(f, v) {
+                                    return invalid(format!("{:?} can't take this text: {why}", f.name));
+                                }
+                                exports.push(v.clone());
+                            }
                             None if f.options.is_empty() => exports.push(v.clone()),
                             None => {
                                 let opts: Vec<&str> = f.options.iter().map(|(_, d)| d.as_str()).collect();

@@ -8,8 +8,9 @@
 //! The `/DA` font is used when the form's `/DR` defines it as a simple font that can encode the
 //! displayed text (using its own encoding and Differences), or as a composite font with a
 //! predefined Unicode CMap such as `UniJIS-UTF16-H`, as Japanese forms use. Otherwise (unsupported
-//! characters, other composite fonts, missing resources) Helvetica is used. Text the chosen font
-//! can't hold (outside WinAnsi in Helvetica, or beyond U+FFFF in a UCS-2 CMap) is drawn as `?`, as
+//! characters, other composite fonts, missing resources) Helvetica is used. Thaana is shaped
+//! with the user's Faruma face, preserving the logical value in the field. Text neither the
+//! chosen font nor a fallback can hold is drawn as `?`, as
 //! Acrobat keeps a value its field font can't show: the value itself is stored as typed,
 //! [`field_appearance_drawn`] returns the first such character, and the caller marks the widget
 //! (`pdfcraft_fonts::UNDRAWN_MARK`) and asks other viewers to redraw the field
@@ -24,7 +25,7 @@
 use pdfcraft_cos::{Dict, Document, Object, Stream};
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
-use pdfcraft_fonts::{UnicodeCMap, cjk_width, helvetica_width, literal, win_ansi, wrap_with};
+use pdfcraft_fonts::{UnicodeCMap, cjk_width, has_thaana, helvetica_width, literal, win_ansi, wrap_with};
 
 use crate::{Field, FieldKind, Widget, acroform, flags};
 
@@ -158,7 +159,8 @@ impl TextBox {
             // single character wider than the box, which the appearance still cuts at the sides.
             let lines = wrap_with(&shown, size, self.inner_w, width_of);
             let above = lines.len().saturating_sub(1) as f64;
-            above * size * 1.15 + 1.057 * size <= self.inner_h + 2.0 + 0.01 && lines.iter().all(|l| width_of(l, size) <= self.inner_w + 0.01)
+            let [ascent, descent, leading] = multiline_metrics(thaana_ink(&shown));
+            (above * leading + ascent + descent) * size <= self.inner_h + 2.0 + 0.01 && lines.iter().all(|l| width_of(l, size) <= self.inner_w + 0.01)
         } else {
             // A line break in a single-line value is drawn as a space.
             let line: String = shown.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
@@ -810,6 +812,33 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
     if f.widgets.iter().all(held) { None } else { shaped_text::thai_refusal(text) }
 }
 
+/// A comb puts every Unicode character in a separate cell, including each vowel mark.
+/// Reject that layout and unavailable glyphs before committing the field's logical value.
+pub(crate) fn thaana_refusal(f: &Field, text: &str) -> Option<String> {
+    if f.has(flags::PASSWORD) || !has_thaana(text) {
+        return None;
+    }
+    if f.is_comb() {
+        return Some("Dhivehi needs a regular text field so vowel marks stay with their letters".into());
+    }
+    shaped_text::thaana_refusal(text)
+}
+
+/// Both sides of a Thaana baseline need room for fili. Reserve the same space on every
+/// line so wrapped text shares a baseline grid even when a particular line has no marks.
+fn thaana_ink(text: &str) -> Option<[f64; 2]> {
+    if !has_thaana(text) {
+        return None;
+    }
+    text.split(['\r', '\n']).filter_map(shaped_text::thaana_reach).reduce(|[lo, hi], [l, h]| [lo.min(l), hi.max(h)])
+}
+
+fn multiline_metrics(ink: Option<[f64; 2]>) -> [f64; 3] {
+    let [lo, hi] = ink.unwrap_or([0.0, 0.0]);
+    let (ascent, descent) = (hi.max(0.85), (-lo).max(0.207));
+    [ascent, descent, (ascent + descent + 0.05).max(1.15)]
+}
+
 /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
 fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>, Option<Overflow>) {
     let wobj = doc.get(w.obj);
@@ -872,16 +901,16 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         Some((o, enc)) => (da.font.clone(), o, enc),
         None => ("Helv".to_string(), helvetica(), FontText::WinAnsi),
     };
-    let width_of = |text: &str, size: f64| {
-        if thai || latin { shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size)) } else { enc.width(text, size) }
-    };
-    // How far a line's ink reaches below and above its baseline (em), where Thai stacks or
-    // descenders reach past the form font's (Helvetica's) -0.207 and 0.718; `None` otherwise.
-    let thai_ink = |line: &str| thai.then(|| shaped_text::thai_reach(line)).flatten().map(|[lo, hi]| [lo.min(-0.207), hi.max(0.718)]);
+    let width_of = |text: &str, size: f64| shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size));
+    let thaana = thaana_ink(&text);
+    // The shaped face may extend beyond the standard font's ascent or descent.
+    let line_ink =
+        |line: &str| thaana.or_else(|| thai.then(|| shaped_text::thai_reach(line)).flatten()).map(|[lo, hi]| [lo.min(-0.207), hi.max(0.718)]);
     let (mut c, bw) = frame(doc, &wd, width, height);
     let pad = 2.0 + bw;
     let inner_w = (width - 2.0 * pad).max(1.0);
     let q = wd.get(b"Q").and_then(|o| doc.resolve(o).as_int()).unwrap_or(f.quadding);
+    let rtl = pdfcraft_fonts::thaana_rtl(&text);
     // The lines to draw (where, and what), drawn once all are known: their Thai shares fonts.
     let mut shown: Vec<(f64, f64, String)> = Vec::new();
     let mut show = |x: f64, y: f64, text: &str| {
@@ -893,6 +922,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         match q {
             1 => pad + (inner_w - tw) / 2.0,
             2 => width - pad - tw,
+            _ if rtl => width - pad - tw,
             _ => pad,
         }
     };
@@ -924,24 +954,24 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         _ => {
             let comb = f.is_comb();
             if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
+                let [_, _, leading] = multiline_metrics(thaana);
                 if size == 0.0 {
-                    size = auto_text_size(&text, inner_w, height - 2.0 * pad, true, width_of);
+                    size = auto_text_size(&text, inner_w, (height - 2.0 * pad) * (1.15 / leading), true, width_of);
                 }
                 let lines = wrap_with(&text, size, inner_w, width_of);
-                // The first line hangs from the top by its ascent: higher for stacked Thai marks.
-                let mut y = height - pad - size * lines.first().and_then(|l| thai_ink(l)).map_or(0.85, |[_, hi]| hi.max(0.85));
+                let mut y = height - pad - size * lines.first().and_then(|l| line_ink(l)).map_or(0.85, |[_, hi]| hi.max(0.85));
                 // The lines whose descent stays inside the border; the rest are cut off.
                 let mut room = 0;
                 for line in &lines {
                     if y < -size {
                         break;
                     }
-                    let descent = thai_ink(line).map_or(0.207, |[lo, _]| -lo);
+                    let descent = line_ink(line).map_or(0.207, |[lo, _]| -lo);
                     if y - descent * size >= bw - 0.01 {
                         room += 1;
                     }
                     show(x_for(line, size), y, line);
-                    y -= size * 1.15;
+                    y -= size * leading;
                 }
                 if room < lines.len() {
                     overflow = Some(Overflow::Tall { lines: lines.len(), room, size });
@@ -959,7 +989,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                 }
                 // Centre Helvetica's ascent (0.718) and descent (0.207) vertically, or the reach of
                 // Thai stacks and descenders, which an automatic size also keeps inside the padding.
-                let reach = thai_ink(&text);
+                let reach = line_ink(&text);
                 if let Some([lo, hi]) = reach
                     && da.size == 0.0
                 {
@@ -1039,15 +1069,17 @@ fn draw_lines(
     let mut fonts = Dict::new();
     fonts.set(font_name.as_bytes().to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
-    let (pieces, shaped) = if thai || latin {
+    let (pieces, shaped) = if thai || latin || lines.iter().any(|line| has_thaana(line)) {
         shaped_text::fallback_appearance_lines(&lines, thai, latin, &mut fonts)
     } else {
         (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
     };
     let mut body = Vec::new();
     let mut current = None;
-    for ((x, y, _), pieces) in shown.iter().zip(&pieces) {
-        shaped.show_line(&mut body, pieces, *x, *y, size, font_name, |s| enc.encode(s), |s| enc.width(s, size), &mut current);
+    for ((x, y, line), pieces) in shown.iter().zip(&pieces) {
+        shaped_text::ShapedFonts::logical_line(&mut body, line, |out| {
+            shaped.show_line(out, pieces, *x, *y, size, font_name, |s| enc.encode(s), |s| enc.width(s, size), &mut current);
+        });
     }
     let unencodable = pieces.iter().flatten().find_map(|p| match p {
         Piece::Latin(s) => enc.first_unencodable(s),

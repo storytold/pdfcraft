@@ -30,13 +30,18 @@ pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotE
     Ok(())
 }
 
-/// Thai typed into a text box (`free_text`) that this build can't draw (it has no Thai face): refused
-/// with what to do, rather than drawn as `?`.
-pub(crate) fn refuse_undrawable_thai(free_text: bool, text: &str) -> Result<(), AnnotError> {
-    match free_text.then(|| pdfcraft_fonts::shaped_text::thai_refusal(text)).flatten() {
-        Some(why) => Err(AnnotError::Undrawable(why)),
-        None => Ok(()),
+/// Refuse text needing an unavailable shaping face before changing the annotation.
+pub(crate) fn refuse_undrawable_shaped_text(free_text: bool, text: &str) -> Result<(), AnnotError> {
+    use pdfcraft_fonts::shaped_text::{thaana_refusal, thai_refusal};
+    if free_text && let Some(why) = thai_refusal(text).or_else(|| thaana_refusal(text)) {
+        return Err(AnnotError::Undrawable(why));
     }
+    Ok(())
+}
+
+/// Start a Dhivehi paragraph at the right edge of its text box.
+pub(crate) fn default_quadding(text: &str) -> i64 {
+    if pdfcraft_fonts::thaana_rtl(text) { 2 } else { 0 }
 }
 
 /// Format a number for content streams and DA strings.
@@ -106,9 +111,16 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
         }
         out
     };
-    let body: String = text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect();
+    let body: String = text
+        .split('\n')
+        .map(|line| {
+            let dir = if pdfcraft_fonts::thaana_rtl(line) { "rtl" } else { "ltr" };
+            format!("<p dir=\"{dir}\">{}</p>", esc(line.trim_end_matches('\r')))
+        })
+        .collect();
+    let fallback = if pdfcraft_fonts::has_thaana(&text) { ", Faruma" } else { "" };
     let style = format!(
-        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
+        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family}{fallback};font-stretch:normal",
         n(size)
     );
     let rc = format!(
@@ -116,7 +128,7 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     );
     // "font: Helvetica 12pt" for PdfCraft's own boxes; other faces add their slant and weight.
     let keywords = format!("{}{}", if slant == "normal" { "" } else { "italic " }, if weight == "normal" { "" } else { "bold " });
-    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", n(size))));
+    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family}{fallback} {}pt; text-align:{align}; color:{hex}", n(size))));
     d.set(b"RC".to_vec(), PdfString::text(&rc));
 }
 
@@ -319,7 +331,7 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let (_, r) = annot_ref(doc, page, index)?;
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
-    refuse_undrawable_thai(free_text, text)?;
+    refuse_undrawable_shaped_text(free_text, text)?;
     let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
@@ -332,6 +344,13 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         }
         // The rich-text version follows the new plain text (text boxes), or would contradict it.
         if free_text {
+            // Follow a switch to or from Dhivehi when the box used the previous default.
+            // Keep an explicit centre alignment or an edge opposite to the old default.
+            let old = before.get(b"Contents").and_then(Object::as_string).map_or(0, |s| default_quadding(&s.to_text()));
+            let new = default_quadding(text);
+            if old != new && d.int(b"Q").unwrap_or(0) == old {
+                d.set(b"Q".to_vec(), Object::Int(new));
+            }
             rich_text_in(d, style);
         } else {
             d.remove(b"RC");

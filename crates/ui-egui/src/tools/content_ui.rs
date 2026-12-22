@@ -62,6 +62,9 @@ pub(crate) type UndrawableMemo = std::cell::RefCell<Option<(AddedText, Option<ch
 
 /// The warning shown for text with `c` in it.
 pub(crate) fn undrawable_message(c: char) -> String {
+    if pdfcraft_fonts::is_thaana(c) && !pdfcraft_fonts::faruma_available() {
+        return tl!("Dhivehi text needs Faruma. Install Faruma.otf or Faruma.ttf and restart PdfCraft.").to_string();
+    }
     crate::i18n::fmt(
         tl!("The PDF text fonts can't draw “{c}” ({code}). Choose supported text."),
         &[("c", &c.to_string()), ("code", &format!("U+{:04X}", u32::from(c)))],

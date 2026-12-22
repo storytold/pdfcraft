@@ -2,6 +2,7 @@ use super::types::{AddedImage, AddedText};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
 };
+use pdfcraft_fonts::{has_thaana, is_thaana, thaana_has};
 
 pub(super) fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default()
@@ -36,8 +37,8 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
     let width = (t.rect[2] - t.rect[0]).max(t.size);
     let mut out = Vec::new();
     for (index, para) in t.text.split('\n').enumerate() {
-        // Arabic or Hebrew: laid out with the bidirectional algorithm and shaped.
-        let rtl_script = para.chars().any(|c| is_arabic(c) || is_hebrew(c));
+        // Resolve the direction once per paragraph, even when a wrapped line starts with digits.
+        let rtl_script = para.chars().any(|c| is_arabic(c) || is_hebrew(c) || is_thaana(c));
         let thai = para.chars().any(is_thai);
         if thai
             && !rtl_script
@@ -189,6 +190,12 @@ pub(super) fn is_hebrew(c: char) -> bool {
     matches!(u32::from(c), 0x0591..=0x05F4 | 0xFB1D..=0xFB4F)
 }
 
+/// Dhivehi uses the Arabic comma, semicolon and question mark. On a Thaana line these can
+/// come from Faruma without requiring a second font. A plain Arabic line keeps its own face.
+pub(super) fn uses_faruma(c: char, dhivehi: bool) -> bool {
+    is_thaana(c) || (dhivehi && matches!(c, '،' | '؛' | '؟') && thaana_has(c))
+}
+
 /// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
 /// the character the Add-text path can't show. `\n` splits lines; other control characters
 /// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
@@ -200,10 +207,8 @@ fn undrawable_char(c: char) -> bool {
         && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
 }
 
-/// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
-/// with the bundled Inter face (Greek, Cyrillic), or not drawn with the craft-fonts Arabic (#125)
-/// or Hebrew (#128) face, or Arabic or Hebrew that the face can't draw (or that has no face to
-/// draw it). Page-content tools refuse such text; the Add-text editor keeps it open.
+/// The first character of `t` that the standard font, bundled Inter, craft-fonts faces or
+/// local Faruma cannot draw. Page-content tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -215,10 +220,17 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         let rest = AddedText { text: t.text.chars().filter(|c| !is_thai(*c)).collect(), ..t.clone() };
         return first_undrawable(&rest);
     }
-    // Arabic or Hebrew that nothing can draw: there's no face, or the face lacks it.
-    if let Some(c) =
-        t.text.chars().find(|c| (shaped_arabic(*c) && !pdfcraft_fonts::arabic_has(*c)) || (is_hebrew(*c) && !pdfcraft_fonts::hebrew_has(*c)))
-    {
+    // Check each script against the same face used for layout before committing an edit.
+    if let Some(c) = t.text.split('\n').find_map(|line| {
+        let dhivehi = has_thaana(line);
+        line.chars().find(|&c| {
+            if uses_faruma(c, dhivehi) {
+                !thaana_has(c)
+            } else {
+                (shaped_arabic(c) && !pdfcraft_fonts::arabic_has(c)) || (is_hebrew(c) && !pdfcraft_fonts::hebrew_has(c))
+            }
+        })
+    }) {
         return Some(c);
     }
     if !shaped_by_a_face(t) {
@@ -238,10 +250,10 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
     })
 }
 
-/// Whether `t` has Arabic or Hebrew that its craft-fonts face draws (so `draw` lays it out with
-/// [`draw_shaped`]).
+/// Whether a right-to-left script has a face for the shaped drawing path.
 fn shaped_by_a_face(t: &AddedText) -> bool {
-    (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
+    (has_thaana(&t.text) && pdfcraft_fonts::faruma_available())
+        || (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))
 }
 
@@ -281,6 +293,7 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
     let base = if rtl { Level::rtl() } else { Level::ltr() };
     let info = ParagraphBidiInfo::new(line, Some(base));
     let (levels, runs) = info.visual_runs(0..line.len());
+    let dhivehi = has_thaana(line);
     let mut pieces = Vec::new();
     for run in runs {
         let run_rtl = levels.get(run.start).is_some_and(Level::is_rtl);
@@ -292,11 +305,13 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
         for c in text.chars().filter(|c| !is_bidi_control(*c)) {
             let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
-            let script = if is_thai(c) {
+            let script = if uses_faruma(c, dhivehi) {
+                Some(ShapedScript::Thaana)
+            } else if is_thai(c) {
                 Some(ShapedScript::Thai)
             } else if is_hebrew(c) || (run_rtl && after_hebrew && !c.is_alphanumeric() && pdfcraft_fonts::hebrew_has(c)) {
                 Some(ShapedScript::Hebrew)
-            } else if is_arabic(c) || (run_rtl && !c.is_alphanumeric() && pdfcraft_fonts::arabic_has(c)) {
+            } else if is_arabic(c) || (!dhivehi && run_rtl && !c.is_alphanumeric() && pdfcraft_fonts::arabic_has(c)) {
                 Some(ShapedScript::Arabic)
             } else {
                 None
@@ -315,6 +330,7 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
                     ShapedScript::Arabic => shape_arabic(&s, run_rtl).map_err(|e| arabic_error(e, &s))?,
                     ShapedScript::Hebrew => shape_hebrew(&s, run_rtl).map_err(|e| hebrew_error(e, &s))?,
                     ShapedScript::Thai => shape_thai(&s).map_err(|e| thai_error(e, &s))?,
+                    ShapedScript::Thaana => pdfcraft_fonts::shape_thaana(&s, run_rtl).map_err(|e| thaana_error(e, &s))?,
                     // Not a script this layout splits out; shaped as such all the same.
                     ShapedScript::Latin => {
                         pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
@@ -360,6 +376,10 @@ pub(super) fn hebrew_error(e: GlyphError, text: &str) -> EditError {
 
 pub(super) fn thai_error(e: GlyphError, text: &str) -> EditError {
     EditError::Invalid(pdfcraft_fonts::shaped_text::thai_message(e, text))
+}
+
+pub(super) fn thaana_error(e: GlyphError, text: &str) -> EditError {
+    EditError::Invalid(pdfcraft_fonts::shaped_text::thaana_message(e, text))
 }
 
 /// The box a text item occupies (height from its lines).
@@ -427,6 +447,14 @@ fn copy_key(c: &Content) -> Content {
 /// The widest explicit line before wrapping, measured with the PDF writing fonts.
 pub fn text_width(t: &AddedText) -> f64 {
     t.text.split('\n').map(|line| shaped_width(t, line, unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl)).fold(0.0, f64::max)
+}
+
+#[test]
+fn wrapped_digits_keep_their_dhivehi_paragraph_direction() {
+    let t = AddedText { text: "ދިވެހި 123\nABC ބަސް".into(), rect: [0.0, 0.0, 12.0, 120.0], ..AddedText::default() };
+    let rows = wrapped(&t);
+    assert!(rows.iter().any(|(text, rtl, _)| text == "123" && *rtl), "{rows:?}");
+    assert!(rows.iter().any(|(text, rtl, _)| text == "ބަސް" && !*rtl), "{rows:?}");
 }
 
 #[cfg(test)]

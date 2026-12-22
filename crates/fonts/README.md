@@ -97,3 +97,23 @@ the PDF's font program stays intact. `pdf::LegacyThaiFont` shapes verified THSar
 positional glyphs into their original PDF codes, retaining the source face and weight. Missing
 contextual glyphs are refused. `pdf::recovered_thai_map` recognizes narrowly fingerprinted
 damaged exporter maps; callers must record repairs and apply them to page-owned font copies.
+
+## Dhivehi text on desktop
+
+Install a trusted copy of Faruma and restart PdfCraft. Type with a Dhivehi keyboard in an
+ordinary text field, use Fill & Sign → Text at the right edge of a blank on a scanned page,
+or use Add Text with right alignment. The first strong letter determines reading direction.
+Numbers keep their order. A field with a separate cell for each character cannot keep a
+letter and its vowel mark together. Use Fill & Sign on that part of the page.
+
+PdfCraft looks for Faruma.otf or Faruma.ttf in the user and system font folders on Windows
+and macOS, and in locations including `~/.local/share/fonts` on Linux. For a different
+location, set `PDFCRAFT_FARUMA` to the absolute file path before starting PdfCraft.
+`PDFCRAFT_SYSTEM_FONTS=0` disables both discovery and the override. PdfCraft reads the
+file once per process and checks the family and Thaana coverage. A document cannot
+supply a font path. No font download is involved.
+
+The saved appearance draws the shaped letters as page paths. The font file stays on the
+computer. The field value or annotation contents retain the original Unicode string.
+Viewers that regenerate field appearances may use another font. Search and selection of
+outlined text depend on the viewer's support for `/ActualText`.

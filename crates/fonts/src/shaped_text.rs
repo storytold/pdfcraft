@@ -3,7 +3,7 @@
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
 //! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]).
+//! draws the rest ([`thai_pieces`]). Local Faruma is drawn directly as page artwork.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,10 +20,10 @@ pub fn is_thai(c: char) -> bool {
     matches!(u32::from(c), 0x0E00..=0x0E7F)
 }
 
-/// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
+/// Thaana fili, Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
 /// face splits over it: a line never breaks before one, so a mark stays on its letter.
 pub fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
+    matches!(u32::from(c), 0x07A6..=0x07B0 | 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
 }
 
 /// Why Thai text can't be drawn, for a message an agent or user can act on.
@@ -52,11 +52,104 @@ pub fn latin_message(e: GlyphError, text: &str) -> String {
     }
 }
 
-/// `line` split as a generated appearance draws it, in typing order: with `thai`, its Thai runs
+/// A line in visual order, preserving logical ordering within each cluster and
+/// each left-to-right number. Resolve levels *before* splitting for font coverage.
+pub fn thaana_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
+    fallback_pieces(line, true, true)
+}
+
+fn control(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn faruma_char(c: char) -> bool {
+    crate::is_thaana(c) || matches!(c, '،' | '؛' | '؟')
+}
+
+fn directional_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
+    let info = unicode_bidi::ParagraphBidiInfo::new(line, None);
+    let (levels, runs) = info.visual_runs(0..line.len());
+    let mut pieces = Vec::new();
+    for run in runs {
+        let rtl = levels[run.start].is_rtl();
+        let mut segments: Vec<(bool, String)> = Vec::new();
+        for c in line[run].chars().filter(|c| !control(*c)) {
+            let use_faruma = faruma_char(c);
+            match segments.last_mut() {
+                Some((k, s)) if *k == use_faruma => s.push(c),
+                _ => segments.push((use_faruma, c.to_string())),
+            }
+        }
+        if rtl {
+            segments.reverse();
+        }
+        for (faruma, s) in segments {
+            if faruma {
+                pieces.push(Piece::Shaped(crate::shape_thaana(&s, rtl)?));
+            } else if rtl {
+                let visual: String = s
+                    .chars()
+                    .rev()
+                    .map(|c| match c {
+                        '(' => ')',
+                        ')' => '(',
+                        '[' => ']',
+                        ']' => '[',
+                        '{' => '}',
+                        '}' => '{',
+                        '<' => '>',
+                        '>' => '<',
+                        '«' => '»',
+                        '»' => '«',
+                        other => other,
+                    })
+                    .collect();
+                pieces.extend(plain_pieces(&visual, thai, latin)?);
+            } else {
+                pieces.extend(plain_pieces(&s, thai, latin)?);
+            }
+        }
+    }
+    Ok(pieces)
+}
+
+pub fn thaana_message(e: GlyphError, _text: &str) -> String {
+    match e {
+        GlyphError::NoFont => "Dhivehi text needs Faruma. Install Faruma.otf or Faruma.ttf and restart PdfCraft.",
+        GlyphError::Missing => "Faruma cannot draw a character in this Dhivehi text.",
+        GlyphError::TooComplex => "The Dhivehi text is too complex. Try a shorter entry.",
+    }
+    .into()
+}
+
+pub fn thaana_refusal(text: &str) -> Option<String> {
+    let mut artwork = Artwork::default();
+    for line in text.split(['\n', '\r']).filter(|s| crate::has_thaana(s)) {
+        let pieces = match thaana_pieces(line) {
+            Ok(pieces) => pieces,
+            Err(e) => return Some(thaana_message(e, line)),
+        };
+        for c in clusters([pieces.as_slice()]).filter(|c| c.script == ShapedScript::Thaana) {
+            if let Err(e) = artwork.prepare(c, shaped_glyph) {
+                return Some(thaana_message(e, line));
+            }
+        }
+    }
+    None
+}
+
+/// `line` split as a generated appearance draws it, in visual order for Thaana: with `thai`, its Thai runs
 /// shaped with the Thai face; with `latin`, its runs of [`latin_fallback`] characters shaped with
 /// the bundled Inter face; and the text between them, left to the standard font. An error when a
 /// run can't be shaped (no Thai face, a missing character).
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
+    if crate::has_thaana(line) {
+        return directional_pieces(line, thai, latin);
+    }
+    plain_pieces(line, thai, latin)
+}
+
+fn plain_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
         Thai,
@@ -115,7 +208,7 @@ fn is_mark(c: char) -> bool {
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
 pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
-    if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
+    if !text.chars().any(|c| crate::is_thaana(c) || (thai && is_thai(c)) || (latin && latin_fallback(c))) {
         return standard(text, size);
     }
     match fallback_pieces(text, thai, latin) {
@@ -187,10 +280,35 @@ fn cluster_key(c: &ShapedCluster) -> ClusterKey {
     (c.script, c.text.clone(), c.glyphs.iter().map(|(id, [x, y])| (*id, x.to_bits(), y.to_bits())).collect(), c.advance.to_bits())
 }
 
-/// The Type 3 fonts that draw a set of shaped clusters, one glyph per distinct cluster. The
+/// Parse each outline just once, but charge repeated shapes for every point emitted.
+/// Apply the same budget at input validation and when regenerating existing appearances.
+#[derive(Default)]
+struct Artwork {
+    glyphs: HashMap<u32, GlyphOutline>,
+    points: usize,
+}
+
+impl Artwork {
+    fn prepare(&mut self, c: &ShapedCluster, outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>) -> Result<(), GlyphError> {
+        for (id, _) in &c.glyphs {
+            let glyph = match self.glyphs.entry(*id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(outline(c.script, *id)?),
+            };
+            self.points = self.points.saturating_add(glyph.contours.iter().map(Vec::len).sum::<usize>().max(1));
+            if self.points > 1_000_000 {
+                return Err(GlyphError::TooComplex);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The local artwork and Type 3 fonts that draw a set of shaped clusters, one glyph per distinct cluster. The
 /// default has none (for text with nothing shaped).
 #[derive(Default)]
 pub struct ShapedFonts {
+    artwork: Artwork,
     index: HashMap<ClusterKey, usize>,
     /// Each font's resource name.
     names: Vec<String>,
@@ -215,7 +333,12 @@ impl ShapedFonts {
     ) -> Result<Self, (GlyphError, &'a ShapedCluster)> {
         let mut keys: Vec<&ShapedCluster> = Vec::new();
         let mut index: HashMap<ClusterKey, usize> = HashMap::new();
+        let mut artwork = Artwork::default();
         for c in clusters {
+            if c.script == ShapedScript::Thaana {
+                artwork.prepare(c, &outline).map_err(|e| (e, c))?;
+                continue;
+            }
             index.entry(cluster_key(c)).or_insert_with(|| {
                 keys.push(c);
                 keys.len() - 1
@@ -247,7 +370,7 @@ impl ShapedFonts {
             fonts.set(name.clone().into_bytes(), font);
             names.push(name);
         }
-        Ok(ShapedFonts { index, names })
+        Ok(ShapedFonts { index, names, artwork })
     }
 
     /// The font resource name and code that show `c`, if it was one of the clusters.
@@ -256,6 +379,38 @@ impl ShapedFonts {
         let name = self.names.get(k / GLYPHS_PER_FONT)?;
         // Codes start at 1; k % 240 + 1 is at most 240.
         Some((name.as_str(), u8::try_from(k % GLYPHS_PER_FONT + 1).ok()?))
+    }
+
+    /// The local face is for display and print. Paint the positioned artwork directly:
+    /// no font program, glyph dictionary or reusable Type 3 font is written for Faruma.
+    fn paint(&self, out: &mut Vec<u8>, c: &ShapedCluster, at: [f64; 2], size: f64) {
+        for (id, [dx, dy]) in &c.glyphs {
+            let Some(g) = self.artwork.glyphs.get(id) else { continue };
+            for contour in &g.contours {
+                for (i, [x, y]) in contour.iter().enumerate() {
+                    let op = if i == 0 { "m" } else { "l" };
+                    out.extend(format!("{} {} {op}\n", n(at[0] + (x + dx) * size), n(at[1] + (y + dy) * size)).bytes());
+                }
+                out.extend_from_slice(b"h\n");
+            }
+            if !g.contours.is_empty() {
+                out.extend_from_slice(b"f\n");
+            }
+        }
+    }
+
+    /// Keep the logical string around the entire visual line, including mixed Latin and digits.
+    /// Marked content must surround complete text objects when artwork interrupts the text.
+    pub fn logical_line(out: &mut Vec<u8>, line: &str, draw: impl FnOnce(&mut Vec<u8>)) {
+        let marked = crate::has_thaana(line);
+        if marked {
+            let hex: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            out.extend(format!("ET\n/Span <</ActualText <FEFF{hex}>>> BDC\nBT\n").bytes());
+        }
+        draw(out);
+        if marked {
+            out.extend_from_slice(b"ET\nEMC\nBT\n");
+        }
     }
 
     /// Show `clusters` inside `BT … ET` from `pen` on baseline `y` at `size`, each placed with its
@@ -275,6 +430,13 @@ impl ShapedFonts {
         current: &mut Option<usize>,
     ) -> f64 {
         for c in clusters {
+            if c.script == ShapedScript::Thaana {
+                out.extend_from_slice(b"ET\n");
+                self.paint(out, c, [pen, y], size);
+                out.extend_from_slice(b"BT\n");
+                pen += c.advance * size + spacing;
+                continue;
+            }
             let Some(&k) = self.index.get(&cluster_key(c)) else { continue };
             let Some(name) = self.names.get(k / GLYPHS_PER_FONT) else { continue };
             let code = u8::try_from(k % GLYPHS_PER_FONT + 1).unwrap_or(1);
@@ -340,7 +502,7 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
-    let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
+    let needs = |c: char| crate::is_thaana(c) || (thai && is_thai(c)) || (latin && latin_fallback(c));
     let pieces: Vec<Vec<Piece>> =
         lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
     let prefix = if thai { "PCTh" } else { "PCLa" };
@@ -356,9 +518,20 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    reach(&thai_pieces(line).ok()?)
+}
+
+/// Bounds of the shaped ink, including the upper and lower Thaana marks.
+pub fn thaana_reach(line: &str) -> Option<[f64; 2]> {
+    if !crate::has_thaana(line) {
+        return None;
+    }
+    reach(&thaana_pieces(line).ok()?)
+}
+
+fn reach(pieces: &[Piece]) -> Option<[f64; 2]> {
     let mut reach: Option<[f64; 2]> = None;
-    for c in clusters([pieces.as_slice()]) {
+    for c in clusters([pieces]) {
         for (id, [_, dy]) in &c.glyphs {
             let g = shaped_glyph(c.script, *id).ok()?;
             if !g.contours.is_empty() {
@@ -379,6 +552,15 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
+    if crate::has_thaana(line) {
+        return match thaana_pieces(line) {
+            Ok(pieces) => pieces.iter().find_map(|p| match p {
+                Piece::Latin(s) => s.chars().find(|c| !crate::win_ansi_encodable(*c)),
+                Piece::Shaped(_) => None,
+            }),
+            Err(_) => line.chars().find(|c| crate::is_thaana(*c)),
+        };
+    }
     let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
@@ -458,6 +640,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
             match script {
                 ShapedScript::Arabic => "Arabic",
                 ShapedScript::Hebrew => "Hebrew",
+                ShapedScript::Thaana => "Thaana",
                 ShapedScript::Thai => "Thai",
                 ShapedScript::Latin => "Inter",
             },
@@ -544,6 +727,38 @@ mod tests {
 
     fn cluster(text: &str, id: u32) -> ShapedCluster {
         ShapedCluster { script: ShapedScript::Thai, glyphs: vec![(id, [0.0, 0.0])], advance: 0.5, text: text.into() }
+    }
+
+    #[test]
+    fn dhivehi_artwork_uses_no_font_resource_and_counts_repeated_outlines() {
+        let c = ShapedCluster { script: ShapedScript::Thaana, ..cluster("ދި", 1) };
+        let mut fonts = Dict::new();
+        let outline = |_, _| Ok(boxed(0.5));
+        let made = ShapedFonts::new([&c], outline, &Dict::new(), &mut fonts, "PC", &mut |o| o).unwrap();
+        assert!(fonts.is_empty());
+        let mut line = Vec::new();
+        let pen = made.show(&mut line, std::slice::from_ref(&c), 0.0, 5.0, 10.0, 0.0, 0.0, &mut None);
+        assert!(pen > 0.0 && line.windows(3).any(|w| w == b" m\n"));
+        let mut artwork = made.artwork;
+        artwork.points = 999_999;
+        assert_eq!(artwork.prepare(&c, outline), Err(GlyphError::TooComplex));
+    }
+
+    #[test]
+    fn dhivehi_fili_stay_on_their_base_in_mixed_lines() {
+        let line = "ދިވެހި 123";
+        if !crate::faruma_available() {
+            assert_eq!(thaana_pieces(line), Err(GlyphError::NoFont));
+            return;
+        }
+        let pieces = thaana_pieces(line).unwrap();
+        let visual: Vec<_> = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
+        assert_eq!(visual, ["ހި", "ވެ", "ދި"]);
+        assert!(matches!(pieces.first(),Some(Piece::Latin(s)) if s == "123"));
+        // Compare ink to the base letter, not a font-specific baseline.
+        let [base_lo, base_hi] = thaana_reach("މ").unwrap();
+        let [lo, hi] = thaana_reach("މީމަ").unwrap();
+        assert!(lo < base_lo && hi > base_hi, "{lo}..{hi} around {base_lo}..{base_hi}");
     }
 
     #[test]
