@@ -59,8 +59,9 @@ pub fn structure(pages: &[Page]) -> Vec<PageStructure> {
 /// tenth of the page's height from its top or bottom edge, and the same text is in that margin on
 /// at least two pages and at least two fifths of them. Numbers in it may change from page to page
 /// only as the pages do ("Page 3 of 12", then "Page 4 of 12"; roman numerals too), so a "Table 3"
-/// and a "Table 5" are different text. A caption ("Figure 2", "Table 3 (continued)") is never
-/// one.
+/// and a "Table 5" are different text; numbers that change that way may start over, as a
+/// chapter's page numbers do ("1-9", then "2-1" and "2-2"). A caption ("Figure 2", "Table 3
+/// (continued)") is never one.
 ///
 /// A caption is a paragraph that starts with "Figure", "Fig." or "Table" and a number ("3",
 /// "2-1", "A.4", "3b"), followed by nothing, punctuation, or text that does not start in
@@ -116,6 +117,7 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
             t.repeats_header = repeats;
             if repeats {
                 t.header_rows = prev.header_rows;
+                t.row_spans = tables::row_spans(&t.table, t.header_rows);
             }
         }
     }
@@ -126,6 +128,12 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
         s.references = r;
     }
     out
+}
+
+/// Whether text at `rotation` degrees is upright, whole turns aside: a page's `/Rotate` taken
+/// from its text's angle can leave one.
+fn upright(rotation: f64) -> bool {
+    (rotation - 360.0 * (rotation / 360.0).round()).abs() <= 0.1
 }
 
 /// A running header or footer lies within this fraction of the page's height from its top or
@@ -164,7 +172,7 @@ fn running_blocks(pages: &[Page]) -> Vec<Vec<bool>> {
         let band = p.height * MARGIN_BAND;
         for (bi, b) in p.blocks.iter().enumerate() {
             let top = b.rect[1] >= p.height - band;
-            if !(b.rotation.abs() <= 0.1 && (top || b.rect[3] <= band)) || figures::caption_label(&b.text).is_some() {
+            if !(upright(b.rotation) && (top || b.rect[3] <= band)) || figures::caption_label(&b.text).is_some() {
                 continue;
             }
             if let Some((text, numbers)) = template(&b.text) {
@@ -172,19 +180,27 @@ fn running_blocks(pages: &[Page]) -> Vec<Vec<bool>> {
             }
         }
     }
+    let enough = |on: &PageCount| on.pages >= 2 && on.pages.saturating_mul(5) >= pages.len().saturating_mul(2);
     for found in groups.values() {
-        let mut on_pages = found.iter().map(|f| f.page).collect::<Vec<_>>();
-        on_pages.dedup();
-        if on_pages.len() < 2 || on_pages.len().saturating_mul(5) < pages.len().saturating_mul(2) {
-            continue;
-        }
+        // The pages with the very same numbers, and those whose numbers change as the pages do.
+        let mut same: HashMap<&[u64], PageCount> = HashMap::new();
+        let mut counting = PageCount::default();
+        let mut counts = Vec::with_capacity(found.len());
         for (k, f) in found.iter().enumerate() {
-            let near = found
+            let mut near = found
                 .get(k.saturating_sub(RUNNING_PROBE)..k)
                 .unwrap_or_default()
                 .iter()
                 .chain(found.get(k + 1..).unwrap_or_default().iter().take(RUNNING_PROBE));
-            if near.filter(|o| o.page != f.page).any(|o| follows_pages(&f.numbers, f.page, &o.numbers, o.page))
+            let changes = near.any(|o| counts_pages(&f.numbers, f.page, &o.numbers, o.page));
+            if changes {
+                counting.add(f.page);
+            }
+            counts.push(changes);
+            same.entry(&f.numbers).or_default().add(f.page);
+        }
+        for (f, changes) in found.iter().zip(counts) {
+            if ((changes && enough(&counting)) || same.get(f.numbers.as_slice()).is_some_and(enough))
                 && let Some(slot) = out.get_mut(f.page).and_then(|p| p.get_mut(f.block))
             {
                 *slot = true;
@@ -194,11 +210,28 @@ fn running_blocks(pages: &[Page]) -> Vec<Vec<bool>> {
     out
 }
 
-/// Whether two occurrences of a text on pages `pa` and `pb` have numbers that are equal or apart
-/// by as many as the pages are.
-fn follows_pages(a: &[u64], pa: usize, b: &[u64], pb: usize) -> bool {
+/// How many different pages were added, in page order.
+#[derive(Default)]
+struct PageCount {
+    pages: usize,
+    last: Option<usize>,
+}
+
+impl PageCount {
+    fn add(&mut self, page: usize) {
+        if self.last != Some(page) {
+            self.last = Some(page);
+            self.pages += 1;
+        }
+    }
+}
+
+/// Whether two occurrences of a text on pages `pa` and `pb` have numbers that differ, and only
+/// by as many as the pages do.
+fn counts_pages(a: &[u64], pa: usize, b: &[u64], pb: usize) -> bool {
     let step = pa.abs_diff(pb) as u64;
-    a.len() == b.len()
+    a != b
+        && a.len() == b.len()
         && a.iter().zip(b).all(|(&x, &y)| {
             let (first, last) = if pa < pb { (x, y) } else { (y, x) };
             x == y || last.checked_sub(first) == Some(step)
@@ -305,12 +338,12 @@ fn scripts(runs: &[TextRun]) -> Vec<Script> {
 /// Whether `r` is upright, short text in a usable size.
 fn could_be_script(r: &TextRun) -> bool {
     let chars = r.text.trim().chars().count();
-    r.rotation.abs() <= 0.1 && r.size.is_finite() && r.size > 0.0 && (1..=MAX_SCRIPT_CHARS).contains(&chars)
+    upright(r.rotation) && r.size.is_finite() && r.size > 0.0 && (1..=MAX_SCRIPT_CHARS).contains(&chars)
 }
 
 /// Where `r` sits as a script of `line`, a run beside it, or `None` when it is not one.
 fn script_of(r: &TextRun, line: &TextRun) -> Option<Script> {
-    if !(line.rotation.abs() <= 0.1 && line.size.is_finite() && r.size <= line.size * SCRIPT_SIZE && line.size <= r.size * MAX_SCRIPT_RATIO) {
+    if !(upright(line.rotation) && line.size.is_finite() && r.size <= line.size * SCRIPT_SIZE && line.size <= r.size * MAX_SCRIPT_RATIO) {
         return None;
     }
     let beside = |gap: f64| gap >= -overhang(line.size) && gap <= INLINE_GAP * line.size;

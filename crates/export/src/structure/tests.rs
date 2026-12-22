@@ -57,6 +57,34 @@ fn numbers_in_a_margin_must_follow_the_pages() {
 }
 
 #[test]
+fn numbered_text_in_a_margin_counts_only_the_pages_its_numbers_agree_on() {
+    let footers = |texts: &[&str]| running(&texts.iter().map(|t| page(vec![block(t, 30.0, 40.0)])).collect::<Vec<_>>()).concat();
+    let lots = ["104", "104", "230", "230", "400", "400", "700", "700", "900", "900"].map(|n| format!("Lot {n}"));
+    assert_eq!(footers(&lots.each_ref().map(String::as_str)), [false; 10], "each lot is on two pages of ten");
+    let chapters = ["1-1", "1-2", "1-3", "2-1", "2-2", "2-3", "3-1", "3-2", "4-1", "4-2"];
+    assert_eq!(footers(&chapters), [true; 10], "page numbers that start over in each chapter");
+    let sections = ["Section 3", "Section 3", "Section 3", "Section 4", "Section 4", "Section 4"];
+    assert_eq!(footers(&sections), [true; 6], "each section is on half the pages");
+}
+
+#[test]
+fn text_turned_a_whole_turn_is_upright() {
+    let turned = |b: Block| Block { rotation: -360.0, ..b };
+    let pages = [1, 2].map(|n| {
+        let blocks = vec![
+            turned(block(&format!("Page {n}"), 30.0, 40.0)),
+            turned(at("Figure 1. A chart", [100.0, 380.0, 300.0, 390.0])),
+            turned(at("Volts", [180.0, 480.0, 220.0, 490.0])),
+        ];
+        Page { drawings: vec![drawing([100.0, 400.0, 300.0, 500.0])], ..page(blocks) }
+    });
+    for s in structure(&pages) {
+        assert_eq!(s.running, [true, false, false]);
+        assert_eq!(s.figures.iter().map(|f| f.labels.clone()).collect::<Vec<_>>(), [[2]]);
+    }
+}
+
+#[test]
 fn a_continued_caption_in_the_margin_is_not_a_running_header() {
     let pages = [
         page(vec![block("Table 3. Pin functions", 600.0, 610.0)]),
@@ -369,6 +397,11 @@ fn a_table_continues_the_table_that_ends_the_page_before() {
     let repeated = page(grid(&[head, &["3", "EN", "Enable"], &["4", "NC", "Not connected"]], 700.0, 1));
     assert_eq!(continues(repeated), [(Some((0, 0)), true, 1)], "its header repeats");
 
+    let plain = page(grid(&[head, &["", "VCC", "Supply"], &["NC", "GND", "Ground"]], 700.0, 0));
+    let t = &tables_of(&[first(), plain])[1][0];
+    assert_eq!((t.repeats_header, t.header_rows), (true, 1), "its header repeats, not in bold");
+    assert!(t.row_spans.iter().flatten().all(|&s| s == 1), "the header does not span the empty cell under it: {:?}", t.row_spans);
+
     let bare = || grid(&[&["3", "EN", "Enable"], &["4", "NC", "Not connected"], &["5", "OUT", "Output"]], 700.0, 0);
     assert_eq!(continues(page(bare())), [(Some((0, 0)), false, 0)], "nothing comes between them");
 
@@ -476,4 +509,12 @@ fn mentions_of_figures_and_tables_point_to_their_first_caption() {
     use CaptionKind::{Figure as F, Table as T};
     assert_eq!(found(0), [(1, "Figure 1", F, "1", Some((0, 0))), (1, "table 2-1", T, "2-1", Some((1, 0))), (1, "figure 9b", F, "9b", None)]);
     assert_eq!(found(1), [(0, "Fig. 1", F, "1", Some((0, 0)))], "a caption's own label is not a mention");
+}
+
+#[test]
+fn mentions_after_a_long_run_of_spaces_are_found_quickly() {
+    let text = format!("x{}see Figure 1", " ".repeat(30_000));
+    let started = std::time::Instant::now();
+    assert_eq!(structure(&[page(vec![block(&text, 500.0, 520.0)])])[0].references.len(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }

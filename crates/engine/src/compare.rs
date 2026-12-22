@@ -465,6 +465,13 @@ pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
     if crop_width > 0.0 && crop_width.is_finite() && display_width.is_finite() { display_width / crop_width } else { 1.0 }
 }
 
+/// An angle in degrees as the same direction within half a turn of 0: the page's `/Rotate` taken
+/// from its text's angle can leave a whole turn for text that is upright.
+fn signed_turn(degrees: f64) -> f64 {
+    let turn = degrees.rem_euclid(360.0);
+    if turn > 180.0 { turn - 360.0 } else { turn }
+}
+
 /// Bold and italic as a font's name says them (`Arial-BoldItalicMT`).
 pub(crate) fn weight_and_slant(base_font: &str) -> (bool, bool) {
     let f = base_font.to_ascii_lowercase();
@@ -616,9 +623,9 @@ impl crate::Document {
                                 baseline: view_point(l.baseline_start()),
                                 size: l.size * unit,
                                 bold,
-                                italic,
+                                italic: l.italic || italic,
                                 color: l.color,
-                                rotation: l.rotation() - f64::from(info.rotation),
+                                rotation: signed_turn(l.rotation() - f64::from(info.rotation)),
                                 block: block_of_line.get(k).copied().flatten(),
                             }
                         })

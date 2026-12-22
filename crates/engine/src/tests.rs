@@ -8650,6 +8650,32 @@ fn a_detailed_export_lists_text_runs_and_drawings_on_the_displayed_page() {
 }
 
 #[test]
+fn a_detailed_export_reads_upright_and_slanted_runs_on_a_turned_page() {
+    for (turn, matrix) in [(0, "1 0 0 1"), (90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
+        let content = format!(
+            "BT /F1 10 Tf {matrix} 300 400 Tm (E = mc) Tj 4 Ts /F1 6 Tf (2) Tj ET\n\
+             BT 0 Ts /F1 10 Tf 1 0 0.3 1 100 100 Tm (Slanted) Tj ET"
+        );
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Rotate {turn} /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut s = Session::new();
+        let id = s.open("turned.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+        let (pages, _) = s.get(id).unwrap().export_pages_detailed();
+        let scripts = &pdfcraft_export::structure(&pages)[0].scripts;
+        let found = |text: &str| pages[0].runs.iter().zip(scripts).find(|(r, _)| r.text == text).unwrap();
+        let (raised, script) = found("2");
+        assert!(raised.rotation.abs() < 0.1, "/Rotate {turn}: {}", raised.rotation);
+        assert_eq!(*script, pdfcraft_export::Script::Super, "/Rotate {turn}");
+        assert!(found("Slanted").0.italic && !raised.italic, "/Rotate {turn}: the text matrix slants it, not the font");
+    }
+}
+
+#[test]
 fn the_export_outline_says_where_each_bookmark_goes_on_the_displayed_page() {
     let content = "BT /F1 18 Tf 172 700 Td (1 Introduction) Tj ET BT /F1 10 Tf 172 600 Td (Body text under it.) Tj ET";
     let objs = [

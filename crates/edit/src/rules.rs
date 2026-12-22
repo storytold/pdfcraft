@@ -41,19 +41,20 @@ pub struct Drawing {
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
-    Ok(paths(doc, page, "its ruled lines")?.0)
+    Ok(paths(doc, page, "its ruled lines", MAX_RULES, 0)?.0)
 }
 
 /// Every path the page paints, stroked or filled, in content order: straight lines, curves and
 /// rectangles alike. Paths that are only clipped (`n`) are left out, and so are the contents of
 /// forms, as [`page_rules`] leaves them out. At most [`MAX_DRAWINGS`].
 pub fn page_drawings(doc: &Document, page: usize) -> Result<Vec<Drawing>, EditError> {
-    Ok(paths(doc, page, "its drawings")?.1)
+    Ok(paths(doc, page, "its drawings", 0, MAX_DRAWINGS)?.1)
 }
 
-/// One walk of the page's content for [`page_rules`] and [`page_drawings`]. `what` names what
-/// an incompletely decoded page can't give.
-fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<Drawing>), EditError> {
+/// One walk of the page's content for [`page_rules`] and [`page_drawings`], which ends when it has
+/// `max_rules` rules and `max_drawings` drawings; what has a limit of 0 is not collected. `what`
+/// names what an incompletely decoded page can't give.
+fn paths(doc: &Document, page: usize, what: &str, max_rules: usize, max_drawings: usize) -> Result<(Vec<[f64; 4]>, Vec<Drawing>), EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let streams = crate::text::content_streams(doc, &p.dict)?;
@@ -75,11 +76,11 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
     let mut rects: Vec<[(f64, f64); 4]> = Vec::new();
     let mut at: Option<(f64, f64)> = None;
     let mut start: Option<(f64, f64)> = None;
-    // The box of every point of the current path, control points included.
+    // The box of every point of the current path, control points included (for drawings only).
     let mut bounds: Option<[f64; 4]> = None;
+    let boxed = max_drawings > 0;
     for op in &ops {
-        // Rules stop at their limit; the walk goes on while drawings have room.
-        if out.len() >= MAX_RULES && drawings.len() >= MAX_DRAWINGS {
+        if out.len() >= max_rules && drawings.len() >= max_drawings {
             break;
         }
         match op.op.as_slice() {
@@ -104,36 +105,44 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
             }
             b"m" => {
                 let p = op.nums::<2>().map(|[x, y]| ctm.apply(x, y));
-                grow(&mut bounds, p);
+                if boxed {
+                    grow(&mut bounds, p);
+                }
                 (at, start) = (p, p);
             }
             b"l" => {
                 let p = op.nums::<2>().map(|[x, y]| ctm.apply(x, y));
-                grow(&mut bounds, p);
+                if boxed {
+                    grow(&mut bounds, p);
+                }
                 if let (Some(a), Some(b)) = (at, p)
-                    && segments.len() < MAX_RULES
+                    && segments.len() < max_rules
                 {
                     segments.push([a, b]);
                 }
                 at = p;
             }
             b"c" => {
-                let points = op.nums::<6>().map(|[x1, y1, x2, y2, x, y]| [ctm.apply(x1, y1), ctm.apply(x2, y2), ctm.apply(x, y)]);
-                for p in points.into_iter().flatten() {
-                    grow(&mut bounds, Some(p));
+                let points = op.nums::<6>();
+                if boxed && let Some([x1, y1, x2, y2, x, y]) = points {
+                    for (x, y) in [(x1, y1), (x2, y2), (x, y)] {
+                        grow(&mut bounds, Some(ctm.apply(x, y)));
+                    }
                 }
-                at = points.map(|[.., p]| p);
+                at = points.map(|[.., x, y]| ctm.apply(x, y));
             }
             b"v" | b"y" => {
-                let points = op.nums::<4>().map(|[x1, y1, x, y]| [ctm.apply(x1, y1), ctm.apply(x, y)]);
-                for p in points.into_iter().flatten() {
-                    grow(&mut bounds, Some(p));
+                let points = op.nums::<4>();
+                if boxed && let Some([x1, y1, x, y]) = points {
+                    for (x, y) in [(x1, y1), (x, y)] {
+                        grow(&mut bounds, Some(ctm.apply(x, y)));
+                    }
                 }
-                at = points.map(|[.., p]| p);
+                at = points.map(|[.., x, y]| ctm.apply(x, y));
             }
             b"h" => {
                 if let (Some(a), Some(b)) = (at, start)
-                    && segments.len() < MAX_RULES
+                    && segments.len() < max_rules
                 {
                     segments.push([a, b]);
                 }
@@ -142,10 +151,12 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
             b"re" => {
                 if let Some([x, y, w, h]) = op.nums::<4>() {
                     let q = [ctm.apply(x, y), ctm.apply(x + w, y), ctm.apply(x + w, y + h), ctm.apply(x, y + h)];
-                    for p in q {
-                        grow(&mut bounds, Some(p));
+                    if boxed {
+                        for p in q {
+                            grow(&mut bounds, Some(p));
+                        }
                     }
-                    if rects.len() < MAX_RULES {
+                    if rects.len() < max_rules {
                         rects.push(q);
                     }
                     (at, start) = (Some(q[0]), Some(q[0]));
@@ -156,7 +167,7 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
                 if closes && let (Some(a), Some(b)) = (at, start) {
                     segments.push([a, b]);
                 }
-                if out.len() < MAX_RULES {
+                if out.len() < max_rules {
                     let edges = rects.iter().flat_map(|q| [[q[0], q[1]], [q[1], q[2]], [q[2], q[3]], [q[3], q[0]]]);
                     out.extend(segments.iter().copied().chain(edges).filter_map(axis_aligned));
                 }
@@ -164,7 +175,7 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
                 (segments, rects, at, start) = (Vec::new(), Vec::new(), None, None);
             }
             b"f" | b"F" | b"f*" => {
-                if out.len() < MAX_RULES {
+                if out.len() < max_rules {
                     out.extend(rects.iter().filter_map(thin_bar));
                 }
                 painted(&mut drawings, bounds.take(), false, true);
@@ -174,7 +185,7 @@ fn paths(doc: &Document, page: usize, what: &str) -> Result<(Vec<[f64; 4]>, Vec<
             _ => {}
         }
     }
-    out.truncate(MAX_RULES);
+    out.truncate(max_rules);
     Ok((out, drawings))
 }
 

@@ -155,7 +155,7 @@ fn header_rows(rows: &[Vec<Cell>], ncols: usize) -> usize {
 /// before it on its row is spanned that way too and a cell after it has text: the rows of one
 /// parameter's conditions under its name. A ruled table's rules separate every row, so none
 /// spans.
-fn row_spans(table: &Table, header_rows: usize) -> Vec<Vec<usize>> {
+pub(super) fn row_spans(table: &Table, header_rows: usize) -> Vec<Vec<usize>> {
     let mut spans: Vec<Vec<usize>> = table.rows.iter().map(|r| vec![1; r.len()]).collect();
     if table.ruled.is_some() {
         return spans;

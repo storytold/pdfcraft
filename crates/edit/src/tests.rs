@@ -14087,6 +14087,25 @@ fn reading_lines_say_where_a_raised_run_sits_on_its_line() {
 }
 
 #[test]
+fn reading_blocks_around_a_dotted_leader_point_to_their_own_lines() {
+    let doc = text_page(
+        "BT /F1 12 Tf 72 740 Td (Heading) Tj ET\n\
+         BT /F1 12 Tf 72 700 Td (Chapter) Tj ET BT /F1 12 Tf 250 700 Td (..........) Tj ET BT /F1 12 Tf 500 700 Td (1) Tj ET\n\
+         BT /F1 12 Tf 72 640 Td (Body) Tj ET BT /F1 12 Tf 72 626 Td (goes on) Tj ET",
+    );
+    let read = reading_blocks_checked(&doc, 0).unwrap();
+    let blocks: Vec<_> = read.blocks.iter().map(|b| (b.text.as_str(), b.rows.clone())).collect();
+    assert_eq!(blocks, [("Heading", vec![vec![0]]), ("Chapter .......... 1", vec![vec![1, 2, 3]]), ("Body goes on", vec![vec![4], vec![5]])]);
+    for b in &read.blocks {
+        assert_eq!(b.lines, b.rows.concat());
+        assert_eq!(b.spans.iter().map(|s| s.1).collect::<Vec<_>>(), b.lines);
+        for (range, line) in &b.spans {
+            assert_eq!(b.editor_text[range.clone()], read.lines[*line].text);
+        }
+    }
+}
+
+#[test]
 fn repeated_content_references_share_one_decode_budget() {
     // One 1 MiB stream (a kilobyte on disk) named 300 times by the page's /Contents.
     let doc = page_with(|doc| {

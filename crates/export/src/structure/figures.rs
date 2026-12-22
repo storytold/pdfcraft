@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use super::upright;
 use crate::{Page, Table};
 
 /// What a caption names.
@@ -75,10 +76,13 @@ pub(super) fn mention(text: &str) -> Option<(CaptionKind, usize, &str)> {
 /// number after it, and the text after that.
 fn label_number(text: &str) -> Option<(CaptionKind, &str, &str)> {
     LABELS.iter().find_map(|&(label, kind)| {
-        let head = text.get(..label.len())?;
+        // Before any trimming: a mention is looked for at every character after a space.
+        if !text.get(..label.len())?.eq_ignore_ascii_case(label) {
+            return None;
+        }
         let rest = text.get(label.len()..)?;
         let after_label = rest.trim_start();
-        if !head.eq_ignore_ascii_case(label) || (after_label.len() == rest.len() && !label.ends_with('.')) {
+        if after_label.len() == rest.len() && !label.ends_with('.') {
             return None;
         }
         let end = number_len(after_label)?;
@@ -189,7 +193,7 @@ pub(super) fn figures(page: &Page, captions: &[Caption], running: &[bool], table
         .filter(|&bi| {
             page.blocks.get(bi).is_some_and(|b| {
                 let chars = b.text.trim().chars().count();
-                b.rotation.abs() <= 0.1
+                upright(b.rotation)
                     && (1..=MAX_LABEL_CHARS).contains(&chars)
                     && !flag(running, bi)
                     && !flag(consumed, bi)
@@ -250,7 +254,7 @@ pub(super) fn pair_captions(
 ) -> Option<Vec<(usize, usize)>> {
     let mut pairs: Vec<(f64, bool, usize, usize)> = Vec::new();
     for (ci, cap) in captions.iter().enumerate().filter(|(ci, c)| wanted(*ci, c)) {
-        let Some(b) = page.blocks.get(cap.block).filter(|b| b.rotation.abs() <= 0.1) else { continue };
+        let Some(b) = page.blocks.get(cap.block).filter(|b| upright(b.rotation)) else { continue };
         let reach = (b.size * CAPTION_GAP.0).clamp(CAPTION_GAP.1, CAPTION_GAP.2);
         for (k, r) in boxes.iter().enumerate() {
             *budget = budget.checked_sub(1)?;
