@@ -10,8 +10,8 @@
 //! (AGENTS.md §1.4), Noto CJK and Source Han are left out on purpose (§1.1), and
 //! `PDFCRAFT_SYSTEM_FONTS=0` turns it off, as for the interface font.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -271,10 +271,13 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
         let mut files = unix_named(script, family, unix_installed());
         files.extend(fixed);
         files.extend(unix_found(names.iter().filter_map(|n| n.rsplit('/').next()), unix_installed()));
-        files.extend(unix_found(windows_names(script).iter().copied(), unix_installed()));
+        files.extend(unix_found(windows_names(script, family, bold).iter().copied(), unix_installed()));
         files
     };
-    files.into_iter().map(|path| Candidate { path, region }).collect()
+    // The same file can come from several lists (a fixed path the scan also finds, a name both the
+    // family and the script list); trying it again would only parse its faces again.
+    let mut seen = HashSet::new();
+    files.into_iter().filter(|path| seen.insert(path.clone())).map(|path| Candidate { path, region }).collect()
 }
 
 /// Windows file names of the faces a Chinese document family names, which Linux users often copy
@@ -289,10 +292,14 @@ fn windows_family_names(script: Script, family: ChineseFamily) -> &'static [&'st
     }
 }
 
-/// Windows file names of a script's faces, tried on Linux after the distribution's own faces.
-fn windows_names(script: Script) -> &'static [&'static str] {
+/// Windows file names of a script's faces, tried on Linux after the distribution's own faces. As
+/// on Windows, a bold request with no named Chinese family tries YaHei Bold's file first.
+fn windows_names(script: Script, family: ChineseFamily, bold: bool) -> &'static [&'static str] {
     match script {
         Script::Japanese => &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
+        Script::SimplifiedChinese if bold && family == ChineseFamily::Default => {
+            &["msyhbd.ttc", "msyh.ttc", "simsun.ttc", "simsun.ttf", "simhei.ttf", "simkai.ttf", "simfang.ttf", "msjh.ttc"]
+        }
         Script::SimplifiedChinese => &["msyh.ttc", "simsun.ttc", "simsun.ttf", "simhei.ttf", "simkai.ttf", "simfang.ttf", "msjh.ttc"],
         Script::TraditionalChinese => &["msjh.ttc", "mingliu.ttc", "msyh.ttc"],
         Script::Korean => &["malgun.ttf", "gulim.ttc"],
@@ -311,8 +318,10 @@ fn unix_found<'a>(names: impl Iterator<Item = &'a str>, found: &HashMap<String, 
     names.flat_map(|n| found.get(&n.to_lowercase()).into_iter().flatten().cloned()).collect()
 }
 
-/// Folders and entries looked at when searching the Unix font folders: they can be large, and a
-/// symbolic link can loop back on a folder, so both the depth and the total are bounded.
+/// Limits of the search of the Unix font folders: they can be large, and a symbolic link can loop
+/// back on a folder, so the depth is bounded, and so are the entries kept for each font folder
+/// searched (its root and everything below it). A folder's listing still walks all of its
+/// entries, but holds at most the entries left in that budget.
 const MAX_SCAN_DEPTH: u32 = 6;
 const MAX_SCAN_ENTRIES: usize = 50_000;
 
@@ -338,55 +347,72 @@ fn unix_font_dirs() -> Vec<PathBuf> {
 
 /// Every `.ttf` and `.ttc` file under `roots`, by lower-cased file name. Paths are kept in search
 /// order: roots in order, and each folder's entries sorted, so the choice doesn't depend on disk
-/// order and every copy of a name can be tried. `max_entries` is the most entries kept in total;
-/// a folder that runs past it keeps its first entries in sorted order, so which ones are kept is
+/// order and every copy of a name can be tried. Each root has `max_entries` entries of its own,
+/// so a large system folder can't leave the user's folders unsearched; a folder that runs past
+/// what its root has left keeps its first entries in sorted order, so which ones are kept is
 /// deterministic too.
 fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<PathBuf>> {
     /// The greatest remaining depth each real folder has been explored to.
     type Explored = HashMap<PathBuf, u32>;
-    /// The entries of each real folder, read once.
+    /// The kept subfolders of each real folder, read once.
     type Listed = HashMap<PathBuf, Vec<PathBuf>>;
+
+    /// The first `keep` entries of `dir` in sorted order. Only that many paths are held at a
+    /// time, however many entries the folder has, and the same ones are kept on every run
+    /// whatever order the disk lists them in.
+    fn first_entries(dir: &Path, keep: usize) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        let mut first = BinaryHeap::new();
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if first.len() < keep {
+                first.push(path);
+            } else if first.peek().is_some_and(|last| path < *last) {
+                first.pop();
+                first.push(path);
+            }
+        }
+        first.into_sorted_vec()
+    }
 
     /// Add the font files of `dir` and its subfolders down to `depth` more levels.
     fn walk(dir: &Path, depth: u32, budget: &mut usize, explored: &mut Explored, listed: &mut Listed, found: &mut HashMap<String, Vec<PathBuf>>) {
         // A folder reached through a symbolic link is still a folder, so a link back to one
         // already walked would read its entries again at every level and spend the budget on
-        // them, leaving a later root such as the user's font folder unsearched. Each real folder
-        // is read once, and explored only as far as it hasn't been already: a folder a link
-        // reached with no depth left is still searched from its own root, which has more.
+        // them, leaving the rest of the root unsearched. Each real folder is read once, and
+        // explored only as far as it hasn't been already: a folder a link reached with no depth
+        // left is still searched from its own root, which has more.
         let Ok(real) = std::fs::canonicalize(dir) else { return };
         if explored.get(&real).is_some_and(|&reached| reached >= depth) {
             return;
         }
+        // With nothing left in the budget no entry would be kept, so a folder not yet read isn't
+        // read, and isn't marked explored: another root, with a budget of its own, may reach it.
+        if *budget == 0 && !listed.contains_key(&real) {
+            return;
+        }
         explored.insert(real.clone(), depth);
-        let paths = match listed.entry(real) {
+        let subdirs = match listed.entry(real) {
             Entry::Occupied(entry) => entry.get().clone(),
             Entry::Vacant(entry) => {
-                let mut paths = Vec::new();
-                if let Ok(entries) = std::fs::read_dir(dir) {
-                    paths.extend(entries.flatten().map(|entry| entry.path()));
-                }
-                // Read whole, then sorted before the budget is spent, so a folder with more
-                // entries than the budget has left keeps its first names in sorted order rather
-                // than whichever entries the disk returned first: the same files are found on
-                // every run.
-                paths.sort();
-                let kept = (*budget).min(paths.len());
-                *budget -= kept;
-                paths.truncate(kept);
-                // Each file is added once, on the folder's first visit; a later, deeper visit
-                // only continues below it.
-                for path in &paths {
-                    if let Some(name) = font_file_name(path) {
-                        found.entry(name).or_default().push(path.clone());
+                let paths = first_entries(dir, *budget);
+                *budget -= paths.len();
+                // One look at each entry: a folder is walked below, anything else is a font when
+                // its name says so. Each file is added once, on the folder's first visit; a
+                // later, deeper visit only continues below it.
+                let mut subdirs = Vec::new();
+                for path in paths {
+                    if path.is_dir() {
+                        subdirs.push(path);
+                    } else if let Some(name) = font_file_name(&path) {
+                        found.entry(name).or_default().push(path);
                     }
                 }
-                entry.insert(paths.clone());
-                paths
+                entry.insert(subdirs.clone());
+                subdirs
             }
         };
         if depth > 0 {
-            for path in paths.iter().filter(|p| p.is_dir()) {
+            for path in &subdirs {
                 walk(path, depth - 1, budget, explored, listed, found);
             }
         }
@@ -394,18 +420,15 @@ fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<
     let mut found = HashMap::new();
     let mut explored = Explored::new();
     let mut listed = Listed::new();
-    let mut budget = max_entries;
     for root in roots {
+        let mut budget = max_entries;
         walk(root, MAX_SCAN_DEPTH, &mut budget, &mut explored, &mut listed, &mut found);
     }
     found
 }
 
-/// The lower-cased file name of `path` when it is a `.ttf` or `.ttc` file rather than a folder.
+/// The lower-cased file name of `path` when it is a `.ttf` or `.ttc` file name.
 fn font_file_name(path: &Path) -> Option<String> {
-    if path.is_dir() {
-        return None;
-    }
     let name = path.file_name()?.to_str()?.to_lowercase();
     (name.ends_with(".ttf") || name.ends_with(".ttc")).then_some(name)
 }
@@ -548,12 +571,18 @@ mod tests {
             for c in list {
                 assert!(c.path.is_absolute(), "{}", c.path.display());
                 assert!(c.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("ttc")), "{}", c.path.display());
-                // The file name, not the whole path: a discovered file sits under the user's home
-                // folder, whose name is the user's to choose.
-                let name = c.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                // The whole path, less the user's own folder: a discovered file sits under the home
+                // (or data) folder, whose name is the user's to choose.
+                let user = ["XDG_DATA_HOME", "HOME"]
+                    .iter()
+                    .filter_map(std::env::var_os)
+                    .map(PathBuf::from)
+                    .find(|d| d.is_absolute() && c.path.starts_with(d));
+                let rest = user.map_or(c.path.as_path(), |d| c.path.strip_prefix(d).unwrap_or(&c.path));
+                let rest = rest.to_string_lossy().to_lowercase();
                 assert!(
-                    !["notosanscjk", "notoserifcjk", "sourcehan", "source-han", "adobe", "kozuka", "minion"].iter().any(|b| name.contains(b)),
-                    "{name}"
+                    !["notosanscjk", "notoserifcjk", "sourcehan", "source-han", "adobe", "kozuka", "minion"].iter().any(|b| rest.contains(b)),
+                    "{rest}"
                 );
             }
         }
@@ -589,7 +618,7 @@ mod tests {
         assert!(unix_named(gb, ChineseFamily::FangSong, &found).is_empty(), "too deep");
         assert!(unix_named(gb, ChineseFamily::Default, &found).is_empty());
         assert_eq!(unix_found(["wqy-zenhei.ttc"].into_iter(), &found), [wqy]);
-        assert!(unix_found(windows_names(gb).iter().copied(), &found).contains(&simsun));
+        assert!(unix_found(windows_names(gb, ChineseFamily::Default, false).iter().copied(), &found).contains(&simsun));
         assert!(!found.contains_key("readme.txt"));
     }
 
@@ -607,12 +636,15 @@ mod tests {
             std::fs::write(first.join(format!("note-{n}.txt")), b"not a font").unwrap();
         }
         std::os::unix::fs::symlink(&first, first.join("loop")).unwrap();
-        let later = root.join("later");
+        // Sorts after `loop`, so it is walked once the link has been followed.
+        let later = first.join("zlater");
         std::fs::create_dir_all(&later).unwrap();
         let simhei = later.join("simhei.ttf");
         std::fs::write(&simhei, b"font").unwrap();
-        // Enough for the linked folder to be read five times over, but not for both roots.
-        let found = scan_font_dirs(&[first, later], 20);
+        // `first` lists 6 entries: `loop`, `note-0..3` and `zlater`. 20 covers three full reads of
+        // it (18), so a link followed again and again leaves nothing for `zlater`, while one read
+        // of `first` and one of `zlater` (7) fits easily.
+        let found = scan_font_dirs(&[first], 20);
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(unix_named(Script::SimplifiedChinese, ChineseFamily::Hei, &found), [simhei]);
@@ -682,6 +714,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(unix_named(Script::SimplifiedChinese, ChineseFamily::Hei, &found), [first, second]);
+    }
+
+    /// Each font folder has an entry budget of its own: a root that uses all of its budget leaves
+    /// the next root, such as the user's font folder, searched.
+    #[test]
+    fn a_root_that_spends_its_budget_does_not_starve_the_next_root() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-7285-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("system/sub")).unwrap();
+        std::fs::create_dir_all(root.join("user")).unwrap();
+        for n in 0..10 {
+            std::fs::write(root.join(format!("system/note-{n}.txt")), b"not a font").unwrap();
+        }
+        std::fs::write(root.join("system/sub/simsun.ttf"), b"font").unwrap();
+        let simhei = root.join("user/simhei.ttf");
+        std::fs::write(&simhei, b"font").unwrap();
+        let found = scan_font_dirs(&[root.join("system"), root.join("user")], 5);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(unix_named(Script::SimplifiedChinese, ChineseFamily::Hei, &found), [simhei]);
+        // `sub` sorts after the notes, past the system folder's budget: not read.
+        assert!(unix_named(Script::SimplifiedChinese, ChineseFamily::Song, &found).is_empty());
+    }
+
+    /// A bold request with no named family tries a hand-installed YaHei Bold file first, as on
+    /// Windows; a regular request and a named family don't.
+    #[test]
+    fn bold_default_chinese_tries_yahei_bold_first() {
+        let gb = Script::SimplifiedChinese;
+        assert_eq!(windows_names(gb, ChineseFamily::Default, true).first(), Some(&"msyhbd.ttc"));
+        assert_eq!(windows_names(gb, ChineseFamily::Default, false).first(), Some(&"msyh.ttc"));
+        assert_eq!(windows_names(gb, ChineseFamily::Hei, true).first(), Some(&"msyh.ttc"));
+    }
+
+    /// A file named by several lists is a candidate once.
+    #[test]
+    fn a_candidate_file_is_listed_once() {
+        for script in SCRIPTS {
+            for bold in [false, true] {
+                let list = candidates(script, ChineseFamily::Song, bold);
+                let paths: HashSet<&PathBuf> = list.iter().map(|c| &c.path).collect();
+                assert_eq!(paths.len(), list.len(), "{script:?} bold={bold}");
+            }
+        }
     }
 
     /// The four regional Adobe collections select their corresponding scripts; Identity
