@@ -243,8 +243,9 @@ const SHORT_WORD: usize = 2;
 /// How many times taller than wide the median box of a line is (`None` without words). The
 /// median word decides, so one wide or narrow word is outvoted. An even count takes the upper
 /// median: a two-word line is judged by its longer box, so a short word beside it ("-", "I")
-/// cannot undo a turn. The cost is that two upright characters, one of them in an unusually
-/// tall box, read as turned (#7254 review).
+/// cannot undo a turn. The cost is that two upright words, one of them in an unusually tall
+/// box, read as turned (#7254 review); single upright-stacking characters are exempt
+/// ([`quarter_turned`]).
 fn median_aspect(line: &Line) -> Option<f32> {
     let mut aspects: Vec<f32> = line
         .words
