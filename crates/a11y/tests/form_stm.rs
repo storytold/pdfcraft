@@ -221,11 +221,14 @@ fn figures_stop_at_a_form_drawing_itself_and_reach_nested_forms() {
     assert_eq!(found.bbox, Some([300.0, 600.0, 410.0, 660.0]), "the blue square and the inner form's square at (400, 600)");
     // Shrinking the outer form's `/BBox` back to [0, 0, 60, 60] clips the inner square at x=100..110.
     form.set(b"BBox".to_vec(), Object::Array([0, 0, 60, 60].map(Object::Int).to_vec()));
-    doc.set(FORM_OBJ, Object::Stream(Stream::flate(form, body.as_bytes())));
+    doc.set(FORM_OBJ, Object::Stream(Stream::flate(form.clone(), body.as_bytes())));
     let clipped = figures(&doc).into_iter().find(|f| f.obj == FORM_FIGURE).expect("form figure");
     assert_eq!(clipped.bbox, Some([300.0, 600.0, 360.0, 660.0]), "content outside the outer form's /BBox is clipped");
-    // Two disjoint `re` subpaths that both lie outside the inner form's `/BBox` [0, 0, 10, 10]
-    // contribute no bound, even though their combined hull [-20, 0, 30, 10] spans the clip.
+    // With the outer `/BBox` wide enough to reach the inner form again, two disjoint `re` subpaths
+    // that both lie outside the inner form's `/BBox` [0, 0, 10, 10] contribute no bound, even
+    // though their combined hull [-20, 0, 30, 10] spans the clip.
+    form.set(b"BBox".to_vec(), Object::Array([0, 0, 110, 60].map(Object::Int).to_vec()));
+    doc.set(FORM_OBJ, Object::Stream(Stream::flate(form, body.as_bytes())));
     doc.set(
         inner,
         Object::Stream(Stream::flate(
@@ -262,6 +265,47 @@ fn tag_content_reads_a_form_paragraph_from_the_form() {
     let page = tag_content(&doc, ObjRef::new(21, 0)).expect("page paragraph");
     assert_eq!(page[0].stream, ContentSource::Page);
     assert_eq!(page[0].text, "Page paragraph");
+}
+
+/// The form's content as a Flate stream with a PNG "Sub" predictor whose `/DecodeParms` is given by
+/// reference: read without those parameters, the content is garbled.
+fn with_predictor_by_reference(doc: &mut Document, content: &str) {
+    let bytes = content.as_bytes();
+    let mut row = vec![1u8];
+    row.extend(bytes.iter().enumerate().map(|(i, b)| b.wrapping_sub(if i == 0 { 0 } else { bytes[i - 1] })));
+    let mut form = match &*doc.get(FORM_OBJ) {
+        Object::Stream(s) => s.dict.clone(),
+        _ => unreachable!("the fixture's form is a stream"),
+    };
+    form.remove(b"Length");
+    let mut stream = Stream::flate(form, &row);
+    stream.dict.set(b"DecodeParms".to_vec(), Object::Ref(ObjRef::new(30, 0)));
+    let mut parms = pdfcraft_cos::Dict::new();
+    parms.set(b"Predictor".to_vec(), Object::Int(15));
+    parms.set(b"Columns".to_vec(), Object::Int(bytes.len() as i64));
+    doc.set(ObjRef::new(30, 0), Object::Dict(parms));
+    doc.set(FORM_OBJ, Object::Stream(stream));
+}
+
+/// A form stream whose `/DecodeParms` is a reference is read with its parameters, as the page's is.
+#[test]
+fn a_form_with_decode_parms_by_reference_is_read_for_bounds_and_text() {
+    let mut doc = stm_figures();
+    with_predictor_by_reference(&mut doc, FORM);
+    let form = figures(&doc).into_iter().find(|f| f.obj == FORM_FIGURE).expect("form figure");
+    assert_eq!(form.bbox, Some([300.0, 600.0, 360.0, 660.0]));
+    let mut doc = fixture("", "<< /Type /MCR /MCID 0 /Stm 12 0 R /Pg 10 0 R >>", "[22 0 R]");
+    with_predictor_by_reference(&mut doc, "/P <</MCID 0>> BDC BT /F1 12 Tf 0 10 Td (Form para) Tj ET EMC");
+    assert_eq!(tag_content(&doc, FORM_FIGURE).expect("content")[0].text, "Form para");
+}
+
+/// An MCR whose `/Pg` names no page doesn't take the figure's page from the marks on its real one.
+#[test]
+fn a_first_mcr_naming_no_page_leaves_the_figure_on_its_page() {
+    let doc = fixture(FORM, "[<< /Type /MCR /MCID 0 /Stm 12 0 R /Pg 6 0 R >> << /Type /MCR /MCID 0 /Stm 12 0 R >>]", "[22 0 R]");
+    let form = figures(&doc).into_iter().find(|f| f.obj == FORM_FIGURE).expect("form figure");
+    assert_eq!(form.page, Some(0));
+    assert_eq!(form.bbox, Some([300.0, 600.0, 360.0, 660.0]));
 }
 
 /// A form figure whose parent-tree entry is the element itself, not an array, as some producers
@@ -381,6 +425,20 @@ fn tag_content_reports_an_stm_that_is_not_a_reference_as_unreadable() {
     assert_eq!(items[0].stream, ContentSource::Unreadable);
     assert_eq!(items[0].mcid, 0);
     assert_eq!(items[0].text, "");
+}
+
+/// A null `/Stm` or `/Pg` is as unusable as one that isn't a reference, as it is for the edits
+/// (which refuse it): the mark isn't read from the page's content, where MCID 1 holds a paragraph.
+#[test]
+fn tag_content_does_not_read_a_null_stm_or_pg_as_the_pages_content() {
+    let doc = fixture(FORM, "<< /Type /MCR /MCID 1 /Stm null /Pg 10 0 R >>", "[22 0 R]");
+    let items = tag_content(&doc, FORM_FIGURE).expect("content");
+    assert_eq!((items[0].stream, items[0].text.as_str()), (ContentSource::Unreadable, ""));
+    let doc = fixture(FORM, "<< /Type /MCR /MCID 1 /Pg null >>", "[22 0 R]");
+    let items = tag_content(&doc, FORM_FIGURE).expect("content");
+    assert_eq!((items[0].page, items[0].text.as_str()), (None, ""));
+    let paragraph = tag_content(&doc, ObjRef::new(21, 0)).expect("page paragraph");
+    assert_eq!(paragraph[0].text, "Page paragraph", "an element's own page still reads");
 }
 
 /// An MCR inside an indirect `/K` array follows a replaced page stream on its own page, without

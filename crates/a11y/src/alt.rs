@@ -50,7 +50,7 @@ pub enum ArtifactError {
     UnsupportedContent,
     #[error("the tag has no page")]
     NoPage,
-    #[error("the tag's marked content was not found on its page")]
+    #[error("the tag's marked content was not found on its page or in its form")]
     ContentNotFound,
     #[error("the tag has no removable structure-tree parent")]
     NoParent,
@@ -151,14 +151,25 @@ pub(crate) type ContentRef = (Option<ObjRef>, i64);
 type OwnedMark = (Option<ObjRef>, ContentRef);
 
 /// Stands for a `/Stm` that isn't a reference: no object has number 0, so content looked up there
-/// is never found, rather than being taken for the page's.
+/// is never found, rather than being taken for the page's. A real `/Stm 0 0 R` is the same value
+/// and reads the same way: it names no stream, so no form XObject, which is how the readout defines
+/// an unreadable `/Stm`.
 const UNREADABLE_STM: ObjRef = ObjRef::new(0, 0);
 
-/// The stream an MCR's `/Stm` names, as written; `None` without one.
+/// The stream an MCR's `/Stm` names, as written; `None` without one. A `/Stm` that is present but
+/// isn't a reference (null included) is [`UNREADABLE_STM`]: the destructive actions refuse it, so
+/// the readouts don't take it for the page's content either.
 pub(crate) fn mcr_stm(m: &Dict) -> Option<ObjRef> {
-    match m.get(b"Stm") {
-        None | Some(Object::Null) => None,
-        Some(o) => Some(o.as_ref().unwrap_or(UNREADABLE_STM)),
+    m.get(b"Stm").map(|o| o.as_ref().unwrap_or(UNREADABLE_STM))
+}
+
+/// The page an MCR's marked content is on: its `/Pg`, else `page` (the element's). A `/Pg` that is
+/// present but isn't a reference (null included) names no page: the destructive actions refuse it,
+/// so the readouts don't take its content for the element's page.
+pub(crate) fn mcr_page(m: &Dict, page: Option<ObjRef>) -> Option<ObjRef> {
+    match m.get(b"Pg") {
+        None => page,
+        Some(o) => o.as_ref(),
     }
 }
 
@@ -195,7 +206,9 @@ pub(crate) fn is_form(doc: &Document, r: ObjRef, pages: &[pdfcraft_model::Page])
 }
 
 /// The marked content an element owns directly, with each mark's effective page (`page` unless an
-/// MCR sets `/Pg` of its own) and whether its `/Stm` is one of that page's own streams.
+/// MCR sets `/Pg` of its own) and the stream and id of the content there: the stream is `None` for
+/// the page's own content (no `/Stm`, or one that is one of that page's own streams), else the
+/// `/Stm` as written.
 fn mcids(
     doc: &Document,
     d: &Dict,
@@ -208,7 +221,7 @@ fn mcids(
         Object::Int(n) => out.push((page, (None, *n))),
         Object::Dict(m) if m.name(b"Type") == Some(b"MCR") => {
             if let Some(n) = m.get(b"MCID").and_then(|n| doc.resolve(n).as_int()) {
-                let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
+                let pg = mcr_page(m, page);
                 let stm = match (mcr_stm(m), pg) {
                     (None, _) => None,
                     (Some(s), Some(p)) => {
@@ -447,7 +460,9 @@ pub(crate) fn content_bboxes(doc: &Document, page: &Dict, ids: &HashSet<ContentR
     crate::BOUNDS_PASSES.with(|c| c.set(c.get() + 1));
     let mut bounds =
         Bounds { doc, ids, in_forms: ids.iter().any(|(s, _)| s.is_some()), budget: DecodeBudget::page(), open: Vec::new(), out: HashMap::new() };
-    bounds.walk(&page_content(doc, page), &res, None, Matrix::IDENTITY, None);
+    // The page's content and its forms are decoded against the one allowance.
+    let content = page_content_within(doc, page, &mut bounds.budget);
+    bounds.walk(&content, &res, None, Matrix::IDENTITY, None);
     bounds.out
 }
 
@@ -573,7 +588,8 @@ impl Bounds<'_> {
             },
             None => clip,
         };
-        let Ok(data) = self.budget.decode(s) else { return };
+        // Through the document, so a `/DecodeParms` given by reference is read.
+        let Ok((data, _)) = self.budget.decode_with_damage(self.doc, s, usize::MAX) else { return };
         let form_res = match s.dict.get(b"Resources") {
             Some(_) => sub_dict(self.doc, &s.dict, b"Resources"),
             None => res.clone(),
@@ -596,7 +612,9 @@ pub fn figures(doc: &Document) -> Vec<Figure> {
         .filter(|e| e.dict.name(b"S").is_some_and(|s| standard(doc, &role_map, s) == b"Figure"))
         .map(|e| {
             let marks = mcids(doc, &e.dict, e.page, &pages, &mut streams);
-            let pg = marks.iter().find_map(|(p, _)| *p).or(e.page);
+            // The first mark on a page of the document: an MCR whose `/Pg` names no page must not
+            // take the figure's page, and the marks on the element's own page, from it.
+            let pg = marks.iter().find_map(|(p, _)| p.filter(|p| index.contains_key(p))).or(e.page);
             let page = pg.and_then(|p| index.get(&p).copied());
             let owned = marks.into_iter().filter(|(p, _)| *p == pg).map(|(_, id)| id).collect();
             (e, page, owned)
@@ -750,7 +768,7 @@ fn remap_stms(doc: &mut Document, page: ObjRef, replaced: &[(ObjRef, ObjRef)]) -
                 changed |= remap_stm_item(doc, item, element.page, page, &new_of)?;
             }
             if changed {
-                doc.set(r, Object::Array(items));
+                doc.set_existing(r, Object::Array(items))?;
             }
             continue;
         }
@@ -1021,7 +1039,7 @@ fn plan_forms(
 /// drawn), and take `obj` out of each form's parent-tree entry.
 fn write_forms(doc: &mut Document, ready: Vec<(ObjRef, Stream, Option<i64>)>, obj: ObjRef) -> Result<(), AltError> {
     for (form, stream, key) in ready {
-        doc.set(form, Object::Stream(stream));
+        doc.set_existing(form, Object::Stream(stream))?;
         if let Some(key) = key {
             clear_parent_tree(doc, key, obj)?;
         }
@@ -1169,7 +1187,8 @@ fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Objec
     }
 }
 
-/// Replace `obj` by null in the page's parent-tree array (`key`), in a flat /Nums tree.
+/// Replace `obj` by null in the parent-tree array of `key` (a page's or a form's `/StructParents`),
+/// in a flat /Nums tree.
 fn clear_parent_tree(doc: &mut Document, key: i64, obj: ObjRef) -> Result<(), AltError> {
     let Some(pt) = tree_root(doc).and_then(|r| r.get(b"ParentTree").and_then(Object::as_ref)) else { return Ok(()) };
     let Some(nums) = doc.get(pt).as_dict().and_then(|d| d.get(b"Nums").and_then(|n| n.as_array().cloned())) else { return Ok(()) };
@@ -1184,7 +1203,7 @@ fn clear_parent_tree(doc: &mut Document, key: i64, obj: ObjRef) -> Result<(), Al
                 Object::Ref(r) => {
                     if let Some(a) = doc.get(*r).as_array().cloned() {
                         let a: Vec<Object> = a.iter().map(|x| if x.as_ref() == Some(obj) { Object::Null } else { x.clone() }).collect();
-                        doc.set(*r, Object::Array(a));
+                        doc.set_existing(*r, Object::Array(a))?;
                     }
                 }
                 _ => {}

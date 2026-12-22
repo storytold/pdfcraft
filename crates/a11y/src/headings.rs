@@ -246,7 +246,8 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
 pub(crate) fn form_mcid_texts(doc: &Document, form: ObjRef, page: Option<&Dict>) -> HashMap<i64, String> {
     let target = doc.get(form);
     let Object::Stream(s) = &*target else { return HashMap::new() };
-    let Ok(data) = pdfcraft_cos::DecodeBudget::page().decode(s) else { return HashMap::new() };
+    // Through the document, so a `/DecodeParms` given by reference is read.
+    let Ok((data, _)) = pdfcraft_cos::DecodeBudget::page().decode_with_damage(doc, s, usize::MAX) else { return HashMap::new() };
     let res = match s.dict.get(b"Resources") {
         Some(_) => sub(doc, &s.dict, b"Resources"),
         None => page.map(|p| sub(doc, p, b"Resources")).unwrap_or_default(),

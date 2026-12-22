@@ -308,7 +308,7 @@ fn direct_marks(
                         return Err(TagError::ContentLimit);
                     }
                     // `/Stm`: the content is in that stream (a form XObject), numbered on its own.
-                    out.push((dict.get(b"Pg").and_then(Object::as_ref).or(page), alt::mcr_stm(dict), mcid));
+                    out.push((alt::mcr_page(dict, page), alt::mcr_stm(dict), mcid));
                 }
             }
             Object::Ref(reference) if seen.insert(*reference) => {
