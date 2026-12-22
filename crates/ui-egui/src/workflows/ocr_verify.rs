@@ -635,14 +635,8 @@ impl OcrVerify {
     }
 
     fn reread_settings(&self, draft: &super::ocr_ui::OcrDraft) -> OcrSettings {
-        let mut settings = draft.settings();
-        settings.language = self.dictionary_language.clone();
-        // A captured language only Tesseract reads takes its engine; English keeps the draft's.
-        if pdfcraft_engine::ocr::needs_tesseract(&settings.language) {
-            settings.engine = pdfcraft_engine::ocr::EngineChoice::Tesseract;
-            settings.strategy = pdfcraft_engine::ocr::MergeStrategy::PrimaryOnly;
-        }
-        settings
+        // The engine follows the captured language too, not the one picked for the next run.
+        draft.settings_for(&self.dictionary_language)
     }
 
     /// Whether this word's text was corrected in the review (the inspector says so, and the
@@ -974,7 +968,7 @@ impl OcrVerify {
         if engine_unavailable_reason(EngineChoice::Ocrs).is_none() {
             // The models are in. An engine the browser can never run (Tesseract) says why
             // rather than waiting for ever.
-            let outcome = engine_unavailable_reason(app.ocr_draft.engine).map_or(Ok(()), Err);
+            let outcome = engine_unavailable_reason(app.ocr_draft.settings().engine).map_or(Ok(()), Err);
             self.models_landed(app, outcome);
         } else if let crate::ocr_web::State::Failed(e) = crate::ocr_web::state() {
             self.models_landed(app, Err(e));
@@ -2282,6 +2276,10 @@ mod tests {
         );
         v.dictionary_language = "en".into();
         assert_eq!(v.reread_settings(&english).engine, english.settings().engine, "English keeps the draft's engine");
+        // A language picked for the next run doesn't send an English review to Tesseract.
+        let next = super::super::ocr_ui::OcrDraft { language: "de".into(), engine: pdfcraft_engine::ocr::EngineChoice::Ocrs, ..english };
+        assert_eq!(next.settings().engine, pdfcraft_engine::ocr::EngineChoice::Tesseract);
+        assert_eq!(v.reread_settings(&next).engine, pdfcraft_engine::ocr::EngineChoice::Ocrs);
     }
 
     #[test]

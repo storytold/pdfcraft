@@ -222,18 +222,24 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     // are grouped into rows that each fit, so nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
     // Re-OCR keeps the language the review was read in, so these choices (for the next run) may not be the ones it uses.
-    let reread_fixed = review && pdfcraft_engine::ocr::needs_tesseract(&v.dictionary_language) && !pdfcraft_engine::ocr::needs_tesseract(&d.language);
-    // A language only Tesseract reads fixes both the engine and the strategy.
-    let fixed = pdfcraft_engine::ocr::needs_tesseract(&d.language);
+    let reread_differs = review && v.dictionary_language != d.language;
+    // A language only Tesseract reads fixes both the engine and the strategy: the rows show those, and the
+    // user's own choice stays in the draft.
+    let mut fixed = super::super::ocr_ui::engine_for(&d.language);
+    let enabled = fixed.is_none();
+    let (engine, strategy) = match &mut fixed {
+        Some((engine, strategy)) => (engine, strategy),
+        None => (&mut d.engine, &mut d.strategy),
+    };
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
-        ui.add_enabled_ui(!fixed, |ui| {
-            Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
+        ui.add_enabled_ui(enabled, |ui| {
+            Select::new(tl!("Engine"), Bind::bound(&mut *engine), &engines).show(ui);
         });
     };
     let mut reading = |ui: &mut Ui| {
-        ui.add_enabled_ui(!fixed, |ui| {
-            Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        ui.add_enabled_ui(enabled, |ui| {
+            Select::new(tl!("Strategy"), Bind::bound(&mut *strategy), &strategies).show(ui);
         });
         Select::new(tl!("Output"), Bind::bound(&mut d.output_mode), &outputs).show(ui);
     };
@@ -334,8 +340,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             Row::new().show(ui, |ui, _| actions(ui, n));
             Row::new().show(ui, |ui, _| review_bar(ui, n));
         }
-        if reread_fixed {
-            Text::new(tl!("Re-OCR reads in this review's language, with Tesseract. The choices above are for Run OCR.")).shade(Shade::Muted).show(ui);
+        if reread_differs {
+            Text::new(tl!("Re-OCR reads in this review's language. The choices above are for Run OCR.")).shade(Shade::Muted).show(ui);
         }
     });
 
@@ -350,7 +356,6 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     }
     // Automatic with "Primary only" would never run the second engine: the pick moves the strategy to
     // Automatic's own default.
-    d.select_language_engine();
     if d.engine != engine_before && d.engine == EngineChoice::Auto && d.strategy == MergeStrategy::PrimaryOnly {
         d.strategy = d.engine.default_strategy();
     }

@@ -100,34 +100,25 @@ impl OcrDraft {
 
     pub fn reconcile_language(&mut self) {
         let choices = self.choices();
-        let was_fixed = pdfcraft_engine::ocr::needs_tesseract(&self.language);
         if !choices.contains(&self.language) {
             self.language = choices.first().cloned().unwrap_or_else(|| "en".into());
-        }
-        // The removed language had forced Tesseract; its replacement doesn't need it.
-        if !self.select_language_engine() && was_fixed {
-            self.engine = EngineChoice::Auto;
-            self.strategy = self.engine.default_strategy();
-        }
-    }
-
-    pub(super) fn select_language_engine(&mut self) -> bool {
-        if pdfcraft_engine::ocr::needs_tesseract(&self.language) {
-            self.engine = EngineChoice::Tesseract;
-            self.strategy = MergeStrategy::PrimaryOnly;
-            true
-        } else {
-            false
         }
     }
 
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
+        self.settings_for(&self.language)
+    }
+
+    /// These choices for a page in `language`. One only Tesseract reads takes Tesseract alone; the
+    /// chosen engine and strategy stay as they are for the languages that can use them.
+    pub(super) fn settings_for(&self, language: &str) -> OcrSettings {
+        let (engine, strategy) = engine_for(language).unwrap_or((self.engine, self.strategy));
         OcrSettings {
             dpi: self.dpi as f32,
-            language: self.language.clone(),
-            engine: self.engine,
-            strategy: self.strategy,
+            language: language.to_owned(),
+            engine,
+            strategy,
             auto_rotate: self.auto_rotate,
             deskew: self.deskew,
             denoise: self.denoise,
@@ -208,6 +199,11 @@ impl OcrDraft {
             "output_folder": self.output_folder,
         })
     }
+}
+
+/// The engine and strategy `language` fixes, when only Tesseract reads it.
+pub(super) fn engine_for(language: &str) -> Option<(EngineChoice, MergeStrategy)> {
+    pdfcraft_engine::ocr::needs_tesseract(language).then_some((EngineChoice::Tesseract, MergeStrategy::PrimaryOnly))
 }
 
 /// The id a strategy is saved and chosen under.
@@ -371,10 +367,12 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(l) = fields.text("language").filter(|l| d.choices().iter().any(|code| code == l)) {
         d.language = l.to_string();
     }
-    if let Some(e) = fields.text("engine") {
+    // While a language fixes the engine, the user's own choice is the one set aside.
+    let chosen = |key: &str, kept: &str| fields.text(kept).or_else(|| fields.text(key));
+    if let Some(e) = chosen("engine", CHOSEN_ENGINE) {
         d.engine = EngineChoice::parse(e);
     }
-    if let Some(s) = fields.text("strategy") {
+    if let Some(s) = chosen("strategy", CHOSEN_STRATEGY) {
         d.strategy = parse_strategy(s);
     }
     if let Some(m) = fields.text("output_mode") {
@@ -402,14 +400,36 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     }
 }
 
+/// Where the dialog keeps the user's engine and strategy while the language fixes both.
+const CHOSEN_ENGINE: &str = "chosen_engine";
+const CHOSEN_STRATEGY: &str = "chosen_strategy";
+
+/// Shows the engine and strategy the dialog's language fixes, and gives the user's own back once
+/// the language no longer does.
+fn follow_language(fields: &mut DialogFields) {
+    let fixed = engine_for(fields.text("language").unwrap_or_default());
+    let rows = [
+        ("engine", CHOSEN_ENGINE, fixed.map(|(engine, _)| engine.name())),
+        ("strategy", CHOSEN_STRATEGY, fixed.map(|(_, strategy)| strategy_id(strategy))),
+    ];
+    for (key, kept, value) in rows {
+        if let Some(value) = value {
+            if !fields.contains(kept) {
+                let chosen = fields.text(key).unwrap_or_default().to_owned();
+                fields.set(kept, chosen);
+            }
+            fields.set(key, value.to_owned());
+        } else if let Some(chosen) = fields.remove(kept) {
+            fields.set(key, chosen);
+        }
+    }
+}
+
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
 /// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
-    if pdfcraft_engine::ocr::needs_tesseract(fields.text("language").unwrap_or_default()) {
-        fields.set("engine", EngineChoice::Tesseract.name().to_owned());
-        fields.set("strategy", strategy_id(MergeStrategy::PrimaryOnly).to_owned());
-    }
+    follow_language(fields);
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
@@ -610,8 +630,6 @@ impl PdfCraftApp {
                     parent.set_field("language_choices", language_options(&self.ocr_draft));
                     if !self.ocr_draft.choices().iter().any(|code| Some(code.as_str()) == parent.fields().text("language")) {
                         parent.set_field("language", self.ocr_draft.language.clone().into());
-                        parent.set_field("engine", self.ocr_draft.engine.name().to_owned().into());
-                        parent.set_field("strategy", strategy_id(self.ocr_draft.strategy).to_owned().into());
                     }
                 }
             }
@@ -633,7 +651,6 @@ impl PdfCraftApp {
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
         draft_from(&mut self.ocr_draft, &confirmed.fields, count);
-        self.ocr_draft.select_language_engine();
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
@@ -648,7 +665,7 @@ impl PdfCraftApp {
             return Err(why);
         }
         #[cfg(target_arch = "wasm32")]
-        if self.web_models_missing(self.ocr_draft.engine) {
+        if self.web_models_missing(self.ocr_draft.settings().engine) {
             return Err(tl!("Downloading the text recognition models…").to_string());
         }
         let d = &self.ocr_draft;
@@ -702,10 +719,13 @@ impl PdfCraftApp {
     }
 
     /// The OCR models have just loaded (the web build), or Manage Languages closed and may have added a pack: the
-    /// scans Edit set aside for want of them may be read.
+    /// scans Edit set aside for want of them, or could not read without the pack, may be read.
     pub(crate) fn ocr_models_loaded(&mut self) {
         for view in &mut self.views {
             view.auto_ocr_awaiting_models.clear();
+            for page in std::mem::take(&mut view.auto_ocr_failed) {
+                view.auto_ocr_tried.remove(&page);
+            }
         }
     }
 
@@ -1158,6 +1178,13 @@ impl PdfCraftApp {
         let found = match result {
             Ok(f) => f,
             Err(e) => {
+                // Nothing was read, for want of a language pack, say: the page counts as tried, so an
+                // edit doesn't bring the error back, until Manage Languages may have added the pack.
+                if let Some(a) = auto
+                    && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
+                {
+                    view.auto_ocr_failed.insert(a.page);
+                }
                 self.notify_error(e);
                 return;
             }
@@ -1432,8 +1459,60 @@ mod tests {
         draft.reconcile_language();
         let settings = draft.settings();
         assert_eq!(settings.language, "en");
-        assert_eq!(settings.engine, EngineChoice::Auto);
-        assert_eq!(settings.strategy, EngineChoice::Auto.default_strategy());
+        let before = OcrDraft::default().settings();
+        assert_eq!((settings.engine, settings.strategy), (before.engine, before.strategy), "the choice from before is back");
+    }
+
+    /// A language only Tesseract reads fixes the engine without replacing the user's choice: it is
+    /// back with English, in the dialog and in the draft, and it is what the preferences keep.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_chosen_engine_survives_a_language_only_tesseract_reads() {
+        let (chosen, forced) = ((EngineChoice::Ocrs, MergeStrategy::PrimaryOnly), Some("tesseract"));
+        for chosen in [chosen, (EngineChoice::Auto, MergeStrategy::RoverVote)] {
+            let mut d = OcrDraft { engine: chosen.0, strategy: chosen.1, ..OcrDraft::default() };
+            d.languages.push(("de".into(), true));
+            let mut fields = fields_from(&d, 1);
+            for language in ["de", "zh-Hant"] {
+                fields.set("language", language.to_owned());
+                follow_language(&mut fields);
+                follow_language(&mut fields); // every pass of the open dialog
+                assert_eq!(fields.text("engine"), forced, "{language}");
+            }
+            draft_from(&mut d, &fields, 1);
+            assert_eq!((d.settings().engine, d.settings().strategy), (EngineChoice::Tesseract, MergeStrategy::PrimaryOnly));
+
+            let mut restored = OcrDraft::default();
+            restored.apply_pref(&d.to_pref());
+            restored.language = "en".into();
+            assert_eq!((restored.settings().engine, restored.settings().strategy), chosen, "the preferences keep the choice");
+
+            fields.set("language", "en".to_owned());
+            follow_language(&mut fields);
+            draft_from(&mut d, &fields, 1);
+            assert_eq!((d.settings().engine, d.settings().strategy), chosen, "back with English");
+        }
+    }
+
+    /// An automatic run that could not start (its language pack is missing) is not tried again on
+    /// every edit, but is once Manage Languages may have added the pack. A page that was read stays read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_page_edit_could_not_read_is_tried_again_after_manage_languages() {
+        for (result, again) in
+            [(Err("Install the deu.traineddata language pack".to_string()), Some(0)), (Ok(vec![one_word_page(None, Vec::new())]), None)]
+        {
+            let (mut app, jobs) = app_on_manual_jobs();
+            let id = app.active_ids().unwrap().1;
+            app.ocr_run = Some(run_of(&app, true, false));
+            app.views[0].auto_ocr_tried.insert(0);
+            deliver(&app, &jobs, id, result);
+            app.poll_ocr(&egui::Context::default());
+            close_dialogs(&mut app);
+            assert_eq!(found(&mut app), None, "not again by itself");
+            app.ocr_models_loaded();
+            assert_eq!(found(&mut app), again);
+        }
     }
 
     #[test]
