@@ -33,6 +33,9 @@ enum Asked {
 
 pub(crate) struct Pending {
     run: PendingScript,
+    /// The document in front when the script started: its own, or one that a script before it in a text field's Mouse
+    /// Up chain opened (#8685).
+    front: Option<DocId>,
     reply: Option<Sender<Option<String>>>,
     dialog: Option<DialogId>,
     asked: Option<Asked>,
@@ -352,10 +355,11 @@ impl PdfCraftApp {
             Some((e.clone(), crate::forms_ui::draft_text(f), f.value.clone()))
         });
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
+        let front = self.active_ids().map(|(_, id)| id);
         match start(&mut self.session) {
             Ok(run) => {
                 self.script_pending =
-                    Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then, edited });
+                    Some(Pending { run, front, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then, edited });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -402,7 +406,7 @@ impl PdfCraftApp {
         let Some(mut pending) = self.script_pending.take() else { return };
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
-        let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
+        let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id || Some(id) == pending.front)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
                     && (c.old == pending.run.id || c.new == pending.run.id)

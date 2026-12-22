@@ -187,7 +187,8 @@ widget's Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur JavaScript
 queues them from the pointer and the focus, and `js_event` runs them headlessly. A check
 box's or radio button's Mouse Up runs after its click has stored the new value (#247). A
 click on a text field runs the scripts `field_trigger` runs for its Mouse Up, one after another,
-each as a push button's script runs; the rest wait while the Print dialog is open (#8685).
+each as a push button's script runs, also behind another document that one of them opened; the
+rest wait while the Print dialog is open, and a reload or Revert under it drops them (#8685).
 Scripts that run unasked (open, Will Save, Will Print, pointer over, focus) may only ask for
 highlighting, zoom, focus or a page.
 

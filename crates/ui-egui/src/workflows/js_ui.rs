@@ -403,9 +403,9 @@ impl PdfCraftApp {
     /// Run the JavaScript a click on text field `field`'s widget runs, `scripts` in order (#8685):
     /// its Mouse Up action's, then that of each action chained after it, as its Mouse Up event
     /// runs them. Each runs as a push button's script does, so its questions are asked, and the
-    /// next waits for it, and for the Print dialog when it asked for that. Nothing follows a script
-    /// that doesn't start (the typing was refused, another script is active, JavaScript is off) or
-    /// whose run is dropped.
+    /// next waits for it, and for the Print dialog when it asked for that. When it opened another
+    /// document, the next runs behind that one. Nothing follows a script that doesn't start (the
+    /// typing was refused, another script is active, JavaScript is off) or whose run is dropped.
     pub(crate) fn run_mouse_up_scripts(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
         // The Print dialog shows and prints the active document, as it is, until it closes. These scripts could open
         // another or change this one, so they wait, as a page's actions do under a dialog (`script_tick`).
@@ -417,8 +417,7 @@ impl PdfCraftApp {
         {
             let mut scripts = scripts.into_iter();
             let Some(script) = scripts.next() else { return };
-            // A script reads the fields: include what's still being typed in one (#166).
-            if !self.commit_form_typing(ctx) {
+            if !self.commit_typing_for_script(ctx, id) {
                 return;
             }
             let rest: Vec<String> = scripts.collect();
@@ -437,7 +436,7 @@ impl PdfCraftApp {
     fn run_mouse_up_scripts_here(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
         let mut scripts = scripts.into_iter();
         while let Some(script) = scripts.next() {
-            if !self.commit_form_typing(ctx) {
+            if !self.commit_typing_for_script(ctx, id) {
                 return;
             }
             // The engine checks these before it runs a script. Its error alone doesn't tell a script that never
@@ -452,6 +451,18 @@ impl PdfCraftApp {
                 return self.run_mouse_up_scripts(ctx, id, field, identity, scripts.collect());
             }
         }
+    }
+
+    /// Commit what's still being typed in document `id`, whose fields a Mouse Up script is about to read (#166). A
+    /// script before it may have brought another document to the front: that one keeps its typing, and stays there (#8685).
+    fn commit_typing_for_script(&mut self, ctx: &egui::Context, id: DocId) -> bool {
+        let Some((front, _)) = self.active_ids().filter(|(_, front)| *front != id) else { return self.commit_form_typing(ctx) };
+        let committed = self.commit_typing_in(ctx, id);
+        // A field that refused its value has brought its document forward, to be seen.
+        if committed {
+            self.active = Some(front);
+        }
+        committed
     }
 
     /// `app.openDoc(path)`: resolve the path against document `id`'s folder (no file is touched)
@@ -728,5 +739,54 @@ mod script_here_tests {
     #[test]
     fn a_chain_run_here_waits_for_the_print_dialog_it_opened() {
         waits_for_the_print_dialog(true);
+    }
+
+    /// Run a chain whose first script brings an attached PDF, open in a tab of its own, to the front: `here` as the web
+    /// build runs it. A field of each document holds typing that isn't in its document yet.
+    fn goes_on_behind_a_document_it_opened(here: bool) {
+        let ctx = egui::Context::default();
+        let (mut app, id, identity) = app(&ctx);
+        let bytes = app.session.save_bytes(id).unwrap().to_vec();
+        let attach = pdfcraft_engine::Edit::AddAttachment { name: "other.pdf".into(), bytes, description: None, mime: None };
+        app.session.apply(id, attach).unwrap();
+        let open = "this.exportDataObject({cName: 'other.pdf', nLaunch: 2});";
+        app.run_mouse_up_scripts_here(&ctx, id, "t", identity, chain(&[open]));
+        let type_in = |app: &mut PdfCraftApp, tab: usize, text: &str| {
+            let field = app.session.get(app.views[tab].id).unwrap().form[0].clone();
+            let draft = crate::forms_ui::Focus { text: text.into(), ..crate::forms_ui::open_focus(&field, 0) };
+            app.views[tab].session.forms.focus = Some(draft);
+        };
+        type_in(&mut app, 1, "unfinished");
+        app.active = Some(0);
+        let scripts = chain(&[open, "getField('t').value += '!';"]);
+        if here {
+            type_in(&mut app, 0, "typed");
+            app.run_mouse_up_scripts_here(&ctx, id, "t", identity, scripts);
+        } else {
+            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts);
+            // Typed while the first script runs.
+            type_in(&mut app, 0, "typed");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.script_pending.is_some() && Instant::now() < deadline {
+                app.poll_script_dialog(&ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let value = app.session.get(id).unwrap().form[0].value.concat();
+        let typing = app.views[1].session.forms.focus.as_ref().map(|draft| draft.text.as_str());
+        // The next script ran and read what was typed in its own document. The other one keeps its typing, in front.
+        assert_eq!((value.as_str(), typing, app.active), ("typed!", Some("unfinished"), Some(1)));
+    }
+
+    /// A script of the chain may open another document: the next one still runs, for the document that was clicked, and
+    /// leaves the one in front alone (#8685).
+    #[test]
+    fn a_chain_goes_on_behind_a_document_it_opened() {
+        goes_on_behind_a_document_it_opened(false);
+    }
+
+    #[test]
+    fn a_chain_run_here_goes_on_behind_a_document_it_opened() {
+        goes_on_behind_a_document_it_opened(true);
     }
 }
