@@ -6473,6 +6473,7 @@ version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
  "craft",
+ "craft-ai-agents",
  "craft-cms",
  "craft-docx",
  "craft-image-codecs",
@@ -6593,6 +6594,7 @@ name = "pdfcraft-engine"
 version = "0.23.1"
 dependencies = [
  "chrono",
+ "craft-ai-agents",
  "craft-cms",
  "craft-docpath",
  "craft-font-catalog",
@@ -6630,6 +6632,7 @@ dependencies = [
  "pdfcraft-xfa",
  "pdfcraft-xfdf",
  "rustix 1.1.6",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "url",
@@ -6833,6 +6836,7 @@ name = "pdfcraft-redact"
 version = "0.23.1"
 dependencies = [
  "aho-corasick",
+ "craft-ai-agents",
  "craft-xml",
  "image",
  "pdfcraft-annot",
@@ -6858,6 +6862,7 @@ name = "pdfcraft-render"
 version = "0.23.1"
 dependencies = [
  "bytemuck",
+ "craft-ai-agents",
  "craft-pdf",
  "flate2",
  "getrandom 0.4.3",
@@ -6889,6 +6894,7 @@ dependencies = [
  "bp384",
  "cbc",
  "chrono",
+ "craft-ai-agents",
  "craft-pkcs7",
  "crypto-bigint",
  "des",
@@ -6933,6 +6939,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "craft",
+ "craft-ai-agents",
  "craft-i18n",
  "craft-image-codecs",
  "craft-keymap",

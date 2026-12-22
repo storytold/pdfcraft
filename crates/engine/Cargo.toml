@@ -9,6 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
+serde_json.workspace = true
 craft-docpath = { workspace = true }
 craft-font-catalog = { workspace = true }
 craft-image-codecs = { workspace = true }
@@ -67,3 +69,7 @@ craft-tiff = { workspace = true }
 pdfcraft-testkit = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
 pdfcraft-filters = { workspace = true }
+
+[features]
+default = []
+wingman = ["pdfcraft-redact/wingman", "pdfcraft-render/wingman", "pdfcraft-sign/wingman"]
