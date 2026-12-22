@@ -273,6 +273,26 @@ fn a_comment_with_no_date_or_author_is_last_whichever_way_the_sort_runs() {
     assert_eq!(got(&mut a, "date", "desc"), ["p", "q", "u", "r"]);
     assert_eq!(got(&mut a, "author", "asc"), ["q", "p", "r", "u"], "ignoring case");
     assert_eq!(got(&mut a, "author", "desc"), ["r", "p", "q", "u"]);
+
+    let pdf = std::str::from_utf8(GAPS_FIXTURE).unwrap().replace("/NM (u) /Contents", "/NM (u) /T (   ) /Contents");
+    let (mut a, doc) = open_with("blank-author", pdf.as_bytes());
+    for (order, expected) in [("asc", ["q", "p", "r", "u"]), ("desc", ["r", "p", "q", "u"])] {
+        let got = list(&mut a, json!({ "doc": doc, "sort": "author", "order": order }));
+        assert_eq!(ids(&got), expected, "{order}");
+    }
+}
+
+#[test]
+fn status_filter_ignores_unrecognised_state_names() {
+    let pdf = std::str::from_utf8(FIXTURE).unwrap().replace("/State /Accepted", "/State /accepted");
+    let (mut a, doc) = open_with("unrecognised-state", pdf.as_bytes());
+
+    let none = list(&mut a, json!({ "doc": doc, "status": "None" }));
+    assert_eq!(ids(&none), ["a", "b", "d"]);
+    let accepted = list(&mut a, json!({ "doc": doc, "status": "Accepted" }));
+    assert!(ids(&accepted).is_empty(), "{accepted}");
+    let rejected = list(&mut a, json!({ "doc": doc, "status": "Rejected" }));
+    assert_eq!(ids(&rejected), ["c"]);
 }
 
 #[test]

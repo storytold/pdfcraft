@@ -18,7 +18,7 @@ pub fn pdf_date_seconds(text: &str) -> Option<i64> {
     let body = text.strip_prefix("D:").unwrap_or(text);
     let digits_len = body.bytes().take_while(u8::is_ascii_digit).count();
     let (digits, zone) = body.split_at_checked(digits_len)?;
-    if !(4..=14).contains(&digits_len) || !digits_len.is_multiple_of(2) {
+    if digits_len < 4 || !digits_len.is_multiple_of(2) {
         return None;
     }
     let part = |from: usize, len: usize, default: u32| -> Option<u32> {
@@ -822,6 +822,12 @@ mod tests {
 
     fn in_lang(fmt: &str, code: &str) -> String {
         format_day(fmt, DAY, date_language(code).unwrap())
+    }
+
+    #[test]
+    fn pdf_date_ignores_extra_digit_pairs() {
+        let expected = pdf_date_seconds("D:20240102030405").unwrap();
+        assert_eq!(pdf_date_seconds("D:2024010203040512"), Some(expected));
     }
 
     #[test]

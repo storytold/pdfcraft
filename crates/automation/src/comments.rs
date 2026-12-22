@@ -211,6 +211,10 @@ impl<'a> ListQuery<'a> {
     }
 }
 
+fn author_sort_key(author: Option<&str>) -> Option<String> {
+    author.map(str::trim).filter(|n| !n.is_empty()).map(pdfcraft_render::text::fold_case)
+}
+
 fn sort_comments<K: Ord>(picked: Vec<&Annotation>, descending: bool, key: impl Fn(&Annotation) -> Option<K>) -> Vec<&Annotation> {
     let mut keyed: Vec<_> = picked.into_iter().map(|c| (key(c), c)).collect();
     keyed.sort_by(|(x, _), (y, _)| match (x, y) {
@@ -401,12 +405,9 @@ impl Automation {
                 query.author.as_deref().is_none_or(|w| fold(c.author.as_deref().unwrap_or("")) == w)
                     && query.kind.is_none_or(|k| c.subtype.eq_ignore_ascii_case(k))
                     && query.status.is_none_or(|want| {
-                        let mut statuses = review.latest_statuses(c).peekable();
-                        if statuses.peek().is_none() {
-                            want == ReviewState::None
-                        } else {
-                            statuses.any(|(_, state)| state.eq_ignore_ascii_case(want.name()))
-                        }
+                        let mut statuses =
+                            review.latest_statuses(c).filter_map(|(_, state)| ReviewState::from_name(state).filter(|k| k.name() == state)).peekable();
+                        if statuses.peek().is_none() { want == ReviewState::None } else { statuses.any(|state| state == want) }
                     })
                     && query.color.as_deref().is_none_or(|w| c.color.map(hex).as_deref() == Some(w))
                     && query.text.as_deref().is_none_or(|w| {
@@ -440,8 +441,7 @@ impl Automation {
                 picked = sort_comments(picked, query.descending, |c| c.modified_pdf.as_deref().and_then(pdf_date_seconds));
             }
             ListSort::Author => {
-                picked =
-                    sort_comments(picked, query.descending, |c| c.author.as_deref().filter(|n| !n.is_empty()).map(pdfcraft_render::text::fold_case));
+                picked = sort_comments(picked, query.descending, |c| author_sort_key(c.author.as_deref()));
             }
         }
         let roots: Vec<Value> = picked
@@ -1153,5 +1153,10 @@ mod tests {
         assert!(before.iter().all(|v| v.is_finite()));
         let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
         assert_eq!([across[0], across[2]], [0.0, 612.0]);
+    }
+
+    #[test]
+    fn whitespace_only_author_has_no_sort_key() {
+        assert_eq!(author_sort_key(Some(" \t ")), None);
     }
 }
