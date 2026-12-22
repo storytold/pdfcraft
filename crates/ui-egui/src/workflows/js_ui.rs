@@ -353,12 +353,31 @@ impl PdfCraftApp {
         self.start_ui_script(id, script, Some(field), identity);
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
+        self.run_script_here(ctx, id, field, identity, script);
+    }
+
+    /// Run a clicked field's script on this thread, as the web build does. What it writes to the
+    /// field being edited shows in its editor, as after a script on the worker: left stale, the
+    /// editor's text would go back into the field at the next commit, which the next script of a
+    /// Mouse Up chain starts with (#8685).
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn run_script_here(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+        let before: Option<(String, Vec<String>)> =
+            self.views.iter().find(|v| v.id == id).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
+                crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
+            });
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
                     self.views[i].document_changed(ctx, &info);
+                    if let Some(before) = &before
+                        && let Some(draft) = self.views[i].session.forms.focus.as_mut()
+                        && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))
+                    {
+                        crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
+                    }
                 }
                 let out = JsOutput {
                     alerts: o.alerts,
@@ -578,5 +597,35 @@ mod doc_error_notice_tests {
         assert!(app.posted_notices.is_empty());
         assert!(app.script_messages.is_empty());
         assert!(app.js_console.log.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod script_here_tests {
+    use super::*;
+
+    /// A text field's Mouse Up chain as the web build runs it: when one script focuses a field and
+    /// the next writes it, the one after them reads that value, not the text its editor opened
+    /// with (#8685).
+    #[test]
+    fn a_chain_run_here_keeps_a_value_written_to_the_field_being_edited() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.active_ids().unwrap().1;
+        let field = pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 20.0, 120.0, 40.0],
+            kind: pdfcraft_engine::NewField::Text { multiline: false },
+            name: Some("t".into()),
+        };
+        app.session.apply(id, field).unwrap();
+        for script in ["getField('t').setFocus();", "getField('t').value = 'new';", "getField('t').value += '!';"] {
+            // What a click does before each script.
+            assert!(app.commit_form_typing(&ctx));
+            app.run_script_here(&ctx, id, "t", None, script);
+        }
+        assert_eq!(app.session.get(id).unwrap().form[0].value, ["new!"]);
     }
 }
