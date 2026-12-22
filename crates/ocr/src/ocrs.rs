@@ -214,7 +214,12 @@ impl Ocr {
             let fail = |m: String| OcrError::Load(p.display().to_string(), m);
             let mut bytes = Vec::new();
             std::fs::File::open(p)
-                .and_then(|f| std::io::Read::take(f, MAX_MODEL_BYTES + 1).read_to_end(&mut bytes))
+                .and_then(|f| {
+                    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    // One spare byte lets `read_to_end` reach EOF without growing the buffer.
+                    bytes.reserve_exact(len.min(MAX_MODEL_BYTES + 1) as usize + 1);
+                    std::io::Read::take(f, MAX_MODEL_BYTES + 1).read_to_end(&mut bytes)
+                })
                 .map_err(|e| fail(e.to_string()))?;
             if bytes.len() as u64 > MAX_MODEL_BYTES {
                 return Err(fail("the model file is too large".into()));
