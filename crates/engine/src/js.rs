@@ -1432,6 +1432,22 @@ fn detection_words(text: &pdfcraft_render::PageText, info: &pdfcraft_render::Pag
     page_words(text, info).into_iter().map(|(text, rect)| pdfcraft_forms::detect::Word { text, rect }).collect()
 }
 
+/// How far `/Rotate` turns the text of a page that reads upright through it: `info`'s rotation, or
+/// 0 when more of the text runs level in user space, as on a page turned for display after it was
+/// made. A page without text is taken as displayed.
+fn reading_turn(text: Option<&pdfcraft_render::PageText>, info: &pdfcraft_render::PageInfo) -> i64 {
+    let turn = i64::from(info.rotation % 360);
+    // The direction, in view space (y down), of text that is level in user space.
+    let level: [f32; 2] = match turn {
+        90 => [0.0, 1.0],
+        180 => [-1.0, 0.0],
+        270 => [0.0, -1.0],
+        _ => return 0,
+    };
+    let along = |to: [f32; 2]| text.map_or(0, |t| t.glyphs.iter().filter(|g| g.direction[0] * to[0] + g.direction[1] * to[1] > 0.9).count());
+    if along(level) > along([1.0, 0.0]) { 0 } else { turn }
+}
+
 /// A page's words in reading order, in user space ([x0, y0, x1, y1]); runs of underscores are
 /// words of their own.
 pub(crate) fn page_words(text: &pdfcraft_render::PageText, info: &pdfcraft_render::PageInfo) -> Vec<(String, [f64; 4])> {
@@ -1522,8 +1538,26 @@ impl Session {
             } else {
                 let res =
                     r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
-                let words = res.text.map(|t| detection_words(&t, info)).unwrap_or_default();
-                (pdfcraft_forms::detect::detect(&words, &shapes, &existing, &taken), 0)
+                let turn = reading_turn(res.text.as_deref(), info);
+                let mut words = res.text.map(|t| detection_words(&t, info)).unwrap_or_default();
+                // Lines to write on and the labels beside them are looked for where the text reads
+                // upright: from there to user space.
+                let upright = pdfcraft_content::Matrix(pdfcraft_model::view_matrix_for(turn, info.crop.map(f64::from)));
+                match upright.invert() {
+                    Some(frame) if turn != 0 => {
+                        for w in &mut words {
+                            w.rect = frame.bbox(w.rect);
+                        }
+                        let shapes = pdfcraft_forms::detect::page_shapes_in(cos, page, frame);
+                        let existing: Vec<[f64; 4]> = existing.iter().map(|r| frame.bbox(*r)).collect();
+                        let mut found = pdfcraft_forms::detect::detect(&words, &shapes, &existing, &taken);
+                        for c in &mut found {
+                            c.rect = upright.bbox(c.rect);
+                        }
+                        (found, turn)
+                    }
+                    _ => (pdfcraft_forms::detect::detect(&words, &shapes, &existing, &taken), 0),
+                }
             };
             for c in found {
                 taken.push(c.name.clone());

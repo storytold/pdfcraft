@@ -5540,7 +5540,7 @@ fn page_shapes_decode_a_repeated_content_stream_within_the_budget() {
     ]);
     assert_eq!(crate::detect::page_shapes(&doc, 0).boxes.len(), 10, "one page's allowance reads them all");
     let mut budget = DecodeBudget::new(4 << 20, 0);
-    let boxes = crate::detect::shapes_within(&doc, 0, &mut budget).boxes.len();
+    let boxes = crate::detect::shapes_within(&doc, 0, pdfcraft_content::Matrix::IDENTITY, &mut budget).boxes.len();
     assert!((1..=4).contains(&boxes), "{boxes} rectangles read within 4 MiB");
     assert_eq!(budget.remaining(), 0, "the budget is spent");
 }
