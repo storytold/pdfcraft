@@ -77,15 +77,16 @@ impl LayoutOptions {
 
 /// Overflow leaders and trailers are laid where a subform is split (XFA 3.3 pp. 318-320); the
 /// specification does not say whether a container is split when the subform that does not fit
-/// moves on whole, before any of it is placed.
+/// moves on whole, before any of it is placed (a row moved to the next area, between two rows).
+/// Room is kept for the trailer all the same (p. 320), so the default lays it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MovedWhole {
     /// Nothing is split: no overflow leader or trailer is laid for that move.
-    #[default]
     NotSplit,
     /// The containers holding content in the area being left are split: the innermost of those
     /// lays its leaders and trailers.
+    #[default]
     ContainerSplits,
 }
 

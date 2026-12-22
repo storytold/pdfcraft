@@ -106,10 +106,10 @@ fn leaders_are_inherited_blocked_and_fall_back_upward() {
     let own = lay_default(&proto, &format!("{root}{}{}", tall("d", 8, ""), tall("e", 4, root)));
     assert_eq!(pages_with(&own, "L"), [1, 2, 5]);
     let shared = lay_default(&proto, &format!("{root}{}{}", tall("d", 4, ""), tall("e", 8, "")));
-    assert_eq!(pages_with(&shared, "L"), [1, 3], "one count for both; e moved on whole splits nothing");
-    let splits = LayoutOptions::default().with_moved_whole(MovedWhole::ContainerSplits);
-    let shared = lay(&proto, &format!("{root}{}{}", tall("d", 4, ""), tall("e", 8, "")), splits);
     assert_eq!(pages_with(&shared, "L"), [1, 2], "moving e on whole splits the root");
+    let not_split = LayoutOptions::default().with_moved_whole(MovedWhole::NotSplit);
+    let shared = lay(&proto, &format!("{root}{}{}", tall("d", 4, ""), tall("e", 8, "")), not_split);
+    assert_eq!(pages_with(&shared, "L"), [1, 3], "one count for both; e moved on whole splits nothing");
     let blocked = lay_default(&proto, &format!("{root}{}", tall("d", 8, r#"<overflow leader=""/>"#)));
     assert!(pages_with(&blocked, "L").is_empty());
     let m = r##"<overflow leader="#M"/>"##;
@@ -506,4 +506,78 @@ fn the_room_kept_for_a_moved_tables_trailer_row_uses_its_new_columns() {
         })
     });
     assert!(bottom.is_some_and(|b| b <= 36.0 + 720.0 + 0.01), "the trailer row ends inside the area: {bottom:?}");
+}
+
+/// Looking leaders and trailers up has one budget for the whole layout, not one per name: a
+/// template of many subforms each naming its own leader stops looking, with a warning, instead
+/// of walking the template once for each of them.
+#[test]
+fn looking_up_many_leader_names_walks_the_template_a_bounded_number_of_times() {
+    let n = 1500;
+    let proto: String = (0..n).map(|i| part(&format!("L{i}"), 10, None)).collect();
+    let body: String = (0..n)
+        .map(|i| format!(r##"<subform name="d{i}" layout="tb"><overflow leader="#L{i}"/><field name="x{i}" w="10pt" h="1pt"/></subform>"##))
+        .collect();
+    let f = lay_default(&proto, &body);
+    let unfound = f.warnings.iter().filter(|w| w.contains("names no single subform")).count();
+    assert!(unfound > 0 && unfound < n, "{unfound} of {n} names were left out");
+}
+
+/// A trailer sits inside the open subforms, above the bottom inset each adds when it ends: the
+/// room kept for it covers those insets (the area ends at 756pt, the inset is 36pt).
+#[test]
+fn a_trailer_is_laid_above_the_bottom_inset_of_the_subform_it_closes() {
+    let body = r##"<subform name="d" layout="tb"><margin bottomInset="36pt"/><overflow trailer="#T"/><field name="d1" w="10pt" h="340pt"/><field name="d2" w="10pt" h="340pt"/><field name="d3" w="10pt" h="100pt"/></subform>"##;
+    let f = lay_default(&part("T", 30, None), body);
+    let ends = trailer_ends(&f);
+    assert!(!ends.is_empty() && ends.iter().all(|&b| b <= 756.0 - 36.0 + 0.01), "{ends:?}");
+}
+
+/// A trailer that cannot fit what is left of the area is left out with a warning, not drawn
+/// below the area.
+#[test]
+fn a_trailer_that_does_not_fit_is_not_drawn_below_the_content_area() {
+    let f = lay_default(&part("T", 800, None), &tall("d", 6, r##"<overflow trailer="#T"/>"##));
+    assert!(trailer_ends(&f).iter().all(|&b| b <= 756.01), "{:?}", trailer_ends(&f));
+    assert!(f.warnings.iter().any(|w| w.contains("trailer does not fit")), "{:?}", f.warnings);
+}
+
+/// Moving the next row to the next area, between two rows, lays the container's trailer, as the
+/// room kept for it implies; the row after the break is not preceded by a gap.
+#[test]
+fn a_break_between_rows_lays_the_containers_trailer() {
+    let row = |n: &str| format!(r#"<subform name="{n}" layout="tb"><field name="{n}f" w="10pt" h="300pt"/></subform>"#);
+    let body = format!(r##"<subform name="d" layout="tb"><overflow trailer="#T"/>{}{}{}</subform>"##, row("r1"), row("r2"), row("r3"));
+    let f = lay_default(&part("T", 30, None), &body);
+    assert_eq!(names(&f), [vec!["r1f", "r2f", "T"], vec!["r3f"]]);
+    let repeated = r##"<subform name="d" layout="tb"><overflow trailer="#T"/><subform name="r" layout="tb"><occur min="3" max="3"/><field name="rf" w="10pt" h="300pt"/></subform></subform>"##;
+    let f = lay_default(&part("T", 30, None), repeated);
+    assert_eq!(names(&f), [vec!["rf", "rf", "T"], vec!["rf"]]);
+}
+
+/// A break that stays in the area it is in lays its trailer where it fits; with too little room
+/// left it moves on to the next area first.
+#[test]
+fn a_break_that_does_not_move_lays_its_halves_only_where_they_fit() {
+    let proto = format!("{}{}", part("BL", 20, None), part("BT", 30, None));
+    let b = r##"<subform name="b" layout="tb"><breakBefore targetType="pageArea" target="P" leader="#BL" trailer="#BT"/><field name="fb" w="10pt" h="20pt"/></subform>"##;
+    let a = |h: u32| format!(r#"<subform name="a" layout="tb"><field name="fa" w="10pt" h="{h}pt"/></subform>"#);
+    assert_eq!(names(&lay_default(&proto, &format!("{}{b}", a(600)))), [vec!["fa", "BT", "BL", "fb"]]);
+    assert_eq!(names(&lay_default(&proto, &format!("{}{b}", a(710)))), [vec!["fa"], vec!["BT", "BL", "fb"]]);
+}
+
+/// A leader or trailer name is looked up from the subform that names it, outward: two tables
+/// that each hold a `FooterRow` each use their own.
+#[test]
+fn a_name_is_looked_up_from_the_subform_that_uses_it() {
+    let table = |n: &str, foot: &str| {
+        let fields: String = (1..=4).map(|i| format!(r#"<field name="{n}{i}" w="10pt" h="300pt"/>"#)).collect();
+        format!(
+            r#"<subform name="{n}" layout="tb"><overflow trailer="FooterRow"/><proto><subform name="FooterRow" w="10pt" h="30pt"><field name="{foot}" w="10pt" h="30pt"/></subform></proto>{fields}</subform>"#
+        )
+    };
+    let f = lay_default("", &format!("{}{}", table("a", "FA"), table("b", "FB")));
+    assert_eq!(pages_with(&f, "FA"), [0]);
+    assert_eq!(pages_with(&f, "FB"), [2]);
+    assert!(f.warnings.iter().all(|w| !w.contains("names no single subform")), "{:?}", f.warnings);
 }

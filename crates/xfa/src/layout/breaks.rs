@@ -15,7 +15,7 @@ impl Layouter<'_> {
             return Ok(());
         }
         let mode = BreakMode { start_new: sf.break_before_mode.start_new && depth > 0, ..sf.break_before_mode.clone() };
-        self.ready_break_extras(&mode, ctx, depth);
+        self.ready_break_extras(&mode, sf, ctx, depth);
         let broke = self.apply_break(sf.break_before_target.as_deref(), &mode, false);
         self.finish_break(broke)
     }
@@ -25,7 +25,7 @@ impl Layouter<'_> {
         if !sf.break_after_page {
             return Ok(());
         }
-        self.ready_break_extras(&sf.break_after_mode, ctx, depth);
+        self.ready_break_extras(&sf.break_after_mode, sf, ctx, depth);
         let broke = self.apply_break(sf.break_after_target.as_deref(), &sf.break_after_mode, true);
         self.finish_break(broke)
     }
