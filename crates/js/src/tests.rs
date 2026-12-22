@@ -396,6 +396,17 @@ fn reset_form_and_field_setters_take_arrays_up_to_the_limit() {
 }
 
 #[test]
+fn af_make_array_from_list_handles_names_and_arrays() {
+    let o = go(
+        r#"var a = ["x,y"]; var names = AFMakeArrayFromList(" a.b, , café ,c, ");
+        [Array.isArray(names), names.join("|"), AFMakeArrayFromList(a) === a, AFMakeArrayFromList("").length].join(":");"#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true:a.b|café|c:true:0"));
+}
+
+#[test]
 fn reset_form_and_field_setters_still_read_short_arrays() {
     let mut f = fields();
     f.push(FieldState::new("pick", FieldType::ListBox, vec![]));

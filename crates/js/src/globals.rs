@@ -409,6 +409,21 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
+/// Match the comma-separated field lists accepted by the native Simple calculation parser.
+/// An existing array already has its field boundaries, including any commas inside names.
+fn af_make_array_from_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let value = arg(args, 0);
+    if value.as_object().is_some_and(|o| o.is_array()) {
+        return Ok(value);
+    }
+    let list = super::host::text_with_budget(&value, ctx, super::xfa::MAX_PAYLOAD, "field list byte limit exceeded")?;
+    let names = list.split(',').map(str::trim).filter(|name| !name.is_empty());
+    if names.clone().count() as u64 > super::run::MAX_ARRAY_LENGTH {
+        return Err(error("too many names in field list"));
+    }
+    Ok(JsArray::from_iter(names.map(s), ctx).into())
+}
+
 /// `AFSimple_Calculate(op, names)`, with the semantics of the native Simple calculation
 /// (`pdfcraft_forms::af::calculate`), so a total read right after `calculateNow()` is the one the
 /// commit path writes: a name also stands for every field under it (`b` sums `b.c` and `b.d`),
@@ -545,7 +560,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -554,6 +569,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("AFMakeArrayFromList", 1, NativeFunction::from_fn_ptr(af_make_array_from_list)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
