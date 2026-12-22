@@ -165,6 +165,37 @@ fn free_text_formatting_comes_back_from_xfdf() {
     assert_eq!(bs.get(b"W").and_then(Object::as_f64), Some(2.0));
 }
 
+/// A text box added to a page shown turned reads upright on it, and still does after its comments
+/// went through a file: XFDF's `rotation` carries the turn.
+#[test]
+fn a_text_box_on_a_turned_page_comes_back_upright() {
+    use pdfcraft_annot::{Meta, NewAnnotation, Shape, Style, add_annotation};
+    // The drawn text and the matrix that turns it.
+    let look = |doc: &Document| {
+        let page = pdfcraft_model::pages(doc)[0].dict.get(b"Annots").map(|a| doc.resolve(a)).unwrap();
+        let d = doc.resolve(&page.as_array().unwrap()[0]).as_dict().unwrap().clone();
+        let n = doc.resolve(sub_dict(doc, &d, b"AP").get(b"N").unwrap());
+        let Object::Stream(form) = &*n else { panic!("no appearance") };
+        (String::from_utf8_lossy(&form.decoded().unwrap()).into_owned(), f64s(doc, form.dict.get(b"Matrix")))
+    };
+    for turn in [0, 90, 180, 270] {
+        let turned = || {
+            let mut doc = pages(1);
+            let page = page_ref(&doc, 0);
+            doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+            doc
+        };
+        let mut src = turned();
+        let rect = if turn % 180 == 0 { [100.0, 100.0, 230.0, 130.0] } else { [100.0, 100.0, 130.0, 230.0] };
+        let shape = Shape::TextBox { rect, font_size: 12.0 };
+        let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "A turned text box".into(), author: String::new() };
+        add_annotation(&mut src, &new, &Meta::default()).unwrap();
+        let mut dst = turned();
+        import(&mut dst, export_xfdf(&src, true, false, "src.pdf").as_bytes()).unwrap();
+        assert_eq!(look(&dst), look(&src), "/Rotate {turn}");
+    }
+}
+
 #[test]
 fn line_leaders_and_caption_round_trip() {
     let mut src = pages(1);

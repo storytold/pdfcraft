@@ -151,7 +151,11 @@ fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
         },
         dashes: (!dashes.is_empty()).then_some(dashes),
         cloudy_intensity: cloudy.map(|be| be.get(b"I").and_then(|i| doc.resolve(i).as_f64()).filter(|i| i.is_finite())),
-        rotation: d.get(b"Rotate").and_then(|o| doc.resolve(o).as_int()),
+        // A text box PdfCraft turned with its page says so in a key of its own.
+        rotation: d
+            .get(b"Rotate")
+            .and_then(|o| doc.resolve(o).as_int())
+            .or_else(|| (sub == b"FreeText").then(|| pdfcraft_annot::appearance::text_turn(d)).filter(|turn| *turn != 0)),
         justification: d.get(b"Q").and_then(|o| doc.resolve(o).as_int()),
         fringe: nums_of(doc, d.get(b"RD")).try_into().ok(),
         leader_length: num(b"LL"),
