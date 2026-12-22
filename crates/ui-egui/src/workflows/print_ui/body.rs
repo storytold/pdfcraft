@@ -260,7 +260,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         params.push(note(
             "note.compat_recovery",
             crate::i18n::fmt(
-                tl!("Printing to {printer} failed ({error}). Switch this printer to Print as image and print again when ready."),
+                tl!("Printing to {printer} failed ({error}). Check the printer queue before printing again, then you can try Print as image for this printer."),
                 &[("printer", failed_printer), ("error", error)],
             ),
         ));
@@ -670,7 +670,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     {
         d.as_image = v;
         if !v && let Some(printer) = d.printer.as_deref() {
-            d.compat_as_image_printers.retain(|p| p != printer);
+            d.compat_as_image_printers.retain(|p| !super::printer_name_eq(p, printer));
         }
     }
     if on("black_only")

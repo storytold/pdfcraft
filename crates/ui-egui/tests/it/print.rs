@@ -2413,3 +2413,60 @@ fn out_of_order_print_completions_are_symmetric_for_compat_recovery() {
     assert!(d2.record_compat_failure(3, "Shared", "0x80004005".into()));
     assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
 }
+
+#[test]
+fn compat_recovery_is_not_offered_when_job_already_ran_as_image_or_on_bare_e_fail() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    // Bare E_FAIL (0x80004005) without DXGI / print-control context must not trigger recovery.
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("Access is denied (0x80004005)".into())));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "bare E_FAIL 0x80004005 must not offer Print as image");
+
+    // A DXGI print-control error on a job that already ran with Print as image must not offer it again.
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: Failed to close print control (0x80004005)".into())));
+    h.reopen();
+    h.settle();
+    h.set("as_image", json!(true));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "job already running as_image must not offer Print as image");
+}
+
+#[test]
+fn compat_printer_matching_is_unicode_case_insensitive_and_preserves_display_casing() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Ünïcödé Printer", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: (0x80004005)".into())));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Ünïcödé Printer"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Ünïcödé Printer"));
+
+    // Accepting with different Unicode casing still matches and updates compat_as_image_printers without duplicates.
+    h.reopen();
+    h.settle();
+    h.action("compat.as_image:ünïcödé printer");
+    h.settle();
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Ünïcödé Printer"]);
+
+    // Unchecking removes it regardless of casing differences.
+    h.state_mut().print_draft.compat_as_image_printers = vec!["ÜNÏCÖDÉ PRINTER".into()];
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    h.set("as_image", json!(false));
+    h.settle();
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+}

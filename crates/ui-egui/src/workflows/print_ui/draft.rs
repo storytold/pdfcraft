@@ -511,10 +511,10 @@ impl PrintDraft {
     /// Record compatibility mode (`Print as image`) specifically for `printer` without touching
     /// [`Self::setups`], `last_printer` recency, or the manual global [`Self::as_image`] (#8527).
     pub fn remember_compat_as_image(&mut self, printer: &str) {
-        if printer.is_empty() || printer.len() > setups::MAX_NAME_BYTES {
+        if printer.trim().is_empty() || printer.len() > setups::MAX_NAME_BYTES {
             return;
         }
-        self.compat_as_image_printers.retain(|name| name != printer);
+        self.compat_as_image_printers.retain(|name| !setups::printer_name_eq(name, printer));
         self.compat_as_image_printers.insert(0, printer.to_string());
         self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
     }
@@ -522,11 +522,12 @@ impl PrintDraft {
     /// Record a successful print job for `printer` at `ticket`, advancing its high-water mark and
     /// clearing any compatibility recovery for that printer from an earlier or equal ticket (#8527).
     pub fn record_print_success(&mut self, ticket: u64, printer: &str) {
-        if !printer.is_empty() {
-            let entry = self.compat_last_success_ticket.entry(printer.to_string()).or_insert(ticket);
+        if !printer.trim().is_empty() {
+            let key = setups::printer_name_key(printer);
+            let entry = self.compat_last_success_ticket.entry(key).or_insert(ticket);
             *entry = (*entry).max(ticket);
         }
-        if self.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| p == printer && ticket >= *failed_ticket) {
+        if self.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| setups::printer_name_eq(p, printer) && ticket >= *failed_ticket) {
             self.compat_recovery = None;
         }
     }
@@ -535,10 +536,11 @@ impl PrintDraft {
     /// `false` if a newer or equal job has already succeeded on `printer` or a newer recovery is
     /// already pending.
     pub fn record_compat_failure(&mut self, ticket: u64, printer: &str, error: String) -> bool {
-        if printer.is_empty() {
+        if printer.trim().is_empty() {
             return false;
         }
-        if self.compat_last_success_ticket.get(printer).is_some_and(|&ok_ticket| ok_ticket >= ticket) {
+        let key = setups::printer_name_key(printer);
+        if self.compat_last_success_ticket.get(&key).is_some_and(|&ok_ticket| ok_ticket >= ticket) {
             return false;
         }
         if self.compat_recovery.as_ref().is_some_and(|(prev_ticket, _, _)| ticket < *prev_ticket) {
@@ -590,7 +592,7 @@ impl PrintDraft {
     /// enabled. Save as PDF (`None`) always returns `false`.
     pub fn printer_uses_compat_as_image(&self) -> bool {
         let Some(printer) = self.printer.as_deref() else { return false };
-        self.compat_as_image_printers.iter().any(|name| name == printer)
+        self.compat_as_image_printers.iter().any(|name| setups::printer_name_eq(name, printer))
     }
 
     /// Effective `Print as image` state for the selected destination: true if either the manual

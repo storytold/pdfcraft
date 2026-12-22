@@ -31,15 +31,27 @@ pub struct PrinterSetup {
     pub reverse: bool,
 }
 
+/// Canonical case-insensitive key for comparing printer queue names across Windows and CUPS
+/// (handles Unicode casing while callers preserve the original name for display/storage).
+pub fn printer_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Whether two printer queue names refer to the same queue, ignoring leading/trailing
+/// whitespace and Unicode letter case.
+pub fn printer_name_eq(a: &str, b: &str) -> bool {
+    printer_name_key(a) == printer_name_key(b)
+}
+
 /// Keep at most [`MAX_PRINTERS`] unique, non-empty printer names within [`MAX_NAME_BYTES`]
 /// for the per-printer `Print as image` compatibility list (#8527).
 pub fn sanitize_compat_printers(printers: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
     for name in printers {
         if out.len() >= MAX_PRINTERS {
             break;
         }
-        if name.is_empty() || name.len() > MAX_NAME_BYTES || out.iter().any(|existing| existing == name) {
+        if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || out.iter().any(|existing| printer_name_eq(existing, name)) {
             continue;
         }
         out.push(name.clone());
