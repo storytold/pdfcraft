@@ -10,7 +10,6 @@
 //! (AGENTS.md §1.4), Noto CJK and Source Han are left out on purpose (§1.1), and
 //! `PDFCRAFT_SYSTEM_FONTS=0` turns it off, as for the interface font.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -354,24 +353,35 @@ fn unix_font_dirs() -> Vec<PathBuf> {
 fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<PathBuf>> {
     /// The greatest remaining depth each real folder has been explored to.
     type Explored = HashMap<PathBuf, u32>;
-    /// The kept subfolders of each real folder, read once.
-    type Listed = HashMap<PathBuf, Vec<PathBuf>>;
+    /// What has been read of each real folder: its kept subfolders, how many of its first
+    /// entries (in sorted order) were kept, and whether that was all of them. A listing cut short
+    /// by one root's budget is continued by a later root that reaches the folder with budget left.
+    type Listed = HashMap<PathBuf, Listing>;
+    struct Listing {
+        subdirs: Vec<PathBuf>,
+        kept: usize,
+        complete: bool,
+    }
 
-    /// The first `keep` entries of `dir` in sorted order. Only that many paths are held at a
-    /// time, however many entries the folder has, and the same ones are kept on every run
-    /// whatever order the disk lists them in.
-    fn first_entries(dir: &Path, keep: usize) -> Vec<PathBuf> {
-        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    /// The first `keep` entries of `dir` in sorted order, and whether those were all of its
+    /// entries. Only that many paths are held at a time, however many entries the folder has, and
+    /// the same ones are kept on every run whatever order the disk lists them in.
+    fn first_entries(dir: &Path, keep: usize) -> (Vec<PathBuf>, bool) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return (Vec::new(), true) };
         let mut first = BinaryHeap::new();
+        let mut complete = true;
         for path in entries.flatten().map(|entry| entry.path()) {
             if first.len() < keep {
                 first.push(path);
-            } else if first.peek().is_some_and(|last| path < *last) {
-                first.pop();
-                first.push(path);
+            } else {
+                complete = false;
+                if first.peek().is_some_and(|last| path < *last) {
+                    first.pop();
+                    first.push(path);
+                }
             }
         }
-        first.into_sorted_vec()
+        (first.into_sorted_vec(), complete)
     }
 
     /// Add the font files of `dir` and its subfolders down to `depth` more levels.
@@ -382,7 +392,11 @@ fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<
         // explored only as far as it hasn't been already: a folder a link reached with no depth
         // left is still searched from its own root, which has more.
         let Ok(real) = std::fs::canonicalize(dir) else { return };
-        if explored.get(&real).is_some_and(|&reached| reached >= depth) {
+        // A listing cut short by an earlier root's budget is the exception: a root with budget
+        // left continues it (that root's budget is what is left, so a loop within one root, whose
+        // budget is spent, still stops here).
+        let cut_short = *budget > 0 && listed.get(&real).is_some_and(|l| !l.complete);
+        if !cut_short && explored.get(&real).is_some_and(|&reached| reached >= depth) {
             return;
         }
         // With nothing left in the budget no entry would be kept, so a folder not yet read isn't
@@ -391,26 +405,27 @@ fn scan_font_dirs(roots: &[PathBuf], max_entries: usize) -> HashMap<String, Vec<
             return;
         }
         explored.insert(real.clone(), depth);
-        let subdirs = match listed.entry(real) {
-            Entry::Occupied(entry) => entry.get().clone(),
-            Entry::Vacant(entry) => {
-                let paths = first_entries(dir, *budget);
-                *budget -= paths.len();
-                // One look at each entry: a folder is walked below, anything else is a font when
-                // its name says so. Each file is added once, on the folder's first visit; a
-                // later, deeper visit only continues below it.
-                let mut subdirs = Vec::new();
-                for path in paths {
-                    if path.is_dir() {
-                        subdirs.push(path);
-                    } else if let Some(name) = font_file_name(&path) {
-                        found.entry(name).or_default().push(path);
-                    }
+        let listing = listed.entry(real).or_insert(Listing { subdirs: Vec::new(), kept: 0, complete: false });
+        if !listing.complete {
+            // The entries already kept are the first of the sorted entries, so only those after
+            // them are new, and only they spend this root's budget.
+            let (paths, complete) = first_entries(dir, listing.kept + *budget);
+            let new = paths.get(listing.kept..).unwrap_or_default();
+            *budget -= new.len();
+            // One look at each new entry: a folder is walked below, anything else is a font when
+            // its name says so. Each file is added once; a later, deeper visit only continues
+            // below the folders.
+            for path in new {
+                if path.is_dir() {
+                    listing.subdirs.push(path.clone());
+                } else if let Some(name) = font_file_name(path) {
+                    found.entry(name).or_default().push(path.clone());
                 }
-                entry.insert(subdirs.clone());
-                subdirs
             }
-        };
+            listing.kept += new.len();
+            listing.complete = complete;
+        }
+        let subdirs = listing.subdirs.clone();
         if depth > 0 {
             for path in &subdirs {
                 walk(path, depth - 1, budget, explored, listed, found);
@@ -571,14 +586,15 @@ mod tests {
             for c in list {
                 assert!(c.path.is_absolute(), "{}", c.path.display());
                 assert!(c.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("ttc")), "{}", c.path.display());
-                // The whole path, less the user's own folder: a discovered file sits under the home
-                // (or data) folder, whose name is the user's to choose.
-                let user = ["XDG_DATA_HOME", "HOME"]
+                // The whole path, except for a file under the user's own folders: its folder names
+                // (the home folder, a subfolder a font was copied into) are the user's to choose,
+                // so only its file name, which names the family, is checked.
+                let under_user = ["XDG_DATA_HOME", "HOME"]
                     .iter()
                     .filter_map(std::env::var_os)
                     .map(PathBuf::from)
-                    .find(|d| d.is_absolute() && c.path.starts_with(d));
-                let rest = user.map_or(c.path.as_path(), |d| c.path.strip_prefix(d).unwrap_or(&c.path));
+                    .any(|d| d.is_absolute() && c.path.starts_with(d));
+                let rest = if under_user { c.path.file_name().map(Path::new).unwrap_or(&c.path) } else { c.path.as_path() };
                 let rest = rest.to_string_lossy().to_lowercase();
                 assert!(
                     !["notosanscjk", "notoserifcjk", "sourcehan", "source-han", "adobe", "kozuka", "minion"].iter().any(|b| rest.contains(b)),
@@ -674,6 +690,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         assert_eq!(resolved, [expected], "found below the folder the link reached with no depth left");
+    }
+
+    /// A folder reached from a root that has one entry left is listed only as far as that goes.
+    /// When the folder is a root itself, its own budget continues the listing: the font the first
+    /// visit had no room for is found, and what the first visit kept is not added twice.
+    #[test]
+    fn a_listing_cut_short_by_one_roots_budget_is_continued_by_the_next_root() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-7285-overlap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // A folder of `system` that is also a root of its own, as a font folder reached through a
+        // link would be.
+        let local = root.join("system/a-local");
+        std::fs::create_dir_all(&local).unwrap();
+        // `system` has two entries of its own and a budget of 3, so one is left for `a-local`.
+        std::fs::write(root.join("system/b.txt"), b"not a font").unwrap();
+        // Sorted, `a.txt` is the one entry the first visit keeps.
+        std::fs::write(local.join("a.txt"), b"not a font").unwrap();
+        std::fs::write(local.join("simhei.ttf"), b"font").unwrap();
+        std::fs::write(local.join("simkai.ttf"), b"font").unwrap();
+        let found = scan_font_dirs(&[root.join("system"), local.clone()], 3);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let gb = Script::SimplifiedChinese;
+        assert_eq!(unix_named(gb, ChineseFamily::Hei, &found), [local.join("simhei.ttf")]);
+        assert_eq!(unix_named(gb, ChineseFamily::Kai, &found), [local.join("simkai.ttf")]);
     }
 
     /// A folder with more entries than the budget has left keeps the first names in sorted order,
