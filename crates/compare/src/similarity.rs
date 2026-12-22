@@ -25,6 +25,10 @@ pub fn structural_similarity(a: (&[u8], u32, u32), b: (&[u8], u32, u32)) -> Opti
     if len == 0 || pa.len() < len || pb.len() < len {
         return None;
     }
+    // Unchanged pages need neither luma buffers nor a pass over their Gaussian windows.
+    if pa[..len] == pb[..len] {
+        return Some(1.0);
+    }
     let (la, lb) = (luma(pa.get(..len)?), luma(pb.get(..len)?));
     Some(if w < WINDOW || h < WINDOW { global_ssim(&la, &lb) } else { windowed_ssim(&la, &lb, w) })
 }
@@ -130,7 +134,10 @@ mod tests {
     fn identical_pictures_score_highest_and_more_damage_scores_lower() {
         for (w, h) in [(40, 30), (5, 7)] {
             let a = picture(w, h, |_| 0);
-            let same = structural_similarity((&a, w, h), (&a, w, h)).unwrap_or(0.0);
+            let mut copy = a.clone();
+            copy.extend_from_slice(&[0; 4]); // Outside the declared image.
+            let same = structural_similarity((&a, w, h), (&copy, w, h)).unwrap_or(0.0);
+            assert_eq!(same, 1.0, "identical pixels");
             let flip = |amp: i16| move |i: usize| if i.is_multiple_of(2) { amp } else { -amp };
             let light = picture(w, h, flip(4));
             let heavy = picture(w, h, flip(40));
