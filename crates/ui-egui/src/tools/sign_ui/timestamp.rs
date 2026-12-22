@@ -142,6 +142,8 @@ impl PdfCraftApp {
                 app.notify_fmt("Could not save: {e}", &[("e", &e.to_string())]);
                 return;
             }
+            // The timestamped file holds the applied redactions: the next Save writes in place.
+            app.clear_redaction_counts(doc);
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(&path);
             if let Some(view) = app.views.iter_mut().find(|v| v.id == doc) {
