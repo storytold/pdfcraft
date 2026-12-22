@@ -486,9 +486,8 @@ pub struct PdfCraftApp {
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
     /// Brings the window forward for files from another launch, or flashes its taskbar button,
-    /// and says whether it found the window; without it, or when it doesn't, the window takes
-    /// `ViewportCommand::Focus`, for which winit presses Left Alt for the whole system (Windows,
-    /// #10340). Called on the UI thread.
+    /// and says whether it found the window. If unavailable, request attention instead of
+    /// `ViewportCommand::Focus`, which presses Left Alt system-wide (#10340). Called on the UI thread.
     #[cfg(target_os = "windows")]
     pub raise_window: Option<Box<dyn FnMut() -> bool>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.

@@ -17,9 +17,10 @@ impl PdfCraftApp {
     fn bring_to_front(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         #[cfg(target_os = "windows")]
-        if self.raise_window.as_mut().is_some_and(|raise| raise()) {
-            return;
+        if !self.raise_window.as_mut().is_some_and(|raise| raise()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
+        #[cfg(not(target_os = "windows"))]
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 

@@ -670,7 +670,13 @@ fn a_new_file_from_the_os_brings_the_window_forward_before_it_is_prepared() {
     rig.h.step();
     let commands: Vec<egui::ViewportCommand> = rig.h.output().viewport_output.values().flat_map(|output| output.commands.clone()).collect();
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    #[cfg(not(target_os = "windows"))]
     assert!(commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+    #[cfg(target_os = "windows")]
+    {
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+        assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)), "{commands:?}");
+    }
     assert_eq!(rig.tabs(), 1, "the file is still being prepared");
     rig.release();
     assert_eq!(rig.tabs(), 2);
@@ -678,8 +684,8 @@ fn a_new_file_from_the_os_brings_the_window_forward_before_it_is_prepared() {
 }
 
 /// On Windows the app raises its own window for a file from the OS: the focus command would have
-/// winit press Left Alt for the whole system and fire other programs' shortcuts (#10340). Only when
-/// the app can't find its window does it fall back to the focus command.
+/// winit press Left Alt for the whole system and fire other programs' shortcuts (#10340).
+/// If the raiser misses the window, request attention without synthesizing a key.
 #[cfg(target_os = "windows")]
 #[test]
 fn a_file_from_the_os_raises_the_window_without_the_focus_command() {
@@ -698,7 +704,9 @@ fn a_file_from_the_os_raises_the_window_without_the_focus_command() {
         let commands: Vec<egui::ViewportCommand> = rig.h.output().viewport_output.values().flat_map(|output| output.commands.clone()).collect();
         assert_eq!(raised.load(Ordering::SeqCst), 1, "the app raises its window once");
         assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
-        assert_eq!(commands.contains(&egui::ViewportCommand::Focus), !found, "found {found}: {commands:?}");
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "found {found}: {commands:?}");
+        let attention = egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational);
+        assert_eq!(commands.contains(&attention), !found, "found {found}: {commands:?}");
     }
 }
 
