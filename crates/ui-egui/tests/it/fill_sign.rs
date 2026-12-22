@@ -715,42 +715,54 @@ fn stroked_circles(h: &Harness<'static, PdfCraftApp>) -> Vec<(Pos2, f32)> {
     out
 }
 
-/// #7723: the circle shown around text while it is typed is the one placing it draws, also for
-/// lines typed on their own and for text that wraps at the widest box, on a page turned or not.
+/// #7723: the circle shown around text while it is typed is the one placing it draws, including
+/// wrapping, the PDF's page rotation and UserUnit, and the independent View ▸ Rotate View setting.
 #[test]
 fn the_circle_shown_while_typing_is_where_the_placed_circle_goes() {
     use pdfcraft_engine::BorderShape;
     let wrapping = "A line of text far too long for the widest box a circle can go around, so it wraps";
-    for degrees in [0, 90] {
-        for text in ["12", "First line\nSecond line", wrapping] {
-            let mut h = harness();
-            {
-                let s = h.state_mut();
-                let id = s.views[0].id;
-                s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
-                (s.fill_text_border, s.fill_text_border_shape) = (1.0, BorderShape::Circle);
+    let mut mismatches = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for degrees in [0, 90] {
+            for view_rotation in [0, 90, 180, 270] {
+                for text in ["12", "First line\nSecond line", wrapping] {
+                    let mut h = harness_bytes(fixture.as_bytes());
+                    {
+                        let s = h.state_mut();
+                        let id = s.views[0].id;
+                        s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                        s.views[0].view.rotation = view_rotation;
+                        (s.fill_text_border, s.fill_text_border_shape) = (1.0, BorderShape::Circle);
+                    }
+                    // Keep the displayed page size the same, so every case's typing point stays on screen.
+                    h.set_option("zoom", if unit == 2 { "75" } else { "150" }).unwrap();
+                    h.run_steps(4);
+                    h.execute("sign.fill.text");
+                    click(&mut h, 40.0, 250.0);
+                    h.state_mut().views[0].session.fill_text.as_mut().expect("an open type box").text = text.into();
+                    h.run_steps(2);
+                    let shown = stroked_circles(&h);
+                    commit_typed_text(&mut h);
+                    let r = {
+                        let s = h.state();
+                        let info = &s.session.get(s.views[0].id).unwrap().info;
+                        info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed").rect
+                    };
+                    // Map the actual placed annotation, not a second preview sizing formula. `at` includes UserUnit
+                    // through PageInfo and the independent view rotation through PageXform.
+                    let placed = egui::Rect::from_two_pos(at(&h, r[0], r[1]), at(&h, r[2], r[3]));
+                    let (centre, reach) = (placed.center(), placed.width() / 2.0);
+                    if !shown.iter().any(|(c, out)| c.distance(centre) < 0.5 && (out - reach).abs() < 0.5) {
+                        mismatches.push(format!(
+                            "UserUnit {unit}, page {degrees}°, view {view_rotation}°, {text:?}: placed around {centre:?}, {reach} px out; shown {shown:?}"
+                        ));
+                    }
+                }
             }
-            h.run_steps(4);
-            h.execute("sign.fill.text");
-            click(&mut h, 40.0, 250.0);
-            h.state_mut().views[0].session.fill_text.as_mut().expect("an open type box").text = text.into();
-            h.run_steps(2);
-            let shown = stroked_circles(&h);
-            commit_typed_text(&mut h);
-            let (r, zoom) = {
-                let s = h.state();
-                let info = &s.session.get(s.views[0].id).unwrap().info;
-                let a = info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
-                (a.rect, s.views[0].page_screen_rect(0).expect("on screen").width() / info.pages[0].width)
-            };
-            let centre = at(&h, (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
-            let reach = (r[2] - r[0]) / 2.0 * zoom;
-            assert!(
-                shown.iter().any(|(c, out)| c.distance(centre) < 0.5 && (out - reach).abs() < 0.5),
-                "{degrees}°, {text:?}: placed around {centre:?}, {reach} px out; shown {shown:?}"
-            );
         }
     }
+    assert!(mismatches.is_empty(), "preview differs from placed circles:\n{}", mismatches.join("\n"));
 }
 
 /// Border ▸ None takes an oval or a circle away with its line, from the selected text and for new

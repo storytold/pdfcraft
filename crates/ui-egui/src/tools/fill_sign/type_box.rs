@@ -15,7 +15,7 @@ use pdfcraft_render::DocInfo;
 
 use super::submit_text;
 
-use crate::canvas::PageSession;
+use crate::canvas::{PageGeometry, PageSession};
 
 /// Line height over font size, as the typewriter annotation lays its text out.
 const LINE: f32 = 1.2;
@@ -203,7 +203,14 @@ impl TextEditorHost for TypeBoxHost<'_> {
 
 /// The type box's editor over its page. Returns the edit once it is committed (Cmd+Enter, Tab,
 /// or a press elsewhere on the canvas); Escape or an empty box drops it.
-pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, info: &DocInfo, author: &str) -> Option<Edit> {
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    info: &DocInfo,
+    author: &str,
+    geometry: PageGeometry<'_>,
+) -> Option<Edit> {
     let PageSession { fill_text, fill_text_placement, fill_selection, .. } = session;
     // The page may already have submitted this box while handling the same click. Its lost
     // focus must not queue it again or discard the next box requested by that click.
@@ -249,10 +256,12 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
             BorderShape::Circle => {
                 let rotation = crate::comments::page_rotation(info, tb.page);
                 let o = super::typed_rect(tb.at, host.text, tb.size, rotation, tb.border);
-                let c = page.user_to_view(((o[0] + o[2]) / 2.0) as f32, ((o[1] + o[3]) / 2.0) as f32);
-                let centre = placed.rect.lerp_inside(vec2(c[0] / page.width.max(f32::EPSILON), c[1] / page.height.max(f32::EPSILON)));
-                let radius = (o[2] - o[0]) as f32 / 2.0 * zoom - w / 2.0;
-                painter.add(egui::Shape::circle_stroke(centre, radius, Stroke::new(w, color)));
+                // Map the placed geometry once, including UserUnit and the view's independent rotation.
+                let shown = geometry.xform_of(placed).user_rect_f64(info, tb.page, o);
+                let scale = shown.width() / ((o[2] - o[0]) as f32).max(f32::EPSILON);
+                let w = (tb.border.width as f32 * scale).max(1.0);
+                let radius = (shown.width() - w).max(0.0) / 2.0;
+                painter.add(egui::Shape::circle_stroke(shown.center(), radius, Stroke::new(w, color)));
             }
             // An oval around it, as it will be drawn (half the line outside).
             shape => {
