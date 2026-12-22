@@ -265,7 +265,7 @@ impl Automation {
     }
 
     /// Compare ▸ Overlay: page `other_page` of the older document drawn over page `page` of the
-    /// newer, the old red and the new cyan (or the colours given), so what both draw is black.
+    /// newer, the old red and the new teal (or the colours given), so what both draw is black.
     pub(crate) fn doc_compare_overlay(&self, a: &Args) -> Result<Vec<crate::Content>> {
         use pdfcraft_engine::overlay::{OverlayStyle, PageOverlay, Placement};
         let (old, new) = self.compare_ids(a)?;
@@ -306,7 +306,12 @@ impl Automation {
         }));
         Ok(vec![
             crate::Content::Png { data, width: image.width, height: image.height },
-            crate::Content::Json(json!({ "page": new_page + 1, "other_page": old_page + 1, "warnings": warnings })),
+            crate::Content::Json(json!({
+                "page": new_page + 1,
+                "other_page": old_page + 1,
+                "new_page_at": [-image.request.origin[0], -image.request.origin[1]],
+                "warnings": warnings,
+            })),
         ])
     }
 

@@ -1625,7 +1625,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
-        t("doc_compare_overlay", "Overlay two revisions", "Draw page other_page of the older document (other) over page page of the newer (doc) as a PNG: the old in old_colour (default red), the new in new_colour (default cyan), so what both draw is black and what changed keeps a colour. For drawings, whose text order says little. Pages line up by their top-left corners. A JSON part gives the pages drawn and any warnings, such as content the renderer left out, which would read as a change.")
+        t("doc_compare_overlay", "Overlay two revisions", "Draw page other_page of the older document (other) over page page of the newer (doc) as a PNG: the old in old_colour (default red), the new in new_colour (default teal), so what both draw is black and what changed keeps a colour. For drawings, whose text order says little. Pages line up by their top-left corners. The image is the new page and as much around it as the old page reaches, so what only the old page draws past the new one's edges shows too. A JSON part gives the pages drawn, where the new page's top-left corner is in the image (new_page_at, in pixels) and any warnings, such as content the renderer left out, which would read as a change.")
             .ro()
             .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." },
                 "page": { "type": "integer", "minimum": 1, "description": "Page of the newer document (default 1)." },
