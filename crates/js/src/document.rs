@@ -537,8 +537,10 @@ pub(crate) fn template_object(ctx: &mut Context, name: &str) -> JsObject {
         .build()
 }
 
+const IGNORED_REUSE: &str = "PdfCraft ignores oXObject when spawning a template and cannot reuse page contents.";
+
 /// The request for a page from template `name`, from `spawn`'s arguments starting at `first`:
-/// `(nPage, bRename, bOverlay)` or one object holding them. As in Acrobat, the page is 0 unless
+/// `(nPage, bRename, bOverlay, oXObject)` or one object holding them. As in Acrobat, the page is 0 unless
 /// given, and the fields are renamed and the page laid over unless asked otherwise.
 fn spawn_request(name: String, args: &[JsValue], first: usize, ctx: &mut Context) -> JsResult<Request> {
     let given = arg(args, first);
@@ -561,6 +563,14 @@ fn spawn_request(name: String, args: &[JsValue], first: usize, ctx: &mut Context
         0
     };
     let flag = |v: &JsValue| if v.is_undefined() { true } else { v.to_boolean() };
+    // Neither API can reuse a previous contents object. Avoid evaluating a named getter.
+    let reuse = match named {
+        Some(o) => o.has_property(js_string!("oXObject"), ctx)?,
+        None => args.get(first.saturating_add(3)).is_some_and(|v| !v.is_null() && !v.is_undefined()),
+    };
+    if reuse {
+        host(ctx)?.borrow_mut().notice(IGNORED_REUSE);
+    }
     Ok(Request::SpawnTemplate { name, page, rename: flag(&rename), overlay: flag(&overlay) })
 }
 
@@ -571,7 +581,7 @@ pub(crate) fn get_template(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     Ok(if exists { template_object(ctx, &name).into() } else { JsValue::null() })
 }
 
-/// `this.spawnPageFromTemplate(cTemplate, nPage, bRename, bOverlay)`: the older way to spawn.
+/// `this.spawnPageFromTemplate(cTemplate, nPage, bRename, bOverlay, oXObject)`: the older way to spawn.
 pub(crate) fn spawn_page_from_template(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     // `({ cTemplate, nPage, bRename, bOverlay })` names its arguments, the template included.
     let (name, first) = match arg(args, 0).as_object().filter(|o| !o.is_array()) {
