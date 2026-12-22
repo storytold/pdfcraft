@@ -1,0 +1,13 @@
+[package]
+name = "pdfcraft-layers"
+description = "Layer (optional content group) properties: name, default visibility, lock, print and export state, and new layers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-cos = { workspace = true }
+thiserror = { workspace = true }

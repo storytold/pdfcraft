@@ -79,6 +79,7 @@ pdfcraft-content = { path = "crates/content", version = "0.23.1" }
 pdfcraft-redact = { path = "crates/redact", version = "0.23.1" }
 pdfcraft-print = { path = "crates/print", version = "0.23.1" }
 pdfcraft-xfdf = { path = "crates/xfdf", version = "0.23.1" }
+pdfcraft-layers = { path = "crates/layers", version = "0.23.1" }
 pdfcraft-sign = { path = "crates/sign", version = "0.23.1" }
 pdfcraft-optimize = { path = "crates/optimize", version = "0.23.1" }
 pdfcraft-a11y = { path = "crates/a11y", version = "0.23.1" }

@@ -26,6 +26,7 @@ pdfcraft-audit = { workspace = true }
 pdfcraft-redact = { workspace = true }
 pdfcraft-print = { workspace = true }
 pdfcraft-xfdf = { workspace = true }
+pdfcraft-layers = { workspace = true }
 pdfcraft-sign = { workspace = true }
 pdfcraft-optimize = { workspace = true }
 pdfcraft-a11y = { workspace = true }
