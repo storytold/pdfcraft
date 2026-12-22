@@ -714,3 +714,20 @@ fn a_shift_click_in_the_gutter_extends_to_the_nearest_text() {
     h.run_steps(1);
     assert_eq!(text(&h), Some([NARROW_LEFT[3], NARROW_LEFT[4], &NARROW_RIGHT[0][..1]].join("\n")));
 }
+
+/// The footer margin keeps its text out of a drag through the page's layout too: a drag that ends in the margin
+/// reaches the nearest glyph above it, and setting the margin afterwards leaves that text out of the copy.
+#[test]
+fn a_drag_into_the_footer_margin_stops_above_it() {
+    let mut h = harness(|_| {});
+    // Past the end of the "7" row, under the last digit of the "12" above it.
+    let (from, to) = (glyph(&h, 0), egui::pos2(glyph(&h, 17).x, glyph(&h, 18).y));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12\nPear\t7"));
+    // The bottom 58% of the page: "Pear 7", and not the row above it.
+    h.set_option("selection_footer_percent", "58").unwrap();
+    assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12"), "the selection there was");
+    h.run_steps(60);
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12"), "a new drag");
+}
