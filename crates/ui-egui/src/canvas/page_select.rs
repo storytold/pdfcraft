@@ -90,8 +90,11 @@ impl<'a> PageSelectTool<'a> {
         self
     }
 
-    /// A press asks for the picture under it, unless it is a double click or more, which select text.
+    /// A press asks for the picture under it, unless it is a double click or more, which select text. A press on the
+    /// picture already picked lets it go instead, so a page that is one picture (a scan) can be cleared by clicking it
+    /// again rather than only by clicking off the page (#3651, #6427).
     fn pick(&mut self, pointer: &ToolPointer) {
+        let was = *self.picks.picked;
         self.picks.let_go();
         if pointer.clicks >= 2 {
             return;
@@ -100,8 +103,19 @@ impl<'a> PageSelectTool<'a> {
         let Some(info_page) = self.info.pages.get(*page) else { return };
         let (vx, vy) = xf.screen_to_view(pointer.pos);
         let u = info_page.view_to_user(vx, vy);
-        *self.picks.pending = Some((*page, [f64::from(u[0]), f64::from(u[1])], self.generation));
+        let at = [f64::from(u[0]), f64::from(u[1])];
+        if was.is_some_and(|p| p.page == *page && p.generation == self.generation && rect_contains(p.rect, at)) {
+            return;
+        }
+        *self.picks.pending = Some((*page, at, self.generation));
     }
+}
+
+/// Whether user-space `rect` (corners in any order) holds `at`.
+fn rect_contains(rect: [f64; 4], at: [f64; 2]) -> bool {
+    let (x0, x1) = (rect[0].min(rect[2]), rect[0].max(rect[2]));
+    let (y0, y1) = (rect[1].min(rect[3]), rect[1].max(rect[3]));
+    (x0..=x1).contains(&at[0]) && (y0..=y1).contains(&at[1])
 }
 
 impl CanvasTool for PageSelectTool<'_> {
