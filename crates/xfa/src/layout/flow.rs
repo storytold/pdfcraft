@@ -1,5 +1,6 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
+use super::pager::Pager;
 use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
@@ -332,22 +333,16 @@ impl Layouter<'_> {
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
             // Each instance breaks on its own.
-            self.break_before(sf, depth == 0)?;
+            self.break_before(sf, ctx_parent, depth)?;
             // Overflow steers pages created while this instance (and its descendants) is open.
             // Putting the previous selection back afterwards keeps a later sibling's untargeted
             // break off this master. A descendant's explicit break bumps `preferred_epoch` and
             // stays.
             let overflow_area = sf.overflow_target.as_deref().and_then(|t| self.find_page_area(t));
-            let preferred_before_overflow = self.preferred_area;
-            let epoch_at_overflow = self.preferred_epoch;
-            if let Some(idx) = overflow_area {
-                self.preferred_area = Some(idx);
-            }
+            let before_overflow = self.begin_overflow(overflow_area);
             self.flow_instance(node, sf, (avail, prev_rect), ctx_parent, depth, sib + i)?;
-            if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
-                self.preferred_area = preferred_before_overflow;
-            }
-            self.break_after(sf)?;
+            self.end_overflow(overflow_area, before_overflow);
+            self.break_after(sf, ctx_parent, depth)?;
         }
         Ok(())
     }
@@ -398,38 +393,72 @@ impl Layouter<'_> {
             None => false,
         };
         self.advance(m.top);
-        let mut cur_rect = rect;
-        let mut inner_x = x + m.left;
-        let mut inner_w = (w - m.horizontal()).max(1.0);
-        match sf.layout {
-            Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
-            _ => {
-                let sibs = SomIndices::of(&sf.children);
-                for (ci, child) in sf.children.iter().enumerate() {
-                    if !child.common().presence.occupies() {
-                        continue;
-                    }
-                    let (r, _, _) = self.cursor();
-                    if r != cur_rect && sf.common.w.is_none() {
-                        cur_rect = r;
-                        if framed && let Some(f) = self.frames.last() {
-                            (inner_x, inner_w) = f.inner_width();
-                        }
-                    }
-                    let csib = sibs.at(ci);
-                    if flows_as_subform(child) {
-                        self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
-                        continue;
-                    }
-                    self.flow_instances(child, inner_x, inner_w, &ctx, depth + 1, csib)?;
-                }
-            }
+        let inner = (rect, x + m.left, (w - m.horizontal()).max(1.0));
+        let cols = (sf.layout == Layout::Table).then(|| self.columns(sf, inner.2));
+        let leveled = framed && self.push_level(sf, &ctx, depth + 1, inner.2, cols);
+        let flowed = self.flow_children(sf, &ctx, depth, inner, framed);
+        if leveled {
+            self.levels.pop();
         }
+        flowed?;
         self.advance(m.bottom);
         if framed && let Some(frame) = self.frames.pop() {
             self.finish_frame(frame)?;
         }
         Ok(())
+    }
+
+    /// The children of flowed subform `sf`, laid out from `inner_x`, `inner_w` wide, while the
+    /// flow is in `cur_rect`: its bookend leader first and its bookend trailer last.
+    fn flow_children(
+        &mut self,
+        sf: &Subform,
+        ctx: &Ctx,
+        depth: usize,
+        (mut cur_rect, mut inner_x, mut inner_w): (Rect, f64, f64),
+        framed: bool,
+    ) -> Result<(), XfaError> {
+        self.lay_bookend(sf.bookend_leader.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
+        if sf.layout == Layout::Table {
+            // The leader may have moved the table to a content area of another width.
+            let (r, _, _) = self.cursor();
+            if r != cur_rect
+                && sf.common.w.is_none()
+                && framed
+                && let Some(f) = self.frames.last()
+            {
+                (inner_x, inner_w) = f.inner_width();
+                // Its overflow leader and trailer rows take the columns at that width too.
+                let cols = self.columns(sf, inner_w);
+                self.set_level_cols(cols);
+            }
+            self.flow_table(sf, inner_x, inner_w, ctx, depth)?;
+        } else {
+            let sibs = SomIndices::of(&sf.children);
+            for (ci, child) in sf.children.iter().enumerate() {
+                if !child.common().presence.occupies() {
+                    continue;
+                }
+                let (r, _, _) = self.cursor();
+                if r != cur_rect && sf.common.w.is_none() {
+                    cur_rect = r;
+                    if framed && let Some(f) = self.frames.last() {
+                        (inner_x, inner_w) = f.inner_width();
+                    }
+                }
+                let csib = sibs.at(ci);
+                if flows_as_subform(child) {
+                    self.flow_subform(child, Some((inner_x, inner_w)), ctx, depth + 1, csib)?;
+                    continue;
+                }
+                self.flow_instances(child, inner_x, inner_w, ctx, depth + 1, csib)?;
+            }
+        }
+        // The trailer goes across the subform where it ends, which a move may have changed.
+        if framed && let Some(f) = self.frames.last() {
+            (inner_x, inner_w) = f.inner_width();
+        }
+        self.lay_bookend(sf.bookend_trailer.as_deref(), (inner_x, inner_w), ctx, depth + 1)
     }
 
     pub(super) fn columns(&self, sf: &Subform, inner_w: f64) -> Vec<f64> {
@@ -442,8 +471,7 @@ impl Layouter<'_> {
 
     fn flow_table(&mut self, sf: &Subform, x: f64, inner_w: f64, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         let cols = self.columns(sf, inner_w);
-        let leader =
-            sf.overflow_leader.as_ref().and_then(|name| sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c)));
+        let leader = sf.overflow_leader.as_ref().and_then(|name| table_leader(sf, name));
         // The overflow leader starts each part after the first, before the row that moved.
         let lead = leader.and_then(|li| match sf.children.get(li) {
             Some(Node::Subform(l)) => Some((li, l.as_ref())),
@@ -490,7 +518,7 @@ impl Layouter<'_> {
     /// repeating positioned subform gets one for each row the data or its `occur` gives it, XFA
     /// 3.3, "Repeating Elements using Occurrence Limits", p. 263), each as tall as its own
     /// content; the data rows past them are reported.
-    fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+    pub(super) fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
@@ -511,7 +539,7 @@ impl Layouter<'_> {
     /// repeating subform's `occur` and data instances ([`instance_count`]); one for anything else.
     pub(super) fn instances(&self, node: &Node, parent_som: &str) -> usize {
         let Node::Subform(sf) = node else { return 1 };
-        subform_instances(self.tpl, self.data, sf, parent_som)
+        subform_instances(self.tpl, self.data, sf, parent_som, self.options)
     }
 
     /// [`Self::instances`] for laying `node` out: the count every layout that repeats a subform
@@ -567,5 +595,50 @@ fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f6
         seg_top
     } else {
         limit
+    }
+}
+
+/// The row of table `sf` that its overflow leader `name` names, which the table repeats itself
+/// (`flow_table`).
+pub(super) fn table_leader(sf: &Subform, name: &str) -> Option<usize> {
+    sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c))
+}
+
+/// What an overflow target replaces while its subform flows, put back after it.
+struct BeforeOverflow {
+    preferred: Option<usize>,
+    epoch: u64,
+    pager: Option<Pager>,
+}
+
+impl Layouter<'_> {
+    /// Make `overflow_area` the page area of the pages the subform overflows onto.
+    fn begin_overflow(&mut self, overflow_area: Option<usize>) -> BeforeOverflow {
+        let before = BeforeOverflow {
+            preferred: self.preferred_area,
+            epoch: self.preferred_epoch,
+            // Pages of the overflow target don't move the page sets on: the walk resumes where it was.
+            pager: overflow_area.map(|_| self.pager.clone()),
+        };
+        if let Some(idx) = overflow_area {
+            self.preferred_area = Some(idx);
+        }
+        before
+    }
+
+    /// Undo [`Self::begin_overflow`], unless a break chose another page area meanwhile. The walk
+    /// goes back only if the overflow target moved it there.
+    fn end_overflow(&mut self, overflow_area: Option<usize>, before: BeforeOverflow) {
+        let Some(idx) = overflow_area else { return };
+        if self.preferred_epoch != before.epoch {
+            return;
+        }
+        self.preferred_area = before.preferred;
+        if let Some(pager) = before.pager
+            && self.pager.current().map(|(a, _)| a) == Some(idx)
+            && pager.current().map(|(a, _)| a) != Some(idx)
+        {
+            self.pager = pager;
+        }
     }
 }
