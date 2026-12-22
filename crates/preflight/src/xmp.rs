@@ -90,9 +90,46 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
 /// reserved bindings through the whole tree.
 fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> Result<Option<String>, ()> {
     fn valid_qname(name: &str) -> bool {
+        // XML 1.0 NameStartChar, minus ':'.
+        fn is_ncname_start(character: char) -> bool {
+            matches!(
+                character,
+                'A'..='Z'
+                    | '_'
+                    | 'a'..='z'
+                    | '\u{C0}'..='\u{D6}'
+                    | '\u{D8}'..='\u{F6}'
+                    | '\u{F8}'..='\u{2FF}'
+                    | '\u{370}'..='\u{37D}'
+                    | '\u{37F}'..='\u{1FFF}'
+                    | '\u{200C}'..='\u{200D}'
+                    | '\u{2070}'..='\u{218F}'
+                    | '\u{2C00}'..='\u{2FEF}'
+                    | '\u{3001}'..='\u{D7FF}'
+                    | '\u{F900}'..='\u{FDCF}'
+                    | '\u{FDF0}'..='\u{FFFD}'
+                    | '\u{10000}'..='\u{EFFFF}'
+            )
+        }
+
+        fn is_ncname(name: &str) -> bool {
+            let mut characters = name.chars();
+            let Some(first) = characters.next() else {
+                return false;
+            };
+            is_ncname_start(first)
+                && characters.all(|character| {
+                    is_ncname_start(character)
+                        || matches!(
+                            character,
+                            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
+                        )
+                })
+        }
+
         match name.split_once(':') {
-            Some((prefix, local)) => !prefix.is_empty() && !local.is_empty() && !local.contains(':'),
-            None => !name.is_empty(),
+            Some((prefix, local)) => is_ncname(prefix) && is_ncname(local),
+            None => is_ncname(name),
         }
     }
 
