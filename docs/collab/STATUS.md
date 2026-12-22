@@ -8438,3 +8438,31 @@ on the same tree (10.83 s); clippy red is the known host-env upstream
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land
 (both OPEN); the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `e5067773d8` merged (2026-12-22)
+
+`origin/main` moved 5 commits past `e8278e3f0d` to `e5067773d8` (Merge #10805:
+`SECURITY.md`; Merge #10072: Windows failed-update notice fix/test; 2 files
++46/−29), `.github` and `Cargo.toml`/`Cargo.lock` untouched, `merge-tree` rc 0
+for both branches. Merged `--no-ff` clean: `28e198fde4` on `collab/integration`,
+`e201dc62d4` on `feat/collab-adapter-projection`; trees match (`05add4bb1a`),
+both 0 behind `origin/main`. `.github` (fork base), `Cargo.toml`/`Cargo.lock` and
+pins (upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`)
+untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `28e198fde4`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report,
+license-check, deny (git sources match `allow-git`) and parity green; nextest
+11221 run, 11216 passed (18 slow), 33 skipped, 5 failed — all five are known
+load-bounded timing cases, green isolated on the same tree:
+`forms::many_options_and_values_match_in_linear_time` 0.67 s,
+`edit::forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so` 14.44 s,
+`redact::it::operator_work::named_property_lists_are_read_once_for_a_page` 1.59 s,
+`sign::shared_annotation_arrays_are_judged_in_bounded_time` 8.64 s,
+`redact::a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 33.50 s;
+clippy red is the known host-env upstream `crates/render`
+`src/text/layout.rs:291` under stable 1.99.x (identical in `origin/main`).
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land
+(both OPEN); the local page-room slice 1.37–1.43 is closed.
