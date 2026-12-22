@@ -215,6 +215,7 @@ impl Realm {
                 })
                 .unwrap_or((job.fields, 0, 0));
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
+            let before = timer_ids(ctx);
             let mut out = crate::run::run_in_context(
                 ctx,
                 &job.script,
@@ -253,10 +254,12 @@ impl Realm {
             if out.error.is_none() {
                 out.error = initial.error;
             }
+            out.timers_before_script = before;
             (out, saved)
         } else {
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
-            let out = crate::run::run_in_context(
+            let before = timer_ids(ctx);
+            let mut out = crate::run::run_in_context(
                 ctx,
                 &job.script,
                 &job.event,
@@ -274,6 +277,7 @@ impl Realm {
                 },
                 Limits::default(),
             );
+            out.timers_before_script = before;
             (out, saved)
         };
         if out.error.is_some()
@@ -1329,4 +1333,9 @@ mod review13_tests {
         assert!(!next.calculation_limit_exceeded);
         assert_eq!(next.result.as_deref(), Some("4097"));
     }
+}
+
+/// The ids of the timers `ctx` holds now.
+fn timer_ids(ctx: &crate::Context) -> Vec<u32> {
+    crate::timers::report(ctx).iter().map(|t| t.id).collect()
 }

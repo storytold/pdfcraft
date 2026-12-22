@@ -1301,10 +1301,9 @@ impl Session {
         // Nor may it set a timer there: the timer's script would run later, unchecked, as the
         // document's own (googlarz on #9847). Refused now, while the run that set it is checked,
         // so the document's other timers stay as they are.
-        let sets_timers = console && fill_only && {
-            let known = self.known_timers(id);
-            o.timers.iter().any(|t| !known.contains(&t.id))
-        };
+        // Only timers the supplied script itself set: a fresh realm's document scripts, which run
+        // first in the same job, set the document's own (autocraft-bot on #9847).
+        let sets_timers = console && fill_only && o.timers.iter().any(|t| !o.timers_before_script.contains(&t.id));
         let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(changes_properties) {
             Err(EditError::NotPermitted("changes to the document"))
         } else if sets_timers && !o.execution_refused {

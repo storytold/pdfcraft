@@ -447,6 +447,9 @@ pub struct Outcome {
     /// The timers of a document's retained realm as they stand after the run, in the order they
     /// were set (`app.setInterval`, `app.setTimeOut`); none from a one-off run.
     pub timers: Vec<crate::Timer>,
+    /// The ids of the realm's timers just before the run's own script started, after a fresh
+    /// realm's document scripts ran: those in `timers` that are not here, the script itself set.
+    pub timers_before_script: Vec<u32>,
     /// Layers the script turned on or off (`ocg.state`), as they are now: their places in
     /// [`DocInfo::layers`], and whether each is on.
     pub layers: Vec<(usize, bool)>,

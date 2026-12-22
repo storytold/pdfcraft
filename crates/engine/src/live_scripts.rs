@@ -204,13 +204,6 @@ fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (Ve
 }
 
 impl Session {
-    /// The ids of the timers document `id`'s realm has pending, as far as the viewer knows them.
-    pub(crate) fn known_timers(&mut self, id: DocId) -> Vec<u32> {
-        let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return Vec::new() };
-        let runtime = doc.js_runtime.clone();
-        doc.live.timers(&runtime).iter().map(|d| d.id).collect()
-    }
-
     /// After any script of document `id` ran (a button, the console, a page action, a timer):
     /// keep the timers its realm has, turn layers as it asked, and let a `display` written
     /// into the document win over how page actions and timers showed that field.

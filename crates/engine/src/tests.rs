@@ -15521,6 +15521,37 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().info.outline.is_empty());
 }
 
+/// autocraft-bot on #9847: a fresh realm's document scripts that start the document's own timer
+/// run in the same job as a supplied script, so that timer is not one the caller set: a supplied
+/// value-only script still runs on a fill-only document, also after a refusal reset the realm.
+#[test]
+fn a_document_timer_set_by_its_own_scripts_does_not_refuse_supplied_input() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(scripted_form_with(
+        "function times\\(a, b\\) { return a * b; } var tick = app.setInterval\\('1', 60000\\);",
+    )))
+    .unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, bytes, None).unwrap();
+    let value =
+        |s: &mut Session, v: u32| s.run_supplied_javascript(id, &format!("getField('price').value = {v};"), Some("price"), None, &[]).map(|_| ());
+    assert_eq!(value(&mut s, 3), Ok(()));
+    // A refused property change resets the realm; the next input starts a fresh one.
+    assert!(s.run_supplied_javascript(id, "getField('total').readonly = true;", Some("price"), None, &[]).is_err());
+    assert_eq!(value(&mut s, 4), Ok(()), "the document's own timer is not the caller's");
+    assert_eq!(value(&mut s, 5), Ok(()));
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["5"]);
+}
+
 /// #9844: a script the caller supplies (`js_run`) is the caller's input whatever field it runs as:
 /// on a fill-only document it may fill values in but not change a field's properties, as the
 /// console may not. The document's own button script, run as the click runs it, is not held to that.
