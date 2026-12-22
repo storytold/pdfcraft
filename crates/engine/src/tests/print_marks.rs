@@ -62,7 +62,7 @@ fn marks_the_document_already_has_are_replaced_on_paper() {
 #[test]
 fn printer_marks_are_refused_for_a_print_as_pictures() {
     let (s, id) = session_with(1);
-    let raster = Some(print::Raster { dpi: 72.0, grayscale: false, colour: None });
+    let raster = Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None });
     let settings = print::Settings { raster, ..actual(vec![0]) };
     assert!(matches!(s.print_pdf_marked(id, &settings, Some(&marks())), Err(EditError::Print(m)) if m.contains("as_image")));
     assert!(s.print_pdf_marked(id, &settings, None).is_ok());

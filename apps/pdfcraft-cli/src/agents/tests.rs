@@ -140,8 +140,10 @@ fn a_stale_connection_file_is_no_window() {
     let base = temp("stale");
     let (dir, folder) = (base.join("settings"), base.join("agents"));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    publish(&dir, port, &generate_token().unwrap());
+    // The connected client holds its local port for the test without listening on it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    publish(&dir, client.local_addr().unwrap().port(), &generate_token().unwrap());
     let mut s = sessions(&dir, |_| true, &folder);
 
     assert!(tool(&mut s, "ui_state", json!({})).is_err(), "nothing listens there");

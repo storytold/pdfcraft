@@ -13,7 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::{Edit, FieldValue};
 use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::import_json;
+use pdfcraft_ui_egui::settings::{PdfCraftSettings, import_json};
 
 use crate::control::{info, services_asking};
 use crate::support::AppHarness as _;
@@ -116,7 +116,7 @@ fn a_newer_release_is_offered_for_download() {
 }
 
 /// The desktop app's start, with `settings` applied, and the count of what the source was asked.
-fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<AtomicUsize>) {
+fn started_with(settings: PdfCraftSettings, clock: fn() -> i64) -> (Harness<'static, PdfCraftApp>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let source = counting_source(&calls);
     let h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
@@ -124,7 +124,8 @@ fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<A
         {
             let mut app = app_asking(source);
             app.set_startup_update_check(true);
-            app.apply_settings(&import_json(settings).0);
+            app.session = std::mem::take(&mut app.session).with_clock(clock);
+            app.apply_settings(&settings);
             app
         }
     });
@@ -154,11 +155,11 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
 
     // The same start with the preference left on does ask, so a count of none below means
     // the preference held the check back and not that it hadn't run yet.
-    let (mut h, calls) = started_with("{}");
+    let (mut h, calls) = started_with(PdfCraftSettings::default(), || 0);
     run_until_asked(&mut h, &calls, std::time::Duration::from_secs(30));
     assert_eq!(calls.load(SeqCst), 1, "on, the app asks at start");
 
-    let (mut h, calls) = started_with(r#"{"update_check_at_start": false}"#);
+    let (mut h, calls) = started_with(import_json(r#"{"update_check_at_start": false}"#).0, || 0);
     run_until_asked(&mut h, &calls, std::time::Duration::from_millis(500));
     assert_eq!(calls.load(SeqCst), 0, "nothing is asked at start");
 
@@ -171,6 +172,24 @@ fn the_preference_keeps_the_check_at_start_from_reaching_the_network() {
     settle(&mut h);
     assert_eq!(calls.load(SeqCst), 1);
     assert!(update_dialog_open(&h), "the release the source offered is on screen");
+}
+
+#[test]
+fn an_update_is_offered_automatically_once_per_local_day() {
+    // Just before and after the local midnight supplied by the session clock.
+    let (mut first, _) = started_with(PdfCraftSettings::default(), || 86_399);
+    crate::support::wait_until(&mut first, "first startup offer", |app| app.dialogs.is_open::<UpdatePromptDialog>());
+    let saved = first.state().settings_snapshot();
+    let (mut again, calls) = started_with(saved.clone(), || 86_399);
+    run_until_asked(&mut again, &calls, std::time::Duration::from_millis(500));
+    assert_eq!(calls.load(SeqCst), 0, "a second launch on the same day skips the automatic check");
+    assert!(!update_dialog_open(&again));
+    assert!(again.execute("help.check_updates"));
+    crate::support::wait_until(&mut again, "manually requested offer", |app| app.dialogs.is_open::<UpdatePromptDialog>());
+    assert_eq!(calls.load(SeqCst), 1, "only the manual check asked the release source");
+
+    let (mut next_day, _) = started_with(saved, || 86_400);
+    crate::support::wait_until(&mut next_day, "the next day's startup offer", |app| app.dialogs.is_open::<UpdatePromptDialog>());
 }
 
 #[test]

@@ -26,6 +26,37 @@ fn a_form_inherits_the_text_state_of_the_page_that_draws_it() {
     assert_eq!((r.glyphs, r.forms_rewritten), (6, 1), "{r:?}");
 }
 
+/// A Type 3 font whose matrix moves its glyphs right 5 pt (at 10 pt): the renderer draws the `A`
+/// from x 15, but the box from the matrix's scale alone put it at x 10–15, so a mark over the
+/// drawn glyph neither removed it nor saw it left behind.
+#[test]
+fn a_type3_glyph_is_placed_with_its_whole_font_matrix() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0.5 0] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> >>";
+    let mut doc = one_page(b"BT /T3 10 Tf 10 100 Td (A) Tj ET", "/Font << /T3 7 0 R >>", vec![font.to_vec(), stream("", b"0 0 1000 1000 re f")]);
+    let right = [18.0, 95.0, 30.0, 115.0];
+    assert_eq!(under(&mut doc, 0, &[right]), 1, "the verifier sees the drawn glyph");
+    mark(&mut doc, 0, &[right], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
+}
+
+/// The metrics' box already holds a matrix's vertical translation: the glyph here is drawn at
+/// y 105–115, so a mark wholly above it does not touch it.
+#[test]
+fn a_type3_vertical_translation_is_not_applied_twice() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0.5] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> >>";
+    let mut doc = one_page(b"BT /T3 10 Tf 10 100 Td (A) Tj ET", "/Font << /T3 7 0 R >>", vec![font.to_vec(), stream("", b"0 0 1000 1000 re f")]);
+    assert_eq!(under(&mut doc, 0, &[[5.0, 116.5, 20.0, 125.0]]), 0);
+}
+
+/// A Type 3 font's `/FontBBox` can be a whole em wide while its glyphs are narrow: a mark beside a
+/// narrow glyph, past its advance, does not touch it.
+#[test]
+fn a_type3_font_bbox_does_not_widen_a_narrow_glyph() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [200] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> >>";
+    let mut doc = one_page(b"BT /T3 10 Tf 10 100 Td (A) Tj ET", "/Font << /T3 7 0 R >>", vec![font.to_vec(), stream("", b"0 0 200 1000 re f")]);
+    assert_eq!(under(&mut doc, 0, &[[15.0, 95.0, 40.0, 115.0]]), 0);
+}
+
 /// `1 50 Ts` raises text by 50, the operand before the operator, as the renderer reads it; the
 /// surplus `1` before it is ignored. Reading the first operand put the glyphs 49 pt too low, so a
 /// mark over the text the page shows missed it.

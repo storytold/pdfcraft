@@ -10,7 +10,7 @@ use craft::ui::{
     buttons::Button,
     canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer},
     choice::{Checkbox, Segmented},
-    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _},
+    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     form::{Field, SliderField},
     list::{List, ListRow},
     notices::Notice,
@@ -97,6 +97,10 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
+    /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
+    /// still shows the point the pointer rests on.
+    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -126,6 +130,7 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            hover: None,
         }
     }
 }
@@ -309,8 +314,6 @@ pub(crate) struct MeasureTool<'a> {
     tool: Tool,
     units: crate::units::Unit,
     author: String,
-    /// The pointer's page, point (user space) and snap kind of the last hover or press.
-    hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
     edit: Option<Edit>,
 }
 
@@ -331,10 +334,11 @@ impl<'a> MeasureTool<'a> {
         if view.tool != Some(tool) {
             view.cancel();
             view.tool = Some(tool);
+            view.hover = None;
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), hover: None, edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -365,7 +369,12 @@ impl<'a> MeasureTool<'a> {
             && let Some(last) = self.view.points.last()
         {
             let turned = turn_to_45(kurbo::Point::new(last[0], last[1]), kurbo::Point::new(point[0], point[1]));
-            point = [turned.x, turned.y];
+            let held = [turned.x, turned.y];
+            // Turned off what it snapped to, the point is no longer that target: don't name it.
+            if measure::distance(held, point) > 1e-6 {
+                snap = None;
+            }
+            point = held;
         }
         Some((page, point, snap))
     }
@@ -374,7 +383,7 @@ impl<'a> MeasureTool<'a> {
     fn vertices(&self, with_hover: bool) -> Vec<Point> {
         let mut points = self.view.points.clone();
         if with_hover
-            && let Some((page, p, _)) = self.hover
+            && let Some((page, p, _)) = self.view.hover
             && self.view.page == Some(page)
             && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
         {
@@ -408,7 +417,7 @@ impl CanvasTool for MeasureTool<'_> {
             return ToolAction::Ignored;
         }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
-        self.hover = Some((page, point, snap));
+        self.view.hover = Some((page, point, snap));
         if !takes_clicks(self.view) {
             return ToolAction::Done;
         }
@@ -454,13 +463,13 @@ impl CanvasTool for MeasureTool<'_> {
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.hover = self.locate(pointer.pos, cx);
+        self.view.hover = self.locate(pointer.pos, cx);
         self.refresh_reading();
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.view.cancel();
-        self.hover = None;
+        self.view.hover = None;
     }
 
     fn claims(&self) -> ToolClaims {
@@ -484,7 +493,7 @@ impl CanvasTool for MeasureTool<'_> {
             }
             ToolKey::Cancel => {
                 self.view.cancel();
-                self.hover = None;
+                self.view.hover = None;
                 true
             }
             _ => false,
@@ -492,31 +501,33 @@ impl CanvasTool for MeasureTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(style), Some(page)) = (cx.style(), self.view.page) else { return };
-        if self.view.points.is_empty() {
-            return;
-        }
+        let Some(style) = cx.style() else { return };
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
-        let screen = |p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
-        let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(p)).collect();
-        draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
-        if self.tool == Tool::Area
-            && let (Some(a), Some(b)) = (positions.first(), positions.last())
+        let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        if let Some(page) = self.view.page
+            && !self.view.points.is_empty()
         {
-            draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
+            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+            if self.tool == Tool::Area
+                && let (Some(a), Some(b)) = (positions.first(), positions.last())
+            {
+                draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+            }
+            let side = draw.width(StrokeWidth::Heavy);
+            for &p in &positions {
+                draw.fill(&glyph::dot(p, side), accent);
+            }
         }
-        let side = draw.width(StrokeWidth::Heavy);
-        for &p in &positions {
-            draw.fill(&glyph::dot(p, side), accent);
-        }
-        let Some((hover_page, hover_point, snap)) = self.hover.filter(|(p, ..)| *p == page) else { return };
-        let _ = hover_page;
-        let Some(at) = screen(hover_point) else { return };
+        // The hover outlives the pass that set it, but a pointer that has left the canvas shows none.
+        let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|_| cx.pointer.is_some()) else { return };
+        let Some(at) = screen(hover_page, hover_point) else { return };
         let label = |text: String, at: egui::Pos2, color| {
             let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
             draw.text(rect, &TextRun::new(text).color(color));
         };
+        // Where the next point lands, the first one included (#6116): it snaps before any is placed.
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
             let name = tl!(match kind {
@@ -527,7 +538,10 @@ impl CanvasTool for MeasureTool<'_> {
             });
             label(name.to_string(), at + egui::vec2(cx.slop, -cx.slop * 3.0), good);
         }
-        if let Some(reading) = &self.view.reading {
+        if self.view.page == Some(hover_page)
+            && !self.view.points.is_empty()
+            && let Some(reading) = &self.view.reading
+        {
             label(reading.label.clone(), at + egui::vec2(cx.slop, cx.slop), accent);
         }
     }
@@ -746,10 +760,13 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
-                let out = List::new(tl!("Saved measurements")).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(
-                    ui,
-                    &source,
-                    &mut |&at, icx| {
+                // Let the list take its rows' height so the containing panel can scroll all the controls.
+                let out = List::new(tl!("Saved measurements"))
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::Content)
+                    .natural_height(true)
+                    .selection(Bind::bound(&mut selection))
+                    .show_items(ui, &source, &mut |&at, icx| {
                         let text = listing
                             .measurements
                             .get(at)
@@ -761,8 +778,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             })
                             .unwrap_or_default();
                         ListRow::new(text).striped(icx.at % 2 == 1)
-                    },
-                );
+                    });
                 // Only the pass's own pick selects; a drained event list is empty on a second pass.
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
@@ -867,7 +883,7 @@ fn export_csv(app: &mut PdfCraftApp) {
                 let Some(path) = picked.first_path() else { return };
                 // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
                 let written = match picked {
-                    Picked::Paths(_) => {
+                    Picked::Saved { .. } => {
                         craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
                     }
                     _ => app

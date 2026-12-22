@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crate::support::AppHarness as _;
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use craft::ui::shell::PINNED_FILES_SHOWN;
 use egui_kittest::Harness;
@@ -106,8 +105,10 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     let folder = dir.path();
     let picked = Picked::Paths(vec![PathBuf::from(&folder)]);
     let mut s = session(ScriptedFiles::answering([picked]), |_| {});
-    s.h.get_by_label("Pin Folder…");
-    assert!(s.h.execute("file.pin_folder"));
+    let hint = s.h.get_by_label_contains("such as where your scanner").rect();
+    let heading = s.h.get_by_role_and_label(egui::accesskit::Role::Heading, "Folders").rect();
+    assert!((hint.left() - heading.left()).abs() <= 1.0, "the instructions align with the heading: {hint:?}, {heading:?}");
+    s.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pin a folder…").click();
     s.settle();
     assert_eq!(s.h.state().pinned.folders, std::slice::from_ref(&folder));
     assert_eq!(listed(&s, &folder), ["newer.PDF", "older.pdf"], "newest first; no text files, hidden files or folders");
@@ -116,6 +117,30 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     s.h.get_by_label_contains("older.pdf");
     assert!(s.h.query_by_label_contains("notes.txt").is_none());
     assert!(s.h.query_by_label_contains(".hidden.pdf").is_none());
+}
+
+/// #9035: the age under a pinned file is the time since it was last modified, not the file's
+/// timestamp: a timestamp is about 56 years of seconds, so the buggy age was "56 years ago".
+#[test]
+fn a_pinned_file_says_its_age_not_its_timestamp() {
+    let dir = TempFolder::new("age");
+    dir.file("fresh.pdf", FIXTURE, Duration::from_secs(30));
+    dir.file("recent.pdf", FIXTURE, Duration::from_secs(90));
+    dir.file("old.pdf", FIXTURE, Duration::from_secs(3 * 3600));
+    let folder = dir.path();
+    let pin = folder.clone();
+    let mut s = plain(move |app| {
+        app.pin_folder(&pin);
+    });
+    s.settle();
+    // A row names the file and its age, as "recent.pdf, 1 min ago · 253 B".
+    s.h.get_by_label_contains("fresh.pdf");
+    s.h.get_by_label_contains("recent.pdf");
+    s.h.get_by_label_contains("old.pdf");
+    assert!(s.h.query_by_label_contains("Just now").is_some(), "a file modified 30 seconds ago is just now");
+    assert!(s.h.query_by_label_contains("1 min ago").is_some(), "a file modified 90 seconds ago was 1 minute ago");
+    assert!(s.h.query_by_label_contains("3 h ago").is_some(), "a file modified 3 hours ago was 3 hours ago");
+    assert!(s.h.query_by_label_contains("years ago").is_none(), "the age is not the file's timestamp (56 years ago)");
 }
 
 #[test]
@@ -148,12 +173,35 @@ fn new_scans_appear_without_reopening_home() {
         app.pin_folder(&pin);
     });
     s.settle();
-    assert_eq!(listed(&s, &folder), ["first.pdf"]);
+    s.h.get_by_label_contains("first.pdf");
     dir.file("second.pdf", FIXTURE, Duration::from_secs(5));
-    // The listing is refreshed every few seconds while Home shows.
-    s.h.state_mut().refresh_pinned(1.0e6);
-    s.settle();
+
+    // Model an idle event loop: only process frames the app requests, with no input.
+    let deadline = s.h.ctx.input(|i| i.time) + 12.0;
+    while listed(&s, &folder).len() < 2 {
+        let delay = s.h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let next = s.h.ctx.input(|i| i.time) + delay.as_secs_f64().max(1.0 / 60.0);
+        assert!(next <= deadline, "idle Home has no repaint scheduled to show the new PDF: {delay:?}");
+        s.h.input_mut().time = Some(next);
+        s.settle();
+    }
     assert_eq!(listed(&s, &folder), ["second.pdf", "first.pdf"]);
+}
+
+#[test]
+fn an_unfocused_window_schedules_no_rescan() {
+    let dir = TempFolder::new("unfocused");
+    dir.file("first.pdf", FIXTURE, Duration::from_secs(600));
+    let pin = dir.path();
+    let mut s = plain(move |app| {
+        app.pin_folder(&pin);
+    });
+    s.settle();
+    s.h.input_mut().focused = false;
+    // A wake-up requested while focused may still be pending: step past its deadline.
+    s.h.run_steps(40);
+    let delay = s.h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay >= Duration::from_secs(3600), "an unfocused Home must not wake to rescan: {delay:?}");
 }
 
 #[test]

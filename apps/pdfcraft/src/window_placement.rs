@@ -116,7 +116,13 @@ fn is_minimized_floor(width: f64, height: f64) -> bool {
 }
 
 fn with_hwnd(window: &winit::window::Window, mut action: impl FnMut(&HWND) -> winsafe::SysResult<()>) {
-    let Ok(handle) = window.window_handle() else { return };
+    let handle = match window.window_handle() {
+        Ok(handle) => handle,
+        Err(error) => {
+            log::warn!("could not get the PdfCraft window handle: {error}");
+            return;
+        }
+    };
     let RawWindowHandle::Win32(raw) = handle.as_raw() else { return };
     // Borrow the matching handle from the window thread using winsafe's safe API.
     if let Err(error) = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |hwnd| {

@@ -19,6 +19,7 @@
 
 #[cfg(feature = "mcp")]
 mod agents;
+mod all_or_none;
 #[cfg(feature = "mcp")]
 mod automation_args;
 mod batch;

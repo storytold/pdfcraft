@@ -29,6 +29,8 @@ pub enum ImageEdit {
     /// Grouped Form artwork: draw its content in place, so its text and pictures can be edited
     /// one by one (#2964).
     Ungroup,
+    /// Draw it at this opacity, 0 (transparent) to 1 (opaque).
+    Opacity(f64),
 }
 
 /// Forms ▸ Merge data files into spreadsheet: the field values of each file (FDF, XFDF or a
@@ -109,6 +111,46 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
         p.downcast_ref::<&str>().map(|s| (*s).to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown error".into())
     })
+}
+
+/// Check that `bytes`, about to be written to a file, reopen before anyone writes them (#1698,
+/// #2166): the object reader opens them with `password`, and the renderer, with
+/// `render_password`, finds `pages` pages. `None` takes the object reader's own page count, for
+/// a file whose page count is new (a print layout).
+pub(crate) fn check_reopens(
+    bytes: &Arc<Vec<u8>>,
+    password: Option<&str>,
+    render_password: Option<&str>,
+    pages: Option<usize>,
+) -> Result<(), EditError> {
+    // A print layout is not an edit of the document, so its refusal doesn't speak of one.
+    let reopen = |e: &dyn std::fmt::Display| match pages {
+        Some(_) => EditError::Reopen(e.to_string()),
+        None => EditError::Print(format!("the print-ready PDF could not be reopened: {e}")),
+    };
+    let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| reopen(&e))?;
+    let Some(expected) = pages else {
+        let sheets = pdfcraft_organize::page_count(&cos).map_err(|e| reopen(&e))?;
+        let shown = pdfcraft_render::page_count(bytes.clone(), render_password).map_err(|e| reopen(&e))?;
+        if shown != sheets {
+            return Err(reopen(&format!("it shows {shown} sheets where {sheets} were laid out")));
+        }
+        return Ok(());
+    };
+    pdfcraft_render::check_pages(bytes.clone(), render_password, expected).map_err(|e| reopen(&e))
+}
+
+/// [`guard`], reporting a caught panic on stderr and answering `None` for it. The report names only
+/// the operation `what`: the panic's message comes from arbitrary code and may hold document data.
+pub(crate) fn guard_logged<T>(what: &'static str, f: impl FnOnce() -> T) -> Option<T> {
+    match guard(f) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            // `eprintln!` panics on a broken stderr pipe, which would lose the caller's fallback.
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{what} failed: caught a panic\n"));
+            None
+        }
+    }
 }
 
 /// Validate the signature fields of `cos` (written as `bytes`).

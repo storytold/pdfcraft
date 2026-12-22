@@ -445,11 +445,16 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>) -> Option<String> {
+pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
         match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
-            Merged::Changed(t) => current = Some(t),
+            Merged::Changed(t) => {
+                if let Op::Remove(path) = *op {
+                    removed.push(path.clone());
+                }
+                current = Some(t);
+            }
             Merged::Unchanged => {}
             // Later steps still apply to what merged so far; the reason is in the warnings.
             Merged::Failed => {}
