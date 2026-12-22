@@ -43,6 +43,11 @@ craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/cra
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", features = ["ui"] }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", features = ["cos", "crypt", "filters", "fonts"] }
+# The RFC-0020 live-session contracts (storytold/craft-libs#8139, head 83724dbd — the union of
+# #8139 with the relay/CRDT branch, #8201): the fork pin ADR-0016 §3 allows until the PR lands.
+# `craft-live` has no dependencies of its own, so this takes one rev of the fork's tree and none
+# of the rest of craft-libs moves; drop the fork pin for the merge commit when #8139 lands.
+craft-live = { git = "https://github.com/copoka/craft-libs", version = "0.1.0", rev = "83724dbd82aaa851b807a96b477b43b33e072052" }
 # The writers the Word and RTF exports map onto (storytold/craft-libs#793), at storytold/craft-libs#1467:
 # its font and colour lookups take constant time, as PdfCraft's own writer did. craft-rtf, craft-wordmodel and
 # craft-docx move together: craft_rtf::doc::export takes its own revision's Document.
@@ -98,6 +103,7 @@ pdfcraft-engine = { path = "crates/engine", version = "0.23.1" }
 pdfcraft-platform = { path = "crates/platform", version = "0.23.1" }
 pdfcraft-ui-egui = { path = "crates/ui-egui", version = "0.23.1" }
 pdfcraft-automation = { path = "crates/automation", version = "0.23.1", default-features = false }
+pdfcraft-collab-adapter = { path = "crates/collab-adapter", version = "0.23.1" }
 pdfcraft-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 pdfcraft-prc-render = { path = "crates/prc-render", version = "0.23.1" }

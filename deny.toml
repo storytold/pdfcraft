@@ -41,6 +41,9 @@ unknown-git = "deny"
 # storytold's winprint fork (Windows printing, #1107) to an immutable revision of its own.
 allow-git = [
     "https://github.com/storytold/craft-libs",
+    # ADR-0016 §3: the RFC-0020 live-session contracts (`craft-live`) come from the fork at an
+    # immutable revision until storytold/craft-libs#8139 lands; no other craft-libs crate does.
+    "https://github.com/copoka/craft-libs",
     "https://github.com/storytold/winprint.rs",
     # The reviewed egui 0.37 and winit 0.30.13 fork revisions (immutable pins in Cargo.toml).
     "https://github.com/storytold/egui",

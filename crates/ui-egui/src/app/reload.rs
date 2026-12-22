@@ -97,7 +97,9 @@ impl PdfCraftApp {
             return;
         }
         match change.bytes {
-            Some(bytes) => self.reload_view(ctx, i, bytes),
+            Some(bytes) => {
+                self.replace_document(ctx, i, bytes);
+            }
             // The watch reads every change whole (`document_watch`); one reported by its stamp
             // alone is read here.
             None => self.reload_from_disk(ctx, change.key),
@@ -115,41 +117,11 @@ impl PdfCraftApp {
         match std::fs::read(path) {
             Ok(bytes) => {
                 self.watch.known_as(doc, path, stamp);
-                self.reload_view(ctx, i, Arc::new(bytes));
+                self.replace_document(ctx, i, Arc::new(bytes));
             }
             Err(e) => {
                 let name = self.session.get(doc).map(|d| d.name.clone()).unwrap_or_default();
                 self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-            }
-        }
-    }
-
-    /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
-    /// version that can't be opened leaves the document as it was, and says so. The one place a
-    /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
-        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
-        match self.session.reload(id, bytes) {
-            Ok(()) => {
-                // Whatever was unsaved is gone, so there is nothing left to recover, and no
-                // signature placed since the last save is left to ask about locking (#2149).
-                self.forget_recovery(id);
-                self.placed_signatures.remove(&id);
-                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
-                    view.document_replaced(ctx, &doc.info);
-                }
-                self.share_redaction_state(i);
-                // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
-                // it is shown, as its other script output waits (the frame hands on only the active document's):
-                // its messages and a failure's notice aren't said over another document.
-                if self.active == Some(i) {
-                    let out = self.session.take_js_output(id);
-                    self.handle_js(ctx, id, out);
-                }
-            }
-            Err(e) => {
-                let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
-                self.notify_fmt("Couldn't reload {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
             }
         }
     }
@@ -280,7 +252,7 @@ mod tests {
         app.views.push(twin);
         app.views[0].redactions_applied = 1;
         app.views[1].redactions_applied = 1;
-        app.reload_view(&ctx, 0, Arc::new(fixture(2)));
+        app.replace_document(&ctx, 0, Arc::new(fixture(2)));
         assert_eq!(app.views[1].redactions_applied, 0);
     }
 

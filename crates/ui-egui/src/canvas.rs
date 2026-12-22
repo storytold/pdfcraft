@@ -171,6 +171,58 @@ pub struct DocView {
     shown_boxes: crate::shown_boxes::ShownBoxes,
     /// Everything the page body touches: the tools' and editors' state, the text selection, the pages placed.
     pub session: PageSession,
+    /// Who else is in this document, their selections and the connection's state. A single-user
+    /// document is an empty [`crate::presence::PresenceView`], which draws nothing.
+    pub presence: crate::presence::PresenceView,
+    /// The live room's driver, when this document is shared; `None` for a single-user document.
+    /// It publishes this view's page and reads the room on its cadence, feeding `presence`.
+    pub(crate) room: Option<pdfcraft_collab_adapter::RoomPump>,
+    /// The cabinet this document's Save publishes to, when it is a hosted session; `None` for a
+    /// document saved as a file. It holds the link's `{version, etag}` and the publication queue:
+    /// Save commits instead of writing, and a refusal keeps the room dirty.
+    pub(crate) session_save: Option<pdfcraft_collab_adapter::SessionSave<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The room's replica whose bytes a hosted Save publishes, when the document's edit path is
+    /// in the session: `PdfAdapter::save` is the base every participant applied, so the cabinet's
+    /// copy is the room's, not this window's build. `None` keeps the window's build (increment 1.13).
+    pub(crate) room_base: Option<Box<dyn pdfcraft_collab_adapter::RoomBase>>,
+    /// The room's edit path, when this document joined a session: every window edit is submitted
+    /// through the replica before it is applied, and its entries are applied to the window. `None`
+    /// keeps the single-user edit path unchanged (increment 1.15).
+    pub(crate) replica: Option<Box<dyn pdfcraft_collab_adapter::Replica>>,
+    /// The desktop room this window hosts, when the `collab` feature opened one: the loop over the
+    /// document's own loopback socket, publishing its commits to the cabinet over HTTP, and the
+    /// window's own edit path through that loop (increments 1.24–1.25). `room_tick` serves it once
+    /// a frame, its conflict feeds `save_conflict`, and every edit this view applies is submitted
+    /// through it first. `None` for a single-user document, so the window is exactly the editor it
+    /// was.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted: Option<pdfcraft_collab_adapter::HostedReplica>,
+    /// The page room this window serves (increment 1.29): the loop over the page bridge, driven by
+    /// the page's own clock, with the window's edit path through it. `room_tick` ticks it once a
+    /// frame, its conflict feeds `save_conflict`, and every edit this view applies is submitted
+    /// through it first. `None` for a single-user document and for the desktop's socket room.
+    #[cfg(feature = "collab")]
+    pub(crate) page: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The owner's journal a reader tab's poll fills (increment 1.37): `room_tick` applies each
+    /// queued change to this document through the page room's follow, so a second tab on the same
+    /// `?page-room=` shows the owner's edits without a reload. `None` for the writer tab.
+    #[cfg(feature = "collab")]
+    pub(crate) relay: Option<pdfcraft_collab_adapter::RelayFeed>,
+    /// The page's client of a room somebody else hosts (increment 1.32): the joined
+    /// [`pdfcraft_collab_adapter::ClientRoom`] the web shell attached. `room_tick` ticks it, a
+    /// peer's `Applied` change becomes the window edit that shows it, and File › Save is the
+    /// room's commit. `None` for a single-user document and for the desktop's socket room.
+    #[cfg(feature = "collab")]
+    pub(crate) client: Option<pdfcraft_collab_adapter::ClientRoom>,
+    /// Frames since the replica last read what the relay accepted; the in-process relay has no
+    /// push channel, so the app probes on a slower cadence than presence.
+    pub(crate) replica_ticks: u8,
+    /// The last `409` the cabinet answered the session's Save, as the interface shows it: the room
+    /// has edits the cabinet's copy does not carry, until the operator resolves the copy.
+    pub(crate) save_conflict: Option<String>,
+    /// Ticks since the publication queue was last retried: a cabinet that is down is probed on a
+    /// cadence, not once per presence read.
+    pub(crate) save_ticks: u8,
     /// The momentary tools (Space for the Hand, with Cmd or Alt the Zoom), held across passes by the tool host.
     pub(crate) momentary: Momentary,
     /// The navigation options `momentary` was made with: its Hand and Zoom tools keep them, so a change of the user's
@@ -608,6 +660,208 @@ impl DocView {
         self.view.current
     }
 
+    /// Attach the driver of a joined live session: the view announces the page it turns to and
+    /// its presence pane takes the room from the transport. A single-user document has no driver
+    /// and draws no participants row, exactly as before.
+    pub fn attach_room(&mut self, pump: pdfcraft_collab_adapter::RoomPump) {
+        let me = pump.local();
+        self.presence = crate::presence::PresenceView::join(me.name, crate::presence::role_of(me.access));
+        self.room = Some(pump);
+    }
+
+    /// Attach the cabinet a hosted session's Save publishes to: File › Save commits the document's
+    /// bytes as the cabinet's next version instead of writing a file, and a refused commit leaves
+    /// the room dirty (see [`Self::save_conflict`]). A document without this keeps the ordinary
+    /// file save, exactly as before.
+    pub fn attach_cabinet(&mut self, cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>, file: impl Into<String>) {
+        self.session_save = Some(pdfcraft_collab_adapter::SessionSave::new(cabinet, file));
+        self.save_conflict = None;
+    }
+
+    /// [`Self::attach_cabinet`] for a session rejoining a copy the cabinet already holds: a restart
+    /// that read `CABINET` knows the version and etag the next commit replaces, so the cabinet is
+    /// never started over on top of a copy it has.
+    pub fn attach_cabinet_from_copy(
+        &mut self,
+        cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>,
+        file: impl Into<String>,
+        version: u64,
+        etag: impl Into<String>,
+    ) {
+        self.session_save = Some(pdfcraft_collab_adapter::SessionSave::from_copy(cabinet, file, version, etag));
+        self.save_conflict = None;
+    }
+
+    /// The session's link to the cabinet, when one is attached: the version and etag the cabinet
+    /// holds (the embedding page reports those, and a restart seeds its link from them).
+    pub fn cabinet(&self) -> Option<&pdfcraft_collab_adapter::SessionSave<Box<dyn pdfcraft_collab_adapter::Cabinet>>> {
+        self.session_save.as_ref()
+    }
+
+    /// Attach the room's replica a hosted Save publishes: the document's edits joined the session,
+    /// so `PdfAdapter::save` (what every participant applied) is the base, not the window's build.
+    /// A document without it keeps the ordinary Save path, exactly as before.
+    pub fn attach_room_base(&mut self, base: Box<dyn pdfcraft_collab_adapter::RoomBase>) {
+        self.room_base = Some(base);
+    }
+
+    /// The room's replica a hosted Save publishes, when one is attached.
+    pub fn room_base(&self) -> Option<&dyn pdfcraft_collab_adapter::RoomBase> {
+        self.room_base.as_deref()
+    }
+
+    /// Attach the room's edit path: every edit this view applies is submitted through the replica
+    /// first, and the edit the room accepted is what reaches the window. A document without one
+    /// keeps the single-user edit path, exactly as before.
+    pub fn attach_replica(&mut self, replica: Box<dyn pdfcraft_collab_adapter::Replica>) {
+        self.replica = Some(replica);
+        self.replica_ticks = 0;
+    }
+
+    /// The room's edit path, when this document joined a session.
+    pub fn replica(&self) -> Option<&dyn pdfcraft_collab_adapter::Replica> {
+        self.replica.as_deref()
+    }
+
+    /// Whether this document's edits go through a room: a joined relay session (increment 1.15)
+    /// or the desktop room this window hosts (increment 1.25).
+    pub(crate) fn has_room(&self) -> bool {
+        if self.replica.is_some() {
+            return true;
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if self.hosted.is_some() {
+            return true;
+        }
+        #[cfg(feature = "collab")]
+        if self.page.is_some() {
+            return true;
+        }
+        #[cfg(feature = "collab")]
+        if self.client.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// Run `edit` on the room's edit path, whichever room it is: the joined relay replica, the
+    /// hosted room's own, or the page's. `None` when this document has no room, so the single-user
+    /// path stays.
+    pub(crate) fn with_room_replica<T>(&mut self, edit: impl FnOnce(&mut dyn pdfcraft_collab_adapter::Replica) -> T) -> Option<T> {
+        if let Some(replica) = self.replica.as_mut() {
+            return Some(edit(replica.as_mut()));
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if let Some(hosted) = self.hosted.as_mut() {
+            return Some(edit(hosted));
+        }
+        #[cfg(feature = "collab")]
+        if let Some(page) = self.page.as_mut() {
+            return Some(edit(page));
+        }
+        #[cfg(feature = "collab")]
+        if let Some(client) = self.client.as_mut() {
+            return Some(edit(client));
+        }
+        None
+    }
+
+    /// Whether this document has a room step of its own to undo or redo.
+    pub(crate) fn can_step(&self, undo: bool) -> bool {
+        if let Some(replica) = self.replica.as_deref() {
+            return if undo { replica.can_undo() } else { replica.can_redo() };
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if let Some(hosted) = self.hosted.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(hosted) } else { pdfcraft_collab_adapter::Replica::can_redo(hosted) };
+        }
+        #[cfg(feature = "collab")]
+        if let Some(page) = self.page.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(page) } else { pdfcraft_collab_adapter::Replica::can_redo(page) };
+        }
+        #[cfg(feature = "collab")]
+        if let Some(client) = self.client.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(client) } else { pdfcraft_collab_adapter::Replica::can_redo(client) };
+        }
+        false
+    }
+
+    /// Host this document's own room (increments 1.24, 1.27): the room's loop — socket, journal,
+    /// commit lock and publication — runs on its worker thread, and `room_tick` only reads what it
+    /// reported. The replica it is handed also carries the window's own edit path (increment
+    /// 1.25): every edit this view applies is queued on the room first, and a Save is a request
+    /// whose answer arrives on a later frame. A document without one keeps the single-user app
+    /// exactly as before.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn attach_hosted_room(&mut self, room: pdfcraft_collab_adapter::HostedReplica) {
+        self.hosted = Some(room);
+    }
+
+    /// The room this window hosts, when the `collab` feature opened one.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn hosted_room(&self) -> Option<&pdfcraft_collab_adapter::HostedReplica> {
+        self.hosted.as_ref()
+    }
+
+    /// The address this window's room listens on, when it hosts one.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn hosted_address(&self) -> Option<std::net::SocketAddr> {
+        self.hosted.as_ref().map(pdfcraft_collab_adapter::HostedReplica::address)
+    }
+
+    /// Serve this document's own room through the page bridge (increment 1.29): the page's web
+    /// shell hands the replica it opened, and `room_tick` ticks it on the page's clock. Every edit
+    /// this view applies joins the room's order first, a peer's change becomes the window edit
+    /// that shows it, and File › Save is the room's commit. A document without one keeps the
+    /// single-user app exactly as before.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_room(&mut self, room: pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>) {
+        self.page = Some(room);
+    }
+
+    /// The page room this window serves, when the `collab` feature attached one.
+    #[cfg(feature = "collab")]
+    pub fn page_room(&self) -> Option<&pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>> {
+        self.page.as_ref()
+    }
+
+    /// Attach the owner's journal feed a reader tab's poll fills (increment 1.37): `room_tick`
+    /// applies each queued change through the page room's follow, so this document follows the
+    /// tab that owns the room without reopening. A writer tab never attaches one.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_relay(&mut self, relay: pdfcraft_collab_adapter::RelayFeed) {
+        self.relay = Some(relay);
+    }
+
+    /// The journal feed this view follows, when it is a reader tab.
+    #[cfg(feature = "collab")]
+    pub fn page_relay(&self) -> Option<&pdfcraft_collab_adapter::RelayFeed> {
+        self.relay.as_ref()
+    }
+
+    /// Attach the page's client of a room somebody else hosts (increment 1.32): the web shell
+    /// hands the joined client, `room_tick` ticks it, a peer's change becomes the window edit that
+    /// shows it, and File › Save is the room's commit. The participants row shows the role the
+    /// page was opened with and the socket's state; a single-user document keeps its empty row.
+    #[cfg(feature = "collab")]
+    pub fn attach_client(&mut self, room: pdfcraft_collab_adapter::ClientRoom) {
+        let role = crate::presence::role_of(room.role());
+        self.presence = crate::presence::PresenceView::join(room.actor().to_owned(), role);
+        self.client = Some(room);
+    }
+
+    /// The client room this window follows, when the page attached one.
+    #[cfg(feature = "collab")]
+    pub fn client_room(&self) -> Option<&pdfcraft_collab_adapter::ClientRoom> {
+        self.client.as_ref()
+    }
+
+    /// The cabinet's last `409` for this session's Save: the room is dirty and the cabinet holds
+    /// another copy. `None` when the last Save was accepted or nothing was refused.
+    pub fn save_conflict(&self) -> Option<&str> {
+        self.save_conflict.as_deref()
+    }
+
     /// The fit the view keeps as it resizes.
     pub fn fit(&self) -> Fit {
         self.view.fit
@@ -655,6 +909,22 @@ impl DocView {
             view: PageViewState::from_defaults(&defaults),
             shown_boxes: Default::default(),
             session: PageSession::new(info, highlight_fields),
+            presence: crate::presence::PresenceView::single(),
+            room: None,
+            session_save: None,
+            room_base: None,
+            replica: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted: None,
+            #[cfg(feature = "collab")]
+            page: None,
+            #[cfg(feature = "collab")]
+            relay: None,
+            #[cfg(feature = "collab")]
+            client: None,
+            replica_ticks: 0,
+            save_conflict: None,
+            save_ticks: 0,
             momentary: Momentary::new(NavigationOptions::default()),
             momentary_options: NavigationOptions::default(),
             revisions: PageRevisions::default(),
@@ -987,6 +1257,8 @@ struct PageBodyCx<'a> {
     view_key: u64,
     /// What the page tool reads besides the session; its `pages` is filled from the body each run.
     tools: page_tools::PageToolCx<'a>,
+    /// The document's presence: remote selections are painted under the local overlays.
+    presence: &'a crate::presence::PresenceView,
     /// Animation effects apply (the preference after Reduce Motion), for full screen's transitions.
     animates: bool,
     prefs: &'a comments::CommentPrefs,
@@ -1558,6 +1830,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         parts_out.hovered.as_ref().map(|(owner, _)| owner),
     )
     .show_at(ui, body.rect);
+    // Other people's selections sit over the page and its form base, under the local tools'
+    // overlays: a reader's own selection always wins the pixels it shares with a peer's.
+    crate::presence::paint_remote(ui, body.pages, cx.rotation, cx.sizes, cx.presence);
     let view_picked = session.picked_image;
     let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
     for (page, xf, page_tabs) in &tabs {
@@ -1873,6 +2148,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
     let view = &mut app.views[index];
+    // The local participant's page follows the view, so the room sees where this reader is. A
+    // single-user view ignores it.
+    view.presence.set_page(view.view.current);
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
     let tool = page_tools::seen_tool(&view.session, chosen);
@@ -1932,7 +2210,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
-    let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
+    let DocView { view: state, session, momentary, revisions, reports, page_sizes, presence, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
         info,
@@ -1985,6 +2263,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         sizes: &page_sizes[..],
         view_key,
         tools,
+        presence: &*presence,
         animates: !app.animation_effects.reduced(None),
         present_at,
         veiled,

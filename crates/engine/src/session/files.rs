@@ -607,6 +607,17 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// New PDF bytes of page template `name`'s own page, hidden or visible (Extract Pages of it):
+    /// the revision a `ReviseTemplate` edit can put back.
+    pub fn extract_template(&self, id: DocId, name: &str) -> Result<Arc<Vec<u8>>, EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("extracting pages"));
+        }
+        let out = pdfcraft_organize::extract_template(src, name)?;
+        self.write_new(&out)
+    }
+
     /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
     /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
     /// permissions.

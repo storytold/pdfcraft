@@ -120,6 +120,37 @@ pub fn set_template_hidden(doc: &mut Document, name: &str, hidden: bool) -> Resu
     write_tree(doc, to, target)
 }
 
+/// Revise template `name`'s own page: what it shows becomes page 0 of `src`, as Replace Pages
+/// does for a page of the document. The template keeps its name, its place in the name tree and
+/// the page's links, comments and form widgets; only what the page draws changes.
+pub fn revise_template(doc: &mut Document, name: &str, src: &Document) -> Result<(), OrganizeError> {
+    let page = template_page(doc, name)?;
+    if page_count(src)? == 0 {
+        return Err(OrganizeError::Invalid("the revision has no page".into()));
+    }
+    crate::replace_shown(doc, &[page], src, &[0])
+}
+
+/// A one-page PDF of template `name`'s own page (Extract Pages of it), hidden or visible. Its
+/// page is the revision a [`revise_template`] can put back: the undo of a template change.
+pub fn extract_template(doc: &Document, name: &str) -> Result<Document, OrganizeError> {
+    let page = template_page(doc, name)?;
+    let mut src = doc.clone();
+    let mut order = walk(&src)?;
+    let index = match order.iter().position(|(r, _)| *r == page) {
+        Some(index) => index,
+        None => {
+            // A hidden template's page is not in the tree: put it at the end of a copy, as
+            // `spawn_template` does, so Extract can copy it like any page.
+            src.update_dict(page, |d| d.set(b"Type".to_vec(), Object::name("Page")))?;
+            order.push((page, fallback_attributes(&order)));
+            rebuild(&mut src, &order)?;
+            order.len().saturating_sub(1)
+        }
+    };
+    crate::extract_pages(&src, &[index])
+}
+
 /// The page template `name` names, hidden or visible.
 fn template_page(doc: &Document, name: &str) -> Result<ObjRef, OrganizeError> {
     [&b"Templates"[..], b"Pages"]

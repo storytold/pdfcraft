@@ -19,6 +19,40 @@ pub fn pdf_pages(count: usize) -> Vec<u8> {
         objs.push(objs[2].clone());
     }
     objs[1] = format!("<< /Type /Pages /Kids [{}] /Count {count} >>", kids.join(" ")).into_bytes();
+    assemble(&objs)
+}
+
+/// A one-page PDF that names a hidden page template `Blank`, whose own page is 200 x 300 pt and
+/// shows "Template".
+pub fn pdf_template() -> Vec<u8> {
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(Blank) 5 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        b"<< /Type /Template /MediaBox [0 0 200 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        stream("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET"),
+        stream("BT /F1 24 Tf 20 150 Td (Template) Tj ET"),
+    ])
+}
+
+/// A one-page PDF whose page is 400 x 500 pt and shows "Other": a template's revision.
+pub fn pdf_other() -> Vec<u8> {
+    assemble(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 400 500] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec(),
+        stream("BT /F1 24 Tf 20 250 Td (Other) Tj ET"),
+    ])
+}
+
+fn stream(body: &str) -> Vec<u8> {
+    format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes()
+}
+
+/// The document bytes for `objects`, with an xref table so no repair banner covers a dialog.
+fn assemble(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {

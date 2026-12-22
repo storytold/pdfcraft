@@ -206,6 +206,7 @@ impl Edit {
             Edit::SpawnTemplate { name, .. } => Label::with("Add a page from template {name}", name.as_str()),
             Edit::SetTemplateHidden { name, hidden: false } => Label::with("Show template {name}", name.as_str()),
             Edit::SetTemplateHidden { name, hidden: true } => Label::with("Hide template {name}", name.as_str()),
+            Edit::ReviseTemplate { name, .. } => Label::with("Revise template {name}", name.as_str()),
             Edit::ReplacePages { pages, .. } => plural("Replace page", "Replace pages", pages.len()),
             Edit::SetPageBox { pages, which: PageBox::Crop, .. } => plural("Crop page", "Crop pages", pages.len()),
             Edit::SetPageBox { .. } => Label::of("Set page boxes"),
@@ -249,15 +250,15 @@ impl Edit {
                 pdfcraft_measure::groups::GroupEdit::Delete { .. } => "Delete measurement group",
                 pdfcraft_measure::groups::GroupEdit::Assign { .. } => "Move to measurement group",
             }),
-            Edit::AddAnnotation(a) => Label::of(add_annotation(&a.shape)),
+            Edit::AddAnnotation(a) | Edit::AddAnnotationNamed(a, _) => Label::of(add_annotation(&a.shape)),
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
             Edit::AddModel3d { .. } => Label::of("Add 3D model"),
             Edit::DeleteAnnotation { .. } => Label::of("Delete comment"),
             Edit::PasteComments { .. } => Label::of("Paste comments"),
             Edit::SetAnnotationContents { .. } => Label::of("Edit comment"),
-            Edit::ReplyToAnnotation { .. } => Label::of("Reply"),
+            Edit::ReplyToAnnotation { .. } | Edit::ReplyToAnnotationNamed { .. } => Label::of("Reply"),
             // The state's name is part of the wording: a language may need to agree it with the rest.
-            Edit::SetAnnotationStatus { state, .. } => Label::of(match state {
+            Edit::SetAnnotationStatus { state, .. } | Edit::SetAnnotationStatusNamed { state, .. } => Label::of(match state {
                 ReviewState::None => "Set status None",
                 ReviewState::Accepted => "Set status Accepted",
                 ReviewState::Rejected => "Set status Rejected",
