@@ -18,6 +18,11 @@ pdfcraft-xfa = { workspace = true }
 craft-image-codecs = { workspace = true }
 craft-jpeg = { workspace = true }
 craft-tiff = { workspace = true }
+# OpenXPS packages are OPC (ZIP + XML) containers.
+craft-opc = { workspace = true }
+craft-xml = { workspace = true }
+# Font metrics of the fonts embedded in OpenXPS pages.
+skrifa = "0.44"
 # Keep `image` (no codec features) only for `imageops::resize` of soft masks in `extract.rs`.
 image = { version = "0.25", default-features = false }
 thiserror = { workspace = true }
