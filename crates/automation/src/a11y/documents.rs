@@ -36,8 +36,9 @@ impl Automation {
     pub(crate) fn pdfa_verify(&self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let doc = self.doc(a)?;
+        // A document that could not be read was not checked: an error, never `compliant`.
         let issues: Vec<Value> = doc
-            .pdfa_verify(level)
+            .pdfa_verify(level)?
             .iter()
             .map(|i| json!({ "clause": i.clause, "message": i.message, "page": i.page.map(|p| p + 1), "fixable": i.fixable }))
             .collect();
@@ -51,7 +52,8 @@ impl Automation {
     }
 
     pub(crate) fn print_readiness(&self, a: &Args) -> Result<Value> {
-        let report = self.doc(a)?.print_readiness();
+        // A document that could not be read was not checked: an error, never a clean report.
+        let report = self.doc(a)?.print_readiness()?;
         let findings: Vec<Value> =
             report.findings.iter().map(|f| json!({ "id": f.id, "severity": f.severity, "message": f.message, "page": f.page })).collect();
         let pages: Vec<Value> = report
@@ -97,14 +99,47 @@ impl Automation {
             "fonts_not_embedded": report.fonts_not_embedded,
             "pdfa_issues": pdfa,
             "resolution_unknown": report.resolution_unknown,
+            "overprint": {
+                "asks": report.overprint.asks(),
+                "proven": report.overprint.proven(),
+                "page": report.overprint.page,
+                "object": report.overprint.object,
+                "unwalked": report.overprint.unwalked,
+            },
         }))
+    }
+
+    pub(crate) fn print_inks(&self, a: &Args) -> Result<Value> {
+        let Some(list) = self.doc(a)?.inks() else {
+            return Err(ToolError::Failed("the document has no object graph to read inks from".into()));
+        };
+        let inks: Vec<Value> = list
+            .inks
+            .iter()
+            .map(|i| json!({ "name": i.name, "process": i.process, "alternates": i.alternates, "pages": i.pages.iter().map(|p| p + 1).collect::<Vec<_>>() }))
+            .collect();
+        Ok(json!({ "inks": inks, "dropped": list.dropped, "complete": list.complete }))
     }
 
     pub(crate) fn pdfa_convert(&mut self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let id = self.doc(a)?.id;
-        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::ConvertPdfA { level })?;
-        Ok(with_warnings(self.pdfa_verify(a)?, warnings))
+        let mut warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::ConvertPdfA { level })?;
+        let out = self.pdfa_verify(a)?;
+        // Problems conversion can't fix keep the file from gaining a new identification as PDF/A
+        // (#6845). One that already declared a PDF/A level keeps that identification, so the
+        // warning names what it kept rather than saying the file isn't identified.
+        if out["compliant"] == false {
+            warnings.push(if let Some(kept) = out["declared"]["pdfa"].as_str() {
+                format!("kept its earlier {kept} identification: the file still has problems conversion can't fix")
+            } else {
+                format!(
+                    "not identified as {}: the file still has problems conversion can't fix, so conversion added no PDF/A identification",
+                    level.label()
+                )
+            });
+        }
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn action_list(&self) -> Result<Value> {
@@ -222,18 +257,17 @@ impl Automation {
             .take(limit)
             .map(|ch| json!({ "kind": ch.kind.label().to_lowercase(), "old": side(&ch.old), "new": side(&ch.new) }))
             .collect();
-        let visual: Vec<Value> = if a.opt_bool("visual")?.unwrap_or(false) {
-            self.session
-                .compare_visual_on_pages(old, new, 72.0, &pages)
-                .map_err(failed)?
-                .iter()
-                .map(|(p, r)| json!({ "page": p + 1, "rect": r2(r) }))
-                .collect()
+        let shown = if a.opt_bool("visual")?.unwrap_or(false) {
+            self.session.compare_visual_pages(old, new, 72.0, &pages).map_err(failed)?
         } else {
             Vec::new()
         };
+        let visual: Vec<Value> = shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "rect": r2(r) }))).collect();
+        let similarity: Vec<Value> =
+            shown.iter().map(|p| json!({ "page": p.page + 1, "ssim": p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0) })).collect();
         Ok(json!({
             "visual": visual,
+            "similarity": similarity,
             "identical": c.identical(),
             "replaced": c.count(Kind::Replaced),
             "inserted": c.count(Kind::Inserted),

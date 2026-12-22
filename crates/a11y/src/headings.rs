@@ -268,7 +268,26 @@ fn sub<'a>(doc: &Document, d: Option<&'a Dict>, key: &[u8]) -> Option<Held<'a>> 
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     let res = sub(doc, Some(page), b"Resources");
-    let res = res.as_ref().and_then(Held::dict);
+    mcid_texts_in(doc, res.as_ref().and_then(Held::dict), &page_content(doc, page))
+}
+
+/// [`mcid_texts`] for the marked content of a form XObject, which numbers its marked content on
+/// its own: the text each id shows in `form`'s content, read with its `/Resources`, or the page's
+/// when it has none. Empty when `form` isn't a stream or doesn't decode within a page's allowance.
+pub(crate) fn form_mcid_texts(doc: &Document, form: ObjRef, page: Option<&Dict>) -> HashMap<i64, String> {
+    let target = doc.get(form);
+    let Object::Stream(s) = &*target else { return HashMap::new() };
+    // Through the document, so a `/DecodeParms` given by reference is read.
+    let Ok((data, _)) = pdfcraft_cos::DecodeBudget::page().decode_with_damage(doc, s, usize::MAX) else { return HashMap::new() };
+    let res = match s.dict.get(b"Resources") {
+        Some(_) => sub(doc, Some(&s.dict), b"Resources"),
+        None => sub(doc, page, b"Resources"),
+    };
+    mcid_texts_in(doc, res.as_ref().and_then(Held::dict), &data)
+}
+
+/// The text each marked-content id shows in decoded `content` drawn with resources `res`.
+fn mcid_texts_in(doc: &Document, res: Option<&Dict>, content: &[u8]) -> HashMap<i64, String> {
     let (fonts, props) = (sub(doc, res, b"Font"), sub(doc, res, b"Properties"));
     let (fonts, props) = (fonts.as_ref().and_then(Held::dict), props.as_ref().and_then(Held::dict));
     let mut metrics: HashMap<Vec<u8>, std::rc::Rc<Metrics>> = HashMap::new();
@@ -286,7 +305,7 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     let mut saved: Vec<(TextState, Matrix, Matrix)> = Vec::new();
     let mut unsaved = 0usize;
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
-    for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
+    for op in pdfcraft_content::parse(content).ops {
         crate::count_mark_reads(1);
         let id = stack.last().copied().flatten();
         match op.op.as_slice() {
