@@ -85,7 +85,7 @@ never been measured side by side with Acrobat, and the first public releases (0.
 ### Weights
 
 Feature breadth weights the checklist's tiers by how much Acrobat users rely on them: **P0 50%,
-P1 30%, P2 15%, P3 5%** → 0.50 × 94.2 + 0.30 × 61.0 + 0.15 × 12.6 + 0.05 × 2.3 ≈ **67%**.
+P1 30%, P2 15%, P3 5%** → 0.50 × 94.2 + 0.30 × 61.0 + 0.15 × 12.3 + 0.05 × 2.3 ≈ **67%**.
 
 Ready for real work weights the areas by how often an Acrobat Pro user reaches for them (judgement:
 Adobe publishes no usage data): view 16%, comment 12%, edit 12%, organize 10%, forms 10%,
@@ -302,7 +302,7 @@ licensed OCR or AI model.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-22 | minor | M11 #10639: `optimize.pdfe` became partial (exact PDF/E-1 declaration identification only). K Optimize and standards 15 shipped + 12 partial of 58 (36.2%), specialist 131 + 31 of 311 (47.1%), all 423 + 76 of 808 (57.1%); P2 tier breadth 12.6%, all/specialist tier-weighted breadth remains ≈67%/≈63%. Readiness estimates unchanged. |
+| 2026-12-22 | minor | M11 #10639: `optimize.pdfe` became partial (exact PDF/E-1 declaration identification only). K Optimize and standards 15 shipped + 12 partial of 58 (36.2%), specialist 131 + 31 of 311 (47.1%), all 423 + 76 of 808 (57.1%); P2 tier breadth 12.3%, all/specialist tier-weighted breadth remains ≈67%/≈63%. Readiness estimates unchanged. |
 | 2026-10-26 | minor | K Optimize and standards no longer lists monochrome downsampling as missing (black-and-white images above 450 ppi are averaged down to 300). Scores and estimates unchanged. |
 | 2026-10-26 | minor | `optimize.mono-compression` became partial (CCITT Group 4), counted on the table's own measurement: K Optimize and standards 15 shipped and 11 partial of 58 (35.3%), no longer listing CCITT as missing; breadth 57.0% unweighted (423 + 75 of 808), mainstream 63.3% (292 + 45 of 497). Estimates unchanged. |
 | 2026-10-25 | minor | Localization current state: Arabic catalogs stay logical, Arabic/Kurdish labels take an explicit RTL direction, and stock chrome mirrors; native/browser RTL input, IME and complex workflows remain unqualified. Native Simplified Chinese uses LXGW WenKai Lite; the web build has no Hans face. Scores and estimates unchanged. |
