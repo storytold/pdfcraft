@@ -1,6 +1,7 @@
 //! Acrobat JavaScript in the shell: what scripts ask for (alerts, printing, navigation, links),
 //! and the JavaScript console's state.
 
+use craft::print::ui::HostedPrint;
 use craft::theme::variant::Tone;
 use craft::ui::notices::{NoticeEnd, PostedNotice};
 use craft::ui::runtime::{frame, toast::ToastId};
@@ -275,6 +276,13 @@ impl PdfCraftApp {
         if self.modal_open() {
             return;
         }
+        // So did the rest of a text field's Mouse Up scripts, held by the Print dialog (#8685).
+        if let Some((id, field, identity, scripts)) = self.mouse_up_waiting.take() {
+            self.run_mouse_up_scripts(ctx, id, &field, identity, scripts);
+            // What they started or opened is seen to on the next frame, which no input may bring.
+            frame::request_repaint_after(ctx, 0.0);
+            return;
+        }
         let Some((i, id)) = self.active_ids() else { return };
         let now_ms = ctx.input(|input| input.time) * 1000.0;
         let page = self.views[i].current();
@@ -395,9 +403,16 @@ impl PdfCraftApp {
     /// Run the JavaScript a click on text field `field`'s widget runs, `scripts` in order (#8685):
     /// its Mouse Up action's, then that of each action chained after it, as its Mouse Up event
     /// runs them. Each runs as a push button's script does, so its questions are asked, and the
-    /// next waits for it. Nothing follows a script that doesn't start (the typing was refused,
-    /// another script is active, JavaScript is off) or whose run is dropped.
+    /// next waits for it, and for the Print dialog when it asked for that. Nothing follows a script
+    /// that doesn't start (the typing was refused, another script is active, JavaScript is off) or
+    /// whose run is dropped.
     pub(crate) fn run_mouse_up_scripts(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
+        // The Print dialog shows and prints the active document, as it is, until it closes. These scripts could open
+        // another or change this one, so they wait, as a page's actions do under a dialog (`script_tick`).
+        if self.dialogs.is_open::<HostedPrint>() {
+            self.mouse_up_waiting = Some((id, field.to_owned(), identity, scripts));
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut scripts = scripts.into_iter();
@@ -413,16 +428,28 @@ impl PdfCraftApp {
             });
             self.start_ui_script_then(id, &script, Some(field), Some(identity), then);
         }
-        // The web build runs each script here, in turn. With JavaScript off the first says so, and
-        // the rest don't run.
         #[cfg(target_arch = "wasm32")]
-        for script in scripts {
+        self.run_mouse_up_scripts_here(ctx, id, field, identity, scripts);
+    }
+
+    /// [`Self::run_mouse_up_scripts`] in the web build, which runs each script here, in turn.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn run_mouse_up_scripts_here(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
+        let mut scripts = scripts.into_iter();
+        while let Some(script) = scripts.next() {
             if !self.commit_form_typing(ctx) {
                 return;
             }
-            self.run_button_script_target(ctx, id, field, Some(identity), &script);
-            if !self.session.javascript() {
+            // The engine checks these before it runs a script. Its error alone doesn't tell a script that never
+            // started, which ends the chain, from one that ran and was refused, which doesn't.
+            let clicked = |f: &pdfcraft_engine::FormField| f.name == field && pdfcraft_engine::js::field_object_id(f.obj) == identity;
+            let starts = self.session.javascript() && self.session.get(id).is_some_and(|d| d.form.iter().any(clicked));
+            self.run_script_here(ctx, id, field, Some(identity), &script);
+            if !starts {
                 return;
+            }
+            if self.dialogs.is_open::<HostedPrint>() {
+                return self.run_mouse_up_scripts(ctx, id, field, identity, scripts.collect());
             }
         }
     }
@@ -603,16 +630,13 @@ mod doc_error_notice_tests {
 #[cfg(test)]
 mod script_here_tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
-    /// A text field's Mouse Up chain as the web build runs it: when one script focuses a field and
-    /// the next writes it, the one after them reads that value, not the text its editor opened
-    /// with (#8685).
-    #[test]
-    fn a_chain_run_here_keeps_a_value_written_to_the_field_being_edited() {
-        let ctx = egui::Context::default();
+    /// An app with a one-page document whose only field is the text field `t`, and that field's identity.
+    fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId, u64) {
         let mut app = PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
-        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
         let id = app.active_ids().unwrap().1;
         let field = pdfcraft_engine::Edit::AddField {
             page: 0,
@@ -621,11 +645,88 @@ mod script_here_tests {
             name: Some("t".into()),
         };
         app.session.apply(id, field).unwrap();
-        for script in ["getField('t').setFocus();", "getField('t').value = 'new';", "getField('t').value += '!';"] {
-            // What a click does before each script.
-            assert!(app.commit_form_typing(&ctx));
-            app.run_script_here(&ctx, id, "t", None, script);
-        }
+        let identity = pdfcraft_engine::js::field_object_id(app.session.get(id).unwrap().form[0].obj);
+        (app, id, identity)
+    }
+
+    fn chain(scripts: &[&str]) -> Vec<String> {
+        scripts.iter().map(|script| (*script).to_owned()).collect()
+    }
+
+    /// A text field's Mouse Up chain as the web build runs it: when one script focuses a field and
+    /// the next writes it, the one after them reads that value, not the text its editor opened
+    /// with (#8685).
+    #[test]
+    fn a_chain_run_here_keeps_a_value_written_to_the_field_being_edited() {
+        let ctx = egui::Context::default();
+        let (mut app, id, identity) = app(&ctx);
+        let scripts = chain(&["getField('t').setFocus();", "getField('t').value = 'new';", "getField('t').value += '!';"]);
+        app.run_mouse_up_scripts_here(&ctx, id, "t", identity, scripts);
         assert_eq!(app.session.get(id).unwrap().form[0].value, ["new!"]);
+    }
+
+    /// As on the desktop, a chain run here ends at a script that doesn't start, which says why once, and goes on
+    /// after one that ran and was refused (#8685).
+    #[test]
+    fn a_chain_run_here_ends_at_a_script_that_does_not_start() {
+        let ctx = egui::Context::default();
+        let (mut app, id, identity) = app(&ctx);
+        // The document doesn't have the field any more (a full save gives its objects new numbers), or JavaScript is off.
+        for (identity, javascript) in [(identity ^ 1, true), (identity, false)] {
+            app.session.set_javascript(javascript);
+            app.posted_notices.clear();
+            app.run_mouse_up_scripts_here(&ctx, id, "t", identity, chain(&["1;", "2;", "3;"]));
+            assert_eq!(app.posted_notices.len(), 1, "{:?}", app.posted_notices);
+        }
+        app.session.set_javascript(true);
+        // More resets than one script may ask for: it runs, and its changes are refused.
+        let refused = "for (var i = 0; i < 100; i++) this.resetForm();";
+        app.run_mouse_up_scripts_here(&ctx, id, "t", identity, chain(&[refused, "getField('t').value = 'next';"]));
+        assert_eq!(app.session.get(id).unwrap().form[0].value, ["next"]);
+    }
+
+    /// Run a chain that asks to print, then opens an attached PDF: `here` as the web build runs it. While the Print
+    /// dialog is open, the next script waits; once it has closed, it runs.
+    fn waits_for_the_print_dialog(here: bool) {
+        let ctx = egui::Context::default();
+        let (mut app, id, identity) = app(&ctx);
+        app.printer_source = Some(std::sync::Arc::new(Vec::new));
+        let bytes = app.session.create_blank(100.0, 100.0, 1).unwrap().to_vec();
+        let attach = pdfcraft_engine::Edit::AddAttachment { name: "other.pdf".into(), bytes, description: None, mime: None };
+        app.session.apply(id, attach).unwrap();
+        let scripts = chain(&["this.print();", "this.exportDataObject({cName: 'other.pdf', nLaunch: 2});"]);
+        if here {
+            app.run_mouse_up_scripts_here(&ctx, id, "t", identity, scripts);
+        } else {
+            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts);
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !app.dialogs.is_open::<HostedPrint>() && Instant::now() < deadline {
+            app.poll_script_dialog(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.dialogs.is_open::<HostedPrint>(), "the first script opened the Print dialog");
+        app.script_tick(&ctx);
+        assert_eq!(app.active_ids().unwrap().1, id, "the dialog still shows the document that asked to print");
+        assert!(app.script_pending.is_none(), "the next script waits");
+        app.dialogs.cancel::<HostedPrint>(&ctx);
+        while app.views.len() < 2 && Instant::now() < deadline {
+            app.poll_script_dialog(&ctx);
+            app.script_tick(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.views.len(), 2, "the next script ran once the dialog had closed");
+    }
+
+    /// The Print dialog shows and prints the active document as it is until it closes, so the next script of the
+    /// chain, which may open another or change this one, waits for it (#8685).
+    #[test]
+    fn a_chain_waits_for_the_print_dialog_it_opened() {
+        waits_for_the_print_dialog(false);
+    }
+
+    #[test]
+    fn a_chain_run_here_waits_for_the_print_dialog_it_opened() {
+        waits_for_the_print_dialog(true);
     }
 }

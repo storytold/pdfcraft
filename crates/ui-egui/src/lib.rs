@@ -641,6 +641,9 @@ pub struct PdfCraftApp {
     pub js_console: js_ui::JsConsole,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) script_pending: Option<script_dialog::Pending>,
+    /// The rest of a text field's Mouse Up scripts while they wait for the Print dialog to close: the document, the
+    /// field's name and identity, and the scripts in order (#8685).
+    pub(crate) mouse_up_waiting: Option<(DocId, String, u64, Vec<String>)>,
     /// The JavaScript dialog open (the console, the document's scripts), if any.
     pub js_dialog: Option<js_dialogs::JsDialog>,
     pub a11y: a11y_ui::A11yState,
