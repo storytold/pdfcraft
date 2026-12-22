@@ -275,6 +275,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-21 (M6, #8701)** AcroForm scripts can use the standard font name constants.
+
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-12-21 (M12, #8333)** Direct FormCalc descendant steps count matches among siblings of the first match.

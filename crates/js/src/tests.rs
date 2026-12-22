@@ -97,6 +97,32 @@ fn nested_calculate_now_calls_cost_one_pass() {
     assert!(!outcome.calculation_limit_exceeded && outcome.error.is_none(), "{outcome:?}");
 }
 
+/// Form scripts may already use the global name font for a string (#8701).
+#[test]
+fn scripts_can_reassign_the_font_global() {
+    let event = Event::field("Calculate", "total", "");
+    for script in ["var font = 'Helv'; event.value = font", "font = 'Helv'; event.value = font"] {
+        let out = go(script, &event);
+        assert_eq!(out.error, None);
+        assert_eq!(out.value, "Helv", "{script}");
+    }
+    let out = run("event.value = font", &event, &doc(), &fields(), &["var font = 'Helv';".into()], Limits::default());
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "Helv");
+}
+
+#[test]
+fn scripts_can_choose_standard_font_names() {
+    let script = r#"
+        font.HelvB = "changed";
+        var face = getField("qty").value > 1 ? font.HelvB : font.Helv;
+        event.value = [face, font.TimesBI, font.CourI, font.Symbol, font.ZapfD].join("|");
+    "#;
+    let out = go(script, &Event::field("Calculate", "total", ""));
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "Helvetica-Bold|Times-BoldItalic|Courier-Oblique|Symbol|ZapfDingbats");
+}
+
 #[test]
 fn calculate_scripts_read_fields_and_set_the_value() {
     let o = go("event.value = this.getField('price').value * getField('qty').value;", &Event::field("Calculate", "total", ""));
