@@ -23,6 +23,11 @@ pub(crate) const MAX_OBJECT_STREAM_MEMBERS: usize = 1_000_000;
 /// more; this keeps the worst case near a gigabyte instead of tens.
 pub(crate) const MAX_LOAD_NODES: usize = 1 << 23;
 
+/// PdfCraft patch: bytes of member text (each member's length in its decoded stream) one load may
+/// parse from all of its object streams together. Real members are a few dozen bytes each; this
+/// keeps what the strings and names they copy out can hold to about a gigabyte.
+pub(crate) const MAX_LOAD_BYTES: usize = 1 << 30;
+
 /// PdfCraft patch: the objects parsing may still build, shared by every object stream one load
 /// parses (and by rayon workers, hence atomic). Each member reserves its share before parsing
 /// and refunds what it did not use, so concurrent members cannot overshoot the total. Public so
@@ -32,12 +37,26 @@ pub(crate) const MAX_LOAD_NODES: usize = 1 << 23;
 /// stream whose members could run the budget out parses them in index order (see
 /// [`ObjectStream::new_within`]), so the members skipped once it is spent are the same on every
 /// load of a file.
-pub struct NodeBudget(AtomicUsize);
+pub struct NodeBudget(AtomicUsize, AtomicUsize);
 
 impl NodeBudget {
-    /// A budget of `nodes` objects.
+    /// A budget of `nodes` objects, and [`MAX_LOAD_BYTES`] bytes of member text.
     pub fn new(nodes: usize) -> Self {
-        Self(AtomicUsize::new(nodes))
+        Self(AtomicUsize::new(nodes), AtomicUsize::new(MAX_LOAD_BYTES))
+    }
+
+    /// Take `bytes` of member text, or nothing at all when that much is not left. A member's
+    /// strings and names are copied out of the decoded stream, so the bytes of every member
+    /// parsed bound what all of a load's object streams keep, whatever their number.
+    fn take_bytes(&self, bytes: usize) -> bool {
+        let mut left = self.1.load(Ordering::Relaxed);
+        loop {
+            let Some(rest) = left.checked_sub(bytes) else { return false };
+            match self.1.compare_exchange_weak(left, rest, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(now) => left = now,
+            }
+        }
     }
 
     /// Take up to `want` nodes and return how many were granted (0 once the budget is spent).
@@ -70,7 +89,7 @@ impl NodeBudget {
 
     /// Whether nothing is left to build from.
     pub fn spent(&self) -> bool {
-        self.left() == 0
+        self.left() == 0 || self.1.load(Ordering::Relaxed) == 0
     }
 }
 
@@ -241,6 +260,14 @@ impl ObjectStream {
             }
             members.push((id, start, extent_end));
         }
+        // PdfCraft patch: charge each member's bytes, in index order, to the load's byte budget; a
+        // member past it is skipped unparsed, the same ones on every load.
+        let mut over_bytes = false;
+        members.retain(|&(_, start, end)| {
+            let kept = !over_bytes && budget.take_bytes(end - start);
+            over_bytes |= !kept;
+            kept
+        });
 
         // PdfCraft patch: each member builds at most `MAX_OBJECT_NODES` objects, reserved from
         // `from`; once that is spent the remaining members are skipped unparsed. Every object
@@ -289,6 +316,9 @@ impl ObjectStream {
                 .filter_map(|member| parse_member(budget, member))
                 .collect()
         };
+        if over_bytes && load_log.warning() {
+            warn!("object stream: the byte budget is spent; remaining members were skipped");
+        }
         if skipped.load(Ordering::Relaxed) && load_log.warning() {
             warn!("object stream: the object budget is spent; remaining members were skipped");
         }
