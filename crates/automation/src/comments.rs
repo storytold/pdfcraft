@@ -177,10 +177,11 @@ impl Automation {
         let all = self.comments(a)?;
         if let Some(id) = a.opt_str("id")? {
             // `/NM` need not be unique (PyMuPDF names the first comment on every page `fitz-A0`):
-            // the first match could be another page's comment, so a shared id is refused.
+            // the first match could be another page's comment, so a shared id is refused. The list
+            // stops at its size bound, so the document is asked about the comments left out.
             let mut named = all.iter().filter(|c| c.name.as_deref() == Some(id));
             let c = named.next().ok_or_else(|| failed(format!("no comment with id {id:?} (see comment_list)")))?;
-            if named.next().is_some() {
+            if named.next().is_some() || self.doc(a)?.comment_name_is_shared(id) {
                 return Err(failed(format!("several comments have the id {id:?}: pass page and index instead (see comment_list)")));
             }
             return Ok((c.page, c.index));

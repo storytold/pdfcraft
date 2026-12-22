@@ -149,6 +149,7 @@ const MAX_SUMMARY_BYTES: usize = 64 << 20;
 /// read before the text and geometry copied out of the file pass 64 MiB (`MAX_SUMMARY_BYTES`)
 /// are listed whole; the rest are not listed, as `pdfcraft_render::inspect` stops at its bound,
 /// so no entry is listed without the quads, name or state that say what it is and what it covers.
+/// A name that is unique in this list may not be unique in the document: ask [`name_is_shared`].
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
     let mut left = MAX_SUMMARY_BYTES;
@@ -263,8 +264,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             // comments sharing one large string (or one shared quad list) would otherwise each
             // keep a copy. A comment that does not fit is not listed, and nor is any after it:
             // listing it without its payload would show a redaction mark by its whole `/Rect`
-            // instead of its quads, drop the `/NM` that keeps a shared id ambiguous, and read a
-            // status reply as an empty one.
+            // instead of its quads and read a status reply as an empty one.
             let cost = [&summary.author, &summary.contents, &summary.modified, &summary.name, &summary.in_reply_to, &summary.state, &summary.intent]
                 .iter()
                 .map(|s| s.as_ref().map_or(0, String::len))
@@ -280,6 +280,55 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
     out
+}
+
+/// Whether two or more comments of the document have the `/NM` `name`, read as [`summaries`]
+/// reads it but of every comment, those past its bound too: an id names one comment only when
+/// no other in the whole document has it. An annotation or `/Annots` array listed more than once
+/// counts once, as `pdfcraft_render::inspect` lists it.
+pub fn name_is_shared(doc: &Document, name: &str) -> bool {
+    let Ok(pages) = page_refs(doc) else { return false };
+    let mut arrays = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    // Whether each `/NM` given by reference is `name`: many comments can share one long string,
+    // which is then decoded once.
+    let mut by_ref: std::collections::HashMap<ObjRef, bool> = std::collections::HashMap::new();
+    let mut found = false;
+    for page in pages {
+        if let Some(r) = doc.get(page).as_dict().and_then(|d| d.reference(b"Annots"))
+            && !arrays.insert(final_ref(doc, r))
+        {
+            continue;
+        }
+        for entry in annots(doc, page) {
+            let obj = match entry.as_ref() {
+                Some(r) => {
+                    let r = final_ref(doc, r);
+                    if !seen.insert(r) {
+                        continue;
+                    }
+                    doc.get(r)
+                }
+                None => doc.resolve(&entry),
+            };
+            let Some(d) = obj.as_dict() else { continue };
+            if !d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s))) {
+                continue;
+            }
+            let is_name = || text_value(doc, d, b"NM").as_deref() == Some(name);
+            let named = match d.reference(b"NM") {
+                Some(r) => *by_ref.entry(r).or_insert_with(is_name),
+                None => is_name(),
+            };
+            if named {
+                if found {
+                    return true;
+                }
+                found = true;
+            }
+        }
+    }
+    false
 }
 
 /// Change a comment's author (`/T`), subject (`/Subj`) and, for notes, icon (`/Name`, redrawn).
