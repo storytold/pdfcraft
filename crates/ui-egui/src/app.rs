@@ -518,6 +518,7 @@ impl PdfCraftApp {
             autosave,
             recovered_paths: Default::default(),
             attachment_zones: Default::default(),
+            attachment_tabs: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
             window_title: String::new(),
