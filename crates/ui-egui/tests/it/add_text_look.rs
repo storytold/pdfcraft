@@ -46,12 +46,33 @@ fn styled_page() -> Vec<u8> {
     ])
 }
 
+/// A 300 × 400 page that shows only its crop box [100 100 300 300] (200 × 200, off the origin): a
+/// heading in dark red 18 pt Times-Bold inside it, and a note in navy 9 pt Courier that the page
+/// lists left of it, where the crop box hides it.
+fn cropped_page() -> Vec<u8> {
+    let body = "q BT 0.6 0 0 rg /F1 18 Tf 110 270 Td (Quarterly summary) Tj ET Q\n\
+                q BT 0 0 0.5 rg /F3 9 Tf 20 150 Td (Reference 17-B) Tj ET Q";
+    let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len() + 1);
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /CropBox [100 100 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F3 6 0 R >> >> >>",
+        content.as_str(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(|cc| {
+    harness_of(styled_page())
+}
+
+fn harness_of(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), "styled.pdf", None, styled_page()).unwrap();
+        app.open_bytes(&egui::Context::default(), "styled.pdf", None, bytes.clone()).unwrap();
         app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
         app
     });
@@ -61,8 +82,13 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// A point on the page, in points from its top left corner.
 fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+    at_in(h, 300.0, x, y)
+}
+
+/// A point on a page `width` points wide as shown, in points from its top left corner.
+fn at_in(h: &Harness<'static, PdfCraftApp>, width: f32, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
-    let k = r.width() / 300.0;
+    let k = r.width() / width;
     r.min + egui::vec2(x * k, y * k)
 }
 
@@ -137,4 +163,23 @@ fn a_style_chosen_in_the_format_panel_is_kept() {
     assert_eq!(added.len(), 1);
     assert_eq!(added[0].text, "Draft");
     assert_eq!(look(&added[0]), (FontFamily::Helvetica, true, false, 12.0, [0.0, 0.0, 0.0]), "the chosen style");
+}
+
+/// The page shows only its crop box. A click beside a note the page lists outside it takes the look
+/// of the heading the page does show, though the note is nearer.
+#[test]
+fn text_outside_the_crop_box_does_not_give_its_look() {
+    let mut h = harness_of(cropped_page());
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    // 10 pt in from the crop box's left edge, level with the note: the note is 14 pt away, the heading 120.
+    let p = at_in(&h, 200.0, 10.0, 150.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Draft".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let added = added_text(&h);
+    assert_eq!(added.len(), 1);
+    assert_eq!(look(&added[0]), (FontFamily::Times, true, false, 18.0, [0.6, 0.0, 0.0]), "the heading's look");
 }

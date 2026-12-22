@@ -451,7 +451,12 @@ pub fn default_style() -> AddedText {
 /// paragraph nearest to it by `distance`: family, bold, italic, size and colour, so text added
 /// to a page looks like the text already there. Invisible text (an OCR layer over a scan), empty
 /// paragraphs and text outside `crop` (the page's crop box, in user space: what the page shows)
-/// don't count, and a page without other text keeps the default.
+/// don't count, nor do paragraphs whose size or colour, or whose `distance`, is not a finite
+/// number, and a page without other text keeps the default. The look is not an exact copy of
+/// [`look_of`](crate::edit_text_ui::look_of): the size is held to 1 to 500 pt and each colour
+/// component to 0 to 1, the range `Edit::AddText` accepts. The Format panel's style is told from
+/// an unset one only by its value, so a style set to exactly [`default_style`] is taken as unset
+/// and gets the nearest paragraph's look.
 pub(crate) fn new_text_style(style: &AddedText, paragraphs: &[TextBlock], crop: [f64; 4], distance: impl Fn(&TextBlock) -> f32) -> AddedText {
     if *style != default_style() {
         return style.clone();
@@ -2083,5 +2088,21 @@ mod tests {
         assert_eq!((t.family, t.size), (FontFamily::Times, 18.0), "the visible heading gives the look");
         // A page whose only text is outside its crop box keeps the default style.
         assert_eq!(new_text_style(&default_style(), &[hidden], crop, |_| 1.0), default_style());
+    }
+
+    #[test]
+    fn text_meeting_a_crop_box_in_part_or_with_reversed_corners_is_shown() {
+        // A crop box off the origin, its corners given in either order (a page's /CropBox may be).
+        for crop in [[100.0, 100.0, 300.0, 300.0], [300.0, 300.0, 100.0, 100.0]] {
+            let mut cut = paragraph("Cut by the edge", "Courier", 9.0, [0.0; 3]);
+            cut.rect = [60.0, 150.0, 140.0, 160.0];
+            let mut near = paragraph("Outside", "Times-Roman", 11.0, [0.0; 3]);
+            near.rect = [20.0, 150.0, 90.0, 160.0];
+            let t = new_text_style(&default_style(), &[near, cut], crop, |b| if b.text == "Outside" { 1.0 } else { 20.0 });
+            assert_eq!((t.family, t.size), (FontFamily::Courier, 9.0), "text partly in the crop box counts: {crop:?}");
+        }
+        // Touching only along an edge shows nothing; a box that has no extent yet lies inside.
+        assert!(!meets([0.0, 0.0, 100.0, 50.0], [100.0, 0.0, 200.0, 50.0]));
+        assert!(meets([150.0, 20.0, 150.0, 40.0], [100.0, 0.0, 200.0, 50.0]));
     }
 }
