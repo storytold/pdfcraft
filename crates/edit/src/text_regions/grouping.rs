@@ -1,9 +1,11 @@
 use super::{BlockStyle, HashMap, Matrix, TextBlock, TextLine, paragraph_separator, same_base_font, same_font, strip_subset_tag, union};
 
+/// Require compatible transforms, paint and structure scope before grouping text.
 fn same_plane(a: &TextLine, b: &TextLine) -> bool {
     let at = Matrix(a.origin.tm).then(&Matrix(a.origin.ctm));
     let bt = Matrix(b.origin.tm).then(&Matrix(b.origin.ctm));
     a.scope == b.scope
+        && a.heading_level == b.heading_level
         && a.paint == b.paint
         && a.containers == b.containers
         && [0, 2].iter().all(|axis| {
@@ -289,6 +291,7 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
         && (leading - gap).abs() > scale * 0.08 + 0.5
 }
 
+/// Group compatible runs into rows and blocks without crossing structure paragraph boundaries.
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -451,6 +454,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 italic: first.italic,
                 color: first.color,
                 rotation: first.rotation(),
+                heading_level: first.heading_level,
                 lines: Vec::new(),
                 rows: Vec::new(),
                 invisible: true,
