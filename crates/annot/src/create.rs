@@ -315,6 +315,15 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
+/// Set `key` of the annotation `d` to the `/Rotate` of `page` when the page is turned: what is drawn
+/// for it is turned back by as much, so it reads upright as displayed.
+fn record_turn(doc: &Document, page: usize, d: &mut Dict, key: &[u8]) {
+    let turn = pdfcraft_model::pages(doc).get(page).map_or(0, |p| p.rotation(doc));
+    if matches!(turn, 90 | 180 | 270) {
+        d.set(key.to_vec(), Object::Int(turn));
+    }
+}
+
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
@@ -370,10 +379,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"Name".to_vec(), Object::name(mark.name()));
             border(&mut d);
             // Drawn upright for the page as displayed, as a stamp is (#2392).
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-            if matches!(turn, 90 | 180 | 270) {
-                d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
-            }
+            record_turn(doc, new.page, &mut d, b"PCStampRotate");
         }
         Shape::Stamp { stamp, by, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
@@ -385,10 +391,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCByLine".to_vec(), PdfString::text(b));
             }
             // The label is drawn for the page as displayed. A later page rotation is a new edit.
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-            if matches!(turn, 90 | 180 | 270) {
-                d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
-            }
+            record_turn(doc, new.page, &mut d, b"PCStampRotate");
         }
         Shape::TypedSignature { contours, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
@@ -451,6 +454,8 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
         Shape::Caret { .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
             d.set(b"Sy".to_vec(), Object::name("None"));
+            // Points up on the page as displayed, as a stamp reads.
+            record_turn(doc, new.page, &mut d, b"PCTextRotate");
         }
         Shape::Attachment { icon, file, data, .. } => {
             if file.trim().is_empty() {

@@ -1686,13 +1686,20 @@ pub fn add_text_replacement(doc: &mut Document, replacement: TextReplacement<'_>
         meta,
     )?;
     let (_, sr) = annot_ref(doc, page, s)?;
-    // The caret sits on the baseline at the end of the last line, its point at the text.
-    let xs = [last[0], last[2], last[4], last[6]];
-    let ys = [last[1], last[3], last[5], last[7]];
+    // The caret sits on the baseline at the end of the last line, its point at the text, on the
+    // page as displayed: `right` and `up` are that page's axes in user space.
+    let turn = pdfcraft_model::pages(doc).get(page).map_or(0, |p| p.rotation(doc));
+    let axes = pdfcraft_model::view_matrix_for(turn, [0.0; 4]);
+    let (right, up) = ([axes[0], axes[1]], [axes[2], axes[3]]);
+    let corners = [[last[0], last[1]], [last[2], last[3]], [last[4], last[5]], [last[6], last[7]]];
+    let xs = corners.map(|p| p[0] * right[0] + p[1] * right[1]);
+    let ys = corners.map(|p| p[0] * up[0] + p[1] * up[1]);
     let x = xs.iter().copied().fold(f64::MIN, f64::max);
     let (y0, y1) = (ys.iter().copied().fold(f64::MAX, f64::min), ys.iter().copied().fold(f64::MIN, f64::max));
     let h = ((y1 - y0) * 0.6).clamp(4.0, 24.0);
-    let rect = [x - h / 2.0, y0 - h * 0.6, x + h / 2.0, y0 + h * 0.4];
+    let user = |x: f64, y: f64| [x * right[0] + y * up[0], x * right[1] + y * up[1]];
+    let (from, to) = (user(x - h / 2.0, y0 - h * 0.6), user(x + h / 2.0, y0 + h * 0.4));
+    let rect = [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])];
     let c = add_annotation(
         doc,
         &NewAnnotation { page, shape: Shape::Caret { rect }, style: caret.clone(), contents: replacement.into(), author: author.into() },
