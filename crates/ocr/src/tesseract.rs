@@ -258,9 +258,17 @@ fn median_aspect(line: &Line) -> Option<f32> {
     aspects.get(aspects.len() / 2).copied()
 }
 
-/// Whether a line's words are shaped like text turned a quarter rather than upright.
+/// Whether a line's words are shaped like text turned a quarter rather than upright. Never for
+/// a line of single upright-stacking characters ([`stacks_upright`]): a lone character reads
+/// the same turned or not, so a tall box around one (a thin stroke such as 丨) is no evidence of
+/// a turn, and a column of them stays upright. Several such characters in one tall box still
+/// count.
 fn quarter_turned(line: &Line) -> bool {
-    median_aspect(line).is_some_and(|a| a >= QUARTER_TURN_ASPECT)
+    let single_upright = |w: &Word| {
+        let mut chars = w.text.chars();
+        matches!((chars.next(), chars.next()), (Some(c), None) if stacks_upright(c))
+    };
+    !line.words.iter().all(single_upright) && median_aspect(line).is_some_and(|a| a >= QUARTER_TURN_ASPECT)
 }
 
 /// Whether `c` stands upright when stacked in a column: Han, kana, bopomofo, Hangul and their
@@ -340,7 +348,8 @@ fn line_direction(line: &Line) -> Option<WordDirection> {
 /// turn possible ([`quarter_turned`] or [`turn_possible`]): otherwise it stays upright. Such a
 /// line casts no vote. A block with no turn of its own gets none from another block — a
 /// page-wide vote would turn an upright word because something else on the page was sideways
-/// (#7254 review).
+/// (#7254 review). A word longer than [`SHORT_WORD`] characters in a box wider than tall stays
+/// upright whatever its line or block does.
 fn orient(lines: &mut [Line], blocks: &[u32]) {
     const ALL: [WordDirection; 3] = [WordDirection::Across, WordDirection::Down, WordDirection::Up];
     let known: Vec<Option<WordDirection>> = lines.iter().map(line_direction).collect();
@@ -371,7 +380,10 @@ fn orient(lines: &mut [Line], blocks: &[u32]) {
             }
         };
         for word in &mut line.words {
-            word.direction = direction;
+            // A longer word in a box wider than tall is not turned, whatever its line or block
+            // does: a word read sideways is tall and thin.
+            let wide_long = word.rect[2] - word.rect[0] > word.rect[3] - word.rect[1] && word.text.chars().count() > SHORT_WORD;
+            word.direction = if wide_long { WordDirection::Across } else { direction };
         }
     }
 }
@@ -907,6 +919,45 @@ mod tests {
 5\t1\t1\t1\t2\t1\t780\t100\t20\t28\t95\t12",
         );
         assert!(lone.iter().all(|l| l.words.iter().all(|w| w.direction == Across)), "{lone:?}");
+    }
+
+    /// #7254 review: single upright characters in tall thin boxes (a column of 丨) are no turn,
+    /// alone or stacked; several characters in one tall box still read as turned.
+    #[test]
+    fn tsv_keeps_tall_single_cjk_characters_upright() {
+        use WordDirection::{Across, Down};
+        let column = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t8\t40\t95\t丨
+5\t1\t1\t1\t1\t2\t100\t160\t8\t40\t95\t丨",
+        );
+        assert!(column[0].words.iter().all(|w| w.direction == Across), "{column:?}");
+        // A lone one beside a turned line of its block stays upright too.
+        let block = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t860\t100\t8\t40\t95\t丨",
+        );
+        assert_eq!(block[1].words[0].direction, Across, "{block:?}");
+        let several = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t20\t90\t95\t日本語
+5\t1\t1\t1\t1\t2\t100\t200\t20\t90\t95\t日本語",
+        );
+        assert!(several[0].words.iter().all(|w| w.direction == Down), "{several:?}");
+    }
+
+    /// #7254 review: a long word in a box wider than tall stays upright even when its line
+    /// (no direction of its own) or block is turned.
+    #[test]
+    fn tsv_keeps_a_wide_long_word_upright_in_a_turned_block() {
+        use WordDirection::{Across, Down};
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t800\t100\t200\t20\t95\tHELLO
+5\t1\t1\t1\t2\t2\t890\t140\t20\t24\t95\tok",
+        );
+        assert_eq!(lines[1].words[0].direction, Across, "{lines:?}");
+        assert_eq!(lines[1].words[1].direction, Down, "{lines:?}");
     }
 
     /// #7254 review: a block with as many lines turned one way as the other says nothing, so a
