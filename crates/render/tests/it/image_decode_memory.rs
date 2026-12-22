@@ -210,18 +210,24 @@ fn sixteen_bit_data_of_an_odd_length_is_drawn() {
     assert!(grey.iter().all(|c| (120..=135).contains(c)), "{grey:?}");
 }
 
-/// The band conversion hands over from one band of 65,536 pixels to the next without skipping or
-/// repeating a sample. The image is 100 × 656 pixels, drawn one page pixel to an image pixel with
-/// its bottom rows on the page. Its last row begins with pixel 65,500, so pixels 65,535 and
-/// 65,536 are the 36th and 37th of that row: mid grey, then white, after black.
+/// The band conversion of the general path (`rgb_in_bands`) hands over from one band of 65,536
+/// pixels to the next without skipping or repeating a sample. The image is 16-bit `/DeviceRGB`
+/// (48 bits a pixel, too many for the lookup table, so the lookup does not take it), 100 × 656
+/// pixels, with equal channels, drawn one page pixel to an image pixel with its bottom rows on the
+/// page. Its last row begins with pixel 65,500, so pixels 65,535 and 65,536 are the 36th and 37th
+/// of that row: mid grey, then white, after black.
 #[test]
 fn the_samples_run_on_across_a_band_boundary() {
     const WIDTH: usize = 100;
     const PIXELS: usize = WIDTH * 656;
-    let mut data = vec![0u8; PIXELS * 2];
-    data[65_535 * 2] = 0x80; // pixel 65,535: 0x8000
-    data[65_536 * 2..].fill(0xFF); // pixel 65,536 on: 0xFFFF
-    let image = image(WIDTH as u32, 656, "/BitsPerComponent 16 /ColorSpace /DeviceGray", &data);
+    const PIXEL_BYTES: usize = 6;
+    let mut data = vec![0u8; PIXELS * PIXEL_BYTES];
+    // Pixel 65,535: 0x8000 in each channel.
+    for channel in 0..3 {
+        data[65_535 * PIXEL_BYTES + channel * 2] = 0x80;
+    }
+    data[65_536 * PIXEL_BYTES..].fill(0xFF); // pixel 65,536 on: 0xFFFF
+    let image = image(WIDTH as u32, 656, "/BitsPerComponent 16 /ColorSpace /DeviceRGB", &data);
     let page = render(pdf_placed(image, &[], "q 100 0 0 656 0 0 cm /Im Do Q"));
     let at = |x| pixel(&page, x, 199);
     assert_eq!(at(34), BLACK);
