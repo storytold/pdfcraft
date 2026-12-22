@@ -46,7 +46,7 @@ impl Document {
         self.page_images(page).iter().rposition(|i| {
             i.contains(at)
                 && match (i.is_form, i.object) {
-                    (false, Some(_)) => true,
+                    (false, Some(_)) => self.image_shows_at(i, at),
                     (true, Some(form)) => picture_in_form(&editor.cos, form).is_some(),
                     _ => false,
                 }
@@ -62,7 +62,7 @@ impl Document {
     /// for a page that doesn't exist or can't be read.
     pub fn page_pictures_job(&self, page: usize) -> Option<impl FnOnce() -> Vec<PagePicture> + Send + 'static> {
         let cos = self.editor.as_ref()?.cos.clone();
-        Some(move || crate::guard(|| pictures(&cos, page)).unwrap_or_default())
+        Some(move || crate::doc_state::guard_logged("reading page pictures", || pictures(&cos, page)).unwrap_or_default())
     }
 
     /// Copy Image in Original Format: picture `index` on `page` as a file (extension, bytes):
@@ -119,7 +119,9 @@ fn picture_file(cos: &Cos, image: ObjRef) -> Result<(&'static str, Vec<u8>), Str
 /// Whether image object `image` in `cos` is the picture `file` (as [`picture_file`] writes it).
 /// The sizes are compared first, so an unrelated image is not re-encoded to find out.
 pub(crate) fn is_picture(cos: &Cos, image: ObjRef, file: &[u8]) -> bool {
-    let size = |s: &pdfcraft_cos::Stream| Some((u32::try_from(s.dict.int(b"Width")?).ok()?, u32::try_from(s.dict.int(b"Height")?).ok()?));
+    let size = |s: &pdfcraft_cos::Stream| {
+        Some((u32::try_from(int_of(cos, &s.dict, b"Width")?).ok()?, u32::try_from(int_of(cos, &s.dict, b"Height")?).ok()?))
+    };
     // The object at that number now, not one of an earlier generation of it.
     if cos.generation(image.num) != image.generation {
         return false;
@@ -142,6 +144,12 @@ pub(crate) fn added_picture(cos: &Cos, file: &[u8]) -> Option<ObjRef> {
         pdfcraft_edit::Content::Image(img) if seen.insert(img.image) && is_picture(cos, img.image, file) => Some(img.image),
         _ => None,
     })
+}
+
+/// Integer entry `key` of `d`, written in place or as a reference to it (an image's `/Width` and
+/// `/Height` can be either).
+pub(crate) fn int_of(cos: &Cos, d: &Dict, key: &[u8]) -> Option<i64> {
+    d.get(key).and_then(|v| cos.resolve(v).as_int())
 }
 
 /// The largest raster image Form `form` draws through its resources (nested Forms included).
@@ -172,9 +180,9 @@ fn collect(cos: &Cos, res: &Dict, depth: usize, seen: &mut HashSet<ObjRef>, best
         }
         let obj = cos.get(r);
         let Object::Stream(s) = &*obj else { continue };
-        match s.dict.name(b"Subtype") {
+        match s.dict.get(b"Subtype").map(|t| cos.resolve(t)).as_deref().and_then(Object::as_name) {
             Some(b"Image") => {
-                let px = |k: &[u8]| u64::try_from(s.dict.int(k).unwrap_or(0)).unwrap_or(0);
+                let px = |k: &[u8]| u64::try_from(int_of(cos, &s.dict, k).unwrap_or(0)).unwrap_or(0);
                 let size = px(b"Width").saturating_mul(px(b"Height"));
                 if size > 0 && best.is_none_or(|(b, _)| size > b) {
                     *best = Some((size, r));
