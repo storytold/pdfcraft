@@ -2313,6 +2313,70 @@ fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
     })
 }
 
+/// PdfCraft's theme colours in `mode`, as the app resolves them (its `[apps.pdfcraft]` pins, standard contrast,
+/// the comfortable density `root_env` installs).
+fn resolved_colors(mode: craft::theme::Mode) -> craft::theme::ColorTokens {
+    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("PdfCraft's theme");
+    let app = craft::theme::AppId::parse("pdfcraft").expect("PdfCraft's app id");
+    let appearance = craft::theme::Appearance {
+        mode,
+        contrast: craft::theme::Contrast::Standard,
+        size: craft::theme::Size::Comfortable,
+        text_size: Default::default(),
+        reduced_motion: false,
+    };
+    craft::theme::resolve(theme, appearance, Some(&app)).tokens.color
+}
+
+fn color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+    let [r, g, b, a] = rgba.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The colour just inside a tab's top edge, clear of its label, and whether the tree says it is selected.
+fn tab_fill(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> (egui::Color32, Option<bool>) {
+    let (selected, rect) = {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, name);
+        (node.accesskit_node().is_selected(), node.rect())
+    };
+    let image = h.render().unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let at = egui::pos2(rect.center().x, rect.top() + 2.0);
+    let [r, g, b, a] = image.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    (egui::Color32::from_rgba_unmultiplied(r, g, b, a), selected)
+}
+
+#[test]
+fn the_active_tab_stands_out_from_the_title_bar() {
+    let _gpu = crate::gpu();
+    for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
+        let mut h = harness(move |app| {
+            app.set_theme_preference(choice);
+            for name in ["first.pdf", "middle.pdf", "last.pdf"] {
+                app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+            }
+        });
+        h.state_mut().active = Some(1);
+        h.run_steps(3);
+        let colors = resolved_colors(mode);
+        let (panel, bar) = (color32(colors.surface.panel), color32(colors.surface.background));
+        let (first, first_selected) = tab_fill(&mut h, "first.pdf");
+        let (middle, middle_selected) = tab_fill(&mut h, "middle.pdf");
+        let (last, last_selected) = tab_fill(&mut h, "last.pdf");
+        assert_eq!(middle_selected, Some(true), "{mode:?}: the tree names the active tab selected");
+        assert_eq!((first_selected, last_selected), (Some(false), Some(false)), "{mode:?}: the other tabs are not selected");
+        assert_eq!(middle, panel, "{mode:?}: the active tab is on the panel surface, as the bars under it are");
+        assert_eq!((first, last), (bar, bar), "{mode:?}: the other tabs show the title bar's darker surface");
+        assert_ne!(middle, first, "{mode:?}: the active tab's fill differs from the others'");
+        // The darker bar keeps the inactive tabs' muted labels readable.
+        let (ratio, min) = (
+            craft::theme::contrast_ratio(colors.text.muted, colors.surface.background),
+            craft::theme::text_contrast_min(craft::theme::Contrast::Standard),
+        );
+        assert!(ratio >= min, "{mode:?}: muted tab labels on the title bar have contrast {ratio:.2}, under {min}:1");
+    }
+}
+
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
