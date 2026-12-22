@@ -932,13 +932,8 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
             error.to_owned()
         };
         log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
+        // Queue the update failure without replacing any earlier startup notices.
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
     }
 }
 
