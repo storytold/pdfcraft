@@ -385,9 +385,11 @@ fn trim_post(post: &[u8], empty: &[bool], mapped: &BTreeSet<u16>) -> Option<Vec<
     for i in 0..n {
         index.push(u16_at(post, 34 + i * 2)?);
     }
+    // No more names than a glyph's index can reach.
+    const MAX_NAMES: usize = 65_536 - 258;
     let mut names: Vec<&[u8]> = Vec::new();
     let mut at = 34 + n * 2;
-    while at < post.len() {
+    while at < post.len() && names.len() < MAX_NAMES {
         let len = usize::from(*post.get(at)?);
         names.push(post.get(at + 1..at + 1 + len)?);
         at += 1 + len;
@@ -572,6 +574,22 @@ mod tests {
         let t = |g| cmap(&[(3, 1, 0)], &[format4(&map(&[(0x41, 1), (0x42, 2), (0x43, g)])).unwrap()]);
         assert!(trim_cmap(&t(3), &EMPTY).is_some());
         assert_eq!(trim_cmap(&t(4), &EMPTY), None);
+    }
+
+    /// A `post` listing more names than a glyph's index can reach is read no further than that.
+    #[test]
+    fn names_no_glyph_can_reach_are_not_read() {
+        let mut post = vec![0, 2, 0, 0];
+        post.resize(32, 0);
+        for v in [1u16, 258] {
+            post.extend_from_slice(&v.to_be_bytes());
+        }
+        post.extend_from_slice(b"\x01A");
+        let kept = post.clone();
+        post.resize(post.len() + 65_536 - 258 - 1, 0);
+        // Then a name past the table's end.
+        post.push(9);
+        assert_eq!(trim_post(&post, &[false], &BTreeSet::new()), Some(kept));
     }
 
     /// A `cmap` that can't be read stays byte for byte; the layout tables, which nothing reads, still go.

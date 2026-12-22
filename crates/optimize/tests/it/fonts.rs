@@ -330,6 +330,19 @@ fn a_to_unicode_no_reader_uses_counts_as_none() {
 }
 
 #[test]
+fn a_simple_font_without_widths_keeps_the_cmap() {
+    let (doc, file) = document(|doc, file| {
+        let f = truetype(doc, file, true);
+        doc.update_dict(f, |d| {
+            d.remove(b"Widths");
+        })
+        .unwrap();
+        vec![f]
+    });
+    assert!(!trims_the_maps(doc, file));
+}
+
+#[test]
 fn a_damaged_font_program_stays_as_it_is() {
     let (mut doc, file) = document(|doc, file| vec![truetype(doc, file, true)]);
     let Object::Stream(s) = &*doc.get(file) else { panic!() };
