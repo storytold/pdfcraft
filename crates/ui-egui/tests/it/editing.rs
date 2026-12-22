@@ -1173,6 +1173,63 @@ fn document_properties_edit_is_one_undoable_step() {
 }
 
 #[test]
+fn document_properties_description_keeps_long_values_editable() {
+    let mut h = harness(1, |app| {
+        let id = app.views[0].id;
+        app.session.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Existing title".into() }).unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "properties").unwrap();
+    });
+    let title = h.get_by_role_and_label(Role::TextInput, "Title");
+    assert!(!title.is_focused(), "opening Document Properties must not preselect Title");
+    let single_line = title.rect().height();
+    for label in ["Subject", "Keywords"] {
+        let field = h.get_by_role_and_label(Role::MultilineTextInput, label);
+        assert!(field.rect().height() > single_line, "{label} has room to wrap");
+        assert!(!field.is_focused());
+    }
+
+    // The dialog starts without a field selected, but normal keyboard navigation reaches its fields.
+    let mut reached = false;
+    for _ in 0..24 {
+        h.key_press(Key::Tab);
+        h.run_steps(1);
+        if h.get_by_role_and_label(Role::MultilineTextInput, "Subject").is_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Subject from the open dialog");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Subject").type_text("A long document description for the annual report");
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    let subject = h.get_by_role_and_label(Role::MultilineTextInput, "Subject");
+    assert!(subject.is_focused(), "Enter inserts a line break without closing the dialog");
+    subject.type_text("Second line");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Keywords").focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Keywords")
+        .type_text("financial reporting, annual results, planning, forecasts, reconciliation");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!(doc.info_value("Title").as_deref(), Some("Existing title"));
+    assert_eq!(doc.info_value("Subject").as_deref(), Some("A long document description for the annual report\nSecond line"));
+    assert_eq!(doc.info_value("Keywords").as_deref(), Some("financial reporting, annual results, planning, forecasts, reconciliation"));
+    assert_eq!(doc.can_undo(), Some("Change document properties"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!(doc.info_value("Title").as_deref(), Some("Existing title"));
+    assert_eq!(doc.info_value("Subject"), None);
+    assert_eq!(doc.info_value("Keywords"), None);
+}
+
+#[test]
 fn cancelling_properties_discards_the_draft() {
     let mut h = harness(1, |app| app.set_option(&egui::Context::default(), "dialog", "properties").unwrap());
     let title = h.get_by_role_and_label(Role::TextInput, "Title");

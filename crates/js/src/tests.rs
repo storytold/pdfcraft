@@ -646,6 +646,36 @@ fn printd_rejects_invalid_months_without_panicking() {
     assert_eq!(o.result.as_deref(), Some("5|12"));
 }
 
+/// The numeric PDF format includes the time zone of the supplied date (#8708).
+#[test]
+fn printd_pdf_format_preserves_timezone_offsets() {
+    let o = go(
+        "var d=new Date(2024,0,2,3,4,5); var out=[];
+        for (var offset of [-330,210,-9.35,296.033333,0]) {
+            d.getTimezoneOffset=function(){return offset};
+            out.push(util.printd(0,d));
+        }
+        d.getTimezoneOffset=function(){throw 1};
+        out.push(util.printd('D:yyyymmddHHMMss',d)); out.join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some("D:20240102030405+05'30'|D:20240102030405-03'30'|D:20240102030405+00'09'|D:20240102030405-04'56'|D:20240102030405Z|D:20240102030405")
+    );
+    // Selectors that truncate to 0 pick the PDF template, so they get the zone too.
+    let frac = go(
+        "var d=new Date(2024,0,2,3,4,5); d.getTimezoneOffset=function(){return -330};
+        [0.5,-0.9,NaN].map(function(s){return util.printd(s,d)}).join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(frac.error, None);
+    assert_eq!(frac.result.as_deref(), Some("D:20240102030405+05'30'|D:20240102030405+05'30'|D:20240102030405+05'30'"));
+    let bad = go("var d=new Date(); d.getTimezoneOffset=function(){return 1440}; util.printd(0,d)", &Event::doc("Open"));
+    assert!(bad.error.as_deref().is_some_and(|e| e.contains("invalid date")));
+}
+
 #[test]
 fn printd_reads_a_long_literal_run_in_linear_work() {
     crate::PRINTD_SCANNED.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -3670,6 +3700,22 @@ fn an_empty_popup_menu_answers_null_without_asking() {
     assert_eq!(o.result.as_deref(), Some("null:b"));
     let o = s.run(job("for (var i = 0; i < 33; i++) app.popUpMenuEx();"), &[]);
     assert!(o.error.as_deref().is_some_and(|e| e.contains("too many interactive prompts")), "{:?}", o.error);
+}
+
+/// A page request still returns every layer and reports the limitation (#8713).
+#[test]
+fn layer_page_filter_reports_document_wide_results() {
+    let d = DocInfo { layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }], ..doc() };
+    // Each call runs on its own, so a notice is traced to the argument that made it.
+    for (argument, notices) in [("", 0), ("null", 0), ("undefined", 0), ("-1", 0), ("0", 1)] {
+        let script = format!("getOCGs({argument})[0].name");
+        let o = run(&script, &Event::doc("Console"), &d, &[], &[], Default::default());
+        assert_eq!(o.error, None, "{script}");
+        assert_eq!(o.result.as_deref(), Some("Plan"), "{script}");
+        assert_eq!(o.console.len(), notices, "{script}: {:?}", o.console);
+        assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
+        assert!(o.layers.is_empty(), "{script}");
+    }
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
