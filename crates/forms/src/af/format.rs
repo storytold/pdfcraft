@@ -164,6 +164,9 @@ fn english_names(text: &str, fmt: &str, lists: [&[&str]; 4]) -> String {
         }
         j = j.saturating_add(run);
     }
+    // Where the format writes the month as a number, "01月" is a number and a separator, not a "0"
+    // before the name "1月".
+    let month_names = expected.contains(&true);
     let mut slot = 0;
     // A name's first letter may not continue a word; its last may not run on into a letter, nor
     // (a digit) into a number.
@@ -177,6 +180,7 @@ fn english_names(text: &str, fmt: &str, lists: [&[&str]; 4]) -> String {
             let last = n.last().and_then(|e| e.chars().next());
             chars.get(i..end).is_some_and(|t| t.iter().map(|c| fold(*c)).eq(n.iter().cloned()))
                 && !(first.is_some_and(char::is_alphabetic) && letter(i.checked_sub(1).and_then(|p| chars.get(p))))
+                && !(first.is_some_and(|c| c.is_ascii_digit()) && (!month_names || after_zero(&chars, i)))
                 && !match last {
                     Some(l) if l.is_ascii_digit() => chars.get(end).is_some_and(char::is_ascii_digit),
                     Some(l) if l.is_alphabetic() => letter(chars.get(end)),
@@ -212,6 +216,13 @@ fn english_names(text: &str, fmt: &str, lists: [&[&str]; 4]) -> String {
         }
     }
     out
+}
+
+/// Whether a number starts with a zero right before `at`, as the one in "01月" does before "1月".
+/// The "0" that ends the year in "20201月" does not.
+fn after_zero(chars: &[char], at: usize) -> bool {
+    let before = |n: usize| at.checked_sub(n).and_then(|p| chars.get(p));
+    before(1) == Some(&'0') && !before(2).is_some_and(char::is_ascii_digit)
 }
 
 /// `c` as names are compared: lower case, with the capital I and the Turkish dotted and dotless
