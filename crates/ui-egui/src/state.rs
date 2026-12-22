@@ -139,13 +139,13 @@ pub struct PageClip {
     pub password: Option<zeroize::Zeroizing<String>>,
     pub pages: Vec<usize>,
     /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
-    /// detect when newer text or image content was copied afterwards.
+    /// detect when newer text, image content or files were copied afterwards.
     pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
     /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
     /// Create ▸ Clipboard treats a page-copy marker on the system clipboard as the page copy
     /// rather than newer text.
     pub(crate) clipboard_marker: String,
-    /// Newer text or image copied inside PdfCraft since these pages were copied.
+    /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
     pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
 }
 

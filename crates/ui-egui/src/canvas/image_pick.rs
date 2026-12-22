@@ -455,13 +455,18 @@ impl PdfCraftApp {
     }
 
     /// Writes `bytes` to PdfCraft's private clipboard folder ([`clipboard_dir`]), replacing the
-    /// previous copy, and puts that file on the system clipboard.
+    /// previous copy, and puts that file on the system clipboard, where it is newer than any copied
+    /// pages.
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let dir = clipboard_dir().ok_or("there is no folder for the copied file")?;
-        let path = write_clipboard_file(&dir, name, bytes)?;
+        let files = vec![write_clipboard_file(&dir, name, bytes)?];
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(&[path])]).map(|_| ()).map_err(|e| e.to_string())
+        self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(files));
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]
