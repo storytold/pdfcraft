@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use super::PageStructure;
 use super::figures::{CaptionKind, mention};
+use super::{Budget, PageStructure};
 use crate::Page;
 
 /// A bookmark of the document's outline, where it goes on the exported pages.
@@ -49,6 +49,10 @@ pub struct Reference {
 /// Text longer than this (characters) is not a heading.
 const MAX_HEADING_CHARS: usize = 200;
 
+/// Blocks a page may look at to find those its bookmarks name; past it the bookmarks that are
+/// left name none.
+const MAX_HEADING_WORK: usize = 1 << 20;
+
 /// A page has at most this many references.
 pub(super) const MAX_REFERENCES: usize = 4096;
 
@@ -76,15 +80,16 @@ fn without_number(key: &str) -> Option<&str> {
 /// Each page's headings ([`PageStructure::headings`]), in outline order: every bookmark goes to
 /// the block on its page whose text is its title (letter case, spacing, a section number before
 /// either and the punctuation ending them aside), not running and not taken by an earlier
-/// bookmark; of several, the one nearest the height it goes to, or else the topmost.
-pub(super) fn headings(pages: &[Page], structures: &[PageStructure], outline: &[OutlineEntry]) -> Vec<Vec<Heading>> {
-    let mut out: Vec<Vec<Heading>> = vec![Vec::new(); pages.len()];
+/// bookmark; of several, the one nearest the height it goes to, or else the topmost. With each
+/// page's, whether [`MAX_HEADING_WORK`] left a bookmark without its block.
+pub(super) fn headings(pages: &[Page], structures: &[PageStructure], outline: &[OutlineEntry]) -> Vec<(Vec<Heading>, bool)> {
+    let mut out: Vec<(Vec<Heading>, bool)> = vec![(Vec::new(), false); pages.len()];
     // Per page with a bookmark, its blocks by key (with and without a section number).
     let mut keys: HashMap<usize, HashMap<String, Vec<usize>>> = HashMap::new();
-    let mut taken: HashMap<usize, Vec<bool>> = HashMap::new();
+    let mut taken: HashMap<usize, (Vec<bool>, Budget)> = HashMap::new();
     for (entry, e) in outline.iter().enumerate() {
         let (Some(page), Some(s), Some(slot)) = (pages.get(e.page), structures.get(e.page), out.get_mut(e.page)) else { continue };
-        let by_key = keys.entry(e.page).or_insert_with(|| {
+        let by_key = &*keys.entry(e.page).or_insert_with(|| {
             let mut m: HashMap<String, Vec<usize>> = HashMap::new();
             for (bi, b) in page.blocks.iter().enumerate() {
                 if s.running.get(bi).copied().unwrap_or(false) {
@@ -98,18 +103,22 @@ pub(super) fn headings(pages: &[Page], structures: &[PageStructure], outline: &[
             }
             m
         });
-        let used = taken.entry(e.page).or_insert_with(|| vec![false; page.blocks.len()]);
+        let (used, budget) = taken.entry(e.page).or_insert_with(|| (vec![false; page.blocks.len()], Budget::new(MAX_HEADING_WORK)));
         let title = key(&e.title);
-        let candidates = title.iter().flat_map(|t| [Some(t.as_str()), without_number(t)]).flatten().filter_map(|t| by_key.get(t)).flatten();
+        let same_text = title.iter().flat_map(|t| [Some(t.as_str()), without_number(t)]).flatten().filter_map(|t| by_key.get(t));
         let height = |bi: &usize| page.blocks.get(*bi).map_or(f64::NEG_INFINITY, |b| b.rect[3]);
-        let block = candidates.copied().filter(|bi| !used.get(*bi).copied().unwrap_or(true)).min_by(|a, b| match e.top {
-            Some(top) => (height(a) - top).abs().total_cmp(&(height(b) - top).abs()).then(a.cmp(b)),
-            None => height(b).total_cmp(&height(a)).then(a.cmp(b)),
+        let block = budget.spend(same_text.clone().map(Vec::len).sum()).and_then(|()| {
+            let free = same_text.flatten().copied().filter(|bi| !used.get(*bi).copied().unwrap_or(true));
+            free.min_by(|a, b| match e.top {
+                Some(top) => (height(a) - top).abs().total_cmp(&(height(b) - top).abs()).then(a.cmp(b)),
+                None => height(b).total_cmp(&height(a)).then(a.cmp(b)),
+            })
         });
         if let Some(u) = block.and_then(|bi| used.get_mut(bi)) {
             *u = true;
         }
-        slot.push(Heading { entry, level: e.level, block });
+        slot.0.push(Heading { entry, level: e.level, block });
+        slot.1 = budget.ran_out;
     }
     out
 }
@@ -134,7 +143,9 @@ pub(super) fn references(pages: &[Page], structures: &[PageStructure]) -> Vec<(V
                 if s.running.get(bi).copied().unwrap_or(false) {
                     continue;
                 }
-                let label_end = s.captions.iter().any(|c| c.block == bi).then(|| b.text.len() - b.text.trim_start().len());
+                // The captions are in block order.
+                let is_caption = s.captions.binary_search_by_key(&bi, |c| c.block).is_ok();
+                let label_end = is_caption.then(|| b.text.len() - b.text.trim_start().len());
                 let mut after_word = true;
                 let mut skip_to = 0;
                 for (i, c) in b.text.char_indices() {

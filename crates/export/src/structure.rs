@@ -45,8 +45,8 @@ pub struct PageStructure {
     /// The mentions of figures and tables in the page's text, in block and text order.
     pub references: Vec<Reference>,
     /// Whether a limit that bounds the work on a hostile page left out some of its `figures`,
-    /// `references`, or its tables' captions or notes. An empty list then does not mean that the
-    /// page has none.
+    /// `references`, its headings' blocks, or its tables' captions or notes. An empty list then
+    /// does not mean that the page has none.
     pub incomplete: bool,
 }
 
@@ -156,10 +156,10 @@ pub fn structure_with_outline(pages: &[Page], outline: &[OutlineEntry]) -> Vec<P
     }
     let headings = sections::headings(pages, &out, outline);
     let references = sections::references(pages, &out);
-    for ((s, h), (r, cut)) in out.iter_mut().zip(headings).zip(references) {
+    for ((s, (h, headings_cut)), (r, references_cut)) in out.iter_mut().zip(headings).zip(references) {
         s.headings = h;
         s.references = r;
-        s.incomplete |= cut;
+        s.incomplete |= headings_cut || references_cut;
     }
     out
 }

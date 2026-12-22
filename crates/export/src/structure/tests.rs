@@ -510,6 +510,18 @@ fn each_bookmark_names_the_block_with_its_title_nearest_where_it_goes() {
 }
 
 #[test]
+fn many_bookmarks_to_blocks_with_one_title_stay_within_their_budget() {
+    let pages = [page(vec![block("Notes", 400.0, 410.0); 2000])];
+    let found = |bookmarks: usize| {
+        let s = structure_with_outline(&pages, &vec![entry("Notes", 0, 0, None); bookmarks]).remove(0);
+        (s.headings.len(), s.headings.iter().filter(|h| h.block.is_some()).count(), s.incomplete)
+    };
+    assert_eq!(found(100), (100, 100, false));
+    let (headings, named, incomplete) = found(2000);
+    assert!(headings == 2000 && named > 100 && named < 2000 && incomplete, "{named} of {headings} named, incomplete: {incomplete}");
+}
+
+#[test]
 fn mentions_of_figures_and_tables_point_to_their_first_caption() {
     let pages = [
         page(vec![

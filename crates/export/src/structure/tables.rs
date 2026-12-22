@@ -51,11 +51,22 @@ pub(super) fn page_tables(
     consumed: &[bool],
 ) -> (Vec<TableStructure>, bool) {
     let mut budget = Budget::new(MAX_TABLE_WORK);
-    let inner: Vec<Option<usize>> = tables.iter_mut().map(|t| caption_row(page, t, captions, &mut budget)).collect();
+    // Per table its caption, and per caption whether a table has it.
+    let mut table_captions: Vec<Option<usize>> = tables.iter_mut().map(|t| caption_row(page, t, captions, &mut budget)).collect();
+    let mut inner = vec![false; captions.len()];
+    for &ci in table_captions.iter().flatten() {
+        if let Some(i) = inner.get_mut(ci) {
+            *i = true;
+        }
+    }
     let inner_notes: Vec<Vec<usize>> = tables.iter_mut().map(|t| note_rows(page, t, &mut budget)).collect();
     let rects: Vec<[f64; 4]> = tables.iter().map(|t| t.rect).collect();
-    let wanted = |ci: usize, c: &Caption| c.kind == CaptionKind::Table && !inner.contains(&Some(ci));
-    let pairs = pair_captions(page, captions, wanted, &rects, false, &mut budget).unwrap_or_default();
+    let wanted = |ci: usize, c: &Caption| c.kind == CaptionKind::Table && !inner.get(ci).copied().unwrap_or(false);
+    for (ci, k) in pair_captions(page, captions, wanted, &rects, false, &mut budget).unwrap_or_default() {
+        if let Some(slot) = table_captions.get_mut(k) {
+            slot.get_or_insert(ci);
+        }
+    }
     let mut caption_blocks = vec![false; page.blocks.len()];
     for c in captions {
         if let Some(b) = caption_blocks.get_mut(c.block) {
@@ -69,7 +80,7 @@ pub(super) fn page_tables(
         .map(|(k, table)| {
             let header_rows = header_rows(&table.rows, table.cols.len());
             let row_spans = row_spans(&table, header_rows);
-            let caption = inner.get(k).copied().flatten().or_else(|| pairs.iter().find(|p| p.1 == k).map(|p| p.0));
+            let caption = table_captions.get(k).copied().flatten();
             let free = |bi: usize| {
                 let flag = |v: &[bool]| v.get(bi).copied().unwrap_or(false);
                 !flag(running) && !flag(consumed) && !flag(&noted) && !flag(&caption_blocks)
