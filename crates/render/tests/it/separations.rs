@@ -123,6 +123,7 @@ fn the_composite_shows_the_inks_and_marks_the_pixels_over_the_limit() {
 fn hostile_input_is_an_error_not_a_panic() {
     assert!(renderer(b"not a pdf".to_vec()).separate(0, 1.0, true).is_err());
     assert!(renderer(page("0 g", "")).separate(3, 1.0, true).is_err());
+    assert!(renderer(page("0 0 0 1 k 0 0 40 40 re f", "")).separate(0, 1.0, true).is_ok(), "the guarded cases below are not all errors");
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, 1e9] {
         // Any scale gives plates within the pixel cap, or an error; never a panic.
         if let Ok(s) = renderer(page("0 0 0 1 k 0 0 40 40 re f", "")).separate(0, scale, true) {
