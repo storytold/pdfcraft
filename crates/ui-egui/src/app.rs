@@ -342,6 +342,7 @@ impl PdfCraftApp {
             reading_colors: Default::default(),
             show_page_edge_shadows: true,
             show_rulers: false,
+            show_writing_guides: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,

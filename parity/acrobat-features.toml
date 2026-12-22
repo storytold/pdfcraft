@@ -1644,6 +1644,24 @@ evidence = [
 notes = "View ▸ Show/Hide ▸ Rulers (Ctrl+R / ⌘R): horizontal and vertical rulers reserved along the top and left of the page area in the configured measurement units, anchored to the page under the pointer (or current page) in its displayed orientation, with zoom-adaptive 1/2/5 intervals, capped ticks, cursor marks while hovering a page, persistence, and control channel support"
 
 [[feature]]
+id = "view.writing-guides"
+title = "Writing Guides"
+area = "B"
+tier = "P2"
+milestone = "M12"
+status = "shipped"
+commands = ["view.writing_guides"]
+tools = []
+evidence = [
+    "crates/ui-egui/src/canvas/writing_guides.rs::guides_scale_with_zoom",
+    "crates/ui-egui/src/canvas/writing_guides.rs::guides_follow_page_rotation",
+    "crates/ui-egui/src/canvas/writing_guides.rs::guides_reject_invalid_spacing_and_geometry",
+    "crates/ui-egui/src/canvas/writing_guides.rs::guides_bound_dense_output",
+    "crates/ui-egui/tests/it/viewer.rs::writing_guides_toggle_and_control_state",
+]
+notes = "Toggleable screen-only writing guides for handwritten annotations, with fixed page-space spacing, theme-aware styling, zoom and rotation support, keyboard shortcut, accessibility announcements and control channel support. Guides do not modify the PDF."
+
+[[feature]]
 id = "view.grid"
 title = "Grid and snap to grid"
 area = "B"
