@@ -28,6 +28,7 @@ fn restyle_rows(content: &str, draft: impl Fn(&str) -> String, base: text::Block
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..base };
     text::rewrite_block(&mut doc, 0, 0, Some(&draft(&source)), &style).unwrap();

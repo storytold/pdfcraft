@@ -10,7 +10,7 @@ use craft::ui::{
     buttons::Button,
     canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer},
     choice::{Checkbox, Segmented},
-    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _},
+    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     form::{Field, SliderField},
     list::{List, ListRow},
     notices::Notice,
@@ -760,8 +760,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
+                // Let the list take its rows' height so the containing panel can scroll all the controls.
                 let out = List::new(tl!("Saved measurements"))
                     .select(SelectMode::Single)
+                    .sizing(Sizing::Content)
                     .natural_height(true)
                     .selection(Bind::bound(&mut selection))
                     .show_items(ui, &source, &mut |&at, icx| {
