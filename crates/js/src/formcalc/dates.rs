@@ -7,6 +7,52 @@ const FORMCALC_EPOCH_FROM_CE: i64 = 693_595;
 /// Days in one 400-year Gregorian cycle; the calendar repeats after it.
 const DAYS_PER_400_YEARS: i64 = 146_097;
 
+/// FormCalc's current calendar day, according to the host's local time zone.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn current_local_day() -> Option<i64> {
+    use chrono::TimeZone;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Date needs whole seconds only. Floor a pre-epoch instant to its second, too.
+    let seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok()?,
+        Err(e) => -i64::try_from(e.duration().as_secs()).ok()? - i64::from(e.duration().subsec_nanos() != 0),
+    };
+    let utc = chrono::DateTime::from_timestamp(seconds, 0)?.naive_utc();
+    local_day_at(utc, chrono::Local.offset_from_utc_datetime(&utc))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn current_local_day() -> Option<i64> {
+    // The browser supplies both the current instant and its offset (minutes west of UTC).
+    let now = js_sys::Date::new_0();
+    let (millis, minutes) = (now.get_time(), now.get_timezone_offset());
+    if !millis.is_finite() || !minutes.is_finite() {
+        return None;
+    }
+    let utc = chrono::DateTime::from_timestamp_millis(millis as i64)?.naive_utc();
+    let offset = chrono::FixedOffset::west_opt((minutes as i32).checked_mul(60)?)?;
+    local_day_at(utc, offset)
+}
+
+fn local_day_at(utc: chrono::NaiveDateTime, offset: chrono::FixedOffset) -> Option<i64> {
+    use chrono::Datelike;
+    let date = utc.checked_add_offset(offset)?.date();
+    Some(days_from_civil(i64::from(date.year()), date.month(), date.day()))
+}
+
+#[cfg(test)]
+#[test]
+fn local_day_uses_the_offset_across_midnight() {
+    let utc = chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap().and_hms_opt(0, 30, 0).unwrap();
+    let west = chrono::FixedOffset::west_opt(2 * 3600).unwrap();
+    let east = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+    assert_eq!(local_day_at(utc, west), Some(days_from_civil(2024, 2, 29)));
+    assert_eq!(local_day_at(utc, east), Some(days_from_civil(2024, 3, 1)));
+    let late = chrono::NaiveDate::from_ymd_opt(2024, 12, 31).unwrap().and_hms_opt(23, 30, 0).unwrap();
+    assert_eq!(local_day_at(late, east), Some(days_from_civil(2025, 1, 1)));
+}
+
 /// Days from 1900-01-01 (day 1, as FormCalc counts) to a civil date.
 ///
 /// chrono's `NaiveDate` stops near ±262143, but FormCalc accepts day numbers up to `MAX_DAYS`
@@ -49,7 +95,15 @@ pub(super) fn civil_from_days(n: i64) -> (i64, u32, u32) {
 /// Day numbers (and years) beyond this are refused rather than computed.
 pub(super) const MAX_DAYS: f64 = 1e8;
 
+/// The century split of a two-digit year (`YY`), XFA picture clauses' default: `00` to `29` are
+/// 2000 to 2029 and `30` to `99` are 1930 to 1999 (XFA 3.3, chapter 26, Picture Clause Reference,
+/// p. 1171, which makes 30 the default and lets the century split be set otherwise).
+const CENTURY_SPLIT: i64 = 30;
+
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// Characters of the longest month name: all a month token needs to read of the text.
+const LONGEST_MONTH: usize = 9;
 
 /// Parse `text` as a date by `picture` (`YYYY-MM-DD`, `MM/DD/YYYY`, `MMM D, YYYY`, …).
 pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
@@ -66,8 +120,9 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
             }
             i += run;
             if c == 'M' && run >= 3 {
-                // Month name.
-                let rest: String = txt.get(j..).unwrap_or(&[]).iter().collect();
+                // Month name: only as much of the text as a name can be, so a picture of many
+                // month tokens does not copy the rest of a long text for each of them.
+                let rest: String = txt.get(j..).unwrap_or(&[]).iter().take(LONGEST_MONTH).collect();
                 let lower = rest.to_ascii_lowercase();
                 let found = MONTHS
                     .iter()
@@ -89,7 +144,7 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
             }
             let v: i64 = digits.parse().ok()?;
             match c {
-                'Y' => y = Some(if run <= 2 { if v < 50 { 2000 + v } else { 1900 + v } } else { v }),
+                'Y' => y = Some(if run <= 2 { if v < CENTURY_SPLIT { 2000 + v } else { 1900 + v } } else { v }),
                 'M' => m = Some(v as u32),
                 _ => d = Some(v as u32),
             }
@@ -103,6 +158,64 @@ pub(super) fn parse_date(text: &str, picture: &str) -> Option<(i64, u32, u32)> {
     }
     let (y, m, d) = (y?, m.unwrap_or(1), d.unwrap_or(1));
     ((-200_000..=200_000).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y, m)).contains(&d)).then_some((y, m, d))
+}
+
+/// An ISO 8601 calendar date in one of the forms `IsoDate2Num` reads (XFA 3.3, ch. 25,
+/// IsoDate2Num): `YYYY[MM[DD]]` or `YYYY[-MM[-DD]]`, alone or as the date half of a date-time
+/// (`1997-07-16T20:20:20`). A month or day left out is the first one. Text after a `T` must be
+/// an ISO 8601 time of day, so `1996-03T` and `1996-03Tnoon` are not dates.
+pub(super) fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
+    let text = text.trim();
+    let date = match text.split_once('T') {
+        Some((date, time)) if is_iso_time(time) => date,
+        Some(_) => return None,
+        None => text,
+    };
+    let shape: String = date.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+    let picture = match shape.as_str() {
+        "9999" => "YYYY",
+        "999999" => "YYYYMM",
+        "99999999" => "YYYYMMDD",
+        "9999-99" => "YYYY-MM",
+        "9999-99-99" => "YYYY-MM-DD",
+        _ => return None,
+    };
+    parse_date(date, picture)
+}
+
+/// Whether `text` is an ISO 8601 time of day: `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`, then
+/// an optional fraction of a second and an optional `Z` or `±hh[[:]mm]` zone.
+fn is_iso_time(text: &str) -> bool {
+    let (time, zone) = text.find(['Z', 'z', '+', '-']).map_or((text, ""), |i| text.split_at(i));
+    let zone_ok = if zone.is_empty() {
+        true
+    } else if let Some(offset) = zone.strip_prefix(['+', '-']) {
+        time_fields(offset).is_some_and(|f| f.len() <= 2 && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), 0).is_some())
+    } else {
+        zone.eq_ignore_ascii_case("z")
+    };
+    let (clock, fraction) = time.split_once(['.', ',']).map_or((time, None), |(c, f)| (c, Some(f)));
+    let fraction_ok = fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()));
+    let clock_ok = time_fields(clock).is_some_and(|f| {
+        (fraction.is_none() || f.len() == 3)
+            && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), f.get(2).copied().unwrap_or(0)).is_some()
+    });
+    zone_ok && fraction_ok && clock_ok
+}
+
+/// The one to three two-digit fields of `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`.
+fn time_fields(text: &str) -> Option<Vec<u32>> {
+    let fields: Vec<&str> = if text.contains(':') {
+        text.split(':').collect()
+    } else if text.is_ascii() && text.len().is_multiple_of(2) {
+        (0..text.len()).step_by(2).map(|i| &text[i..i + 2]).collect()
+    } else {
+        return None;
+    };
+    if !(1..=3).contains(&fields.len()) || !fields.iter().all(|f| f.len() == 2 && f.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    fields.iter().map(|f| f.parse().ok()).collect()
 }
 
 /// Number of days in month `m` (1-12) of year `y`, leap years included.
