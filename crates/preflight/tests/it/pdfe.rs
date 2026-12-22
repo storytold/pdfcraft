@@ -1,0 +1,42 @@
+use pdfcraft_cos::Document;
+use pdfcraft_preflight::pdfe::{CheckId, Status, verify};
+
+const OBJECTS: [&str; 3] =
+    ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+const VALID_ID: &str = "/ID [(permanent) (changing)]";
+
+fn build(header: &[u8], objects: &[&str], trailer: &str, live: usize) -> Document {
+    let mut out = header.to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", live + 1).as_bytes());
+    for offset in offsets.into_iter().take(live) {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    Document::open(std::sync::Arc::new(out)).unwrap()
+}
+
+fn sound(trailer: &str) -> Document {
+    build(b"%PDF-1.7\n", &OBJECTS, trailer, OBJECTS.len())
+}
+
+fn check(report: &pdfcraft_preflight::pdfe::Report, id: CheckId) -> Status {
+    report.checks.iter().find(|check| check.id == id).unwrap().status
+}
+
+#[test]
+fn header_offset_is_checked() {
+    let valid = sound(VALID_ID);
+    let valid_report = verify(&valid);
+    assert_eq!(check(&valid_report, CheckId::HeaderOffset), Status::Passed);
+
+    let shifted = build(b"prefix\n%PDF-1.7\n", &OBJECTS, VALID_ID, OBJECTS.len());
+    let shifted_report = verify(&shifted);
+    assert_eq!(check(&shifted_report, CheckId::HeaderOffset), Status::Failed);
+    assert!(shifted_report.violations.iter().any(|v| v.check == CheckId::HeaderOffset && v.object.is_none()));
+}
