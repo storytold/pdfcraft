@@ -3434,6 +3434,41 @@ fn templates_are_listed_and_found_by_name() {
     assert_eq!(o.console, ["2 Cover More true false null"]);
 }
 
+/// Reusing template contents is unsupported, so report it without losing the page (#8694).
+#[test]
+fn template_spawn_reports_ignored_contents_reuse() {
+    let o = run_templated(
+        "var t = getTemplate('More');
+        t.spawn(1, false, false); t.spawn(1, false, false, null); t.spawn(1, false, false, {});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, get oXObject(){throw 1}});
+        spawnPageFromTemplate('More',1,false,false,{});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,get oXObject(){throw 1}})",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 4);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests, vec![Request::SpawnTemplate { name: "More".into(), page: 1, rename: false, overlay: false }; 6]);
+}
+
+/// A named null or undefined `oXObject` (what an earlier spawn returned) is no contents to ignore,
+/// as when passed by position; a throwing Proxy trap never runs and never fails the spawn.
+#[test]
+fn template_spawn_named_empty_contents_is_not_reported() {
+    let o = run_templated(
+        "var t = getTemplate('More'); var xo = t.spawn(1, false, false);
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:xo});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:undefined});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,oXObject:null});
+        var base = {oXObject:{}};
+        t.spawn(Object.assign(Object.create(base), {nPage:1, bRename:false, bOverlay:false}));
+        t.spawn(new Proxy({nPage:1, bRename:false, bOverlay:false}, {has(){throw 1}}));",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 2);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests.len(), 6);
+}
+
 #[test]
 fn spawn_asks_for_a_page_from_the_template() {
     let o = run_templated("getTemplate('More').spawn(2, false, false);");
