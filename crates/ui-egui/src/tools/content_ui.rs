@@ -37,8 +37,8 @@ use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit, TextBlock}
 use pdfcraft_render::DocInfo;
 
 use super::caret_rows;
-use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
+use crate::canvas::{PageGeometry, PageSession};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
@@ -575,26 +575,31 @@ pub(crate) struct AddTextTool<'a> {
     session: &'a mut PageSession,
     doc: &'a Document,
     pages: &'a [PlacedPage],
+    /// The view's rotation and page sizes, to measure on screen how far a press is from the page's text.
+    geo: PageGeometry<'a>,
     style: &'a AddedText,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
 }
 
 impl<'a> AddTextTool<'a> {
     /// The tool over the session's content, writing the text kept by a click to `session.pending_edit`, with
-    /// `pages` as the body placed them and `style` for the new text.
+    /// `pages` as the body placed them with `geo` and `style` for the new text.
     pub(crate) fn new(
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
+        geo: PageGeometry<'a>,
         style: &'a AddedText,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
     ) -> Self {
-        AddTextTool { session, doc, pages, style, font_page }
+        AddTextTool { session, doc, pages, geo, style, font_page }
     }
 
     /// The box a click at `at` (screen) on `page` starts.
     fn start_box(&mut self, page: usize, at: Pos2) {
         let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page) else { return };
+        // The page as it is on screen, turned with the view (Rotate View).
+        let xf = self.pages.iter().find(|p| p.page == page).map(|p| self.geo.xform_of(p));
         let added = self.doc.added();
         // The page's text, whose look a new box can take ([`new_text_style`]).
         let paragraphs = crate::edit_text_ui::page_blocks(self.session, self.doc, page);
@@ -611,13 +616,8 @@ impl<'a> AddTextTool<'a> {
         let info = &self.doc.info;
         let crop = info.pages.get(page).map_or([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY], |pg| pg.crop.map(f64::from));
         // How far the press is, on screen, from a paragraph's box (user space).
-        let distance = |b: &TextBlock| {
-            info.pages.get(page).map_or(f32::NAN, |pg| {
-                let view = |x: f64, y: f64| pg.user_to_view_f64(x, y);
-                let (a, c) = (view(b.rect[0], b.rect[1]), view(b.rect[2], b.rect[3]));
-                Rect::from_two_pos(frame.screen([a[0], frame.height - a[1]]), frame.screen([c[0], frame.height - c[1]])).distance_to_pos(at)
-            })
-        };
+        // `of_page` found the page in `info`, which `user_rect` reads.
+        let distance = |b: &TextBlock| xf.map_or(f32::NAN, |xf| xf.user_rect(info, page, b.rect.map(|v| v as f32)).distance_to_pos(at));
         let mut style = new_text_style(self.style, &paragraphs, crop, distance);
         let at = frame.display(at);
         if self.font_page != Some((self.doc.id, page)) {

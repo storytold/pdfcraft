@@ -183,3 +183,27 @@ fn text_outside_the_crop_box_does_not_give_its_look() {
     assert_eq!(added.len(), 1);
     assert_eq!(look(&added[0]), (FontFamily::Times, true, false, 18.0, [0.6, 0.0, 0.0]), "the heading's look");
 }
+
+/// With the view turned a quarter clockwise (Rotate View), the nearest text is the nearest
+/// on screen as the page is shown. The page's left edge is then along the top of the screen and its
+/// bottom along the left, so a box placed 60 pt in from both, just past the end of the note, takes
+/// the note's look, not that of the heading, which is there on the unturned page.
+#[test]
+fn a_new_text_box_in_a_turned_view_takes_the_look_of_the_text_nearest_on_screen() {
+    let mut h = harness();
+    assert!(h.execute("view.rotate.cw"));
+    crate::support::settle(&mut h);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    assert!(r.width() > r.height(), "the page is shown turned: {r:?}");
+    let k = r.height() / 300.0;
+    click(&mut h, r.min + egui::vec2(60.0 * k, 60.0 * k));
+    h.event(egui::Event::Text("Filed".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let added = added_text(&h);
+    assert_eq!(added.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Filed"]);
+    assert_eq!(look(&added[0]), (FontFamily::Courier, false, false, 9.0, [0.0, 0.0, 0.5]), "the note's look");
+}
