@@ -41,9 +41,11 @@ impl Slot {
     }
 
     /// What the parent entry should hold afterwards: the same reference (its object written back
-    /// if it changed), or the edited direct value.
+    /// if it changed), or the edited direct value. A referenced object of the wrong kind (an
+    /// array where a dictionary belongs) is left alone and the new value put in directly.
     fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
         match self.at {
+            Some((_, before)) if std::mem::discriminant(&*before) != std::mem::discriminant(&self.value) => Ok(self.value),
             Some((r, before)) => {
                 if *before != self.value {
                     doc.set_existing(r, self.value).map_err(|e| LayerError::Damaged(e.to_string()))?;
@@ -103,6 +105,9 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"));
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"));
     edit_default_config(doc, &mut config.dict, layer, edit)?;
+    if config.empty_direct() && ocp.dict.get(b"D").is_none() {
+        return Ok(());
+    }
     let config = config.close(doc)?;
     ocp.dict.set("D", config);
     let ocp = ocp.close(doc)?;
@@ -183,7 +188,20 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit) -> Result<
             set_usage(doc, group, category, key, state)?;
         }
     }
+    // A view auto state would override the default configuration as the file opens, so a
+    // `/ViewState` the layer already has follows the new visibility; none is added.
+    if let Some(visible) = edit.visible
+        && has_view_state(doc, group)
+    {
+        set_usage(doc, group, "View", "ViewState", if visible { OutputState::Always } else { OutputState::Never })?;
+    }
     Ok(())
+}
+
+fn has_view_state(doc: &Document, group: &Dict) -> bool {
+    let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
+    let view = usage.as_dict().and_then(|u| u.get(b"View")).map(|v| doc.resolve(v));
+    view.as_deref().and_then(Object::as_dict).is_some_and(|v| v.get(b"ViewState").is_some())
 }
 
 /// Write or remove `/Usage /<category> /<key>`. Removing keeps the category's other entries
@@ -262,8 +280,8 @@ fn set_member(doc: &mut Document, config: &mut Dict, key: &str, layer: ObjRef, m
     Ok(())
 }
 
-/// List `layer` in the `/AS` usage application for `event` (creating it), or take it out of every
-/// one, dropping a direct application left with no groups and an `/AS` left empty.
+/// List `layer` in each `/AS` usage application for `event` (creating one if there is none), or
+/// take it out of each, dropping a direct application left with no groups and an `/AS` left empty.
 fn set_auto_state(doc: &mut Document, config: &mut Dict, event: &str, layer: ObjRef, listed: bool) -> Result<(), LayerError> {
     let Some(entry) = config.get(b"AS") else {
         if listed {

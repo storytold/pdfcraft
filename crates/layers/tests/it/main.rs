@@ -61,6 +61,46 @@ fn edit() -> LayerEdit {
     LayerEdit::default()
 }
 
+/// Set `key` in the default configuration of a document made by [`layered`].
+fn set_config(doc: &mut Document, key: &str, value: Object) {
+    let root = doc.root().unwrap();
+    let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+    let mut ocp = catalog.get(b"OCProperties").and_then(Object::as_dict).cloned().unwrap();
+    let mut d = ocp.get(b"D").and_then(Object::as_dict).cloned().unwrap();
+    d.set(key, value);
+    ocp.set("D", Object::Dict(d));
+    catalog.set("OCProperties", Object::Dict(ocp));
+    doc.set(root, Object::Dict(catalog));
+}
+
+/// Raw (unresolved) entry `key` of the default configuration.
+fn raw_config_entry(doc: &Document, key: &[u8]) -> Option<Object> {
+    let catalog = doc.get(doc.root().unwrap());
+    let ocp = catalog.as_dict().unwrap().get(b"OCProperties").and_then(Object::as_dict).cloned().unwrap();
+    ocp.get(b"D").and_then(Object::as_dict).and_then(|d| d.get(key).cloned())
+}
+
+fn usage_application(event: &str, category: &str, layer: ObjRef) -> Object {
+    let mut app = Dict::new();
+    app.set("Event", Object::name(event));
+    app.set("Category", Object::Array(vec![Object::name(category)]));
+    app.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
+    Object::Dict(app)
+}
+
+fn set_usage(doc: &mut Document, layer: ObjRef, usage: Object) {
+    let mut group = doc.get(layer).as_dict().cloned().unwrap();
+    group.set("Usage", usage);
+    doc.set(layer, Object::Dict(group));
+}
+
+fn view_state(doc: &Document, layer: ObjRef) -> Option<Vec<u8>> {
+    let group = doc.get(layer);
+    let usage = doc.resolve(group.as_dict()?.get(b"Usage")?);
+    let view = doc.resolve(usage.as_dict()?.get(b"View")?);
+    view.as_dict()?.name(b"ViewState").map(<[u8]>::to_vec)
+}
+
 #[test]
 fn hiding_and_showing_by_default_follows_the_base_state() {
     for base in ["ON", "OFF"] {
@@ -205,4 +245,53 @@ fn malformed_configurations_are_edited_without_failing() {
     assert!(!p.visible && p.locked);
     assert_eq!(p.print, OutputState::Never);
     assert!(auto_state_groups(&doc, b"Print").contains(&l[0]), "an /AS that is not an array is replaced");
+}
+
+#[test]
+fn the_view_auto_state_decides_visibility_and_follows_a_change() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    for layer in [l[0], l[1]] {
+        let mut view = Dict::new();
+        view.set("ViewState", Object::name("OFF"));
+        let mut usage = Dict::new();
+        usage.set("View", Object::Dict(view));
+        set_usage(&mut doc, layer, Object::Dict(usage));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("View", "View", l[0])]));
+    assert!(!properties(&doc, l[0]).unwrap().visible, "the auto state hides it as the file opens");
+    assert!(properties(&doc, l[1]).unwrap().visible, "a layer the auto state does not list follows /OFF");
+
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert_ne!(view_state(&doc, l[0]).as_deref(), Some(&b"OFF"[..]), "the view state no longer hides it");
+    assert_eq!(view_state(&doc, l[1]).as_deref(), Some(&b"OFF"[..]), "the other layer's usage is untouched");
+}
+
+#[test]
+fn indirect_auto_state_and_usage_are_edited_where_they_are() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let list = doc.add(Object::Array(vec![usage_application("View", "View", l[0])]));
+    set_config(&mut doc, "AS", Object::Ref(list));
+    let usage = doc.add(Object::Dict(Dict::new()));
+    set_usage(&mut doc, l[0], Object::Ref(usage));
+
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_eq!(raw_config_entry(&doc, b"AS"), Some(Object::Ref(list)), "the configuration still points at the list");
+    assert!(auto_state_groups(&doc, b"Print").contains(&l[0]), "the referenced list gained a print application");
+    assert!(doc.get(usage).as_dict().is_some_and(|u| u.get(b"Print").is_some()), "the referenced usage holds the print state");
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+}
+
+#[test]
+fn a_dangling_or_wrong_kind_reference_is_replaced_not_written_through() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    set_config(&mut doc, "OFF", Object::Ref(ObjRef::new(9999, 0)));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+
+    let number = doc.add(Object::Int(7));
+    set_config(&mut doc, "Locked", Object::Ref(number));
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().locked);
+    assert_eq!(*doc.get(number), Object::Int(7), "the object the entry pointed at is left alone");
 }

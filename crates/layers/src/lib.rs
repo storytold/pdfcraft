@@ -13,6 +13,10 @@
 //!   which apply only to groups listed in a matching `/AS` usage application of the default
 //!   configuration (§8.11.4.4), so both are written together.
 
+/// Most `/AS` usage applications, and categories in each, read for the view auto state; the
+/// renderer reads the same number.
+const MAX_AUTO_STATE_APPLICATIONS: usize = 256;
+const MAX_AUTO_STATE_CATEGORIES: usize = 16;
 mod write;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -91,9 +95,10 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
     let config = default_config(doc);
     let listed = |key: &[u8]| config.as_ref().is_some_and(|d| lists(doc, d.get(key), layer));
     let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));
-    let visible = if base_off { listed(b"ON") } else { !listed(b"OFF") };
     let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
     let usage = usage.as_dict();
+    let by_lists = if base_off { listed(b"ON") } else { !listed(b"OFF") };
+    let visible = config.as_ref().and_then(|d| view_auto_state(doc, d, usage, layer)).unwrap_or(by_lists);
     Ok(LayerProperties {
         name,
         visible,
@@ -101,6 +106,30 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
         print: output_state(doc, usage, b"Print", b"PrintState"),
         export: output_state(doc, usage, b"Export", b"ExportState"),
     })
+}
+
+/// The state the view auto state gives `layer` as the file opens, overriding `/BaseState`, `/ON`
+/// and `/OFF` (§8.11.4.4): its `/Usage /View /ViewState`, when a usage application in `/AS` with
+/// `/Event /View` and `/View` in its `/Category` lists it. Read as the renderer reads it, with the
+/// same caps.
+fn view_auto_state(doc: &Document, config: &Dict, usage: Option<&Dict>, layer: ObjRef) -> Option<bool> {
+    let state = match output_state(doc, usage, b"View", b"ViewState") {
+        OutputState::Always => true,
+        OutputState::Never => false,
+        OutputState::WhenVisible => return None,
+    };
+    let applications = doc.resolve(config.get(b"AS")?);
+    let applies = applications.as_array()?.iter().take(MAX_AUTO_STATE_APPLICATIONS).any(|application| {
+        let application = doc.resolve(application);
+        let Some(application) = application.as_dict() else { return false };
+        let named = |key: &[u8]| doc.resolve(application.get(key).unwrap_or(&Object::Null)).as_name() == Some(b"View");
+        let views = doc
+            .resolve(application.get(b"Category").unwrap_or(&Object::Null))
+            .as_array()
+            .is_some_and(|c| c.iter().take(MAX_AUTO_STATE_CATEGORIES).any(|n| doc.resolve(n).as_name() == Some(b"View")));
+        named(b"Event") && views && lists(doc, application.get(b"OCGs"), layer)
+    });
+    applies.then_some(state)
 }
 
 /// The catalog's `/OCProperties` dictionary, if the file has one.

@@ -130,3 +130,15 @@ fn layer_property_arguments_are_checked() {
     let list = ok(&mut a, "doc_list", json!({}));
     assert_eq!(list["documents"][0]["dirty"], json!(false), "refused changes leave the document clean: {list}");
 }
+
+#[test]
+fn undo_puts_a_layer_back_as_it_was() {
+    let dir = workdir("undo");
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "layers.pdf");
+    let walls = read(&mut a, doc, "Walls");
+    ok(&mut a, "layer_properties", json!({ "doc": doc, "layer": "Walls", "visible": false, "print": "never" }));
+    assert_ne!(read(&mut a, doc, "Walls"), walls);
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(read(&mut a, doc, "Walls"), walls, "undo restores every property");
+}
