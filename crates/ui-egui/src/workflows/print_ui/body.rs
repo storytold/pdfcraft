@@ -251,6 +251,27 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
+    if let Some((failed_printer, error)) = &d.compat_recovery {
+        params.push(note(
+            "note.compat_recovery",
+            crate::i18n::fmt(
+                tl!("Printing to {printer} failed ({error}). Switch this printer to Print as image and print again when ready."),
+                &[("printer", failed_printer), ("error", error)],
+            ),
+        ));
+        params.push(button_row(
+            "compat_recovery_actions",
+            Label::default(),
+            vec![(
+                "compat.as_image",
+                lbl(tl!("Print as image")),
+                true,
+                Some(lbl(tl!("Save Print as image compatibility mode for this printer without resending the job"))),
+            )],
+        ));
+    } else if d.as_image && d.remembered_as_image() {
+        params.push(note("note.compat_mode", tl!("Compatibility mode is on for this printer: Print as image. Turn it off under Advanced.")));
+    }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
     // thing PdfCraft can do.
     if no_printers {

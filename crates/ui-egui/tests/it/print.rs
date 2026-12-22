@@ -1437,7 +1437,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
+    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false, as_image: false };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -2128,4 +2128,77 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.pick(Some("Stacker"));
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
+}
+
+#[test]
+fn compat_recovery_saves_as_image_for_failed_printer_without_retrying() {
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let c = calls.clone();
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(move |_pdf, job| {
+        let name = job.printer.clone().unwrap_or_default();
+        c.lock().unwrap().push(name);
+        Err("DXGI print context error: Failed to close print control: Esta interface não é suportada (0x80004005)".into())
+    }));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(calls.lock().unwrap().as_slice(), ["Shared"], "job failed once without retrying");
+    assert_eq!(
+        h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()),
+        Some("Shared"),
+        "localized 0x80004005 error triggers compatibility recovery"
+    );
+
+    // Reopen Print and switch to another printer before accepting recovery: the recovery must
+    // remember `as_image = true` for the printer whose job failed ("Shared"), not "Local".
+    h.reopen();
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(h.has_note("note.compat_recovery"), "recovery notice is visible in the Print dialog");
+    assert!(h.query_by_label_contains("Printing to Shared failed").is_some(), "recovery notice is exposed to accessibility");
+    assert!(h.query_by_role_and_label(Role::Button, "Print as image").is_some(), "recovery button exposes Button role and 'Print as image' label");
+    h.action("compat.as_image");
+    h.settle();
+
+    assert_eq!(calls.lock().unwrap().len(), 1, "clicking recovery never resubmits the job");
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert!(!h.state().print_draft.as_image, "Local stays in vector mode");
+    let shared_setup = h.state().print_draft.setups.iter().find(|(n, _)| n == "Shared").map(|(_, s)| s.clone()).unwrap();
+    assert!(shared_setup.as_image, "Shared is saved with Print as image");
+
+    // Switching to Shared restores `as_image = true` and shows the compatibility notice.
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.has_note("note.compat_mode"), "compatibility notice is shown for Shared");
+    assert!(h.query_by_label_contains("Compatibility mode is on for this printer").is_some(), "compatibility notice is exposed to accessibility");
+
+    // Manually unchecking Print as image immediately hides the compatibility notice.
+    h.set("as_image", json!(false));
+    h.settle();
+    assert!(!h.state().print_draft.as_image);
+    assert!(!h.has_note("note.compat_mode"), "unchecking Print as image hides the compatibility notice");
+
+    // Switching back to Shared restores remembered `as_image`; leaving Shared for Save as PDF or Local resets it.
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.as_image, "Save as PDF uses vector mode");
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.as_image, "Shared restores remembered Print as image");
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.as_image, "leaving Shared for Save as PDF resets Print as image");
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(!h.state().print_draft.as_image, "leaving Shared for Local resets Print as image");
 }

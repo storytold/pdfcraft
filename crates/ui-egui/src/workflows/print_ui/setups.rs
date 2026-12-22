@@ -29,6 +29,9 @@ pub struct PrinterSetup {
     pub duplex: Option<Duplex>,
     /// Reverse pages: last page first, for a printer that stacks its output face up.
     pub reverse: bool,
+    /// Print as image: rasterize each page before spooling, remembered per printer for
+    /// compatibility with drivers or content that fail on the default vector path (#8527).
+    pub as_image: bool,
 }
 
 /// Put `setup` first for `printer`, replacing what it had, and drop the oldest past
@@ -52,6 +55,7 @@ pub fn to_json(setups: &[(String, PrinterSetup)]) -> serde_json::Value {
                 "custom_scale": s.custom_scale,
                 "duplex": names::duplex(s.duplex),
                 "reverse": s.reverse,
+                "as_image": s.as_image,
             })
         })
         .collect()
@@ -86,7 +90,12 @@ fn read_entry(entry: &serde_json::Value) -> Option<(String, PrinterSetup)> {
         None => false,
         Some(v) => v.as_bool()?,
     };
-    Some((printer.to_string(), PrinterSetup { paper, size, custom_scale, duplex, reverse }))
+    // A file written before this was remembered has none: vector output, as it printed then.
+    let as_image = match entry.get("as_image") {
+        None => false,
+        Some(v) => v.as_bool()?,
+    };
+    Some((printer.to_string(), PrinterSetup { paper, size, custom_scale, duplex, reverse, as_image }))
 }
 
 #[cfg(test)]
@@ -94,14 +103,14 @@ mod tests {
     use super::*;
 
     fn setup(paper: usize, size: SizeMode, duplex: Option<Duplex>) -> PrinterSetup {
-        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), size, custom_scale: 62.5, duplex, reverse: false }
+        PrinterSetup { paper: pdfcraft_engine::print::PAPERS[paper].0.to_string(), size, custom_scale: 62.5, duplex, reverse: false, as_image: false }
     }
 
     #[test]
     fn setups_round_trip_through_the_settings_file() {
         let mut setups = Vec::new();
         // A printer that stacks its output face up keeps Reverse pages; the others don't.
-        record(&mut setups, "Office", PrinterSetup { reverse: true, ..setup(4, SizeMode::Fit, Some(Duplex::LongEdge)) });
+        record(&mut setups, "Office", PrinterSetup { reverse: true, as_image: true, ..setup(4, SizeMode::Fit, Some(Duplex::LongEdge)) });
         record(&mut setups, "Label", setup(super::super::print::LABEL_PAPER, SizeMode::Actual, Some(Duplex::Off)));
         record(&mut setups, "Plotter", setup(0, SizeMode::Custom(62.5), None));
         record(&mut setups, "Shrinker", setup(1, SizeMode::Shrink, Some(Duplex::ShortEdge)));
@@ -122,6 +131,22 @@ mod tests {
         for bad in [serde_json::json!("yes"), serde_json::json!(1), serde_json::Value::Null] {
             let mut entry = old.clone();
             entry["reverse"] = bad;
+            assert_eq!(from_json(&serde_json::json!([entry])), Some(Vec::new()), "{entry}");
+        }
+    }
+
+    /// Settings saved before Print as image was remembered keep every printer's setup, with vector
+    /// output as before; a value that isn't a yes or no is no setup at all.
+    #[test]
+    fn a_file_from_before_as_image_was_remembered_still_reads() {
+        let old = serde_json::json!({"printer": "Office", "paper": "A4", "size": "fit", "custom_scale": 100.0, "duplex": "printer", "reverse": true});
+        let read = from_json(&serde_json::json!([old])).unwrap();
+        assert_eq!(read.len(), 1, "the setup is kept");
+        assert!(read[0].1.reverse);
+        assert!(!read[0].1.as_image);
+        for bad in [serde_json::json!("yes"), serde_json::json!(1), serde_json::Value::Null] {
+            let mut entry = old.clone();
+            entry["as_image"] = bad;
             assert_eq!(from_json(&serde_json::json!([entry])), Some(Vec::new()), "{entry}");
         }
     }

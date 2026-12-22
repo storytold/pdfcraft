@@ -118,7 +118,7 @@ impl PdfCraftApp {
             ..keep
         };
         if changed {
-            self.print_draft.apply_setup();
+            self.print_draft.apply_setup_from(keep.printer.as_deref());
         } else {
             // The pages' order is the printer's (it stacks them face up or down), so it comes
             // back with the printer even when the other choices are this session's.
@@ -243,7 +243,7 @@ impl PdfCraftApp {
             d.show_driver_options = false;
             d.driver_error = None;
             // What this printer was last printed with (#2001).
-            d.apply_setup();
+            d.apply_setup_from(before.as_deref());
             d.reset_unoverridden_custom_paper();
             d.apply_printer_papers(Vec::new());
         }
@@ -382,6 +382,11 @@ impl PdfCraftApp {
             }
             "driver.done" => d.show_driver_options = false,
             "driver.reset" => d.driver_choices.clear(),
+            "compat.as_image" => {
+                if let Some((failed_printer, _)) = d.compat_recovery.take() {
+                    d.remember_compat_as_image(&failed_printer);
+                }
+            }
             _ => {}
         }
     }

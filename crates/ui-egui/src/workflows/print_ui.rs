@@ -524,11 +524,33 @@ impl PdfCraftApp {
         queue.submit(name, Priority::VISIBLE, move |_| pdfcraft_engine::guard(|| source(&asked)).unwrap_or(None));
     }
 
+    /// Whether a spooler error looks like a Windows DXGI / interface compatibility failure
+    /// (#8527). Matches language-independent tokens so localized OS messages are recognized too.
+    pub(crate) fn is_compat_print_error(error: &str) -> bool {
+        let lower = error.to_ascii_lowercase();
+        ["0x80004005", "0x80004002", "dxgi print context error", "failed to close print control"].iter().any(|tok| lower.contains(tok))
+    }
+
     /// Report the outcome of a finished print job to the user.
     fn report_print_job(&mut self, printer: &str, result: Result<String, String>) {
         match result {
-            Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
-            Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)])),
+            Ok(msg) => {
+                if self.print_draft.compat_recovery.as_ref().is_some_and(|(p, _)| p == printer) {
+                    self.print_draft.compat_recovery = None;
+                }
+                if msg.is_empty() {
+                    self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)]));
+                } else {
+                    self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)]));
+                }
+            }
+            Err(e) if !printer.is_empty() && Self::is_compat_print_error(&e) => {
+                self.print_draft.compat_recovery = Some((printer.to_string(), e.clone()));
+                self.notify_fmt(
+                    "Couldn't print to {printer} ({error}). Open Print to switch to Print as image for this printer.",
+                    &[("printer", printer), ("error", &e)],
+                );
+            }
             Err(e) => self.notify_error(e),
         }
     }
