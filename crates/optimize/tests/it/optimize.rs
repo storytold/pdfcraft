@@ -249,7 +249,11 @@ fn a_one_bit_soft_mask_with_a_matte_keeps_its_picture() {
     let picture = image(&mut doc, 800, 800, 3, false, Some(mask));
     page(&mut doc, &[("A", picture)], "q 72 0 0 72 36 36 cm /A Do Q");
     optimize(&mut doc, &Settings::default()).unwrap();
-    assert_eq!(stream(&doc, picture).dict.int(b"Width"), Some(800), "a /Matte needs the two of one size");
+    for r in [picture, mask] {
+        let s = stream(&doc, r);
+        assert_eq!((s.dict.int(b"Width"), s.dict.int(b"Height")), (Some(800), Some(800)), "a /Matte needs the two of one size");
+    }
+    assert_eq!(stream(&doc, picture).dict.reference(b"SMask"), Some(mask));
 }
 
 #[test]
