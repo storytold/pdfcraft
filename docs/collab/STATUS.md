@@ -8411,3 +8411,30 @@ upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `e8278e3f0d` merged (2026-12-22)
+
+`origin/main` moved 7 commits past `088fc25146` to `e8278e3f0d` (Merge #10780):
+a colour operator inside a path no longer lets the path survive under a redaction
+mark (`crates/redact/src/interp.rs`, new `tests/operands_from_the_end.rs`) and
+linear-time signature listing / set-aside xref comparison
+(`crates/sign/src/pdf/{changes,listing,revision_classification_tests,fields_tests}.rs`);
+6 files +200/−30, `.github` and `Cargo.toml`/`Cargo.lock` untouched, `merge-tree`
+rc 0 for both branches. Merged `--no-ff` clean: `892b07b574` on
+`feat/collab-adapter-projection`, `e112f58927` on `collab/integration`; trees
+match (`34f1d4f53a`), both 0 behind `origin/main`. `.github` (fork base) and
+pins (upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`)
+untouched.
+
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, umask
+022) at `e112f58927`: `cargo xtask ci` 9/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report,
+license-check, deny and parity green; nextest 11221 run, 11220 passed (10
+slow), 33 skipped, 1 failed — the known load-bounded sign
+`shared_annotation_arrays_are_judged_in_bounded_time` (20.7 s), green isolated
+on the same tree (10.83 s); clippy red is the known host-env upstream
+`crates/render` `src/text/layout.rs:291` under stable 1.99.x (identical in
+`origin/main`). Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land
+(both OPEN); the local page-room slice 1.37–1.43 is closed.
