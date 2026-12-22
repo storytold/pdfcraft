@@ -71,6 +71,10 @@ pub(crate) fn page_parts(
 pub(crate) fn field_press(session: &mut PageSession, form: &[FormField], press: &PagePress) {
     let Owner::PrepareField { field, widget } = press.owner else { return };
     let Some(start) = press.phase.start() else { return };
+    if matches!(press.phase, PressPhase::Cancel { .. }) {
+        session.prepare.narrow_on_release = None;
+        return;
+    }
     let Some(f) = form.get(field) else { return };
     match start.button {
         PointerButton::Secondary if matches!(press.phase, PressPhase::Down { .. } | PressPhase::Release { click: true, .. }) => {
@@ -82,6 +86,8 @@ pub(crate) fn field_press(session: &mut PageSession, form: &[FormField], press: 
             // A press on one of several selected fields keeps them selected, so a drag that follows
             // moves them all (#10690); a click without a drag selects it alone on release.
             let in_group = !session.prepare.also.is_empty() && session.prepare.contains(&key);
+            // Preserve the Down intent: modifiers may change before the button comes up.
+            session.prepare.narrow_on_release = (!extend && in_group).then(|| key.clone());
             if extend || !in_group {
                 session.prepare.select(key, extend);
             }
@@ -90,9 +96,10 @@ pub(crate) fn field_press(session: &mut PageSession, form: &[FormField], press: 
                 session.prepare.outcome.properties = true;
             }
         }
-        PointerButton::Primary if matches!(press.phase, PressPhase::Release { click: true, .. }) => {
+        PointerButton::Primary if matches!(press.phase, PressPhase::Release { .. }) => {
             let key = (f.name.clone(), widget);
-            if !(press.mods.shift || press.mods.cmd) && !session.prepare.also.is_empty() && session.prepare.contains(&key) {
+            let narrow = session.prepare.narrow_on_release.take();
+            if press.phase.is_click() && narrow.as_ref() == Some(&key) && session.prepare.contains(&key) {
                 session.prepare.select(key, false);
             }
         }
@@ -337,6 +344,7 @@ impl CanvasTool for PrepareTool<'_> {
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.prepare.narrow_on_release = None;
         if let Gesture::Marquee { marquee, .. } = std::mem::take(&mut self.prepare.gesture) {
             let mut before = marquee.cancel().into_iter();
             self.prepare.selected = before.next();

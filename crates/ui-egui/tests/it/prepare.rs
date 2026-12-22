@@ -2485,3 +2485,21 @@ fn a_click_on_one_of_several_selected_fields_selects_it_alone() {
     h.run_steps(2);
     assert_eq!(h.state().views[0].session.prepare.names(), ["first"]);
 }
+
+#[test]
+fn releasing_shift_before_the_mouse_button_keeps_the_added_fields_selected() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 130.0, 158.0); // the unselected text field
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "Shift-down adds the third field");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "releasing Shift before the pointer must not erase the selection intent");
+}
