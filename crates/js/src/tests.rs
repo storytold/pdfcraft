@@ -3609,19 +3609,16 @@ fn an_empty_popup_menu_answers_null_without_asking() {
 #[test]
 fn layer_page_filter_reports_document_wide_results() {
     let d = DocInfo { layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }], ..doc() };
-    let o = run(
-        "getOCGs(); getOCGs(null); getOCGs(undefined); getOCGs(-1); getOCGs(0)[0].name",
-        &Event::doc("Console"),
-        &d,
-        &[],
-        &[],
-        Default::default(),
-    );
-    assert_eq!(o.error, None);
-    assert_eq!(o.result.as_deref(), Some("Plan"));
-    assert_eq!(o.console.len(), 1);
-    assert!(o.console[0].contains("getOCGs"));
-    assert!(o.layers.is_empty());
+    // Each call runs on its own, so a notice is traced to the argument that made it.
+    for (argument, notices) in [("", 0), ("null", 0), ("undefined", 0), ("-1", 0), ("0", 1)] {
+        let script = format!("getOCGs({argument})[0].name");
+        let o = run(&script, &Event::doc("Console"), &d, &[], &[], Default::default());
+        assert_eq!(o.error, None, "{script}");
+        assert_eq!(o.result.as_deref(), Some("Plan"), "{script}");
+        assert_eq!(o.console.len(), notices, "{script}: {:?}", o.console);
+        assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
+        assert!(o.layers.is_empty(), "{script}");
+    }
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
