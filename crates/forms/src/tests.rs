@@ -8933,6 +8933,16 @@ fn a_plain_edit_keeps_the_rich_formatting() {
     assert!(richtext::parse(&rv, None).unwrap().iter().any(|r| r.text.contains("today") && r.style.weight.is_some_and(|w| w >= 600)), "{rv}");
 }
 
+/// A plain edit whose line breaks are CR LF still keeps `/RV`: it says the same text.
+#[test]
+fn a_plain_edit_with_crlf_breaks_keeps_the_rich_value() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    set_value(&mut doc, "notes", &FieldValue::Text("Due today!\r\nsigned".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "notes")).is_some());
+}
+
 /// Shown text the rich value doesn't say (a Format script's output) is drawn plain, not from
 /// the stale formatting.
 #[test]
