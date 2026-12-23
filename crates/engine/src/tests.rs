@@ -11602,9 +11602,11 @@ fn ink_strokes_are_listed_alike_on_opening_and_after_an_edit() {
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
 3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >> endobj
-4 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [6 0 R [40 40 40.2 40 (x)]] /BS << /W 4 >> >> endobj
-5 0 obj << /Type /Annot /Subtype /Line /Rect [20 20 180 120] /L [20 20 180 120] /Border [0 0 3] >> endobj
+4 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [6 0 R [40 40 40.2 40 (x)]] /BS 7 0 R >> endobj
+5 0 obj << /Type /Annot /Subtype /Line /Rect [20 20 180 120] /L [20 20 180 120] /Border [0 0 8 0 R] >> endobj
 6 0 obj [30 30 100 110 170 30] endobj
+7 0 obj << /W 4 >> endobj
+8 0 obj 3 endobj
 trailer << /Root 1 0 R >>
 %%EOF";
     let mut s = Session::new().with_clock(|| 1_700_000_000);

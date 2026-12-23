@@ -149,11 +149,16 @@ impl<'a> Inspector<'a> {
         out
     }
 
-    /// The width a comment's lines are drawn with. Keep in step with `pdfcraft_annot::appearance::border_width`.
+    /// The width a comment's lines are drawn with, each value also through a reference. Keep in step with
+    /// `pdfcraft_annot::summaries`.
     fn border_width(&self, d: &Dictionary) -> f32 {
-        let width = match d.get(b"BS").ok().and_then(|o| o.as_dict().ok()) {
-            Some(bs) => bs.get(b"W").ok().and_then(|w| w.as_float().ok()),
-            None => d.get(b"Border").ok().and_then(|o| o.as_array().ok()).and_then(|b| b.get(2)).and_then(|w| w.as_float().ok()),
+        let number = |o: &Object| self.resolve(o).as_float().ok();
+        let width = match d.get(b"BS").map(|o| self.resolve(o)) {
+            Ok(Object::Dictionary(style)) => style.get(b"W").ok().and_then(number),
+            _ => match d.get(b"Border").map(|o| self.resolve(o)) {
+                Ok(Object::Array(border)) => border.get(2).and_then(number),
+                _ => None,
+            },
         };
         width.filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(1.0)
     }

@@ -7,8 +7,9 @@
 /// points than finding the stroke under the pointer needs.
 const PICK_SPACING: f32 = 1.0;
 
-/// Points farther apart than this get points of the curve drawn between them.
-const CURVE_SPACING: f32 = 4.0;
+/// Most the straight lines between a stroke's points may stray from the curve drawn, in user space:
+/// well under a screen point at the closest zoom.
+const CURVE_ERROR: f32 = 0.05;
 
 /// What a stroke costs besides its points: many short strokes take room too.
 const STROKE_COST: usize = 4;
@@ -33,7 +34,7 @@ impl Default for PickBudget {
 impl PickBudget {
     /// The points in user space a stroke of `len` array `entries` is picked by (`None` for an entry
     /// that is not a number): its first and last point and those between at least a point apart, with
-    /// points of the smooth curve it is drawn as where they are far apart. Entries that are not
+    /// points of the smooth curve it is drawn as where that bends away from them. Entries that are not
     /// numbers `f32` can hold are skipped; an odd one at the end is dropped. `None` once the budget
     /// is spent, which it then stays.
     pub fn stroke<I: IntoIterator<Item = Option<f64>>>(&mut self, len: usize, entries: I) -> Option<Vec<[f32; 2]>> {
@@ -69,25 +70,32 @@ fn thinned<I: IntoIterator<Item = Option<f64>>>(entries: I) -> Vec<[f32; 2]> {
 }
 
 /// `points` with the curve drawn through them (`pdfcraft_annot`'s `smooth_segments`: a sixth of the
-/// way between a point's neighbours to each control) where two are far apart. Two points are a line.
+/// way between a point's neighbours to each control), in as many straight steps as keep to
+/// [`CURVE_ERROR`]. Two points are a line.
 fn curve(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     let [first, _, .., last] = points[..] else { return points };
     let mut out = Vec::with_capacity(points.len());
     for (i, pair) in points.windows(2).enumerate() {
         let [p1, p2] = [pair[0], pair[1]];
         out.push(p1);
-        if (p2[0] - p1[0]).hypot(p2[1] - p1[1]) <= CURVE_SPACING {
-            continue;
-        }
         let p0 = i.checked_sub(1).and_then(|i| points.get(i)).copied().unwrap_or(first);
         let p3 = points.get(i + 2).copied().unwrap_or(last);
-        for t in [0.25_f32, 0.5, 0.75] {
+        let a = [0, 1].map(|k| p1[k] + (p2[k] - p0[k]) / 6.0);
+        let b = [0, 1].map(|k| p2[k] - (p3[k] - p1[k]) / 6.0);
+        // Controls that lie on the line between the points bend nothing.
+        let (dx, dy) = (p2[0] - p1[0], p2[1] - p1[1]);
+        let off = |c: [f32; 2]| ((c[0] - p1[0]) * dy - (c[1] - p1[1]) * dx).abs() / dx.hypot(dy).max(f32::MIN_POSITIVE);
+        if off(a).max(off(b)) < CURVE_ERROR {
+            continue;
+        }
+        // A cubic cut in n equal steps strays from its chords by at most 3/4 of its control polygon's
+        // largest second difference over n².
+        let bend = |x: [f32; 2], y: [f32; 2], z: [f32; 2]| (x[0] - 2.0 * y[0] + z[0]).hypot(x[1] - 2.0 * y[1] + z[1]);
+        let steps = (0.75 * bend(p1, a, b).max(bend(a, b, p2)) / CURVE_ERROR).sqrt().ceil().clamp(1.0, 64.0);
+        for step in 1..steps as u32 {
+            let t = step as f32 / steps;
             let u = 1.0 - t;
-            let at = |k: usize| {
-                let (a, b) = (p1[k] + (p2[k] - p0[k]) / 6.0, p2[k] - (p3[k] - p1[k]) / 6.0);
-                u * u * u * p1[k] + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * p2[k]
-            };
-            out.push([at(0), at(1)]);
+            out.push([0, 1].map(|k| u * u * u * p1[k] + 3.0 * u * u * t * a[k] + 3.0 * u * t * t * b[k] + t * t * t * p2[k]));
         }
     }
     out.push(last);
@@ -125,9 +133,20 @@ mod tests {
     #[test]
     fn points_far_apart_follow_the_curve_drawn_through_them() {
         let arch = picked(&some(&[30.0, 30.0, 100.0, 110.0, 170.0, 30.0]));
-        // Halfway along the first curve: well above the straight line between its ends.
-        assert!(arch.iter().any(|p| (p[0] - 60.625).abs() < 0.01 && (p[1] - 75.0).abs() < 0.01), "{arch:?}");
+        // The first curve, by its controls, at places no step need fall on.
+        let (p, q) = ([30.0_f32, 125.0 / 3.0, 230.0 / 3.0, 100.0], [30.0_f32, 130.0 / 3.0, 110.0, 110.0]);
+        for t in [0.07_f32, 0.125, 0.31, 0.5, 0.83] {
+            let at = |c: [f32; 4]| (1.0 - t).powi(3) * c[0] + 3.0 * (1.0 - t).powi(2) * t * c[1] + 3.0 * (1.0 - t) * t * t * c[2] + t.powi(3) * c[3];
+            let (x, y) = (at(p), at(q));
+            let away = arch.windows(2).map(|w| {
+                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                let along = (((x - w[0][0]) * dx + (y - w[0][1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (x - w[0][0] - along * dx).hypot(y - w[0][1] - along * dy)
+            });
+            assert!(away.fold(f32::MAX, f32::min) < 0.06, "at {t}: {arch:?}");
+        }
         assert_eq!(picked(&some(&[0.0, 0.0, 90.0, 0.0])).len(), 2, "two points are a line");
+        assert_eq!(picked(&some(&[0.0, 0.0, 30.0, 0.0, 60.0, 0.0])).len(), 3, "a straight stroke needs no more");
     }
 
     #[test]

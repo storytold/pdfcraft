@@ -147,6 +147,18 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
+/// The width a comment's lines are drawn with, as `appearance::border_width` reads it, each value also through a
+/// reference. Keep in step with `pdfcraft_render::inspect`.
+fn pick_width(doc: &Document, d: &Dict) -> f32 {
+    let number = |o: &Object| doc.resolve(o).as_f64();
+    let style = d.get(b"BS").map(|o| doc.resolve(o));
+    let width = match style.as_ref().and_then(|o| o.as_dict()) {
+        Some(style) => style.get(b"W").and_then(number),
+        None => d.get(b"Border").map(|o| doc.resolve(o)).and_then(|b| b.as_array().and_then(|b| b.get(2)).and_then(number)),
+    };
+    width.map(|w| w as f32).filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(1.0)
+}
+
 /// An ink drawing's strokes as they are picked; none once `budget` is spent. Keep in step with `pdfcraft_render::inspect`.
 fn pick_strokes(doc: &Document, list: &[Object], budget: &mut pdfcraft_geom::ink::PickBudget) -> Vec<Vec<[f32; 2]>> {
     let mut out = Vec::new();
@@ -233,11 +245,13 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 _ => Vec::new(),
             };
             // Keep in step with `pdfcraft_render::inspect`.
-            let strokes = match d.get(b"InkList").filter(|_| subtype == "Ink").map(|o| doc.resolve(o)) {
+            // One listed again keeps its strokes at its first place alone, as opening lists it only there.
+            let first = entry.as_ref().is_none_or(|r| slots.get(&final_ref(doc, r)) == Some(&(page, index)));
+            let strokes = match d.get(b"InkList").filter(|_| subtype == "Ink" && first).map(|o| doc.resolve(o)) {
                 Some(list) => list.as_array().map(|list| pick_strokes(doc, list, &mut ink)).unwrap_or_default(),
                 None => Vec::new(),
             };
-            let line_width = crate::appearance::border_width(d) as f32;
+            let line_width = pick_width(doc, d);
             let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));

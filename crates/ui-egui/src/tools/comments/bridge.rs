@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CanvasView, Cursor, CursorIcon};
 use craft::pages::ui::PlacedPage;
-use craft::review::annotate::{hit, marker_rect, pick_at};
+use craft::review::annotate::{AnnotationHit, hit, marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
 use craft::ui::runtime::env::Env;
@@ -426,7 +426,7 @@ impl Reach {
             return self.near;
         }
         let (mut misses, mut found) = (self.on, self.near);
-        while found - misses > 0.25 {
+        while found - misses > 0.02 {
             let between = (misses + found) / 2.0;
             if finds(between) { found = between } else { misses = between }
         }
@@ -434,8 +434,8 @@ impl Reach {
     }
 }
 
-/// The comment a press at `at` takes, with `selected` selected: one the pointer is on before one it is only near, and
-/// none where the press takes a handle.
+/// The comment a press at `at` takes, with `selected` selected: the one whose handle it takes, else the one the pointer
+/// is on, else the nearest.
 pub(super) fn pick(
     map: &PageMap<'_>,
     anns: &[Marked],
@@ -445,8 +445,12 @@ pub(super) fn pick(
     icon_side: f64,
     markers: &[(AnnotationId, Rect)],
 ) -> Option<AnnotationId> {
-    let near = || reach.at(map, anns, selected, at, icon_side);
-    pick_at(anns, at, map.doc_len(reach.on), icon_side, markers).or_else(|| pick_at(anns, at, map.doc_len(near()), icon_side, markers))
+    let tolerance = map.doc_len(reach.at(map, anns, selected, at, icon_side));
+    let primary = selected.last().map_or(&[][..], std::slice::from_ref);
+    match hit(anns, primary, at, tolerance, icon_side) {
+        Some(AnnotationHit::Handle(id, _)) => Some(id),
+        _ => pick_at(anns, at, tolerance, icon_side, markers),
+    }
 }
 
 /// The one part for the comment under the screen point `pointer`, as `pick_at` finds it (so overlapping comments
