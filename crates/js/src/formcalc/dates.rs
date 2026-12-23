@@ -7,6 +7,52 @@ const FORMCALC_EPOCH_FROM_CE: i64 = 693_595;
 /// Days in one 400-year Gregorian cycle; the calendar repeats after it.
 const DAYS_PER_400_YEARS: i64 = 146_097;
 
+/// FormCalc's current calendar day, according to the host's local time zone.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn current_local_day() -> Option<i64> {
+    use chrono::TimeZone;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Date needs whole seconds only. Floor a pre-epoch instant to its second, too.
+    let seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok()?,
+        Err(e) => -i64::try_from(e.duration().as_secs()).ok()? - i64::from(e.duration().subsec_nanos() != 0),
+    };
+    let utc = chrono::DateTime::from_timestamp(seconds, 0)?.naive_utc();
+    local_day_at(utc, chrono::Local.offset_from_utc_datetime(&utc))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn current_local_day() -> Option<i64> {
+    // The browser supplies both the current instant and its offset (minutes west of UTC).
+    let now = js_sys::Date::new_0();
+    let (millis, minutes) = (now.get_time(), now.get_timezone_offset());
+    if !millis.is_finite() || !minutes.is_finite() {
+        return None;
+    }
+    let utc = chrono::DateTime::from_timestamp_millis(millis as i64)?.naive_utc();
+    let offset = chrono::FixedOffset::west_opt((minutes as i32).checked_mul(60)?)?;
+    local_day_at(utc, offset)
+}
+
+fn local_day_at(utc: chrono::NaiveDateTime, offset: chrono::FixedOffset) -> Option<i64> {
+    use chrono::Datelike;
+    let date = utc.checked_add_offset(offset)?.date();
+    Some(days_from_civil(i64::from(date.year()), date.month(), date.day()))
+}
+
+#[cfg(test)]
+#[test]
+fn local_day_uses_the_offset_across_midnight() {
+    let utc = chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap().and_hms_opt(0, 30, 0).unwrap();
+    let west = chrono::FixedOffset::west_opt(2 * 3600).unwrap();
+    let east = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+    assert_eq!(local_day_at(utc, west), Some(days_from_civil(2024, 2, 29)));
+    assert_eq!(local_day_at(utc, east), Some(days_from_civil(2024, 3, 1)));
+    let late = chrono::NaiveDate::from_ymd_opt(2024, 12, 31).unwrap().and_hms_opt(23, 30, 0).unwrap();
+    assert_eq!(local_day_at(late, east), Some(days_from_civil(2025, 1, 1)));
+}
+
 /// Days from 1900-01-01 (day 1, as FormCalc counts) to a civil date.
 ///
 /// chrono's `NaiveDate` stops near ±262143, but FormCalc accepts day numbers up to `MAX_DAYS`

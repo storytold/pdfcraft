@@ -862,6 +862,44 @@ fn a_second_background_is_drawn_over_the_first() {
 }
 
 #[test]
+fn a_background_drawn_inside_earlier_content_is_not_buried_under_a_new_one() {
+    // Scaling a page wraps its marks into the content placed first, so its background is no
+    // longer among the leading streams; a new background would go under it and not show.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("replace the background")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+    add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, true).unwrap();
+    assert!(streams(&doc, 0).iter().any(|s| s.contains("0 1 0 rg")), "replacing still works");
+}
+
+#[test]
+fn a_watermark_behind_is_not_buried_under_a_background_drawn_inside_earlier_content() {
+    // The same layout as above: a new watermark behind the content would go under the opaque
+    // background and not show, so it is refused rather than added.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_watermark(&mut doc, &[0], &Watermark { text: "DRAFT".into(), behind: true, ..Watermark::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("watermark")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+}
+
+#[test]
 fn backgrounds_stay_below_watermarks_behind_the_content() {
     // Behind the content, backgrounds come first, in the order added, and then watermarks, so a
     // watermark added after a background shows and a later background doesn't cover it.
@@ -3724,6 +3762,7 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle {
         width: Some(520.0),
@@ -4641,6 +4680,7 @@ fn a_row_restyled_into_another_face_is_measured_in_that_face() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
@@ -5731,7 +5771,7 @@ fn a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it() {
     );
 }
 
-fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
+pub(crate) fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let c = p.dict.get(b"Contents").unwrap();
     match &*doc.resolve(c) {
@@ -5882,6 +5922,73 @@ fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
     let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
     assert_eq!(direct.len(), 1);
     assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
+/// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
+/// ancestor clip. Both pictures intersect the BBox's bounds, but the first is outside its shape.
+fn pictures_inside_sheared_form(nested: bool, page_clip: &str) -> Document {
+    let art = "q 20 0 -15 15 -75 80 cm /Photo Do Q q 20 0 0 15 10 40 cm /Photo Do Q";
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R >> >> >>",
+        &stream("", &format!("{page_clip} /Outer Do")),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /Nested 6 0 R >> >>", "/Nested Do"),
+        &stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 1 1 100 100] /Resources << /XObject << /Inner 7 0 R /Photo 8 0 R >> >>",
+            if nested { "/Inner Do" } else { art },
+        ),
+        &stream("/Type /XObject /Subtype /Form /BBox [-100 -100 200 200] /Resources << /XObject << /Photo 8 0 R >> >>", art),
+        &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "A"),
+    ])
+}
+
+/// #10318: the corner of a sheared Form's bounding rectangle is not part of its BBox clip.
+#[test]
+fn reading_images_form_bbox_rejects_a_clipped_away_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "the bounds alone do not reject this picture");
+        // This maps to [-80, 90] in the sheared Form: outside [0, 0, 100, 100].
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an invisible picture is not selectable");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_keeps_a_visible_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: a visible photo inside every Form remains selectable");
+        assert!(pictures.iter().all(|picture| !picture.has_editor_crop()), "a Form BBox is not an editor crop");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_preserves_an_exact_ancestor_clip() {
+    let pictures = images::reading_images(&pictures_inside_sheared_form(true, "0 0 600 800 re 160 140 10 15 re W* n"), 0).unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert!(!pictures[1].contains([165.0, 147.0]), "the ancestor's even-odd hole still clips the photo");
+    assert!(pictures[1].contains([156.0, 142.0]), "a visible corner outside the hole remains selectable");
+}
+
+/// #10318: resolving the BBox array is not enough; each coordinate may also be indirect.
+#[test]
+fn reading_images_form_bbox_resolves_indirect_coordinates() {
+    for nested in [false, true] {
+        let mut doc = pictures_inside_sheared_form(nested, "");
+        let zero = Object::Ref(doc.add(Object::Int(0)));
+        let hundred = Object::Ref(doc.add(Object::Int(100)));
+        let bbox = Object::Array(vec![zero.clone(), zero, hundred.clone(), hundred]);
+        let bbox = Object::Ref(doc.add(bbox));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"BBox".to_vec(), bbox)).unwrap();
+        let pictures = images::reading_images(&reopen(&doc), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "indirect coordinates keep the bounding clip");
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an indirect BBox keeps its exact clip too");
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: the visible photo stays selectable");
+    }
 }
 
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
@@ -10749,6 +10856,7 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let enlarged = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let above = "q 200 0 0 60 100 200 cm /Im0 Do Q";
@@ -11228,6 +11336,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: Some(true),
                 char_spacing: None,
                 scale: None,
+                rise: None,
             },
             RangeStyle {
                 range: b..b + 4,
@@ -11238,6 +11347,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: None,
                 char_spacing: Some(0.2),
                 scale: Some(90.0),
+                rise: None,
             },
         ],
         width: Some(300.0),
@@ -11267,6 +11377,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -11689,6 +11800,7 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("Only line"), &style).is_err());
@@ -11996,6 +12108,7 @@ fn rows_the_edit_does_not_reach_keep_their_source_operators() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     text::rewrite_block(&mut doc, 0, block, Some(&draft), &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
     let bytes = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -15097,6 +15210,7 @@ fn carriage_returns_break_rows_on_the_styled_path() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for style in [text::BlockStyle::default(), text::BlockStyle { ranges: vec![red], ..Default::default() }] {
         let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
@@ -15201,6 +15315,7 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -15224,6 +15339,7 @@ fn a_reassigned_subset_space_keeps_its_own_underline() {
             underline: Some(true),
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -17557,6 +17673,7 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -18668,6 +18785,7 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for separator in ['\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}', '\u{001C}', '\u{001D}', '\u{001E}'] {
         let draft = format!("one{separator}two");
