@@ -741,6 +741,7 @@ fn backing_out_of_preferences_does_not_make_the_default_the_readers_choice() {
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    assert!(h.query_by_label("OK").is_none(), "Escape closed Preferences");
     assert!(!h.state().view_defaults_explicit, "Escape confirms nothing");
 }
 
@@ -760,6 +761,7 @@ fn editing_an_unrelated_preferences_row_then_escape_does_not_affirm_the_default(
     assert_ne!(h.state().show_page_edge_shadows, shadows, "the unrelated edit applied live");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    assert!(h.query_by_label("OK").is_none(), "Escape closed Preferences");
     assert!(!h.state().view_defaults_explicit, "Escape confirms nothing, edited row or not");
 }
 
@@ -790,6 +792,104 @@ fn a_preferences_default_change_is_not_a_choice_made_in_the_open_document() {
     h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path), PAGES.to_vec()).expect("reopens");
     let v = h.state().views.last().expect("the reopened document");
     assert!(!v.continuous(), "the later default applies over the unchosen remembered display");
+}
+
+/// #5985: turning on "Always use my default zoom and page layout" imposes the
+/// Preferences default on open documents, so the imposed display is not remembered
+/// as a choice made in the document: turning it back off and closing leaves a later
+/// default change free to apply on reopen.
+#[test]
+fn always_use_my_default_does_not_make_the_imposed_display_a_document_choice() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-view-always-default-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut h = harness(&[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path.clone()), PAGES.to_vec()).expect("opens");
+    // The reader chose single pages in this document; the default scrolls continuously.
+    h.state_mut().views[1].view.continuous = false;
+    h.state_mut().views[1].display_chosen = true;
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
+    assert!(h.state().always_default_view);
+    assert!(h.state().views[1].continuous(), "the default is imposed on the open document");
+    assert!(!h.state().views[1].display_chosen, "an imposed display is not a choice made in the document");
+    // Turning it back off leaves the imposed display standing, still unchosen.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
+    assert!(!h.state().always_default_view);
+    assert!(h.state().views[1].continuous());
+    assert!(!h.state().views[1].display_chosen);
+    h.state_mut().close_tab(1);
+    assert_eq!(h.state().last_views.len(), 1);
+    assert!(!h.state().last_views[0].display_chosen, "the remembered display is the default's, not the document's");
+    // A later default change, made with the document closed, applies on reopen.
+    h.state_mut().view_defaults.continuous = false;
+    h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path), PAGES.to_vec()).expect("reopens");
+    let v = h.state().views.last().expect("the reopened document");
+    assert!(!v.continuous(), "the later default applies over the unchosen remembered display");
+}
+
+/// #5985: an OK confirms the Default page display as shown, but a later Live change
+/// to that display is a new, unconfirmed default: backing out with Escape leaves it
+/// unchosen, so a document's own layout still wins over it.
+#[test]
+fn a_live_default_change_after_an_ok_is_unconfirmed_until_the_next_ok() {
+    let mut h = harness(&[("default-continuous", "off")]);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().view_defaults_explicit, "OK affirmed the default as shown");
+    // A later session changes the display live, then backs out with Escape.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.get_by_label("Continuous scrolling").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Continuous scrolling").click();
+    h.run_steps(2);
+    assert!(h.state().view_defaults.continuous, "the live edit applied");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("OK").is_none(), "Escape closed Preferences");
+    assert!(!h.state().view_defaults_explicit, "the changed default was never confirmed");
+    // So a document asking for single pages opens that way, over the unconfirmed default.
+    let single = String::from_utf8_lossy(PAGES).replace("/Type /Catalog /Pages", "/Type /Catalog /PageLayout /SinglePage /Pages").into_bytes();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "single.pdf", None, single).expect("opens");
+    let v = h.state().views.last().expect("the document");
+    assert!(!v.continuous(), "the document's layout wins over an unconfirmed default");
+}
+
+/// #5985: splitting a presenting view gives the twin the display saved before full
+/// screen along with its chosen marker, so closing the twin last remembers that
+/// saved display, not full screen's transient one.
+#[test]
+fn a_split_twin_remembers_the_saved_display_not_the_full_screen_one() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-view-split-twin-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut h = harness(&[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path), PAGES.to_vec()).expect("opens");
+    // The reader chose continuous scrolling in this document.
+    assert!(h.state().views[1].continuous());
+    h.state_mut().views[1].display_chosen = true;
+    h.state_mut().set_full_screen(true);
+    h.run_steps(3);
+    assert!(h.state().views[1].presenting());
+    assert!(!h.state().views[1].continuous(), "full screen shows one page at a time");
+    assert!(h.execute("view.split"));
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 3, "the split added the twin");
+    let twin = &h.state().views[2];
+    assert!(twin.presenting(), "the twin carries the saved pre-full-screen display");
+    assert!(twin.normal_display().continuous, "the twin's normal display is the saved one");
+    assert!(twin.display_chosen);
+    // Close the original first, so the twin's remembered display is the one kept.
+    h.state_mut().close_tab(1);
+    h.state_mut().close_tab(1);
+    assert_eq!(h.state().last_views.len(), 1);
+    assert_eq!(h.state().last_views[0].display, "continuous", "the saved display is remembered, not full screen's");
+    assert!(h.state().last_views[0].display_chosen, "and it is still the reader's choice");
 }
 
 /// Preferences names its Appearance card once: the theme settings in it have no second

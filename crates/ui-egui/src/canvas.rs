@@ -824,6 +824,10 @@ impl DocView {
         v.group = self.group;
         v.pinned = self.pinned;
         v.display_chosen = self.display_chosen;
+        // The marker belongs to the display saved before full screen, so the twin
+        // carries that saved display too: without it, the transient full-screen
+        // display would be remembered as the reader's choice (#5985).
+        v.presentation = self.presentation;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;

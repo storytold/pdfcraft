@@ -997,7 +997,13 @@ impl PreferencesDraft for Prefs<'_> {
         // Applying a row does not affirm the Default page display: in Live mode this
         // runs as each row changes, so an unrelated edit followed by Escape would mark
         // the default deliberate although the reader confirmed nothing. Only OK
-        // affirms it, changed or not (`show_preferences`, #5985).
+        // affirms it, changed or not (`show_preferences`, #5985). Changing the layout
+        // or continuous scrolling itself withdraws an earlier OK's confirmation: the
+        // display now standing is not the one that was confirmed, so backing out with
+        // Escape leaves it unconfirmed until OK affirms it again.
+        if changes.layout || changes.continuous {
+            self.app.view_defaults_explicit = false;
+        }
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1253,11 +1259,12 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
             shown.zoom = defaults.zoom;
         }
     }
-    if changes.layout || changes.continuous {
+    if changes.always_reset || changes.layout || changes.continuous {
         // The display now in place, or the one saved for when full screen ends, came
         // from the Preferences default, not from a choice made in this document, so
         // it is not remembered as this document's own choice: a later default change
-        // still applies to it on reopen (#5985).
+        // still applies to it on reopen. Turning on "Always use my default" imposes
+        // the default the same way, so it clears the marker too (#5985).
         view.display_chosen = false;
     }
 }
