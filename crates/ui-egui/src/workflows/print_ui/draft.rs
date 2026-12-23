@@ -298,8 +298,10 @@ impl PrintDraft {
     }
 
     /// Drop forms from the old printer, while keeping standard and app-added custom papers.
+    /// A PDF file has no forms of its own, so it keeps a form the user chose.
     pub fn change_printer_papers(&mut self) {
-        let is_driver = |idx: usize| idx >= PAPERS.len() && idx < self.papers.len();
+        let keep_choice = self.printer.is_none() && self.paper_overridden;
+        let is_driver = |idx: usize| !keep_choice && idx >= PAPERS.len() && idx < self.papers.len();
         let current_driver = is_driver(self.paper);
         let before_driver = self.paper_before_label.is_some_and(is_driver);
         if current_driver {

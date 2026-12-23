@@ -1474,6 +1474,25 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 }
 
 #[test]
+fn a_chosen_printer_form_survives_a_switch_to_save_as_pdf() {
+    let mut h = rig_on(saves(1), |app| {
+        let bytes = app.session.create_blank(300.0, 500.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "custom-page.pdf", None, bytes.as_ref().clone()).unwrap();
+    });
+    list_printers(&mut h, &["Printer A"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A form".into(), (300.0, 500.0))]));
+    h.open();
+    h.settle();
+    h.action("paper.match");
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+
+    h.pick(None);
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    assert_eq!(h.state().print_draft.paper_size(), (300.0, 500.0));
+    assert!(h.state().print_draft.paper_overridden);
+}
+
+#[test]
 fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
     use pdfcraft_engine::print::SizeMode;
     use pdfcraft_ui_egui::PrinterSetup;
