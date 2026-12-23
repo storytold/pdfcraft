@@ -327,7 +327,7 @@ impl PageReports {
             let page_drawn = r.preview_drawn.get(&page).copied().unwrap_or(0);
             let region_drawn = r.region_drawn.get(&(page, region)).copied().unwrap_or(0);
             let busy = off.is_some_and(is_busy);
-            let mut redraw = busy && page_drawn > 0;
+            let mut redraw = busy && page_drawn > 0 && r.busy_wait(page) == RETRY_AFTER;
             if off.is_some() && region_drawn > serial {
                 if redraw {
                     r.retry_busy(page);
@@ -770,6 +770,54 @@ mod tests {
             content.len()
         );
         Arc::new(pdf.into_bytes())
+    }
+
+    /// A tile that keeps finding the slots busy beside a page that drew is asked for again only while the
+    /// quick retries last; after them it waits, so a busy slot never makes the view redraw every frame.
+    #[test]
+    fn a_busy_tile_beside_a_drawn_page_does_not_redraw_every_frame() {
+        let reports = RenderReports::default();
+        reports.at(0, (0, None)).preview(None);
+        for _ in 0..100 {
+            reports.at(0, (0, Some([0, 0, 10, 10]))).preview(Some(busy()));
+        }
+        let asked = reports.redraws(0);
+        assert!(asked <= u64::from(MAX_BUSY_RETRIES) + 1, "asked {asked} times for a tile that stayed busy");
+    }
+
+    /// Past the quick retries the plain picture is still replaced: the slow retry draws the page again and,
+    /// the slot now free, the picture that comes back is the separated one.
+    #[test]
+    fn the_plain_picture_is_replaced_by_the_separated_one_when_a_slot_frees_after_the_quick_retries() {
+        use pdfcraft_render::RenderPool;
+        let mut session = Session::new();
+        let id = session.open_new("op.pdf", overprint_pdf()).expect("opens");
+        let reports = RenderReports::default();
+        let live = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut dead = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let gone = RenderPool::new(live.bytes.clone(), 1, RenderConfig::default());
+        dead.inks = Some(gone.ink_memo());
+        drop(gone);
+        let request = ThumbRequest::for_cell(256.0, 1.0);
+        let draw = |source: &DocPages| {
+            let ThumbRender::Later(job) = source.render(&0usize, &request) else { panic!("the page renders later") };
+            let Ok(LoadedPicture::Image(image)) = job(&craft::host::queue::Cancel::new()) else { panic!("the page draws") };
+            let [w, h] = image.size;
+            image.pixels[(h / 2) * w + w / 2]
+        };
+        let separated = |c: Color32| c.r() < 120 && c.g() < 120 && c.b() > 100;
+        assert!(!separated(draw(&dead)), "no plate: the page is ordinary");
+        let now = Instant::now();
+        for _ in 0..MAX_BUSY_RETRIES + 2 {
+            reports.retry_due(now + RETRY_AFTER * 100);
+            draw(&dead);
+        }
+        let plain = live.revision(&0usize, &request);
+        assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), None, "the quick retries are spent");
+        assert_eq!(reports.retry_due(Instant::now() + SLOW_RETRY_AFTER * 2), Some(Duration::ZERO), "the slow retry comes");
+        assert_ne!(live.revision(&0usize, &request), plain, "the page is a new picture to draw");
+        assert!(separated(draw(&live)), "the freed slot draws the separated look in place of the plain one");
+        assert!(reports.warned_pages().is_empty(), "and nothing is left noted");
     }
 
     /// One viewport of four tiles, as the canvas draws them: a tile is drawn again when its revision is not the one
