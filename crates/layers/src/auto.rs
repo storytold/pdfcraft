@@ -57,7 +57,7 @@ pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u
 pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], category: &[u8], caps: &Caps) -> HashSet<ObjRef> {
     let mut found = HashSet::new();
     let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return found };
-    walk_applied(doc, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, group| {
+    walk_applied(doc, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, _, group| {
         found.insert(group);
     });
     found
@@ -65,9 +65,9 @@ pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], catego
 
 /// Calls `visit` with each application and group of `list` that [`applies`] is true for, as many
 /// as a reader reads within `caps`.
-pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], category: &[u8], caps: &Caps, visit: &mut dyn FnMut(&Dict, ObjRef)) {
+pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], category: &[u8], caps: &Caps, visit: &mut dyn FnMut(&Dict, usize, ObjRef)) {
     let mut left = caps.items;
-    for application in list.iter().take(caps.applications) {
+    for (index, application) in list.iter().enumerate().take(caps.applications) {
         let application = doc.resolve(application);
         let Some(application) = application.as_dict() else { continue };
         if event_of(doc, application).as_deref() != Some(event) {
@@ -86,7 +86,7 @@ pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], catego
             let Some(rest) = left.checked_sub(1) else { return };
             left = rest;
             if let (true, Some(group)) = (requested, group.as_ref()) {
-                visit(application, group);
+                visit(application, index, group);
             }
         }
     }

@@ -135,8 +135,18 @@ fn usage_application(event: &str, layer: ObjRef) -> Object {
 /// read it; one past their budget does not count.
 fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) -> bool {
     let mut found = false;
-    auto::walk_applied(doc, entries, event.as_bytes(), event.as_bytes(), &auto::OUTPUT, &mut |app, group| {
-        found |= group == layer && is_own(doc, app, event);
+    // Each application is classified once, however many of its groups name the layer.
+    let mut classified: Option<(usize, bool)> = None;
+    auto::walk_applied(doc, entries, event.as_bytes(), event.as_bytes(), &auto::OUTPUT, &mut |app, index, group| {
+        if found || group != layer {
+            return;
+        }
+        let own = match classified {
+            Some((at, own)) if at == index => own,
+            _ => is_own(doc, app, event),
+        };
+        classified = Some((index, own));
+        found = own;
     });
     found
 }
