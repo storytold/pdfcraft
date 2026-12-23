@@ -762,6 +762,9 @@ impl DockPanels<PanelId> for Panels<'_> {
                     self.app.hotbar.layout_width = Some(rect.width());
                     ui.ctx().request_repaint();
                 }
+                // Give ToolRail the visible room so its tool list scrolls and its footer stays accessible.
+                let height = rect.intersect(ui.clip_rect()).intersect(ui.ctx().content_rect()).height().max(0.0);
+                ui.set_max_height(height);
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
             }
