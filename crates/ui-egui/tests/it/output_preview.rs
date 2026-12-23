@@ -122,6 +122,24 @@ fn a_separation_does_not_keep_the_view_busy_behind_organize_pages() {
     assert!(idle, "Organize pages shows no page: nothing waits on its separation");
 }
 
+/// Switches the open document's screen to one that runs no canvas, with a separation under way.
+fn separation_then_screen_without_a_canvas(switch: impl FnOnce(&mut Harness<'static, PdfCraftApp>)) -> bool {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    h.run_steps(1);
+    assert!(h.state().render_pending(), "the page separation is under way");
+    switch(&mut h);
+    support::step_until(&mut h, |h| !h.state().render_pending())
+}
+
+#[test]
+fn a_separation_does_not_keep_the_view_busy_behind_ocr_verify() {
+    assert!(
+        separation_then_screen_without_a_canvas(|h| h.state_mut().ocr_verify.open = true),
+        "no page is shown, so nothing waits on the separation"
+    );
+}
+
 #[test]
 fn a_separation_does_not_keep_a_background_tab_busy() {
     let mut h = harness_with(fixture());

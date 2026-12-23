@@ -754,8 +754,10 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
             }
         }
     } else if app.ocr_verify.open {
+        crate::canvas::release_output_previews(app);
         crate::ocr_verify::show(app, ui);
     } else if app.mode == Mode::AllTools && app.all_tools_full && !app.hidden_interface().window_ui {
+        crate::canvas::release_output_previews(app);
         crate::all_tools_ui::show(app, ui);
     } else {
         crate::panes::page_area(app, ui);

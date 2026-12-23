@@ -117,6 +117,8 @@ impl OutputPreview {
     pub(crate) fn release(&mut self) {
         self.pages.clear();
         self.cancel();
+        // A separation that finished before the cancel waits to be taken; nothing will take it from a hidden panel.
+        while self.queue.as_ref().and_then(|q| q.try_recv()).is_some() {}
         self.clear_hover();
     }
 
@@ -182,14 +184,19 @@ impl OutputPreview {
             return;
         }
         let source = Source { display: Arc::as_ptr(&frame.doc.display) as usize, generation: frame.doc.edit_generation(), overprint: self.overprint };
-        // The Web build has no worker lanes: the owner runs the waiting job, one a pass.
-        #[cfg(target_arch = "wasm32")]
-        if let Some(queue) = &self.queue {
-            queue.run_inline(1);
-        }
-        self.take_finished();
         let mut wanted: Vec<usize> = std::iter::once(frame.current).chain(frame.on_screen.iter().copied().filter(|p| *p != frame.current)).collect();
         wanted.truncate(KEEP);
+        // The Web build has no worker lanes: the owner runs the waiting job, one a pass, unless it is for a page or a
+        // document state nobody wants any more, which is dropped first.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(queue) = &self.queue {
+            if running_fate(self.running, source, &wanted) == Fate::Keep {
+                queue.run_inline(1);
+            } else {
+                queue.reprioritize(|_, _| None);
+            }
+        }
+        self.take_finished();
         self.pages.retain(|page, entry| wanted.contains(page) && entry.source == source);
         match running_fate(self.running, source, &wanted) {
             Fate::Keep => {}
@@ -318,6 +325,17 @@ mod tests {
 
     fn running(page: usize, source: Source) -> Option<Running> {
         Some(Running { serial: 1, page, source })
+    }
+
+    #[test]
+    fn releasing_drops_a_separation_that_finished_untaken() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let queue = JobQueue::new(jobs, Wake::none(), QueueOptions::default());
+        queue.submit(1, Priority::VISIBLE, |_| Err("separated".to_string()));
+        assert_eq!(queue.run_inline(1), 1);
+        let mut view = OutputPreview { queue: Some(queue), ..OutputPreview::default() };
+        view.release();
+        assert!(view.queue.as_ref().and_then(|q| q.try_recv()).is_none(), "the finished separation is not kept for a hidden panel");
     }
 
     #[test]

@@ -1787,6 +1787,15 @@ fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (
     (visible, rest)
 }
 
+/// Lets go of the output preview work every view holds, for a frame whose document view runs no canvas (the expanded
+/// All tools view and the OCR Verify screen): nothing is prepared there, and a separation left running would keep
+/// `render_pending` true.
+pub(crate) fn release_output_previews(app: &mut PdfCraftApp) {
+    for v in &mut app.views {
+        v.session.output_preview.release_idle();
+    }
+}
+
 /// Draws the document tab at `index` in the room left in `ui`: [`document_area_at`] with the available rect.
 pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
