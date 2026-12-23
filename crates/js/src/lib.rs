@@ -47,6 +47,7 @@ mod model;
 mod nesting;
 mod run;
 mod source;
+mod text_stream;
 
 #[cfg(test)]
 pub(crate) use format::PRINTD_SCANNED;
