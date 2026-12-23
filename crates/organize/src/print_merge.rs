@@ -44,6 +44,10 @@ pub struct EffectivePrint {
     /// The page spec, `None` for every page. A preset's pages are written by position, `(2)-(3)`,
     /// which the print page-range grammar reads as positions rather than page labels.
     pub pages: Option<String>,
+    /// The preset's pages as 1-based inclusive page positions, clipped to the document; empty when
+    /// the job chose its own pages or no preset applied. Positions never depend on page labels,
+    /// so a consumer selecting a preset's pages should use these rather than parsing `pages`.
+    pub preset_positions: Vec<(u32, u32)>,
     /// At least 1.
     pub copies: u16,
     pub duplex: PresetDuplex,
@@ -90,6 +94,7 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
         scale: req.scale.unwrap_or_default(),
         scale_percent: req.scale_percent,
         pages: req.pages.clone(),
+        preset_positions: Vec::new(),
         copies: req.copies.unwrap_or(1).max(1),
         duplex: req.duplex.unwrap_or(PresetDuplex::Simplex),
         pick_tray: req.pick_tray.unwrap_or(false),
@@ -106,15 +111,16 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
     }
     scaling(&req, presets, &mut eff);
     if req.pages.is_none()
-        && let Some(spec) = ranges(&presets.page_ranges, page_count, &mut eff.notes)
+        && let Some((spec, positions)) = ranges(&presets.page_ranges, page_count, &mut eff.notes)
     {
         eff.notes.push(PresetNote::Pages(spec.clone()));
         eff.pages = Some(spec);
+        eff.preset_positions = positions;
     }
     if req.copies.is_none()
         && let Some(asked) = presets.copies
     {
-        let n = u16::try_from(asked).unwrap_or(1);
+        let n = u16::try_from(asked).unwrap_or(MAX_PRINT_COPIES).clamp(1, MAX_PRINT_COPIES);
         eff.notes.push(PresetNote::Copies(n));
         eff.copies = n;
     }
@@ -153,9 +159,10 @@ fn scaling(req: &PrintRequest, presets: &PrintPresets, eff: &mut EffectivePrint)
 }
 
 /// `ranges` as a positional page spec clipped to the document's pages.
-fn ranges(ranges: &[(u32, u32)], page_count: usize, notes: &mut Vec<PresetNote>) -> Option<String> {
+fn ranges(ranges: &[(u32, u32)], page_count: usize, notes: &mut Vec<PresetNote>) -> Option<(String, Vec<(u32, u32)>)> {
     let last = u32::try_from(page_count).unwrap_or(u32::MAX);
     let mut parts = Vec::new();
+    let mut positions = Vec::new();
     let mut past: Option<(usize, u32, u32)> = None;
     for &(a, b) in ranges {
         if a > last {
@@ -163,10 +170,11 @@ fn ranges(ranges: &[(u32, u32)], page_count: usize, notes: &mut Vec<PresetNote>)
             continue;
         }
         let b = b.min(last);
+        positions.push((a, b));
         parts.push(if a == b { format!("({a})") } else { format!("({a})-({b})") });
     }
     if let Some((count, first, last_of_first)) = past {
         notes.push(PresetNote::RangesPastEnd { count, first, last: last_of_first, page_count: last });
     }
-    (!parts.is_empty()).then(|| parts.join(","))
+    (!parts.is_empty()).then(|| (parts.join(","), positions))
 }

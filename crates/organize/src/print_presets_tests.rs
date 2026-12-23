@@ -203,3 +203,23 @@ fn a_boundary_other_than_the_crop_box_is_reported_not_honoured() {
     let job = merge_print_presets(PrintRequest::default(), &presets("<< /PrintArea /MediaBox /PrintClip /CropBox >>"), 1, false);
     assert_eq!(job.notes, [PresetNote::PrintAreaNotHonoured(PresetBoundary::MediaBox)]);
 }
+
+#[test]
+fn preset_pages_are_also_given_as_label_free_positions() {
+    let p = presets("<< /PrintPageRange [2 2 4 9] >>");
+    let job = merge_print_presets(PrintRequest::default(), &p, 5, false);
+    assert_eq!(job.preset_positions, [(2, 2), (4, 5)]);
+    let own = PrintRequest { pages: Some("1".into()), ..PrintRequest::default() };
+    assert!(merge_print_presets(own, &p, 5, false).preset_positions.is_empty());
+}
+
+#[test]
+fn a_hand_built_copy_count_stays_within_the_documented_range() {
+    let mut p = presets("<< >>");
+    p.copies = Some(0);
+    assert_eq!(merge_print_presets(PrintRequest::default(), &p, 1, false).copies, 1);
+    p.copies = Some(1000);
+    assert_eq!(merge_print_presets(PrintRequest::default(), &p, 1, false).copies, 999);
+    p.copies = Some(7);
+    assert_eq!(merge_print_presets(PrintRequest::default(), &p, 1, false).copies, 7);
+}

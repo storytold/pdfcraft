@@ -98,6 +98,7 @@ impl Automation {
                 "scale": scale_name(job.scale),
                 "scale_percent": job.scale_percent,
                 "pages": job.pages,
+                "page_positions": job.preset_positions.iter().map(|&(a, b)| json!([a, b])).collect::<Vec<_>>(),
                 "copies": job.copies,
                 "duplex": duplex_name(job.duplex),
                 "pick_tray": job.pick_tray,
