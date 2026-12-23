@@ -1,4 +1,6 @@
 use craft::pages::ui::THUMBNAIL_ZOOM;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::pages::ui::view::GoTo;
 use craft::pages::{Fit, LayoutOptions, PageDisplay, shown_row};
 
 use super::{DocInfo, DocView, PT, SavedDisplay, vec2};
@@ -96,6 +98,31 @@ impl DocView {
     /// The display saved before entering full screen, while presenting.
     pub fn saved_display_mut(&mut self) -> Option<&mut SavedDisplay> {
         self.presentation.as_mut()
+    }
+
+    /// Gives the view a launch's page display and zoom, as if it had them before full screen: leaving full screen
+    /// brings them back. Full screen that fills the screen stays paged and fitted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn apply_launch_view(&mut self, display: Option<(PageDisplay, bool)>, zoom: Option<f32>) {
+        let fills = self.fills_screen();
+        if let Some((display, continuous)) = display {
+            if let Some(saved) = &mut self.presentation {
+                (saved.display, saved.continuous) = (display, continuous);
+            }
+            (self.view.display, self.view.continuous) = (display, continuous && !fills);
+        }
+        if let Some(zoom) = zoom.map(f64::from) {
+            // A pending /FitR would refit on the next page pass. Keep its page and centre, not its zoom.
+            if let Some(GoTo::Rect { page, rect, .. }) = self.view.go_to {
+                self.view.go_to_point(page, rect.center(), (0.5, 0.5));
+            }
+            if let Some(saved) = &mut self.presentation {
+                (saved.zoom, saved.fit) = (zoom, Fit::None);
+            }
+            if !fills {
+                (self.view.zoom, self.view.fit) = (zoom, Fit::None);
+            }
+        }
     }
 
     /// Whether the view is in full screen's one-page-at-a-time display.

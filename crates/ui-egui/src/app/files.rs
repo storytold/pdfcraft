@@ -312,9 +312,7 @@ impl PdfCraftApp {
                         if let Some(launch) = pending.display_override
                             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
                         {
-                            if let Some(display) = launch.display {
-                                (view.view.display, view.view.continuous) = display;
-                            }
+                            view.apply_launch_view(launch.display, None);
                             self.launch_display_target = Some((id, launch.zoom));
                         }
                         if let Some(meta) = &pending.recovered {
@@ -1009,9 +1007,7 @@ impl PdfCraftApp {
             if let Some(launch) = display_override
                 && let Some(view) = self.views.get_mut(i)
             {
-                if let Some(display) = launch.display {
-                    (view.view.display, view.view.continuous) = display;
-                }
+                view.apply_launch_view(launch.display, None);
                 self.launch_display_target = Some((view.id, launch.zoom));
             }
             if let Some(destination) = after_open {
@@ -1118,16 +1114,7 @@ impl PdfCraftApp {
         if (layout.is_some() || zoom.is_some())
             && let Some(view) = self.views.iter_mut().find(|view| view.id == *id)
         {
-            if let Some(display) = layout {
-                (view.view.display, view.view.continuous) = display;
-            }
-            if let Some(zoom) = zoom {
-                // A pending /FitR would refit on the next page pass. Keep its page and centre, not its zoom.
-                if let Some(craft::pages::ui::view::GoTo::Rect { page, rect, .. }) = view.view.go_to {
-                    view.view.go_to_point(page, rect.center(), (0.5, 0.5));
-                }
-                (view.view.zoom, view.view.fit) = (f64::from(zoom), canvas::Fit::None);
-            }
+            view.apply_launch_view(layout, zoom);
         }
     }
 

@@ -609,6 +609,53 @@ fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
     }
 }
 
+/// A launch open that settles in full screen sets the display that leaving it brings back. Full screen that fills the
+/// screen keeps its fitted page meanwhile; one that keeps the page display shows the launch's.
+#[test]
+fn launch_view_settled_in_full_screen_is_the_one_leaving_it_shows() {
+    use craft::pages::Fit;
+    let shown = |rig: &Rig, name: &str| {
+        let app = rig.h.state();
+        let view = app.views.iter().find(|v| app.session.get(v.id).is_some_and(|d| d.name == name)).expect("the launch tab");
+        (view.view.display, view.continuous(), view.fit(), view.zoom())
+    };
+    let launched = (PageDisplay::Single, true, Fit::None, 1.25);
+    for fill in [true, false] {
+        // The file opens in full screen, or is open there already.
+        for already_open in [false, true] {
+            let case = format!("fill {fill}, already open {already_open}");
+            let mut rig = Rig::new();
+            let file = TempFile::new("launch-full-screen", "pdf", &fixture(3));
+            if already_open {
+                rig.h.state_mut().open_path(&file.path());
+                rig.release();
+            }
+            let restored = rig.layout_of("existing.pdf").expect("the restored tab");
+            rig.h.state_mut().full_screen_fill = fill;
+            rig.h.state_mut().set_full_screen(true);
+            rig.h.run_steps(2);
+            rig.h.state_mut().open_launch_path(&file.path(), Some((PageDisplay::TwoUp, false)), Some(1.25));
+            rig.h.state_mut().set_launch_layout("continuous").expect("a layout");
+            if !already_open {
+                rig.release();
+            }
+            rig.h.run_steps(2);
+            assert!(rig.h.state().views.iter().all(|v| v.presenting()), "{case}");
+            let live = shown(&rig, &file.name());
+            if fill {
+                assert_eq!((live.0, live.1, live.2), (PageDisplay::Single, false, Fit::Page), "{case}: the page still fills the screen");
+                assert_ne!(live.3, 1.25, "{case}");
+            } else {
+                assert_eq!(live, launched, "{case}: full screen keeps the launch's display");
+            }
+            rig.h.state_mut().set_full_screen(false);
+            rig.h.run_steps(2);
+            assert_eq!(shown(&rig, &file.name()), launched, "{case}: after full screen");
+            assert_eq!(rig.layout_of("existing.pdf"), Some(restored), "{case}: the other tab");
+        }
+    }
+}
+
 #[test]
 fn launch_layout_failed_or_cancelled_opens_do_not_target_existing_documents() {
     let mut rig = Rig::new();
