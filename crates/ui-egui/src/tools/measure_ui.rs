@@ -1,4 +1,5 @@
 //! Measure objects: page-space clicks, live readings and persistent drawing scales.
+use crate::canvas::rulers::token_color;
 use crate::{LeftPanel, PdfCraftApp, QuickTool, comments::PageMap};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, geometry::turn_to_45, kurbo};
 use craft::host::{
@@ -16,7 +17,7 @@ use craft::ui::{
     notices::Notice,
     pickers::{Select, UnitSelect},
     primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
-    runtime::env::UnitKind,
+    runtime::env::{Env, UnitKind},
     text::{NumberField, TextField},
 };
 use pdfcraft_engine::{
@@ -450,26 +451,35 @@ impl<'a> MeasureTool<'a> {
     }
 
     fn finish(&mut self, page: usize) {
-        finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
-        if let Some(Edit::AddMeasurement(m)) = &self.edit {
+        let made = finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
+        if made && let Some(Edit::AddMeasurement(m)) = &self.edit {
             let label = measure::reading(m.kind, &m.points, &m.scale).map(|r| r.label).unwrap_or_default();
             self.view.settling.push(Finished { page, tool: self.tool, points: m.points.clone(), label, saved: false });
         }
     }
-
-    /// The screen points of `points` on `page`.
-    fn on_screen(&self, page: usize, points: &[Point]) -> Vec<egui::Pos2> {
-        points.iter().filter_map(|&p| self.pages.to_screen(page, self.pages.to_doc(page, p))).collect()
-    }
 }
 
-/// The lines of a measurement through `positions`, an area's closed.
-fn paint_lines(draw: &Draw<'_>, tool: Tool, positions: &[egui::Pos2], color: craft::ui::style::StyleColor) {
-    draw.stroke(&PaintShape::Path(positions.to_vec()), StrokeWidth::Medium, color);
-    if tool == Tool::Area
-        && let (Some(a), Some(b)) = (positions.first(), positions.last())
-    {
-        draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, color);
+/// The finished measurements their pages' pictures don't show yet, whatever tool runs now.
+pub(crate) fn show_finished(ui: &egui::Ui, finished: &[Finished], pages: &PageMap<'_>, view: egui::Rect) {
+    if finished.is_empty() {
+        return;
+    }
+    let env = Env::of(ui);
+    let color = token_color(env.tokens.color.accent.solid.0);
+    let stroke = egui::Stroke::new(env.tokens.stroke.medium, color);
+    let painter = ui.painter_at(view);
+    for f in finished {
+        let line: Vec<egui::Pos2> = f.points.iter().filter_map(|&p| pages.to_screen(f.page, pages.to_doc(f.page, p))).collect();
+        if let Some(&last) = line.last() {
+            painter.text(
+                last + egui::Vec2::splat(env.tokens.space.gap.inline),
+                egui::Align2::LEFT_TOP,
+                &f.label,
+                egui::TextStyle::Body.resolve(ui.style()),
+                color,
+            );
+        }
+        painter.add(if f.tool == Tool::Area { egui::Shape::closed_line(line, stroke) } else { egui::Shape::line(line, stroke) });
     }
 }
 
@@ -579,22 +589,16 @@ impl CanvasTool for MeasureTool<'_> {
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
-        let label = |text: String, at: egui::Pos2, color| {
-            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
-            draw.text(rect, &TextRun::new(text).color(color));
-        };
-        for f in &self.view.settling {
-            let positions = self.on_screen(f.page, &f.points);
-            paint_lines(draw, f.tool, &positions, accent);
-            if let Some(&last) = positions.last() {
-                label(f.label.clone(), last + egui::Vec2::splat(cx.slop), accent);
-            }
-        }
         if let Some(page) = self.view.page
             && !self.view.points.is_empty()
         {
-            let positions = self.on_screen(page, &self.vertices(cx.pointer.is_some()));
-            paint_lines(draw, self.tool, &positions, accent);
+            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
+            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+            if self.tool == Tool::Area
+                && let (Some(a), Some(b)) = (positions.first(), positions.last())
+            {
+                draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+            }
             let side = draw.width(StrokeWidth::Heavy);
             for &p in &positions {
                 draw.fill(&glyph::dot(p, side), accent);
@@ -603,6 +607,10 @@ impl CanvasTool for MeasureTool<'_> {
         // The hover outlives the pass that set it, but a pointer that has left the canvas shows none.
         let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|_| cx.pointer.is_some()) else { return };
         let Some(at) = screen(hover_page, hover_point) else { return };
+        let label = |text: String, at: egui::Pos2, color| {
+            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
+            draw.text(rect, &TextRun::new(text).color(color));
+        };
         // Where the next point lands, the first one included (#6116): it snaps before any is placed.
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
@@ -631,7 +639,16 @@ impl CanvasTool for MeasureTool<'_> {
     }
 }
 
-fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
+/// Finish the measurement in progress. Whether it made an edit.
+fn finish(
+    state: &mut MeasureView,
+    pending: &mut Option<Edit>,
+    doc: &Document,
+    page: usize,
+    tool: Tool,
+    author: &str,
+    units: crate::units::Unit,
+) -> bool {
     if tool == Tool::Calibrate {
         if let [a, b] = state.points.as_slice() {
             let a = doc.measurement_to_view(page, *a);
@@ -641,25 +658,25 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             }
         }
         state.cancel();
-        return;
+        return false;
     }
     let minimum = if tool == Tool::Area { 3 } else { 2 };
     if state.points.len() < minimum {
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &minimum.to_string())]));
-        return;
+        return false;
     }
-    if let Some(scale) = state.scale.clone() {
-        *pending = Some(Edit::AddMeasurement(NewMeasurement {
-            page,
-            kind: tool.kind(),
-            points: state.points.clone(),
-            scale,
-            style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
-            label: state.label.clone(),
-            author: author.into(),
-        }));
-        state.cancel();
-    }
+    let Some(scale) = state.scale.clone() else { return false };
+    *pending = Some(Edit::AddMeasurement(NewMeasurement {
+        page,
+        kind: tool.kind(),
+        points: state.points.clone(),
+        scale,
+        style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
+        label: state.label.clone(),
+        author: author.into(),
+    }));
+    state.cancel();
+    true
 }
 
 /// The unit select's entry for a page unit.

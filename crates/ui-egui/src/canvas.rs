@@ -1673,6 +1673,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let pointer = ui.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down()));
         let hover = comments::Hover { pointer, redact: cx.redact_hover, pick, allowed: cx.allowed };
         comments::show(ui, body, session, cx.rotation, cx.info, cx.prefs, cx.tool, hover);
+        crate::measure_ui::show_finished(ui, &session.measure.settling, &map, body.rect);
     }
     if cx.calc_order {
         let hovered = match &parts_out.hovered {

@@ -1,6 +1,7 @@
 //! Measuring one distance after another: a finished one stays on screen, and the next starts at once.
 
 use crate::support;
+use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -84,6 +85,23 @@ fn a_finished_measurement_stays_drawn_until_the_page_picture_has_it() {
     assert_eq!(saved(&h), 1);
     support::settle_held(&mut h, &jobs);
     assert!(support::step_until(&mut h, |h| !line_painted(h, a, b)), "the page's picture draws it now");
+
+    // Another tool taken up before the picture arrives leaves it drawn; hidden comments take it off the page.
+    let (e, f) = (on_page(&h, 0.2, 0.2), on_page(&h, 0.5, 0.26));
+    click(&mut h, e);
+    click(&mut h, f);
+    h.set_option("quick", "select").unwrap();
+    h.run_steps(3);
+    // (The Measure panel is gone with its tool, which moves the page.)
+    let (e, f) = (on_page(&h, 0.2, 0.2), on_page(&h, 0.5, 0.26));
+    assert!(line_painted(&h, e, f), "still drawn under the Select tool");
+    h.state_mut().run_command(&egui::Context::default(), "comment.hide_all");
+    h.run_steps(2);
+    assert!(!line_painted(&h, e, f), "not drawn while comments are hidden");
+    h.state_mut().run_command(&egui::Context::default(), "comment.hide_all");
+    support::settle_held(&mut h, &jobs);
+    h.set_option("quick", "measure-distance").unwrap();
+    h.run_steps(2);
 
     // Undone before its picture arrives, it leaves nothing behind.
     let (c, d) = (on_page(&h, 0.3, 0.3), on_page(&h, 0.5, 0.36));
