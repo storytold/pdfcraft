@@ -509,7 +509,8 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         let r = Rect::from_min_max(to_screen(ov.pan, zoom, at.min), to_screen(ov.pan, zoom, at.max));
         painter.image(s.tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     }
-    let visible = Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom);
+    // (Off the sheets there is nothing to wait for: no render reaches there.)
+    let visible = Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom).intersect(extent);
     if let Some((at, left)) = picked.and_then(|at| Some((at, ov.outline(at, visible, now)?))) {
         let r = Rect::from_min_max(to_screen(ov.pan, zoom, at.min), to_screen(ov.pan, zoom, at.max));
         let stroke = egui::Stroke::new(t.flash.width, t.flash.color.gamma_multiply(left));
