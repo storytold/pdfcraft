@@ -2130,6 +2130,16 @@ fn a_line_type_picked_replaces_another_programs_dash() {
     undo(&mut h);
     h.run_steps(2);
     assert_eq!(look(&h), (dashed, true, false), "one step");
+    // Properties shows it as Custom: left at that it stays, also with another change, and Dashed replaces it.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    for (key, value, foreign) in [("width", FieldValue::Number(4.0), true), ("line", FieldValue::from("dashed"), false)] {
+        open_comment_props(&mut h, 0, 0);
+        h.run_steps(2);
+        set_prop(&mut h, key, value);
+        accept_props(&mut h);
+        assert_eq!(look(&h), (dashed, foreign, true), "{key}");
+    }
 }
 
 /// Fill & Sign's typed text has no line type in Properties, so one given to a shape selected with it leaves it alone.

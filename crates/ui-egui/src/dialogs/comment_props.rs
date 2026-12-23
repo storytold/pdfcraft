@@ -52,6 +52,8 @@ pub struct PropsDraft {
 }
 
 const KEY: &str = "comment.properties";
+/// The line type row's value for another program's dash, which any type picked replaces.
+const CUSTOM_DASH: &str = "custom";
 const COLOUR: &str = "comment.props.colour";
 const BORDER: &str = "comment.props.border";
 const FILL: &str = "comment.props.fill";
@@ -110,7 +112,7 @@ fn opening(o: &CommentProps) -> DialogFields {
         f.set("width", FieldValue::Number(w));
     }
     if let Some(line) = o.line {
-        f.set("line", line.key());
+        f.set("line", if o.foreign_dash { CUSTOM_DASH } else { line.key() });
     }
     for (i, ending) in o.endings.iter().flatten().enumerate() {
         f.set(ending_key(i), ending.name());
@@ -150,8 +152,8 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     if let Some(w) = fields.number("width").filter(|_| e.width.is_some()) {
         e.width = Some(w);
     }
-    if let Some(name) = text("line").filter(|_| e.line.is_some()) {
-        e.line = pdfcraft_engine::LineType::from_key(&name).or(e.line);
+    if let Some(line) = text("line").filter(|_| e.line.is_some()).and_then(|name| pdfcraft_engine::LineType::from_key(&name)) {
+        (e.line, e.foreign_dash) = (Some(line), false);
     }
     if let Some(fo) = percent("fill_opacity").filter(|_| e.fill_opacity.is_some()) {
         e.fill_opacity = Some(fo);
@@ -295,7 +297,11 @@ fn comment_props_dialog<'b>(
         ));
     }
     if o.line.is_some() {
-        let options = pdfcraft_engine::LineType::ALL.into_iter().map(|l| (l.key().to_string(), crate::comments::line_type_name(l).into())).collect();
+        let mut options: Vec<_> =
+            pdfcraft_engine::LineType::ALL.into_iter().map(|l| (l.key().to_string(), crate::comments::line_type_name(l).into())).collect();
+        if o.foreign_dash {
+            options.push((CUSTOM_DASH.to_string(), tl!("Custom").into()));
+        }
         rows.push(PropertyRow::field(Param::new("line", tl!("Line type"), ParamKind::choice(options, None))));
     }
     for i in 0..o.endings.as_ref().map_or(0, Vec::len) {
@@ -667,7 +673,7 @@ fn changes(o: &CommentProps, e: &CommentProps, page: usize, index: usize, t: &Co
     let width = (e.width != o.width).then_some(e.width).flatten().filter(|_| t.width.is_some());
     let endings =
         (e.endings != o.endings).then(|| e.endings.clone()).flatten().filter(|ends| t.endings.as_ref().is_some_and(|own| own.len() == ends.len()));
-    let line = (e.line != o.line).then_some(e.line).flatten().filter(|_| t.line.is_some());
+    let line = (e.line != o.line || e.foreign_dash != o.foreign_dash).then_some(e.line).flatten().filter(|_| t.line.is_some());
     if t.restylable && (color.is_some() || opacity.is_some() || width.is_some() || endings.is_some() || line.is_some()) {
         out.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings, line });
     }
