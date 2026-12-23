@@ -35,8 +35,10 @@ use hayro::{RenderSettings, render_into};
 
 use crate::{Pixels, ReadingColors};
 
+mod inks;
 mod pool;
 
+pub use inks::{InkFallback, InkMemo};
 use pool::lock;
 #[cfg(test)]
 use pool::{BusyPublishGate, ParseGate, ParserState, PoolParser, RenderGate, Shared, same_request, worker, worker_settings};
@@ -86,6 +88,10 @@ pub struct RenderConfig {
     /// View ▸ Reading colours: solid text and line-art paints are remapped for readability and
     /// the page clears to the setting's background. Display only; the document never changes.
     pub reading_colors: ReadingColors,
+    /// Overprint preview: viewer rasters are drawn ink by ink and composited back to sRGB, so
+    /// overprinting inks mix as they print (`raster/inks.rs`). Print previews
+    /// and transparent rasters are drawn the usual way. Display only; the document never changes.
+    pub overprint_preview: bool,
     /// The page clears to transparent instead of white (or the reading background): for a page
     /// holding only what is laid over another raster, such as a comment while it is dragged.
     pub transparent: bool,
@@ -299,6 +305,8 @@ pub enum RenderWarning {
     /// A Type 3 font without the `/Widths` it requires (ISO 32000-2 Table 110) was used; its
     /// glyphs were spaced by the widths their glyph procedures give.
     Type3WidthsMissing,
+    /// Overprint preview is on but the page was drawn without it, for the reason given.
+    OverprintPreviewOff(InkFallback),
 }
 
 /// Counters for work performed by a renderer or render pool.
@@ -572,13 +580,14 @@ pub struct PageRenderer {
     pdf: Result<Pdf, String>,
     settings: InterpreterSettings,
     stats: RenderStats,
+    inks: inks::Memo,
 }
 
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         let pdf = load(&bytes, config.password.as_deref());
         let settings = config.settings();
-        Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
+        Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() }, inks: inks::Memo::default() }
     }
 
     pub fn page_count(&self) -> usize {
@@ -598,8 +607,24 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Share `memo`'s overprint-preview memory when it was made for this renderer's bytes;
+    /// otherwise keep this renderer's own.
+    pub fn share_inks(mut self, memo: &InkMemo) -> Self {
+        if std::sync::Weak::ptr_eq(&memo.bytes, &Arc::downgrade(&self.bytes)) {
+            self.inks = memo.memo.clone();
+        }
+        self
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_cancellable(req, &|| false)
+    }
+
+    /// [`Self::render`], ending a wait for the page's overprint-preview separation as soon as
+    /// `cancelled` returns true: the page then fails as cancelled. A render that isn't drawn ink by
+    /// ink doesn't look at `cancelled`. Never panics.
+    pub fn render_cancellable(&mut self, req: RenderRequest, cancelled: &dyn Fn() -> bool) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_ok() {
             self.stats.render_requests += 1;
@@ -621,8 +646,10 @@ impl PageRenderer {
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
         let settings = warning_settings(&self.settings, warnings.clone());
-        let r = render_page(pdf, &cache, &settings, &self.config, req);
-        let warnings = take_warnings(&warnings);
+        let route = inks::Route { memo: &self.inks, cancelled, handed_back: &|| {} };
+        let (r, ink) = inks::render_page(&self.bytes, pdf, &cache, &settings, &self.config, req, route);
+        let mut warnings = take_warnings(&warnings);
+        warnings.extend(ink);
         if matches!(r, Err((_, true))) {
             self.pdf = load(&self.bytes, self.config.password.as_deref());
             self.stats.parser_builds += 1;

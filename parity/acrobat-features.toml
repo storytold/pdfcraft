@@ -8691,11 +8691,11 @@ title = "Overprint preview"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["view_overprint_preview", "page_render"]
+evidence = ["crates/render/src/raster/tests/overprint_preview.rs::overprinting_inks_mix_in_the_preview_and_knock_out_without_it", "crates/render/src/raster/tests/overprint_preview.rs::a_zoomed_tile_shows_the_same_mix_as_the_whole_page", "crates/render/src/raster/tests/overprint_preview.rs::the_pool_draws_the_preview_too", "crates/engine/src/overprint.rs::no_file_opens_with_the_preview_until_a_default_says_so", "crates/engine/src/overprint.rs::the_pdfx_default_opens_pdfx_files_with_the_preview_and_others_without", "crates/automation/tests/it/overprint_preview.rs::the_preview_mixes_overprinting_inks_and_switching_it_redraws_the_page", "crates/automation/tests/it/overprint_preview.rs::pdfx_files_open_with_the_preview_once_the_default_says_pdfx"]
+notes = "A per-document view setting: pages are drawn ink by ink through craft-prepress's plates and composited to the screen with the usual view's CMYK conversion, so overprinting inks mix as they print and a process ink that overlaps nothing keeps its usual colour (spot inks are mixed from their Lab alternates and RGB content becomes inks through the output intent or a standard press profile, so either can shift slightly). The output intent is not simulated, and printing does not simulate overprint. No file opens with it on until the default is set (pdfx: files with a PDF/X output intent; always; never). Pages it can't follow (a password, hidden layers or comments, reading colours, an explicit JBIG2 allowance) or that take too long are drawn the usual way with a warning. No switch in the app yet; no per-ink hiding in the view. Not measured against Acrobat"
 
 [[feature]]
 id = "print.convert-colors"
