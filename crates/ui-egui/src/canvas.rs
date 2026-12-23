@@ -1489,7 +1489,8 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         }
         let button_held = ui.input(|i| i.pointer.any_down());
         let over_pages_panel = cx.tools.pages_panel.zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(panel, at)| panel.contains(at));
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, over_pages_panel, ..cx.tools };
+        let hit_reach = Env::of(ui).hit_reach();
+        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, over_pages_panel, hit_reach, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1958,6 +1959,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        hit_reach: 0.0,
         pages_panel,
         over_pages_panel: false,
         text_style: &app.text_style,
