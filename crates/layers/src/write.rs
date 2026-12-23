@@ -24,7 +24,7 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit)?;
         within_reach(&trial, layer, edit)?;
-        keeps_others(doc, &trial, layer)?;
+        keeps_others(doc, &trial, layer, edit.visible.is_none())?;
     }
     apply(doc, layer, edit)
 }
@@ -46,7 +46,7 @@ fn within_reach(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), L
 /// Whether every other layer keeps the recommendations readers read for it: listing or unlisting
 /// `layer` can push another's usage application past the budget, or free budget for one that was
 /// out of reach. Print reads the Print, View and Export categories of a Print application.
-fn keeps_others(before: &Document, after: &Document, layer: ObjRef) -> Result<(), LayerError> {
+fn keeps_others(before: &Document, after: &Document, layer: ObjRef, keep_visibility: bool) -> Result<(), LayerError> {
     let (Some(old), Some(new)) = (default_config(before), default_config(after)) else { return Ok(()) };
     let reads: [(&'static str, &[&[u8]]); 2] = [("Print", &[b"Print", b"View", b"Export"]), ("Export", &[b"Export"])];
     for (event, categories) in reads {
@@ -61,9 +61,10 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef) -> Result<()
     let view = |doc: &Document, config: &Dict| auto::applied_groups(doc, config, b"View", b"View", &auto::VIEW);
     let (was, now) = (view(before, &old), view(after, &new));
     // Dropping an emptied application moves the ones after it up, into or out of the few View reads.
-    let changed = |g: &&ObjRef| **g != layer && was.contains(*g) != now.contains(*g);
+    // The edited layer counts too unless the edit asked for its visibility to change.
+    let changed = |g: &&ObjRef| (keep_visibility || **g != layer) && was.contains(*g) != now.contains(*g);
     let shows_by_state = |g: &ObjRef| {
-        let group = before.get(*g);
+        let group = before.resolve(&Object::Ref(*g));
         let usage = group.as_dict().map(|d| before.resolve(d.get(b"Usage").unwrap_or(&Object::Null)));
         output_state(before, usage.as_ref().and_then(|u| u.as_dict()), b"View", b"ViewState") != OutputState::WhenVisible
     };

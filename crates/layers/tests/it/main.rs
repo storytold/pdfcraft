@@ -892,3 +892,54 @@ fn a_shift_in_the_view_applications_is_allowed_for_a_layer_with_no_view_state() 
     let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
     assert_eq!(result, Ok(()), "Doors has no view state for the shift to change");
 }
+
+#[test]
+fn an_application_naming_the_layer_many_times_is_classified_once() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    // 16,384 category names and as many references to Walls: within the 65,536-item budget.
+    let mut app = Dict::new();
+    app.set("Event", Object::name("Print"));
+    app.set("Category", Object::Array(vec![Object::name("Print"); 16_384]));
+    app.set("OCGs", Object::Array(vec![Object::Ref(l[0]); 16_384]));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app)]));
+    let started = std::time::Instant::now();
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert!(started.elapsed().as_secs() < 5, "took {:?}", started.elapsed());
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+}
+
+#[test]
+fn an_output_edit_that_shifts_the_edited_layers_own_view_state_into_reach_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    // Walls is shown by default; its view state is OFF, read only while a View application is among the first 256.
+    view_state_off(&mut doc, l[0]);
+    let mut apps = vec![print_application("View", vec![l[0]]), print_application("Print", vec![l[1]])];
+    apps.extend((0..254).map(|_| Object::Null));
+    apps.push(usage_application("View", "View", l[0]));
+    let mut groups = vec![l[1]; 65_533];
+    groups.push(l[0]);
+    apps.push(print_application("Print", groups));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::ViewBeyondReaders));
+}
+
+#[test]
+fn a_view_group_that_is_a_reference_to_a_reference_still_counts_for_its_state() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut view = Dict::new();
+    view.set("ViewState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    let mut real = doc.get(l[1]).as_dict().cloned().unwrap();
+    real.set("Usage", Object::Dict(usage));
+    let real = doc.add(Object::Dict(real));
+    doc.set(l[1], Object::Ref(real));
+    let mut apps = vec![print_application("Print", vec![l[0]])];
+    apps.extend((0..255).map(|_| Object::Null));
+    apps.push(usage_application("View", "View", l[1]));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::ViewBeyondReaders));
+}
