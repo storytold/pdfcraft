@@ -6343,3 +6343,95 @@ fn a_zip_image_with_a_filter_array_and_decode_parms_is_predicted_again() {
     assert_eq!((report.images_predicted, after.dict.name(b"Filter"), predicted(&after)), (1, Some(&b"FlateDecode"[..]), true), "{report:?}");
     assert_eq!(decoded_image(&doc, &after).unwrap(), px);
 }
+
+/// `m` then `n` chords of a circle of radius `r` about (`cx`, `cy`) from angle 0 to `sweep`.
+fn chord_arc(cx: f64, cy: f64, r: f64, sweep: f64, n: usize) -> String {
+    let mut s = format!("{:.3} {:.3} m\n", cx + r, cy);
+    for i in 1..=n {
+        let a = sweep * i as f64 / n as f64;
+        s.push_str(&format!("{:.3} {:.3} l\n", cx + r * a.cos(), cy + r * a.sin()));
+    }
+    s
+}
+
+fn page_content(doc: &Document, page: ObjRef) -> String {
+    let c = doc.get(page).as_dict().and_then(|d| d.reference(b"Contents")).unwrap();
+    String::from_utf8_lossy(&stream(doc, c).decoded_strict().unwrap()).into_owned()
+}
+
+fn smoothing() -> Settings {
+    Settings { smooth_lines: Some(0.2), ..Settings::default() }
+}
+
+/// Count of pixels whose colour differs between two renders by more than a visible step.
+fn differing_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p.iter().zip(*q).any(|(x, y)| x.abs_diff(*y) > 96)).count()
+}
+
+#[test]
+fn a_run_of_chords_becomes_curves_and_the_page_looks_the_same() {
+    let arc = chord_arc(300.0, 300.0, 200.0, std::f64::consts::PI, 400);
+    let content = format!("4 w\n{arc}S\n");
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], &content);
+    let before = render(&doc);
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    let after_content = page_content(&doc, pg);
+    assert!(r.smoothed_curves >= 1 && r.smoothed_pages == 1, "{r:?}");
+    assert_eq!(r.smoothed_segments, 400);
+    assert!(after_content.len() * 4 < content.len(), "{} bytes from {}", after_content.len(), content.len());
+    assert!(after_content.contains(" c\n") || after_content.contains(" c"), "{after_content}");
+    // The first point and the run's last end point are kept exactly as written.
+    assert!(after_content.starts_with("4 w") && after_content.contains("500.000 300.000 m"), "{after_content}");
+    assert!(after_content.trim_end().lines().any(|l| l.ends_with("100 300 c")), "the last end point is as written: {after_content}");
+    let after = render(&doc);
+    // A 4-point stroke along 628 points of arc: only the anti-aliased edge may differ.
+    assert!(differing_pixels(&before, &after) < 200, "{} pixels differ", differing_pixels(&before, &after));
+    assert!(r.smoothed_bytes_saved > 0 && r.smoothed_bytes_saved < content.len());
+}
+
+#[test]
+fn smoothing_is_off_unless_asked_for() {
+    let content = format!("{}S\n", chord_arc(300.0, 300.0, 200.0, 1.5, 200));
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], &content);
+    let r = optimize(&mut doc, &Settings::default()).unwrap();
+    assert_eq!((r.smoothed_pages, r.smoothed_curves), (0, 0));
+    assert_eq!(page_content(&doc, pg), content);
+}
+
+#[test]
+fn dashed_lines_and_sharp_corners_are_kept_by_smoothing() {
+    let dashed = format!("[6 3] 0 d\n{}S\n", chord_arc(300.0, 300.0, 100.0, 1.5, 200));
+    let mut gs = Document::new_empty();
+    let polygon =
+        "100 100 m 150 100 l 200 100 l 250 100 l 300 100 l 300 150 l 300 200 l 300 250 l 300 300 l 250 300 l 200 300 l 150 300 l 100 300 l S\n";
+    let pg = page(&mut gs, &[], &dashed);
+    optimize(&mut gs, &smoothing()).unwrap();
+    assert_eq!(page_content(&gs, pg), dashed, "a dashed path is not touched");
+    let mut square = Document::new_empty();
+    let pg = page(&mut square, &[], polygon);
+    optimize(&mut square, &smoothing()).unwrap();
+    assert!(!page_content(&square, pg).contains(" c"), "straight sides and right-angle corners stay lines");
+    assert!(page_content(&square, pg).contains("300 300 l") || page_content(&square, pg).contains("300 300 l\n"));
+}
+
+#[test]
+fn a_dash_set_by_a_graphics_state_keeps_the_lines() {
+    let mut doc = Document::new_empty();
+    let content = format!("/D1 gs\n{}S\n", chord_arc(300.0, 300.0, 100.0, 1.5, 200));
+    let pg = page(&mut doc, &[], &content);
+    let mut gstates = Dict::new();
+    let mut d1 = Dict::new();
+    d1.set(b"D".to_vec(), Object::Array(vec![Object::Array(vec![4.into(), 2.into()]), 0.into()]));
+    gstates.set(b"D1".to_vec(), Object::Dict(d1));
+    doc.update_dict(pg, |p| {
+        let mut res = p.get(b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+        res.set(b"ExtGState".to_vec(), Object::Dict(gstates));
+        p.set(b"Resources".to_vec(), Object::Dict(res));
+    })
+    .unwrap();
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    assert_eq!(r.smoothed_pages, 0, "{r:?}");
+    assert_eq!(page_content(&doc, pg), content);
+}

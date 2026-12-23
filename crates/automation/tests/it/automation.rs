@@ -9997,6 +9997,47 @@ fn optimizing_discards_an_embedded_search_index_through_tools() {
 }
 
 #[test]
+fn optimizing_turns_smooth_line_runs_into_curves_through_tools() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    let dir = workdir("optimize-smooth-lines");
+    let mut content = String::from("3 w\n400 300 m\n");
+    for i in 1..=300 {
+        let a = std::f64::consts::PI * f64::from(i) / 300.0;
+        content.push_str(&format!("{:.3} {:.3} l\n", 300.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin()));
+    }
+    content.push_str("S\n");
+    let mut cos = Document::new_empty();
+    let pages = cos.root().and_then(|r| cos.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+    let c = cos.add(Object::Stream(Stream::from_raw(Dict::new(), content.clone().into_bytes())));
+    let mut p = Dict::new();
+    p.set(b"Type".to_vec(), Object::name("Page"));
+    p.set(b"Parent".to_vec(), Object::Ref(pages));
+    p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]));
+    p.set(b"Contents".to_vec(), Object::Ref(c));
+    let page = cos.add(Object::Dict(p));
+    cos.update_dict(pages, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    std::fs::write(dir.join("arc.pdf"), pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "arc.pdf" }))["doc"].as_u64().unwrap();
+    let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf" }));
+    assert_eq!(kept["smoothed_curves"], 0, "{kept}");
+    let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "smooth.pdf", "smooth_lines": 0.2 }));
+    assert_eq!(r["smoothed_pages"], 1, "{r}");
+    assert_eq!(r["smoothed_segments"], 300, "{r}");
+    assert!(r["smoothed_curves"].as_u64().unwrap() >= 1, "{r}");
+    let size = |n: &str| std::fs::metadata(dir.join(n)).unwrap().len();
+    assert!(size("smooth.pdf") < size("kept.pdf"), "{} vs {}", size("smooth.pdf"), size("kept.pdf"));
+    let off = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "off.pdf", "smooth_lines": false }));
+    assert_eq!(off["smoothed_pages"], 0, "{off}");
+    let bad = err(&mut a, "doc_optimize", json!({ "doc": doc, "path": "bad.pdf", "smooth_lines": -1 }));
+    assert!(matches!(bad, ToolError::InvalidArgs(_)), "a negative tolerance is refused: {bad}");
+}
+
+#[test]
 fn a_trust_list_is_off_until_loaded_through_sign_trust() {
     let dir = workdir("trust_list");
     let mut a = auto(&dir);
