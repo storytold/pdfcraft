@@ -347,6 +347,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
         bs.set(b"W".to_vec(), Object::Real(width));
         set_dash(&mut bs, &style.line.pattern(width));
         d.set(b"BS".to_vec(), Object::Dict(bs));
+        style.line.mark(d);
     };
     let mut popup = None;
     match &new.shape {

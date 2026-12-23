@@ -3592,11 +3592,22 @@ fn line_types_are_dashed_borders_that_follow_the_weight() {
     assert!(set_style(&mut doc, 0, note, line(LineType::Dashed), &meta("")).is_err());
 }
 
+/// A callout's leader line takes its box's line type, and its arrowhead stays solid.
+#[test]
+fn a_callouts_leader_takes_its_line_type() {
+    let callout = "/Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [0 0 200 100] /RD [100 0 0 50] /CL [10 90 60 60 100 60] /LE /OpenArrow                    /DA (0 g /Helv 12 Tf) /Contents (Note)";
+    let dashes = |bs: &str| content_of(&format!("<< {callout} /BS << {bs} >> >>")).matches("[8 4] 0 d").count();
+    assert_eq!((dashes("/W 2 /S /D /D [8 4]"), dashes("/W 2 /S /S")), (2, 0), "the leader and the box");
+    let content = content_of(&format!("<< {callout} /BS << /W 2 /S /D /D [8 4] >> >>"));
+    let leader = content.find("[8 4] 0 d").unwrap();
+    assert!(content[leader..].find("[] 0 d").is_some_and(|solid| content[leader..leader + solid].matches("S\n").count() == 1), "{content}");
+}
+
 /// Another program's dash is shown as Dashed and kept as it is when only the weight changes, whether `/BS` or the older
 /// `/Border` gives it.
 #[test]
 fn another_programs_dash_is_kept_by_a_new_weight() {
-    for style in ["/BS << /W 1 /S /D /D [7 1] >>", "/Border [0 0 1 [7 1]]"] {
+    for style in ["/BS << /W 1 /S /D /D [8 4] >>", "/Border [0 0 1 [8 4]]"] {
         let body = format!("<< /Type /Annot /Subtype /Square /Rect [10 10 100 60] /C [1 0 0] {style} >>");
         let mut doc = document_of(&[
             b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -3605,8 +3616,11 @@ fn another_programs_dash_is_kept_by_a_new_weight() {
             body.as_bytes(),
         ]);
         assert_eq!(props(&doc, 0, 0).unwrap().line, Some(LineType::Dashed), "{style}");
-        set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
-        assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), vec![7.0, 1.0], 3.0), "{style}");
+        // (Twice: at a weight on the way the lengths may be those of a line type of ours.)
+        for width in [2.0, 3.0] {
+            set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(width), None), &meta("")).unwrap();
+            assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), vec![8.0, 4.0], width), "{style}");
+        }
     }
 }
 

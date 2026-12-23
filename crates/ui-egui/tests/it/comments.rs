@@ -2072,6 +2072,16 @@ fn a_shape_takes_a_pen_weight_and_a_line_type() {
     set_prop(&mut h, "line", FieldValue::from("dotted"));
     accept_props(&mut h);
     assert_eq!(lines(&h), [(LineType::Dotted, true), (LineType::Dashed, true)], "one comment's own, by Properties");
+    // The control shows the selected rectangle's own type, so the tool's type can be picked for it.
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    h.get_by_label("Line thickness").click();
+    h.run_steps(3);
+    h.get_by_label("Dashed").click();
+    h.run_steps(3);
+    assert_eq!(lines(&h), [(LineType::Dashed, true); 2]);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     let mut restored = crate::control::new_app();
     restored.apply_settings(&h.state().settings_snapshot());
     assert_eq!(restored.comment_prefs.style(CommentTool::Rectangle).line, LineType::Dashed);

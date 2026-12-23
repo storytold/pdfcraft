@@ -1446,9 +1446,15 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             let mut bs = old_bs.unwrap_or_default();
             bs.set(b"W".to_vec(), Object::Real(w));
             // Our own patterns follow the weight; another program's dash is kept as it is.
-            let kept = old_dash.map(|d| LineType::exact(&d, old_w).map_or(d, |t| t.pattern(w)));
-            if let Some(dash) = line.map(|t| t.pattern(w)).or(kept) {
-                crate::create::set_dash(&mut bs, &dash);
+            let own = old_dash.as_deref().and_then(|dash| LineType::marked(d, dash, old_w));
+            if let Some(line) = line.or(own) {
+                crate::create::set_dash(&mut bs, &line.pattern(w));
+                line.mark(d);
+            } else {
+                d.remove(b"PCLineType");
+                if let Some(dash) = &old_dash {
+                    crate::create::set_dash(&mut bs, dash);
+                }
             }
             d.set(b"BS".to_vec(), Object::Dict(bs));
             d.remove(b"Border");

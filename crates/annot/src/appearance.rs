@@ -1580,11 +1580,11 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
             if pts.len() < 2 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
                 return None;
             }
-            c.push_str(&format!("{}{}{} w 1 J 1 j\n", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(lw)));
+            c.push_str(&format!("{}{}{} w 1 J 1 j\n{}", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(lw), dash(d)));
             for (i, p) in pts.iter().enumerate() {
                 c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
             }
-            c.push_str("S\n");
+            c.push_str("S\n[] 0 d\n");
             if !line_end(&mut c, &end, pts[0], pts[1], lw) {
                 return None;
             }

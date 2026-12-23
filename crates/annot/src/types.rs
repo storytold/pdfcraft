@@ -1,5 +1,5 @@
 use super::create::normalize;
-use super::{Dict, ObjRef, appearance};
+use super::{Dict, ObjRef, Object, appearance};
 
 pub type Rgb = [f64; 3];
 
@@ -666,8 +666,24 @@ impl LineType {
         self.base().iter().map(|v| v * k).collect()
     }
 
+    /// Say in the comment `d` that its dash is this type's (`/PCLineType`), so a new weight may scale it: another
+    /// program's dash can have the same lengths.
+    pub(crate) fn mark(self, d: &mut Dict) {
+        if self == Self::Solid {
+            d.remove(b"PCLineType");
+        } else {
+            d.set(b"PCLineType".to_vec(), Object::name(self.key()));
+        }
+    }
+
+    /// The type whose dash PdfCraft gave the comment `d`, when `dash` on a line `width` wide still is that.
+    pub(crate) fn marked(d: &Dict, dash: &[f64], width: f64) -> Option<Self> {
+        let key = String::from_utf8_lossy(d.name(b"PCLineType")?).into_owned();
+        Self::exact(dash, width).filter(|t| t.key() == key)
+    }
+
     /// The line type whose pattern `dash` is on a line `width` wide; `None` for any other dash.
-    pub(crate) fn exact(dash: &[f64], width: f64) -> Option<Self> {
+    fn exact(dash: &[f64], width: f64) -> Option<Self> {
         Self::ALL.into_iter().find(|t| {
             let p = t.pattern(width);
             p.len() == dash.len() && p.iter().zip(dash).all(|(a, b)| (a - b).abs() < 1e-3)

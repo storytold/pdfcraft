@@ -530,7 +530,11 @@ impl PdfCraftApp {
     pub fn open_comment_props(&mut self, ctx: &egui::Context, page: usize, index: usize) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
-        let Some(p) = doc.comment_props(page, index) else { return };
+        let Some(mut p) = doc.comment_props(page, index) else { return };
+        // Fill & Sign's typed text keeps its solid border: its own controls and defaults have no line type.
+        if doc.info.annotations.iter().any(|a| a.page == page && a.index == index && crate::comments::typed_text(a)) {
+            p.line = None;
+        }
         let selection =
             self.views.get(i).map(|v| &v.session.comments).filter(|c| c.is_selected((page, index))).map(|c| c.selection()).unwrap_or_default();
         let others: Vec<(usize, usize, CommentProps)> =
