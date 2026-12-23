@@ -56,6 +56,11 @@ pub struct LayerEdit {
 }
 
 impl LayerEdit {
+    /// Whether an output state is written into the usage applications.
+    fn lists_outputs(&self) -> bool {
+        [self.print, self.export].into_iter().flatten().any(|s| s.state_name().is_some())
+    }
+
     fn touches_config(&self) -> bool {
         self.visible.is_some() || self.locked.is_some() || self.print.is_some() || self.export.is_some()
     }
@@ -80,6 +85,8 @@ pub enum LayerError {
     NotALayer(u32, u16),
     #[error("a layer's name can't be empty")]
     EmptyName,
+    #[error("the document's usage applications are past what readers read, so the {0} state would not apply")]
+    OutputBeyondReaders(&'static str),
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }

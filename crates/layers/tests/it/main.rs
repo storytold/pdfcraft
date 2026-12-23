@@ -532,3 +532,75 @@ fn a_layer_without_a_name_is_called_layer() {
     .unwrap();
     assert_eq!(properties(&doc, l[0]).unwrap().name, "Layer");
 }
+
+/// A Print-state `/OFF` layer listed by a Print application of its own, after a Print application
+/// that recommends only a view state and lists `filler` groups.
+fn print_state_after_a_view_application(filler: usize) -> OutputState {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut earlier = usage_application("Print", "View", l[1]);
+    if let Object::Dict(d) = &mut earlier {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1]); filler]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![earlier, usage_application("Print", "Print", l[0])]));
+    properties(&doc, l[0]).unwrap().print
+}
+
+#[test]
+fn a_print_application_for_a_view_state_uses_up_the_budget_printing_reads() {
+    // 65,536 items: the earlier application's category, its groups, then the next one's category and group.
+    assert_eq!(print_state_after_a_view_application(65_533), OutputState::Never, "the last group inside the budget is read");
+    assert_eq!(print_state_after_a_view_application(65_534), OutputState::WhenVisible, "the next one is not");
+}
+
+/// A document with `applications` as its `/AS`, asked to print layer 0 never.
+fn print_never_after(applications: Vec<Object>) -> (Document, ObjRef, Result<(), LayerError>) {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    set_config(&mut doc, "AS", Object::Array(applications));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    (doc, l[0], result)
+}
+
+#[test]
+fn a_print_state_past_the_applications_readers_read_is_refused_and_changes_nothing() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let views: Vec<Object> = (0..1024).map(|_| usage_application("View", "View", l[1])).collect();
+    set_config(&mut doc, "AS", Object::Array(views.clone()));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "nothing was written");
+
+    let (doc, layer, result) = print_never_after(views[..1023].to_vec());
+    assert_eq!(result, Ok(()), "the last application readers read takes it");
+    assert_eq!(properties(&doc, layer).unwrap().print, OutputState::Never);
+}
+
+#[test]
+fn a_print_state_past_the_group_budget_is_refused_where_the_layer_is_added_to_an_application() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut own = usage_application("Print", "Print", l[1]);
+    if let Object::Dict(d) = &mut own {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1]); 65_535]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![own]));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
+}
+
+#[test]
+fn an_indirect_list_nested_in_the_order_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    set_config(&mut doc, "Order", Object::Array(vec![Object::Array(vec![Object::Ref(inner)])]));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert!(lists(&doc.get(inner), l[0]), "the list the order names is untouched");
+}

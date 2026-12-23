@@ -6,18 +6,43 @@ use std::collections::HashSet;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
+use crate::auto;
 use crate::outputs::set_applied;
 use crate::slot::{DictSlot, Shared, Slot};
-use crate::{LayerEdit, LayerError, OutputState, require_layer};
+use crate::{LayerEdit, LayerError, OutputState, default_config, require_layer};
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
-/// `/OCProperties /OCGs` or a new name is empty; a property already as asked leaves the file as
-/// it was.
+/// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
+/// usage applications readers read (the document is then unchanged); a property already as asked
+/// leaves the file as it was.
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     if edit.name.as_deref().is_some_and(str::is_empty) {
         return Err(LayerError::EmptyName);
     }
     require_layer(doc, layer)?;
+    if edit.lists_outputs() {
+        let mut trial = doc.clone();
+        apply(&mut trial, layer, edit)?;
+        within_reach(&trial, layer, edit)?;
+    }
+    apply(doc, layer, edit)
+}
+
+/// Whether the print and export states `edit` lists are applied to `layer` in `doc`, as the
+/// readers read the usage applications.
+fn within_reach(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
+    let config = default_config(doc);
+    for (state, event) in [(edit.print, "Print"), (edit.export, "Export")] {
+        let listed = state.is_some_and(|s| s.state_name().is_some());
+        let read = config.as_ref().is_some_and(|c| auto::applies(doc, c, event.as_bytes(), event.as_bytes(), layer, &auto::OUTPUT));
+        if listed && !read {
+            return Err(LayerError::OutputBeyondReaders(event));
+        }
+    }
+    Ok(())
+}
+
+fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
     let mut group = DictSlot::indirect(doc, layer);
     edit_group(doc, &mut group.dict, edit)?;
     group.close(doc)?;

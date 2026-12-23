@@ -8,11 +8,8 @@
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::LayerError;
-use crate::auto::{self, OUTPUT};
+use crate::auto::{self, OUTPUT, RECOMMENDING};
 use crate::slot::{Shared, Slot};
-
-/// Category names that give a recommendation when printing.
-const RECOMMENDING: [&[u8]; 3] = [b"Print", b"View", b"Export"];
 
 /// What editing one application for the event did.
 struct Edited {

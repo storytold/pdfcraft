@@ -66,6 +66,10 @@ impl Shared {
         for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS"] {
             note(config.get(key));
         }
+        // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
+        for nested in order_arrays(doc, config.get(b"Order")) {
+            note(Some(&nested));
+        }
         let applications = config.get(b"AS").map(|a| doc.resolve(a));
         for application in applications.as_deref().and_then(Object::as_array).into_iter().flatten() {
             note(Some(application));
@@ -80,6 +84,34 @@ impl Shared {
     fn holds(&self, object: ObjRef) -> bool {
         self.all || self.objects.contains(&object)
     }
+}
+
+/// Most entries read from `/Order`, and how deep its arrays nest.
+const MAX_ORDER_ENTRIES: usize = 65_536;
+const MAX_ORDER_DEPTH: usize = 32;
+
+/// The references to arrays that `order` (the `/Order` entry) holds at any depth of nesting.
+fn order_arrays(doc: &Document, order: Option<&Object>) -> Vec<Object> {
+    let mut found = Vec::new();
+    let mut budget = MAX_ORDER_ENTRIES;
+    let mut pending: Vec<(Arc<Object>, usize)> = order.map(|o| (doc.resolve(o), 0)).into_iter().collect();
+    while let Some((array, depth)) = pending.pop() {
+        for item in array.as_array().into_iter().flatten() {
+            let Some(rest) = budget.checked_sub(1) else { return found };
+            budget = rest;
+            let inner = doc.resolve(item);
+            if inner.as_array().is_none() {
+                continue;
+            }
+            if matches!(item, Object::Ref(_)) {
+                found.push(item.clone());
+            }
+            if depth < MAX_ORDER_DEPTH {
+                pending.push((inner, depth + 1));
+            }
+        }
+    }
+    found
 }
 
 /// Where an indirect entry's value lives: `head` is the reference the entry holds, `at` the

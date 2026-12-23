@@ -37,6 +37,9 @@ pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: 
     }
 }
 
+/// Category names that give a recommendation when printing.
+pub(crate) const RECOMMENDING: [&[u8]; 3] = [b"Print", b"View", b"Export"];
+
 /// The name in `application`'s `/Event`.
 pub(crate) fn event_of(doc: &Document, application: &Dict) -> Option<Vec<u8>> {
     doc.resolve(application.get(b"Event").unwrap_or(&Object::Null)).as_name().map(<[u8]>::to_vec)
@@ -53,14 +56,19 @@ pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u
         if event_of(doc, application).as_deref() != Some(event) {
             continue;
         }
-        if !categories(doc, application, caps, &mut left).iter().any(|c| c == category) {
+        let names = categories(doc, application, caps, &mut left);
+        let requested = names.iter().any(|c| c == category);
+        // Printing reads the groups of a Print application for any category it recommends from, so
+        // those groups use up the budget even when `category` is not among them.
+        let spent = caps.spend_categories && event == b"Print" && names.iter().any(|c| RECOMMENDING.contains(&c.as_slice()));
+        if !requested && !spent {
             continue;
         }
         let groups = doc.resolve(application.get(b"OCGs").unwrap_or(&Object::Null));
         for group in groups.as_array().into_iter().flatten() {
             let Some(rest) = left.checked_sub(1) else { return false };
             left = rest;
-            if group.as_ref() == Some(layer) {
+            if requested && group.as_ref() == Some(layer) {
                 return true;
             }
         }
