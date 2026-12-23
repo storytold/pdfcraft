@@ -171,6 +171,7 @@ mod tests {
             content.len()
         );
         let mut session = Session::default();
+        session.set_overprint_default(OverprintDefault::PdfX);
         let id = session.open("x.pdf", None, Arc::new(pdf.into_bytes()), None).expect("opens");
         let export = |session: &Session| crate::export::Exporter::new(session.get(id).expect("open")).png(0, 72.0).expect("exports");
         let picture = |session: &Session| {
