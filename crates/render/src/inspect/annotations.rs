@@ -201,8 +201,8 @@ impl<'a> Inspector<'a> {
             Some("U3D") => Format3d::U3d,
             _ => Format3d::Unknown,
         };
-        // A null entry is an absent one (§7.3.7).
-        let chosen = match annot.get(b"3DV").ok().filter(|s| !matches!(self.resolve(s), Object::Null)) {
+        // A null entry is an absent one (§7.3.7), and so is a reference to a missing object (§7.3.10).
+        let chosen = match annot.get(b"3DV").ok().filter(|s| !matches!(self.resolve(s), Object::Null | Object::Reference(_))) {
             Some(selector) => self.select_view(selector, data, true),
             None => self.default_view(data),
         };

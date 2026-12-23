@@ -915,6 +915,21 @@ fn any_3d_annotation_is_read_with_its_view_hidden_repeated_or_not() {
     assert!(super::annot_3d(bytes.clone(), None, 1, 0).is_none());
 }
 
+#[test]
+fn a_saved_view_reference_to_a_missing_object_is_absent() {
+    let file = String::from_utf8(MODEL_VIEW_EDGES.to_vec()).expect("text");
+    // A reference to an object the file doesn't have is null (§7.3.10), so `/3DV` falls back to the
+    // stream's `/DV`, and without one to its first view, as a null or missing `/3DV` does.
+    for (from, to) in [("/DV 0 ", "/DV 0 "), ("/DV 0 ", "")] {
+        let file = file.replace("/3DV null", "/3DV 99 0 R").replace(from, to);
+        assert!(file.contains("/3DV 99 0 R"));
+        let bytes = Arc::new(file.into_bytes());
+        let view = super::annot_3d(bytes.clone(), None, 0, 0).expect("a 3D annotation").view;
+        assert_eq!(view.map(|v| v.center_of_orbit), Some(10.0), "{to:?}");
+        assert_eq!(inspect(bytes, None).expect("opens").annots_3d[0].view, view);
+    }
+}
+
 const ATTACHMENTS: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 6 0 R] >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
