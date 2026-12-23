@@ -237,10 +237,18 @@ fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
 /// page text. A toolbar the user has dragged elsewhere (not in the strip the pane's edge defines) stays where it is.
 fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     let open = app.dock.layout().contains(&PanelId::Tools);
+    // Only a pane at the start edge moves the page area's left edge; a closed pane is no longer in the layout, so the
+    // edge it had while open is remembered.
+    if open {
+        app.toolbar_tools_at_start = edge_of(&app.dock, PanelId::Tools) == Some(DockEdge::Start);
+    }
     if open == app.toolbar_tools_open {
         return;
     }
     app.toolbar_tools_open = open;
+    if !app.toolbar_tools_at_start {
+        return;
+    }
     let Some(rect) = toolbar_rect(&app.dock) else { return };
     let x = rect.min.x;
     let target = if open {
@@ -285,7 +293,16 @@ fn keep_toolbar_beside_the_page_edge(app: &mut PdfCraftApp, columns: &[(PanelId,
         return false;
     }
     let beside = placed >= before - 1.0 && placed < before + rect.width();
-    let target = if beside { placed + moved } else { rect.left() };
+    // A toolbar dragged further into the page than one toolbar width stays put while the edge is still left of it, but one
+    // the moving edge has passed would end up over the pane: it goes just past the new edge, as `settle_a_restored_toolbar` does.
+    let passed = placed >= before - 1.0 && placed < edge && rect.left() < edge;
+    let target = if beside {
+        placed + moved
+    } else if passed {
+        edge + TOOLBAR_INSET
+    } else {
+        rect.left()
+    };
     app.toolbar_margin = Some((edge, target));
     if (target - rect.left()).abs() < 0.5 {
         return false;
@@ -397,6 +414,7 @@ fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
     if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_ok() {
         app.default_tools_width = width;
         if app.toolbar_tools_open
+            && edge == DockEdge::Start
             && let Some(rect) = toolbar_rect(&app.dock)
             && (rect.left() - previous - TOOLBAR_INSET).abs() <= 1.0
         {
@@ -1647,8 +1665,73 @@ mod tests {
         assert!(toolbar_x(&open) > open.state().default_tools_width, "the default arrangement keeps the toolbar beside the Tools pane");
     }
 
+    /// A toolbar dragged further into the page than one toolbar width, which the page edge then moves past, is put just
+    /// past the new edge instead of staying over the Tools pane.
+    #[test]
+    fn a_toolbar_the_page_edge_moves_past_ends_beside_the_edge() {
+        let mut h = harness(|_| {});
+        let rect = toolbar_rect(&h.state().dock).expect("a floating toolbar");
+        move_toolbar(h.state_mut(), rect.translate(egui::vec2(340.0 - rect.left(), 0.0)));
+        h.state_mut().toolbar_margin = Some((282.0, 340.0));
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        let tools = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(322.0, 80.0), egui::pos2(594.0, 900.0)))];
+        keep_toolbar_beside_the_page_edge(h.state_mut(), &tools, Some(area), false);
+        assert!(toolbar_x(&h) >= 594.0, "the edge moved to 594 and the toolbar is at {}", toolbar_x(&h));
+    }
+
+    /// Closing and reopening Tools preserves a toolbar dragged farther into the page than its edge-following strip.
+    #[test]
+    fn closing_and_reopening_start_tools_preserves_a_dragged_toolbar() {
+        let mut h = harness(|_| {});
+        let rect = toolbar_rect(&h.state().dock).expect("a floating toolbar");
+        move_toolbar(h.state_mut(), rect.translate(egui::vec2(rect.width() * 2.0, 0.0)));
+        h.run_steps(4);
+        let placed = toolbar_x(&h);
+        h.state_mut().set_left_open(false);
+        h.run_steps(4);
+        assert!(toolbar_x(&h) < placed - 0.5, "closing Start Tools moves the toolbar with the page edge");
+        h.state_mut().set_left_open(true);
+        h.run_steps(4);
+        assert!((toolbar_x(&h) - placed).abs() < 0.5, "reopening Tools moved the dragged toolbar from {placed} to {}", toolbar_x(&h));
+    }
+
+    /// Closing and opening a Tools pane docked at the end edge does not move the page area's left edge, so it leaves
+    /// the toolbar where it is.
+    #[test]
+    fn closing_tools_at_the_end_edge_leaves_the_toolbar_alone() {
+        let mut h = harness(|app| {
+            command(app, false, &json!({"panel": "tools", "edge": "right"})).unwrap();
+        });
+        h.run_steps(4);
+        let before = toolbar_x(&h);
+        h.state_mut().set_left_open(false);
+        h.run_steps(4);
+        assert_eq!(toolbar_x(&h), before, "closing Tools moved the toolbar");
+        h.state_mut().set_left_open(true);
+        h.run_steps(4);
+        assert_eq!(toolbar_x(&h), before, "opening Tools moved the toolbar");
+    }
+
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
         h.get_by_label("Expand all tools").rect().center().x
+    }
+
+    /// Launching from a saved closed-Tools layout is not a new close action: the saved toolbar position stays put.
+    #[test]
+    fn launching_with_tools_closed_preserves_the_saved_toolbar_position() {
+        let mut saved = harness(|app| app.set_left_open(false));
+        let rect = toolbar_rect(&saved.state().dock).expect("a floating toolbar");
+        move_toolbar(saved.state_mut(), rect.translate(egui::vec2(600.0 - rect.left(), 0.0)));
+        saved.run_steps(4);
+        let placed = toolbar_x(&saved);
+        let snapshot = saved.state().settings_snapshot();
+        let restored = harness(move |app| app.apply_settings(&snapshot));
+        assert!(!restored.state().dock.layout().contains(&PanelId::Tools), "Tools stays closed on launch");
+        assert!(
+            (toolbar_x(&restored) - placed).abs() < 0.5,
+            "restoring closed Tools moved the saved toolbar from {placed} to {}",
+            toolbar_x(&restored)
+        );
     }
 
     /// A panel moved to the other edge is there again in a new app restored from the saved settings.

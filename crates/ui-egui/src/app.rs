@@ -319,6 +319,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
+            toolbar_tools_at_start: true,
             toolbar_margin: None,
             toolbar_restored: true,
             place_toolbar: false,
