@@ -77,7 +77,7 @@ impl Automation {
         }
         req.pages = a.opt_str("pages")?.map(str::to_owned);
         if let Some(c) = a.opt_int("copies")? {
-            req.copies = Some(u16::try_from(c).ok().filter(|c| *c >= 1).ok_or_else(|| bad("copies is at least 1"))?);
+            req.copies = Some(u16::try_from(c).ok().filter(|c| *c >= 1).ok_or_else(|| bad("copies is 1 to 65535"))?);
         }
         if let Some(d) = a.opt_str("duplex")? {
             req.duplex = Some(match d {

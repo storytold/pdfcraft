@@ -67,6 +67,13 @@ fn the_jobs_own_options_stand_unless_actual_size_is_enforced() {
 }
 
 #[test]
+fn a_chosen_percentage_survives_an_unenforced_actual_size() {
+    let (_d, mut a, doc) = open("<< /PrintScaling /None >>");
+    let r = tool(&mut a, "doc_print_presets", json!({ "doc": doc, "scale_percent": 50 }));
+    assert_eq!((r["effective"]["scale"].as_str(), r["effective"]["scale_percent"].as_u64()), (Some("fit"), Some(50)));
+}
+
+#[test]
 fn a_document_without_presets_changes_nothing_and_bad_arguments_are_refused() {
     let (_d, mut a, doc) = open("<< /HideToolbar true >>");
     let r = tool(&mut a, "doc_print_presets", json!({ "doc": doc }));
