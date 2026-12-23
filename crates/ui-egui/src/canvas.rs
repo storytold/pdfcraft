@@ -226,9 +226,6 @@ pub struct DocView {
     /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
     pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
-    /// A right-to-left spread arrow turned in the last pass: the page before the turn and whether it was Right, so
-    /// the next pass lands a row wider than the view at the edge the reader comes from (#2339).
-    pub(crate) spread_turn: Option<(usize, bool)>,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -691,7 +688,6 @@ impl DocView {
             forward: Vec::new(),
             back_places: Vec::new(),
             forward_places: Vec::new(),
-            spread_turn: None,
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -1076,8 +1072,6 @@ struct BodyOut {
     pressed_page: Option<usize>,
     /// An arrow a focused link was given, for the page to scroll or turn by.
     link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
-    /// Right-to-left two-page view: a plain Left or Right arrow the page tool took (`true` for Right).
-    spread_arrow: Option<bool>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -1532,7 +1526,6 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         // A drawn rectangle opens it for the page it was drawn on, which need not be current (#5695).
         out.drawn_crop = finish.drawn_crop;
         out.turn = finish.turn;
-        out.spread_arrow = finish.spread_arrow;
         out.open_signature = finish.open_signature;
         let mut outcome = session.prepare.take_outcome();
         if let Some(edit) = outcome.edit.take() {
@@ -1955,7 +1948,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let pages_panel = view.pages_panel.filter(|_| ui.ctx().cumulative_pass_nr().saturating_sub(view.pages_panel_pass) <= 1);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
-    let rtl_spreads = view.reads_right_to_left();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
@@ -1977,7 +1969,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         can_crop: can_modify,
         preparing,
         presenting,
-        rtl_spreads,
         units: app.units,
         navigation,
         host: &app.host,
@@ -2123,11 +2114,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     if let Some((step, mods)) = body_out.link_arrow {
         view.link_arrow(step, mods, navigation.key_line);
-    }
-    // This pass turned for the last pass's arrow: the next pass shows the row from the edge the reader comes from.
-    view.land_spread_arrow_turn(&out.layout, out.spacing.side, rect.width());
-    if let Some(right) = body_out.spread_arrow {
-        view.spread_arrow(right, navigation.key_line, rect);
     }
     // The records readers between frames take; no pass reads them back.
     view.textures = out.textures;

@@ -97,9 +97,6 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) preparing: bool,
     /// Full screen shows the pages: the presenter's keys reach it through the running tool.
     pub(crate) presenting: bool,
-    /// Two-page view lays its spreads right to left (`DocView::reads_right_to_left`, #2339): plain Left and Right
-    /// turn the other way, so the page tool takes the plain arrows no tool uses from the page view.
-    pub(crate) rtl_spreads: bool,
     /// The measuring units.
     pub(crate) units: crate::units::Unit,
     /// The user's navigation choices, which the Hand and Zoom tools read.
@@ -175,9 +172,6 @@ pub(crate) struct PageTool<'a> {
     /// Full screen: the presenter's keys the tool took for it in this pass, applied after the run.
     presenting: bool,
     presenter_keys: Vec<(ToolKey, bool)>,
-    /// Right-to-left two-page view ([`PageToolCx::rtl_spreads`]), and the arrow it took for the view this pass.
-    rtl_spreads: bool,
-    spread_arrow: Option<bool>,
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
     button_held: bool,
@@ -206,9 +200,6 @@ pub(crate) struct ToolFinish {
     pub(crate) refused: Option<String>,
     /// Full screen: a page key turned the page, forward when `true`.
     pub(crate) turn: Option<bool>,
-    /// Right-to-left two-page view: a plain Left or Right arrow no tool took (`true` for Right), for
-    /// `DocView::spread_arrow` after the pass.
-    pub(crate) spread_arrow: Option<bool>,
     edit: Option<Edit>,
     camera_page: Option<usize>,
     sign_drawn: Option<(usize, [f64; 4])>,
@@ -448,8 +439,6 @@ pub(crate) fn page_tool<'a>(
         released: false,
         presenting: cx.presenting,
         presenter_keys: Vec::new(),
-        rtl_spreads: cx.rtl_spreads,
-        spread_arrow: None,
         content_delete,
         button_held: cx.button_held,
         over_pages_panel: cx.over_pages_panel,
@@ -501,7 +490,6 @@ impl<'a> PageTool<'a> {
     pub(crate) fn finish(self) -> ToolFinish {
         let mut finish = ToolFinish {
             presenter_keys: self.presenter_keys,
-            spread_arrow: self.spread_arrow,
             text_tool: self.selects_text.then_some(self.tool),
             text_finished: self.released && self.selects_text,
             delete_content: self.delete_content,
@@ -710,21 +698,6 @@ impl CanvasTool for PageTool<'_> {
         if self.content_delete && matches!(key, ToolKey::Delete { .. }) {
             // Deleting during a press could make its release act on a different item.
             self.delete_content = !self.button_held;
-            return true;
-        }
-        // The page view turns Right forward; right-to-left spreads turn the other way, so a plain arrow is the view's
-        // after the pass (#2339). Up, Down and the arrows with Shift, Alt, Ctrl or Cmd stay the page view's: Ctrl or
-        // Cmd with Left and Right are Previous page and Next page, which keep document order.
-        if self.rtl_spreads
-            && let ToolKey::Nudge { direction, mods, .. } = key
-            && direction.x != 0.0
-            && direction.y == 0.0
-            && !mods.shift
-            && !mods.alt
-            && !mods.cmd
-            && !mods.ctrl
-        {
-            self.spread_arrow = Some(direction.x > 0.0);
             return true;
         }
         false
