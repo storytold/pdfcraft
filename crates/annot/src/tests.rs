@@ -1581,8 +1581,8 @@ fn file_links_write_a_file_specification_action() {
     );
     assert_eq!(
         links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().action,
-        LinkAction::Other("GoToR".into()),
-        "reading is unchanged"
+        LinkAction::File("docs/target.PDF".into()),
+        "a link PdfCraft wrote reads back as the file it names, so it can be edited"
     );
     // Relative non-PDF: Launch, no destination.
     let mut doc = fixture();

@@ -166,15 +166,63 @@ impl std::fmt::Display for RemoteDocumentPathError {
     }
 }
 
-/// The Windows drive path a file specification of the exact form `/<letter>/<rest>` (with a
-/// non-empty `rest`) names, ISO 32000-2 §7.11.2: `/C/Users/me/a.pdf` is `C:\Users\me\a.pdf`.
-/// Any other spelling (`/C`, `/C/`, `/CC/x`, `//server/share`) is left alone. The first three
-/// bytes are ASCII, so the slice at byte 3 is on a character boundary.
+/// `target` as a path relative to the folder of the document at `document`, with `/` separators,
+/// for a file link to store. `None` when there is no such path: either one is not absolute, or
+/// they are on different drives. Purely textual, so it reads both separators on every platform.
+pub fn relative_file_path(document: &str, target: &str) -> Option<String> {
+    /// The drive (lower case) and the folded components of an absolute, non-network path.
+    fn split(path: &str) -> Option<(Option<char>, Vec<&str>)> {
+        let mut chars = path.chars();
+        let (drive, rest) = match (chars.next(), chars.next()) {
+            (Some(d), Some(':')) if d.is_ascii_alphabetic() => (Some(d.to_ascii_lowercase()), chars.as_str()),
+            _ => (None, path),
+        };
+        let rest = rest.strip_prefix(['/', '\\'])?;
+        if rest.starts_with(['/', '\\']) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        for part in rest.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => _ = parts.pop(),
+                _ => parts.push(part),
+            }
+        }
+        Some((drive, parts))
+    }
+    let (document_drive, mut folder) = split(document)?;
+    let (target_drive, target) = split(target)?;
+    folder.pop()?;
+    if document_drive != target_drive {
+        return None;
+    }
+    // Windows drives ignore case; the target's own file name always stays in the result.
+    let same = |a: &str, b: &str| if target_drive.is_some() { a.eq_ignore_ascii_case(b) } else { a == b };
+    let folders = target.split_last()?.1;
+    let common = folder.iter().zip(folders).take_while(|(a, b)| same(a, b)).count();
+    let up = std::iter::repeat_n("..", folder.len() - common);
+    Some(up.chain(target.get(common..)?.iter().copied()).collect::<Vec<_>>().join("/"))
+}
+
+/// A stored file specification as this platform writes paths: on Windows the drive form below
+/// as `C:/dir/a.pdf`, anything else unchanged.
+pub fn local_file_path(stored: &str) -> String {
+    #[cfg(windows)]
+    if let Some(path) = windows_drive_path(stored) {
+        return path;
+    }
+    stored.to_string()
+}
+
+/// The drive path Acrobat's device-independent `/C/dir/a.pdf` (ISO 32000-2 §7.11.2), or
+/// `/C:/dir/a.pdf`, names on Windows (#2081).
 #[cfg(windows)]
 fn windows_drive_path(raw: &str) -> Option<String> {
     let b = raw.as_bytes();
-    match (b.first(), b.get(1), b.get(2)) {
-        (Some(b'/'), Some(d), Some(b'/')) if d.is_ascii_alphabetic() && b.len() > 3 => Some(format!("{}:\\{}", char::from(*d), &raw[3..])),
+    match (b.first(), b.get(1), b.get(2), b.get(3)) {
+        (Some(b'/'), Some(d), Some(b'/'), _) if d.is_ascii_alphabetic() => raw.get(2..).map(|rest| format!("{}:{rest}", char::from(*d))),
+        (Some(b'/'), Some(d), Some(b':'), Some(b'/')) if d.is_ascii_alphabetic() => raw.get(1..).map(str::to_string),
         _ => None,
     }
 }

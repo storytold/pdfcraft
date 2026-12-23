@@ -16,7 +16,8 @@ pub enum LinkAction {
     Uri(String),
     /// A file on disk, as stored in the PDF's file specification: `/` separators, a Windows
     /// drive as `/C/...`, relative paths kept relative. A `.pdf` target is written as a
-    /// `/GoToR` action, any other as `/Launch`; reading still reports both as `Other`.
+    /// `/GoToR` action, any other as `/Launch`. Only an action of exactly that shape reads back
+    /// as `File`: one with anything more (a page, parameters) stays `Other` and is preserved.
     File(String),
     /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
     Other(String),
@@ -146,7 +147,7 @@ pub struct LinkItem {
     pub style: LinkStyle,
 }
 
-/// Bytes of web-address text one listing keeps, counted after conversion to UTF-8; past it a link
+/// Bytes of web-address and file-path text one listing keeps, counted after conversion to UTF-8; past it a link
 /// lists as [`LinkAction::Other`].
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
@@ -185,9 +186,43 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
             }
         }
         Some(b"GoTo") => a.get(b"D").and_then(page_view).unwrap_or_else(|| LinkAction::Other("named destination".into())),
-        Some(s) => LinkAction::Other(String::from_utf8_lossy(s).into_owned()),
+        Some(s) => file_action(doc, &a, uri_budget).unwrap_or_else(|| LinkAction::Other(String::from_utf8_lossy(s).into_owned())),
         None => LinkAction::Other("no action".into()),
     }
+}
+
+/// `a` as [`LinkAction::File`], if rewriting it as one would lose nothing: the keys and the
+/// destination `write_action` writes, and a path [`file_path`] keeps as it is.
+fn file_action(doc: &Document, a: &Dict, text_budget: &mut usize) -> Option<LinkAction> {
+    let only = |d: &Dict, keys: &[&[u8]]| d.iter().all(|(k, _)| keys.contains(&k.as_slice()));
+    if !only(a, &[b"Type", b"S", b"F", b"D"]) {
+        return None;
+    }
+    let file = doc.resolve(a.get(b"F")?);
+    let file = match file.as_dict() {
+        Some(spec) if only(spec, &[b"Type", b"F", b"UF"]) => doc.resolve(spec.get(b"UF").or_else(|| spec.get(b"F"))?),
+        Some(_) => return None,
+        None => file,
+    };
+    let bytes = &file.as_string()?.bytes;
+    if bytes.len() > *text_budget {
+        return None;
+    }
+    let path = PdfString::to_text(file.as_string()?);
+    let first_page = a.get(b"D").map(|d| doc.resolve(d)).and_then(|d| {
+        let d = d.as_array()?;
+        Some(d.len() == 2 && d.first()?.as_f64() == Some(0.0) && d.get(1)?.as_name() == Some(b"Fit"))
+    });
+    let ours = match a.name(b"S") {
+        Some(b"GoToR") => is_pdf_file(&path) && first_page == Some(true),
+        Some(b"Launch") => !is_pdf_file(&path) && a.get(b"D").is_none(),
+        _ => false,
+    };
+    if !ours || file_path(&path).ok().as_ref() != Some(&path) {
+        return None;
+    }
+    *text_budget = text_budget.checked_sub(path.len())?;
+    Some(LinkAction::File(path))
 }
 
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
@@ -310,17 +345,21 @@ fn file_path(path: &str) -> Result<String, AnnotError> {
         };
     }
     // A scheme (`http:`, `file:`, …) before any separator is a URL, not a file.
-    if let Some(colon) = p.find(':') {
-        let before_sep = p[..colon].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
-        if before_sep && p[..colon].chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && !p[..colon].is_empty() {
-            return Err(AnnotError::Invalid("a URL is not a file target".into()));
-        }
+    let is_scheme =
+        |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+    if p.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme)) {
+        return Err(AnnotError::Invalid("a URL is not a file target".into()));
     }
     let segments: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if segments.is_empty() {
         return Err(AnnotError::Invalid("the file path names no file".into()));
     }
     Ok(if matches!(b[0], b'/' | b'\\') { format!("/{}", segments.join("/")) } else { segments.join("/") })
+}
+
+/// Whether `path` names a PDF, which decides between `/GoToR` (PdfCraft opens it) and `/Launch`.
+pub fn is_pdf_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
 }
 
 /// Whether [`LinkAction::File`] accepts `path`, for a dialog to say so before writing.
@@ -402,14 +441,13 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             let stored = file_path(path)?;
             d.remove(b"Dest");
             let mut act = Dict::new();
-            if stored.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf")) {
+            act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
+            if is_pdf_file(&stored) {
                 act.set(b"S".to_vec(), Object::name("GoToR"));
-                act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
                 // Open the first page, whole in the window (§12.3.2.2).
                 act.set(b"D".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
             } else {
                 act.set(b"S".to_vec(), Object::name("Launch"));
-                act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
             }
             d.set(b"A".to_vec(), Object::Dict(act));
         }

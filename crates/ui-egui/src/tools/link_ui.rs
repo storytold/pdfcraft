@@ -24,7 +24,9 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Pos2, Rect};
-use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom, is_file_target};
+use pdfcraft_engine::{
+    Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom, is_file_target, is_pdf_file, local_file_path, relative_file_path,
+};
 use pdfcraft_render::{DocInfo, LinkTarget};
 
 use crate::PdfCraftApp;
@@ -360,113 +362,60 @@ fn draft_ok(d: &LinkDraft) -> bool {
     match d.kind {
         LinkActionKind::Web => draft_ok_url(&d.url),
         LinkActionKind::Page => true,
-        LinkActionKind::File => is_file_target(&d.file_path),
+        LinkActionKind::File => file_problem(&d.file_path).is_none(),
     }
 }
 
-/// Why a file link's path is not accepted, for OK's reason and the field's help.
-fn file_problem(d: &LinkDraft) -> Option<String> {
-    if d.kind != LinkActionKind::File || d.file_path.trim().is_empty() {
-        return None;
-    }
-    if is_file_target(&d.file_path) {
+/// Why a file link's path is not accepted, shown under the field and as OK's reason.
+fn file_problem(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        Some(tl!("Type a file path.").to_string())
+    } else if is_file_target(path) {
         None
     } else {
         Some(tl!("That is not a file path. Use a plain file path, not a web address or network path.").to_string())
     }
 }
 
-/// Whether `path` ends in `.pdf` (any case), as the writer decides GoToR from Launch.
-#[cfg(not(target_arch = "wasm32"))]
-fn is_pdf_path(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
-}
-
-/// The reason OK is disabled, when it is: a web address or a file path to type.
+/// The reason OK is disabled, when it is.
 fn ok_reason(d: &LinkDraft) -> String {
-    if d.kind == LinkActionKind::File && d.file_path.trim().is_empty() {
-        tl!("Type a file path.").to_string()
-    } else if let Some(problem) = file_problem(d) {
-        problem
-    } else {
-        tl!("Type the web address.").to_string()
-    }
+    let file = (d.kind == LinkActionKind::File).then(|| file_problem(&d.file_path)).flatten();
+    file.unwrap_or_else(|| tl!("Type the web address.").to_string())
 }
 
-/// The file path OK writes: the preview under the field and the edit share it.
+/// The file path OK writes: relative to the saved document's folder when asked and possible.
+/// The preview under the field and the edit share it.
 fn stored_path(file_path: &str, relative: bool, doc_path: Option<&str>) -> String {
-    relativize_file_path(doc_path, file_path.trim(), relative)
+    let path = file_path.trim();
+    doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).unwrap_or_else(|| path.to_string())
 }
 
-/// The path to store for a picked file: relative to the document's folder when `relative`,
-/// the document has been saved and the file is on the same drive (or root); else as picked.
-fn relativize_file_path(doc_path: Option<&str>, picked: &str, relative: bool) -> String {
-    if !relative {
-        return picked.to_string();
+/// The "Open a file" choice: its path, Browse…, the relative box and what will be saved.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_fields(ui: &mut egui::Ui, path: &mut String, relative: &mut bool, selected: bool, doc_path: Option<&str>, browse: &mut bool) {
+    Radio::new(LinkActionKind::File).label(tl!("Open a file").to_string()).show(ui);
+    let problem = selected.then(|| file_problem(path)).flatten();
+    let mut field = Field::new(tl!("File path").to_string());
+    if let Some(problem) = &problem {
+        field = field.help(Help::Text(problem.clone().into()));
     }
-    let Some(doc) = doc_path else { return picked.to_string() };
-    let Some((doc_root, doc_rest)) = split_root(doc) else { return picked.to_string() };
-    let Some((picked_root, picked_rest)) = split_root(picked) else { return picked.to_string() };
-    let same_root = match (doc_root, picked_root) {
-        (Root::Drive(d), Root::Drive(p)) => d.eq_ignore_ascii_case(&p),
-        (Root::Root, Root::Root) => true,
-        _ => return picked.to_string(),
-    };
-    if !same_root {
-        return picked.to_string();
-    }
-    // The document's folder is everything before its own file name.
-    let mut doc_dir = normalize_parts(doc_rest);
-    let _ = doc_dir.pop();
-    let target = normalize_parts(picked_rest);
-    if doc_dir.is_empty() || target.is_empty() {
-        return picked.to_string();
-    }
-    let insensitive = matches!(doc_root, Root::Drive(_));
-    let mut common = 0;
-    while common < doc_dir.len() && common < target.len() && parts_equal(doc_dir[common], target[common], insensitive) {
-        common += 1;
-    }
-    let mut out: Vec<&str> = std::iter::repeat_n("..", doc_dir.len() - common).collect();
-    out.extend_from_slice(&target[common..]);
-    if out.is_empty() { picked.to_string() } else { out.join("/") }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Root {
-    Drive(char),
-    Root,
-}
-
-/// The root of an absolute path (`C:\`, `/`), or `None` for a relative one.
-fn split_root(path: &str) -> Option<(Root, &str)> {
-    let b = path.as_bytes();
-    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\') {
-        Some((Root::Drive(b[0] as char), &path[3..]))
-    } else if b.first().is_some_and(|c| matches!(c, b'/' | b'\\')) && !(b.len() >= 2 && matches!(b[1], b'/' | b'\\')) {
-        Some((Root::Root, &path[1..]))
-    } else {
-        None
-    }
-}
-
-/// The path's components with `.` dropped and `..` resolved lexically against what came before.
-fn normalize_parts(rest: &str) -> Vec<&str> {
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in rest.split(['/', '\\']) {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                let _ = parts.pop();
+    field.show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            TextField::new(tl!("File path").to_string(), Bind::bound(path)).enabled(selected).show(ui);
+            if Button::new(tl!("Browse…")).enabled(selected).show(ui).clicked() {
+                *browse = true;
             }
-            _ => parts.push(seg),
-        }
+        });
+    });
+    Checkbox::new(Bind::bound(relative)).label(tl!("Store as relative path").to_string()).enabled(selected).show(ui);
+    if !selected || problem.is_some() {
+        return;
     }
-    parts
-}
-
-fn parts_equal(a: &str, b: &str, insensitive: bool) -> bool {
-    if insensitive { a.eq_ignore_ascii_case(b) } else { a == b }
+    let stored = stored_path(path, *relative, doc_path);
+    Text::new(crate::i18n::fmt(tl!("Will be stored as: {path}"), &[("path", &stored)]).to_string()).shade(Shade::Muted).show(ui);
+    if !is_pdf_file(&stored) {
+        Text::new(tl!("PdfCraft cannot open this kind of file; other PDF readers may.").to_string()).shade(Shade::Muted).show(ui);
+    }
 }
 
 fn entries<T: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static>(rows: impl IntoIterator<Item = (T, String)>) -> Vec<Entry<T>> {
@@ -550,9 +499,8 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, browse: &mut bool,
         let web = d.kind == LinkActionKind::Web;
         let page_kind = d.kind == LinkActionKind::Page;
         let file = d.kind == LinkActionKind::File;
-        let file_problem = file_problem(d);
         #[cfg(target_arch = "wasm32")]
-        let _ = (&browse, doc_path, file, &file_problem);
+        let _ = (&browse, doc_path, file);
         RadioGroup::new(tl!("Link Action").to_string(), Bind::bound(&mut d.kind)).show(ui, |ui, _| {
             Radio::new(LinkActionKind::Web).label(tl!("Open a web page").to_string()).show(ui);
             let mut field = Field::new(tl!("Link URL").to_string());
@@ -591,31 +539,7 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, browse: &mut bool,
                 }
             });
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                Radio::new(LinkActionKind::File).label(tl!("Open a file").to_string()).show(ui);
-                let mut field = Field::new(tl!("File path").to_string());
-                if file && d.file_path.trim().is_empty() {
-                    field = field.help(Help::Text(tl!("Type a file path.").to_string().into()));
-                } else if let Some(problem) = &file_problem {
-                    field = field.help(Help::Text(problem.clone().into()));
-                }
-                field.show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        TextField::new(tl!("File path").to_string(), Bind::bound(&mut d.file_path)).enabled(file).show(ui);
-                        if file && Button::new(tl!("Browse…")).show(ui).clicked() {
-                            *browse = true;
-                        }
-                    });
-                });
-                Checkbox::new(Bind::bound(&mut d.relative)).label(tl!("Store as relative path").to_string()).enabled(file).show(ui);
-                if file && file_problem.is_none() && !d.file_path.trim().is_empty() {
-                    let stored = stored_path(&d.file_path, d.relative, doc_path);
-                    Text::new(crate::i18n::fmt(tl!("Will be stored as: {path}"), &[("path", &stored)]).to_string()).shade(Shade::Muted).show(ui);
-                    if !is_pdf_path(d.file_path.trim()) {
-                        Text::new(tl!("PdfCraft cannot open this kind of file; other PDF readers may.").to_string()).shade(Shade::Muted).show(ui);
-                    }
-                }
-            }
+            file_fields(ui, &mut d.file_path, &mut d.relative, file, doc_path, browse);
         });
     });
 }
@@ -681,7 +605,7 @@ impl PdfCraftApp {
                     _ => "https://".into(),
                 },
                 file_path: match &l.action {
-                    LinkAction::File(f) => f.clone(),
+                    LinkAction::File(f) => local_file_path(f),
                     _ => String::new(),
                 },
                 relative: true,
@@ -794,7 +718,7 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinkActionKind, LinkDraft, edit_for, relativize_file_path, zoom_label};
+    use super::{LinkActionKind, LinkDraft, edit_for, zoom_label};
     use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
 
     fn draft(current: LinkAction) -> LinkDraft {
@@ -832,19 +756,6 @@ mod tests {
         d.zoom = LinkZoom::Percent(200.0);
         d.target = 2;
         assert!(matches!(edit_for(&d), Edit::SetLink { action: Some(LinkAction::Page { page: 1, .. }), .. }));
-    }
-
-    #[test]
-    fn relative_paths_are_made_from_the_document_folder() {
-        assert_eq!(relativize_file_path(Some(r"C:\docs\report.pdf"), r"C:\docs\target.pdf", true), "target.pdf");
-        assert_eq!(relativize_file_path(Some(r"C:\docs\report.pdf"), r"C:\docs\sub\target.pdf", true), "sub/target.pdf");
-        assert_eq!(relativize_file_path(Some(r"C:\docs\sub\report.pdf"), r"C:\docs\target.pdf", true), "../target.pdf");
-        assert_eq!(relativize_file_path(Some("/docs/report.pdf"), "/docs/sub/target.pdf", true), "sub/target.pdf");
-        assert_eq!(relativize_file_path(Some(r"C:\docs\report.pdf"), r"D:\docs\target.pdf", true), r"D:\docs\target.pdf");
-        assert_eq!(relativize_file_path(None, r"C:\docs\target.pdf", true), r"C:\docs\target.pdf");
-        assert_eq!(relativize_file_path(Some("report.pdf"), r"C:\docs\target.pdf", true), r"C:\docs\target.pdf");
-        assert_eq!(relativize_file_path(Some(r"C:\my docs\report.pdf"), r"C:\my docs\dossier résumé.pdf", true), "dossier résumé.pdf");
-        assert_eq!(relativize_file_path(Some(r"C:\docs\report.pdf"), r"C:\docs\target.pdf", false), r"C:\docs\target.pdf");
     }
 
     #[test]

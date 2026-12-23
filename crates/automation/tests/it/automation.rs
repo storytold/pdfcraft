@@ -8686,8 +8686,7 @@ fn link_zoom_through_tools() {
     assert!(matches!(a.call("link_edit", &json!({ "doc": doc, "page": 1, "index": index, "zoom": 150 })), Err(ToolError::InvalidArgs(_))));
 }
 
-/// A `file` link is a GoToR for a `.pdf` (listed as `other: "GoToR"`, as reading is
-/// unchanged) and opens the target saved next to the source with `link_open`; `file` is
+/// A `file` link is a GoToR for a `.pdf`, lists the file it names and opens the target saved next to the source with `link_open`; `file` is
 /// mutually exclusive with `url` and `to_page`.
 #[test]
 fn link_add_with_a_file_opens_the_target() {
@@ -8699,7 +8698,7 @@ fn link_add_with_a_file_opens_the_target() {
     let list = ok(&mut a, "link_list", json!({ "doc": doc }));
     let index = list["links"][0]["index"].clone();
     assert_eq!(list["count"], 1);
-    assert_eq!(list["links"][0]["other"], "GoToR", "file links list as Other: {list}");
+    assert_eq!(list["links"][0]["file"], "target.pdf", "{list}");
     let opened = ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index }));
     assert_eq!(opened["document"]["pages"], 2);
     assert_eq!(opened["path"], "target.pdf");

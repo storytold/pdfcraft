@@ -55,14 +55,10 @@ impl Automation {
             _ => (None, None),
         };
         let (url, to_page, file) = (a.opt_str("url")?, a.opt_int("to_page")?, a.opt_str("file")?);
-        if usize::from(url.is_some()) + usize::from(to_page.is_some()) + usize::from(file.is_some()) > 1 {
-            return Err(bad("pass url, to_page or file, not more than one"));
-        }
-        if zoom.is_some() && to_page.is_none() && (url.is_some() || file.is_some()) {
-            return Err(bad("zoom goes with to_page, not url or file"));
-        }
         match (url, to_page, file) {
+            (Some(_), None, None) | (None, None, Some(_)) if zoom.is_some() => Err(bad("zoom goes with to_page, not url or file")),
             (Some(u), None, None) => Ok(Some(LinkAction::Uri(u.to_string()))),
+            (None, None, Some(f)) => Ok(Some(LinkAction::File(f.to_string()))),
             (None, Some(p), None) => {
                 let n = self.doc(a)?.info.pages.len() as i64;
                 if p < 1 || p > n {
@@ -70,7 +66,6 @@ impl Automation {
                 }
                 Ok(Some(LinkAction::Page { page: p as usize - 1, zoom: zoom.or(current_zoom).unwrap_or(LinkZoom::FitPage) }))
             }
-            (None, None, Some(f)) => Ok(Some(LinkAction::File(f.to_string()))),
             (None, None, None) => match (zoom, current_page) {
                 (None, _) => Ok(None),
                 (Some(zoom), Some(page)) => Ok(Some(LinkAction::Page { page, zoom })),
@@ -173,8 +168,6 @@ impl Automation {
                         v["zoom"] = zoom_value(*zoom);
                     }
                     (LinkAction::Other(o), None) => v["other"] = json!(o),
-                    // Reading never yields `File` (file links list as `Other`); report the
-                    // stored path if one is ever constructed directly.
                     (LinkAction::File(f), None) => v["file"] = json!(f),
                 }
                 v
@@ -388,7 +381,7 @@ impl Automation {
 /// not open such a file. A `.pdf` target in any case is a GoToR, which it does open.
 fn non_pdf_file_warning(action: &LinkAction) -> Option<&'static str> {
     match action {
-        LinkAction::File(path) if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf")) => {
+        LinkAction::File(path) if !pdfcraft_engine::is_pdf_file(path) => {
             Some("This file is not a PDF, so PdfCraft cannot open it; other PDF readers may.")
         }
         _ => None,

@@ -1880,25 +1880,6 @@ impl Session {
     }
 }
 
-/// The local file `app.openDoc` names, resolved as a link to another PDF is
-/// ([`crate::resolve_remote_document_path`], relative to the document `source`'s folder). No
-/// file is touched. On Windows, Acrobat's device-independent `/C/dir/file.pdf` (and `/C:/…`)
-/// reads as `C:/dir/file.pdf` (#2081).
-pub fn resolve_javascript_document_path(source: Option<&std::path::Path>, raw: &str) -> Result<std::path::PathBuf, crate::RemoteDocumentPathError> {
-    #[cfg(windows)]
-    let normalized = {
-        let b = raw.as_bytes();
-        match (b.first(), b.get(1), b.get(2), b.get(3)) {
-            (Some(b'/'), Some(d), Some(b'/'), _) if d.is_ascii_alphabetic() => raw.get(2..).map(|rest| format!("{}:{rest}", char::from(*d))),
-            (Some(b'/'), Some(d), Some(b':'), Some(b'/')) if d.is_ascii_alphabetic() => raw.get(1..).map(str::to_string),
-            _ => None,
-        }
-    };
-    #[cfg(windows)]
-    let raw = normalized.as_deref().unwrap_or(raw);
-    crate::resolve_remote_document_path(source, raw)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PendingScript {
     pub id: DocId,
