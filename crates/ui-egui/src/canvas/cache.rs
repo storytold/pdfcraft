@@ -68,6 +68,7 @@ impl DocView {
         self.session.text_queue.as_ref().is_some_and(|queue| queue.counts() != QueueCounts::default())
             || self.session.text_background.pending()
             || self.session.move_background.pending()
+            || self.session.output_preview.pending()
             || self.session.placed.iter().any(|p| matches!(p.picture, TextureState::Loading { .. } | TextureState::Missing))
     }
 

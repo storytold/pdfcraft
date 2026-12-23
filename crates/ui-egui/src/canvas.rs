@@ -394,6 +394,7 @@ pub struct PageSession {
     pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey)>,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
+    pub(crate) output_preview: crate::panels::output_preview::OutputPreview,
     pub(crate) objects: crate::object_ui::ObjectSelection,
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
@@ -490,6 +491,7 @@ impl PageSession {
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
+            output_preview: Default::default(),
             objects: Default::default(),
             image_selection: None,
             image_serials: Default::default(),
@@ -1884,6 +1886,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
+    let output_open = app.right() == Some(RightPanel::OutputPreview);
     let view = &mut app.views[index];
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
@@ -2149,6 +2152,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view.session.text_queue =
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
+    let on_screen: Vec<usize> = out.visible.clone().collect();
+    let frame = crate::panels::output_preview::Frame {
+        doc,
+        open: output_open,
+        current: view.view.current,
+        on_screen: &on_screen,
+        host: &app.host,
+        wake: &app.wake,
+    };
+    view.session.output_preview.prepare(ui.ctx(), &frame);
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
 
