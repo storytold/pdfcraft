@@ -1,7 +1,7 @@
 //! Optimize PDF ▸ Advanced optimization (Acrobat's PDF Optimizer): Images, Discard Objects,
 //! Discard User Data and Clean Up panels. The result is saved as a copy, like Reduce File Size.
 //!
-//! The optimization (this dialog's, or Reduce File Size's fixed choices) runs on the host's job
+//! The optimization (this dialog's, or Reduce File Size's selected quality) runs on the host's job
 //! queue and shows its progress in a notice with a bar and a Cancel button; the copy is saved once
 //! it is done.
 
@@ -16,6 +16,7 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab, SharedRows};
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::table::Table;
 use pdfcraft_engine::optimize::{
     Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, Preset, QUALITIES, Settings, SpaceCategory, SpaceUse,
@@ -180,7 +181,7 @@ pub struct OptimizeDraft {
 
 fn quality_id(compression: Compression) -> String {
     let q = match compression {
-        Compression::Jpeg(q) => q,
+        Compression::Jpeg(q) | Compression::JpegOnly(q) => q,
         _ => 60,
     };
     QUALITIES.iter().min_by_key(|(_, v)| (*v as i32 - q as i32).abs()).map_or(60, |(_, v)| *v).to_string()
@@ -194,7 +195,7 @@ fn set_image(fields: &mut DialogFields, block: &str, s: &ImageSettings) {
         key(block, COMPRESSION),
         FieldValue::Text(
             match s.compression {
-                Compression::Jpeg(_) => "jpeg",
+                Compression::Jpeg(_) | Compression::JpegOnly(_) => "jpeg",
                 Compression::Flate => "flate",
                 Compression::Retain => "retain",
             }
@@ -437,7 +438,7 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(880.0, 710.0))))
         .tabs(tabs)
         .shared_rows(SharedRows::Above)
-        .extra_buttons(vec![(AUDIT_ACTION.to_string(), tl!("Audit space usage…").into())])
+        .extra_buttons(vec![(AUDIT_ACTION.to_string(), FooterButton::new(tl!("Audit space usage…"), DialogRole::Other))])
         .values(Bind::bound(fields))
 }
 

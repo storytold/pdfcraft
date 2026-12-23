@@ -35,6 +35,48 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
+#[test]
+fn toolbar_undo_redo_follow_document_history() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar-history.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+    });
+    let rotation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages[0].rotation;
+    for label in ["Undo", "Redo"] {
+        assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled(), "no history to {label} at first");
+    }
+    let before = rotation(&h);
+    assert!(h.execute("page.rotate"));
+    h.run_steps(3);
+    let rotated = rotation(&h);
+    assert_ne!(before, rotated);
+    assert!(!h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Undo").click();
+    h.run_steps(3);
+    assert_eq!(rotation(&h), before);
+    assert!(h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    let redo = h.get_by_role_and_label(Role::Button, "Redo");
+    assert!(!redo.accesskit_node().is_disabled());
+    redo.focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(rotation(&h), rotated);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+
+    // Existing custom tool lists can already contain either action; neither should appear twice.
+    h.set_option("hotbar-tools", "edit.redo,edit.undo").unwrap();
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    for label in ["Undo", "Redo"] {
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, label).filter(|n| toolbar.contains_rect(n.rect())).count(), 1);
+    }
+}
+
 /// A toolbar restored from a narrow pixel-width layout still paints a whole button.
 #[test]
 fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
@@ -54,11 +96,25 @@ fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
         app.dock = Arc::new(serde_json::from_str(&saved).expect("restore the old dock"));
     });
     let select = h.get_by_role_and_label(Role::Button, "Select").rect();
-    let plate = h.output().shapes.iter().find(|clipped| {
-        matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0)
-    });
-    let plate = plate.expect("the selected tool is painted");
-    assert!(plate.clip_rect.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {:?}", plate.clip_rect);
+    // The plate is painted inside recorded shape groups (a paint chunk keeps its own clips), so look through them,
+    // under the clip each level adds.
+    fn plates(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| plates(shape, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| plates(&inner.shape, clip.intersect(inner.clip_rect), out)),
+            egui::Shape::Rect(shape) => out.push((shape.clone(), clip)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for clipped in &h.output().shapes {
+        plates(&clipped.shape, clipped.clip_rect, &mut found);
+    }
+    let plate = found
+        .iter()
+        .find(|(shape, _)| shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0);
+    let (_, plate_clip) = plate.expect("the selected tool is painted");
+    assert!(plate_clip.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {plate_clip:?}");
 }
 
 /// A wide saved toolbar fits its rows, then fits a full column when narrowed.
@@ -192,8 +248,8 @@ fn page_controls_full_screen_button_enters_full_screen() {
     let zoom_out = h.get_by_label("Zoom out").rect();
     let full_screen = h.get_by_label("Full screen mode");
     assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
-    // The pinned icon toggle omits the AccessKit property in its unpressed state.
-    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    // The icon toggle reports its unpressed state to the platform as off.
+    assert_eq!(full_screen.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
     full_screen.click();
     h.run_steps(2);
     assert!(h.state().full_screen());
@@ -217,6 +273,7 @@ pub(crate) fn right(app: &PdfCraftApp) -> Option<RightPanel> {
         RightPanel::Tags,
         RightPanel::Search,
         RightPanel::Compare,
+        RightPanel::Properties,
     ]
     .into_iter()
     .find(|panel| format!("{panel:?}") == open)
@@ -507,9 +564,10 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     let header = h.get_by_label("Close All tools").rect();
     let row = tool_row(&h, "Export a PDF").rect();
     let over = row.center();
-    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    assert!(h.get_by_label("View more").rect().height() < 1.0, "the collapsed list starts below the fold: View more is scrolled out of view");
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
-    assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
+    let more = h.get_by_label("View more").rect();
+    assert!(more.height() > 1.0 && dock.contains_rect(more), "the wheel reaches View more in the short dock {more:?}");
     let collapsed_row = tool_row(&h, "Use a certificate").rect();
     let collapsed_bar = tools_scrollbar(&h, dock).expect("a scrollbar for the collapsed list's overflow");
     assert!(collapsed_row.right() <= collapsed_bar.left(), "the collapsed row clears the scrollbar");
@@ -537,7 +595,7 @@ fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
     let dock = tools_dock_rect(&h);
     let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
     let target = "Redact a PDF";
-    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    assert!(tool_row(&h, target).rect().height() < 1.0, "the target starts below the fold: scrolled out of view");
     tool_row(&h, first).focus();
     h.run_steps(2);
     assert!(tool_row(&h, first).is_focused());
@@ -1060,6 +1118,25 @@ fn a_toolbar_dragged_while_the_window_controls_are_hidden_stays_where_it_was_put
     h.run_steps(4);
     let after = toolbar(&h);
     assert!((after.left() - dragged.left()).abs() < 1.0, "the toolbar dragged to {dragged:?} moved to {after:?} once the controls came back");
+}
+
+/// In a short window the navigation controls must scroll independently of the document (#9685).
+#[test]
+fn navigation_rail_scrolls_to_both_ends_in_a_short_window() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let page = h.get_by_label("Current page").rect();
+    assert!(page.top() >= dock.top() && page.bottom() <= dock.bottom() && page.height() > 0.0, "page field {page:?} outside {dock:?}");
+    let over = egui::pos2(page.center().x, dock.center().y);
+    let last = "Show navigation controls at the Top";
+    let before = h.get_by_label(last).rect();
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let after = h.get_by_label(last).rect();
+    assert!(after.top() >= dock.top() && after.bottom() <= dock.bottom() && after.height() > 0.0, "last button {after:?} outside {dock:?}");
+    assert!(before.height() < 1.0 || after.top() < before.top(), "wheel did not move the rail");
+    wheel_down_tools(&mut h, over, -dock.height() * 2.0);
+    let back = h.get_by_label("Current page").rect();
+    assert!(back.top() >= dock.top() && back.bottom() <= dock.bottom() && back.height() > 0.0, "cannot return to the page field: {back:?}");
 }
 
 /// The view controls (page number, page stepping, zoom) can sit in a bar above the document instead of the rail
@@ -2236,6 +2313,70 @@ fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
     })
 }
 
+/// PdfCraft's theme colours in `mode`, as the app resolves them (its `[apps.pdfcraft]` pins, standard contrast,
+/// the comfortable density `root_env` installs).
+fn resolved_colors(mode: craft::theme::Mode) -> craft::theme::ColorTokens {
+    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("PdfCraft's theme");
+    let app = craft::theme::AppId::parse("pdfcraft").expect("PdfCraft's app id");
+    let appearance = craft::theme::Appearance {
+        mode,
+        contrast: craft::theme::Contrast::Standard,
+        size: craft::theme::Size::Comfortable,
+        text_size: Default::default(),
+        reduced_motion: false,
+    };
+    craft::theme::resolve(theme, appearance, Some(&app)).tokens.color
+}
+
+fn color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+    let [r, g, b, a] = rgba.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The colour just inside a tab's top edge, clear of its label, and whether the tree says it is selected.
+fn tab_fill(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> (egui::Color32, Option<bool>) {
+    let (selected, rect) = {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, name);
+        (node.accesskit_node().is_selected(), node.rect())
+    };
+    let image = h.render().unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let at = egui::pos2(rect.center().x, rect.top() + 2.0);
+    let [r, g, b, a] = image.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    (egui::Color32::from_rgba_unmultiplied(r, g, b, a), selected)
+}
+
+#[test]
+fn the_active_tab_stands_out_from_the_title_bar() {
+    let _gpu = crate::gpu();
+    for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
+        let mut h = harness(move |app| {
+            app.set_theme_preference(choice);
+            for name in ["first.pdf", "middle.pdf", "last.pdf"] {
+                app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+            }
+        });
+        h.state_mut().active = Some(1);
+        h.run_steps(3);
+        let colors = resolved_colors(mode);
+        let (panel, bar) = (color32(colors.surface.panel), color32(colors.surface.background));
+        let (first, first_selected) = tab_fill(&mut h, "first.pdf");
+        let (middle, middle_selected) = tab_fill(&mut h, "middle.pdf");
+        let (last, last_selected) = tab_fill(&mut h, "last.pdf");
+        assert_eq!(middle_selected, Some(true), "{mode:?}: the tree names the active tab selected");
+        assert_eq!((first_selected, last_selected), (Some(false), Some(false)), "{mode:?}: the other tabs are not selected");
+        assert_eq!(middle, panel, "{mode:?}: the active tab is on the panel surface, as the bars under it are");
+        assert_eq!((first, last), (bar, bar), "{mode:?}: the other tabs show the title bar's darker surface");
+        assert_ne!(middle, first, "{mode:?}: the active tab's fill differs from the others'");
+        // The darker bar keeps the inactive tabs' muted labels readable.
+        let (ratio, min) = (
+            craft::theme::contrast_ratio(colors.text.muted, colors.surface.background),
+            craft::theme::text_contrast_min(craft::theme::Contrast::Standard),
+        );
+        assert!(ratio >= min, "{mode:?}: muted tab labels on the title bar have contrast {ratio:.2}, under {min}:1");
+    }
+}
+
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
@@ -2265,7 +2406,7 @@ fn closing_tabs_keeps_the_selected_document_or_selects_its_neighbor() {
         );
         assert_eq!(app.session.docs().len(), 2);
         assert!(app.session.get(ids[removed]).is_none());
-        assert!(h.query_by_label("Don't save").is_none(), "clean tabs close without a prompt");
+        assert!(h.query_by_label("Don't Save").is_none(), "clean tabs close without a prompt");
         for doc in app.session.docs() {
             assert_eq!(doc.bytes.as_slice(), FIXTURE);
             assert!(!doc.dirty);
@@ -2300,7 +2441,7 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
     h.run_steps(3);
     h.get_by_label("middle.pdf").click();
     h.run_steps(3);
-    let discard = "Don't save";
+    let discard = "Don't Save";
     close_named_tab(&mut h, "first.pdf, modified");
     h.get_by_label(discard);
     h.get_by_label("Cancel").click();
@@ -2422,12 +2563,13 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
     let mut h = three_tab_harness();
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
     let tab = |h: &Harness<'static, PdfCraftApp>, name: &str| h.get_by_role_and_label(Role::Tab, name).rect();
-    // Pressing first.pdf selects it; dragging moves it without changing that selection.
+    // A drag of a tab outside the selection carries it alone and leaves the selection as it was:
+    // a tab is picked when its press ends as a click. last.pdf stays the active document.
     // The strip's between-tab drop zones are inside the tabs, not over the trailing Open button.
     let to = tab(&h, "last.pdf").right_center() - egui::vec2(10.0, 0.0);
     drag_named_tab(&mut h, "first.pdf", to, true);
     assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), [ids[1], ids[2], ids[0]]);
-    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(ids[0]));
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(ids[2]));
     assert!(tab(&h, "first.pdf").left() > tab(&h, "last.pdf").right(), "the strip draws the new order");
     // last.pdf, now in the middle, to the front.
     let to = tab(&h, "middle.pdf").left_center() + egui::vec2(10.0, 0.0);
@@ -2711,6 +2853,31 @@ fn page_size_hint_stays_visible_under_a_stationary_pointer() {
     }
 }
 
+/// #9968: the badge is painted only. A press on its text takes no focus and a Hand drag from it
+/// still moves the page.
+#[test]
+fn page_size_hint_takes_no_pointer_input_or_focus() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Hand;
+    let corner = h.state().views[0].viewport_rect().left_bottom() + egui::vec2(80.0, -80.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(corner)]);
+    let badge = page_size_badge(&h).expect("the badge appears in the bottom-left hover zone");
+    let before = h.state().views[0].view.offset;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let grabbed = badge.center();
+    let released = grabbed + egui::vec2(0.0, -120.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(grabbed), button(grabbed, true)]);
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_none_or(|id| egui::text_edit::TextEditState::load(&h.ctx, id).is_none()), "the badge text takes no focus from the press");
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(released)]);
+    support::input::native_input(&mut h, [button(released, false)]);
+    h.run_steps(4);
+    let after = h.state().views[0].view.offset;
+    assert!(after.1 > before.1, "the Hand drag started on the badge moves the page down: {before:?} -> {after:?}");
+}
+
 #[test]
 fn page_size_hint_hides_under_a_covering_layer() {
     let mut app = crate::control::new_app();
@@ -2778,7 +2945,7 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
         let dock = rail(&h, dock_label);
         assert!(dock.top() >= page.bottom() && dock.bottom() <= height, "dock button {dock:?} stays below navigation and inside the window");
         assert!(rail(&h, "Comments").bottom() <= page.top(), "the first button sits above the page field");
-        assert!(rail(&h, "Tags").top() >= page.top(), "the window is short enough that the buttons must scroll");
+        assert!(rail(&h, "Properties").top() >= page.top(), "the window is short enough that the buttons must scroll");
         let first = rail(&h, "Comments");
         let over = first.center();
         h.event(egui::Event::PointerMoved(over));
@@ -2792,9 +2959,9 @@ fn short_window_rail_buttons_scroll_clear_of_page_navigation() {
             });
             h.run_steps(4);
         }
-        let tags = rail(&h, "Tags");
-        assert!(tags.top() >= first.top(), "Tags {tags:?} is fully visible in the scrolling area");
-        assert!(tags.bottom() <= page.top(), "Tags {tags:?} scrolls into view above the page field {page:?}");
+        let tags = rail(&h, "Properties");
+        assert!(tags.top() >= first.top(), "Properties {tags:?} is fully visible in the scrolling area");
+        assert!(tags.bottom() <= page.top(), "Properties {tags:?} scrolls into view above the page field {page:?}");
         assert_eq!(h.get(By::new().role(egui::accesskit::Role::TextInput).label("Current page")).rect(), page, "navigation stays put");
     }
 }
@@ -3142,6 +3309,9 @@ fn painted_texts_deep(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, e
         match shape {
             egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.elided, t.visual_bounding_rect())),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            // A paint chunk is a recorded group of clipped shapes (the painter's own clip per shape), so its text is
+            // painted too; the clip is not checked here, as for the other shapes.
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| walk(&inner.shape, out)),
             _ => {}
         }
     }
@@ -3303,6 +3473,45 @@ fn shift_on_another_page_does_not_constrain_to_the_first_pages_points() {
     assert_eq!(m.page, Some(1));
     let first = *m.points.first().expect("a point on page 2");
     assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "on the endpoint, not held to page 1's point: {first:?}");
+}
+
+/// Backspace with the pointer off the pages measures the points left, not on to where the pointer last was.
+#[test]
+fn taking_a_measure_point_back_leaves_out_a_pointer_that_has_gone() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-perimeter").unwrap();
+    });
+    h.run_steps(4);
+    h.state_mut().views[0].session.measure.snap_enabled = false;
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let value = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.reading.as_ref().expect("a reading").value;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p); // press
+        h.drop_at(p); // release
+        h.run_steps(2);
+    };
+    click(&mut h, at(60.0, 250.0));
+    click(&mut h, at(60.0, 200.0));
+    let two_points = value(&h);
+    let viewport = h.state().views[0].viewport_rect();
+    let off_canvas = egui::pos2(viewport.right() + 60.0, viewport.center().y);
+    // Gone from the window, or only over to a panel.
+    for left_by in [egui::Event::PointerGone, egui::Event::PointerMoved(off_canvas)] {
+        click(&mut h, at(120.0, 200.0));
+        h.hover_at(at(120.0, 120.0));
+        h.run_steps(2);
+        h.event(left_by.clone());
+        h.run_steps(2);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().views[0].session.measure.points.len(), 2, "the last point is taken back");
+        assert!((value(&h) - two_points).abs() < 0.01, "{} for the points that read {two_points}, after {left_by:?}", value(&h));
+    }
 }
 
 /// Shift can turn a snapped point off its target; the marker then no longer names it.
