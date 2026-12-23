@@ -29,6 +29,7 @@ use pdfcraft_engine::{
     remote_document_path_is_absolute, stored_file_path,
 };
 use pdfcraft_render::{DocInfo, LinkTarget};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::PdfCraftApp;
 use crate::canvas::PageSession;
@@ -312,6 +313,8 @@ pub(crate) fn link_outlines(ui: &mut egui::Ui, body: &PageBody<'_>, view: &LinkV
 /// Link Properties: the draft of a new or existing link over a form dialog; OK answers the edit it makes.
 pub(crate) struct LinkPropsDialog {
     id: DialogId,
+    /// Tells this opening of the dialog from any other, for a late Browse… answer.
+    instance: u64,
     draft: LinkDraft,
     /// The document's page count, which bounds the Go to a page view target.
     pages: usize,
@@ -330,7 +333,9 @@ pub(crate) struct LinkPropsDialog {
 impl LinkPropsDialog {
     /// The dialog editing `draft` in a document of `pages` pages.
     pub(crate) fn new(draft: LinkDraft, pages: usize, recent: RecentColours, doc_path: Option<String>) -> Self {
-        LinkPropsDialog { id: dialog_id("linkProps"), draft, pages, open: true, colour_request: None, recent, doc_path, browse: false }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let instance = NEXT.fetch_add(1, Ordering::Relaxed);
+        LinkPropsDialog { id: dialog_id("linkProps"), instance, draft, pages, open: true, colour_request: None, recent, doc_path, browse: false }
     }
 
     /// Whether Browse… was pressed since the last call.
@@ -342,12 +347,6 @@ impl LinkPropsDialog {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_picked_file(&mut self, picked: std::path::PathBuf) {
         self.draft.file_path = picked.to_string_lossy().into_owned();
-    }
-
-    /// The link this dialog edits, so a late Browse… answer fills no other link's dialog.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn subject(&self) -> (Option<String>, usize, Option<usize>, [f64; 4]) {
-        (self.doc_path.clone(), self.draft.page, self.draft.index, self.draft.rect)
     }
 
     /// Sets the link's colour: the colour picker's answer.
@@ -394,8 +393,9 @@ fn ok_reason(d: &LinkDraft) -> String {
 /// The preview under the field and the edit share it.
 fn stored_path(file_path: &str, relative: bool, doc_path: Option<&str>) -> String {
     let path = file_path.trim();
-    let path = doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).unwrap_or_else(|| path.to_string());
-    stored_file_path(&path).unwrap_or(path)
+    // A relative path can be refused where the absolute one is not (its `../` make it too long).
+    let relative = doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).and_then(|p| stored_file_path(&p));
+    relative.or_else(|| stored_file_path(path)).unwrap_or_else(|| path.to_string())
 }
 
 /// Whether the dialog opens with the relative box ticked: not for a link that stores an absolute
@@ -658,13 +658,13 @@ impl PdfCraftApp {
         if self.dialogs.get_mut::<LinkPropsDialog>().is_some_and(|d| d.take_browse()) {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let asked = self.dialogs.get_mut::<LinkPropsDialog>().map(|d| d.subject());
+                let asked = self.dialogs.get_mut::<LinkPropsDialog>().map(|d| d.instance);
                 self.pick_first(
                     craft::host::PickRequest::open("link.file").title(tl!("Open a file").to_string()),
                     None,
                     move |app: &mut PdfCraftApp, _: &egui::Context, path| {
-                        // The answer belongs to the link that asked: closed meanwhile, nothing to fill.
-                        if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>().filter(|d| Some(d.subject()) == asked) {
+                        // The answer belongs to the dialog that asked: closed meanwhile, nothing to fill.
+                        if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>().filter(|d| Some(d.instance) == asked) {
                             d.set_picked_file(path);
                         }
                     },
@@ -793,6 +793,13 @@ mod tests {
         assert_eq!(super::stored_path(&d.file_path, d.relative, doc), "plans.pdf");
         // An unsaved document has no folder to be relative to.
         assert_eq!(super::stored_path(&d.file_path, d.relative, None), "/C/docs/plans.pdf");
+    }
+
+    #[test]
+    fn a_relative_path_too_long_to_store_stays_absolute() {
+        // Short as typed, but one `../` per folder of the document makes it too long.
+        let doc = format!("/{}report.pdf", "d/".repeat(1500));
+        assert_eq!(super::stored_path("/other/a.pdf", true, Some(&doc)), "/other/a.pdf");
     }
 
     #[test]

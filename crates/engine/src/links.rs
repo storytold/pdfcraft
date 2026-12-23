@@ -2,6 +2,7 @@
 //! About dialog, the home screen, the CLI and the README agree.
 
 use icu_properties::props::Script;
+use pdfcraft_annot::links::hides_text;
 use std::path::{Path, PathBuf};
 
 /// The app's name in ArtCraft URLs (`getartcraft.com/apps/{APP}`, `github.com/storytold/{APP}`).
@@ -77,14 +78,6 @@ impl std::fmt::Display for BlockedLink {
             Self::MailEncodedWord => write!(f, "it contains encoded text that some email apps turn into other instructions"),
         }
     }
-}
-
-/// Characters that can hide or disguise part of an address in the confirmation dialog. A plain
-/// space is visible and turns up in real links (`mailto:…?subject=Order form`), so it is allowed.
-fn hides_text(c: char) -> bool {
-    (c.is_whitespace() && c != ' ')
-        || c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Check an address that came from a document (a link, a button's URI action or a script's
@@ -191,8 +184,10 @@ pub fn relative_file_path(document: &str, target: &str) -> Option<String> {
         }
         Some((drive, parts))
     }
-    let (document_drive, mut folder) = split(document)?;
-    let (target_drive, target) = split(target)?;
+    // Either one may be in the stored `/C/...` form: compare them as this platform writes them.
+    let (document, target) = (local_file_path(document), local_file_path(target));
+    let (document_drive, mut folder) = split(&document)?;
+    let (target_drive, target) = split(&target)?;
     folder.pop()?;
     if document_drive != target_drive {
         return None;
@@ -203,9 +198,10 @@ pub fn relative_file_path(document: &str, target: &str) -> Option<String> {
     let common = folder.iter().zip(folders).take_while(|(a, b)| same(a, b)).count();
     let up = std::iter::repeat_n("..", folder.len() - common);
     let path = up.chain(target.get(common..)?.iter().copied()).collect::<Vec<_>>().join("/");
-    // A colon in the first component would read as a URL scheme or a drive.
-    let colon_first = path.split('/').next().is_some_and(|first| first.contains(':'));
-    Some(if colon_first { format!("./{path}") } else { path })
+    // A colon in the first component would read as a URL scheme or a drive, and leading
+    // whitespace would be trimmed off the stored name: `./` keeps both part of the name.
+    let guard = path.starts_with(char::is_whitespace) || path.split('/').next().is_some_and(|first| first.contains(':'));
+    Some(if guard { format!("./{path}") } else { path })
 }
 
 /// A stored file specification as this platform writes paths: on Windows the drive form below

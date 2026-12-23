@@ -84,6 +84,11 @@ fn a_relative_file_path_is_made_from_the_document_folder() {
         ("/docs/report.pdf", "/docs/draft:notes.pdf", "./draft:notes.pdf"),
         ("/docs/report.pdf", "/docs/a:b/c.pdf", "./a:b/c.pdf"),
         ("/docs/report.pdf", "/docs/sub/a:b.pdf", "sub/a:b.pdf"),
+        ("/docs/report.pdf", "/docs/ a.pdf", "./ a.pdf"),
+        #[cfg(windows)]
+        (r"C:\docs\report.pdf", "/C/docs/a.pdf", "a.pdf"),
+        #[cfg(windows)]
+        ("/C/docs/report.pdf", r"C:\docs\sub\a.pdf", "sub/a.pdf"),
     ] {
         assert_eq!(relative(document, target).as_deref(), Some(expected), "{document} -> {target}");
     }

@@ -339,10 +339,19 @@ fn uri_bytes(u: &str) -> Vec<u8> {
 /// and as text: the viewer does not follow a longer one.
 const MAX_FILE_PATH_BYTES: usize = 4096;
 
+/// Characters that can hide or disguise part of an address or a file name in the confirmation
+/// dialog, so that following one is refused. A plain space is visible and turns up in real links
+/// (`mailto:…?subject=Order form`), so it is allowed.
+pub fn hides_text(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
 /// Normalise a file target for a file specification (§7.11): `/` separators, a Windows drive
 /// (`C:\a\b.pdf`) as `/C/a/b.pdf`, relative paths kept relative. Empty paths, URLs,
-/// UNC/network paths (`\\server\share`, `//server/share`) and names longer than
-/// [`MAX_FILE_PATH_BYTES`] are refused.
+/// UNC/network paths (`\\server\share`, `//server/share`), names with characters that
+/// [`hides_text`] and names longer than [`MAX_FILE_PATH_BYTES`] are refused.
 fn file_path(path: &str) -> Result<String, AnnotError> {
     let stored = normalised_path(path)?;
     let fits = stored.len() <= MAX_FILE_PATH_BYTES && PdfString::text(&stored).bytes.len() <= MAX_FILE_PATH_BYTES;
@@ -351,8 +360,11 @@ fn file_path(path: &str) -> Result<String, AnnotError> {
 
 fn normalised_path(path: &str) -> Result<String, AnnotError> {
     let p = path.trim();
-    if p.is_empty() || p.chars().any(|c| c.is_control()) {
+    if p.is_empty() {
         return Err(AnnotError::Invalid("the file path is empty".into()));
+    }
+    if p.chars().any(hides_text) {
+        return Err(AnnotError::Invalid("the file path has hidden or control characters".into()));
     }
     let b = p.as_bytes();
     if b.len() >= 2 && matches!(b[0], b'/' | b'\\') && matches!(b[1], b'/' | b'\\') {

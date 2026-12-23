@@ -1653,7 +1653,7 @@ fn only_file_actions_that_rewrite_without_loss_list_as_files() {
     assert_eq!(listed(&|a| spec(a, &[("F", "legacy.pdf"), ("UF", "a.pdf")])), other, "two names would become one");
     let long = format!("{}.pdf", "a".repeat(4096));
     assert_eq!(listed(&|a| spec(a, &[("F", &long), ("UF", &long)])), other, "the viewer does not follow so long a name");
-    for bad in [long.as_str(), "web+demo://host/x.pdf", &format!("{}.pdf", "é".repeat(2100))] {
+    for bad in [long.as_str(), "web+demo://host/x.pdf", "a\u{200B}.pdf", "a\u{202E}fdp.pdf", "a\u{A0}b.pdf", &format!("{}.pdf", "é".repeat(2100))] {
         let mut doc = fixture();
         assert!(links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File(bad.into()), &LinkStyle::default()).is_err(), "{bad:.40}");
     }
