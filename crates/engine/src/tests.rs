@@ -18595,3 +18595,43 @@ fn a_fill_reports_rich_text_lost_on_a_twin_and_beside_undrawn_text() {
     assert!(notices.iter().any(|n| matches!(n, crate::EditNotice::RichTextLost { .. })), "{notices:?}");
     assert!(notices.iter().any(|n| matches!(n, crate::EditNotice::Undrawn(_))), "{notices:?}");
 }
+
+/// An XFDF import that fills a field holding a rich value past the rich text size cap says the
+/// formatting is gone, as a fill does; an import that leaves the field alone says nothing.
+#[test]
+fn an_import_reports_rich_text_lost() {
+    let ns = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".to_string(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (note) /V (abc) /RV (<body {ns}><p><b>abc</b></p></body>) /Rect [10 250 310 268] /P 3 0 R >>"
+        ),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (other) /V (abc) /Rect [10 200 310 218] /P 3 0 R >>".to_string(),
+    ];
+    let xfdf = |name: &str, value: &str| {
+        let text = format!(
+            "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"{name}\"><value>{value}</value></field></fields></xfdf>"
+        );
+        Edit::ImportData { name: "d.xfdf".into(), bytes: Arc::new(text.into_bytes()) }
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("import.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    s.apply(id, xfdf("other", "short")).unwrap();
+    assert!(s.get(id).unwrap().edit_notices.is_empty(), "a field with no rich value loses none");
+    s.apply(id, xfdf("note", "short")).unwrap();
+    assert!(s.get(id).unwrap().edit_notices.is_empty(), "a short value keeps its formatting");
+    s.apply(id, xfdf("note", &format!("x{}x", "\n".repeat(75_000)))).unwrap();
+    let notices = &s.get(id).unwrap().edit_notices;
+    assert!(notices.iter().any(|n| matches!(n, crate::EditNotice::RichTextLost { fields } if fields == &["note".to_string()])), "{notices:?}");
+    // The same import inside a batch, after another edit, is reported too.
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("import.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let long = xfdf("note", &format!("x{}x", "\n".repeat(75_000)));
+    s.apply(id, Edit::Batch { label: "import".into(), edits: vec![Edit::RotatePages { pages: vec![0], degrees: 90 }, long] }).unwrap();
+    let notices = &s.get(id).unwrap().edit_notices;
+    assert!(notices.iter().any(|n| matches!(n, crate::EditNotice::RichTextLost { fields } if fields == &["note".to_string()])), "batch: {notices:?}");
+}

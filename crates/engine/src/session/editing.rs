@@ -1060,19 +1060,37 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
     notices
 }
 
-/// The names of the text fields `edit` filled (in a batch too) that held a rich value in `prev`,
-/// or were given one, and hold none in `next`.
+/// The names of the text fields `edit` filled (in a batch too, or an import) that held a rich
+/// value in `prev`, or were given one, and hold none in `next`.
 fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<String> {
     use pdfcraft_forms::{FieldKind, FieldValue, richtext::field_rich_value};
-    fn filled<'a>(edit: &'a Edit, out: &mut Vec<(&'a str, bool)>) {
+    fn filled<'a>(edit: &'a Edit, held: &'a [String], out: &mut Vec<(&'a str, bool)>) {
         match edit {
             Edit::SetFieldValue { name, value } => out.push((name, matches!(value, FieldValue::Rich(_)))),
-            Edit::Batch { edits, .. } => edits.iter().for_each(|e| filled(e, out)),
+            // An import may fill any field; each that held a rich value is checked.
+            Edit::ImportData { .. } => out.extend(held.iter().map(|n| (n.as_str(), false))),
+            Edit::Batch { edits, .. } => edits.iter().for_each(|e| filled(e, held, out)),
             _ => {}
         }
     }
+    fn imports(edit: &Edit) -> bool {
+        match edit {
+            Edit::ImportData { .. } => true,
+            Edit::Batch { edits, .. } => edits.iter().any(imports),
+            _ => false,
+        }
+    }
+    let held: Vec<String> = if imports(edit) {
+        pdfcraft_forms::fields(prev)
+            .iter()
+            .filter(|f| f.kind == FieldKind::Text && field_rich_value(prev, f).is_some())
+            .map(|f| f.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut names = Vec::new();
-    filled(edit, &mut names);
+    filled(edit, &held, &mut names);
     if names.is_empty() {
         return Vec::new();
     }
