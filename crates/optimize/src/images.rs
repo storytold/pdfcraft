@@ -807,6 +807,17 @@ fn is_stencil(doc: &Document, mask: &Object) -> bool {
     matches!(&*doc.resolve(mask), Object::Stream(s) if matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))))
 }
 
+/// What the similarity search decided about one image.
+#[derive(Debug, Default, Clone, Copy)]
+struct Verdict {
+    /// The JPEG missed the target.
+    dissimilar: bool,
+    /// The target's `KeepImage` says to leave the image as it is: no resampled packing replaces it.
+    keeps: bool,
+    /// The allowance cut the search short: nothing replaces the image, a packing included.
+    interrupted: bool,
+}
+
 /// One image: resample and/or recompress per `settings`; `ppi` is its effective resolution.
 /// Returns the new image and its new soft mask, if the result is smaller. With a `predictor`, an
 /// image set to Flate is stored again at its size to be predicted; a JPEG one is converted to
@@ -818,7 +829,7 @@ fn process(
     doc: &Document,
     s: &Stream,
     ppi: f64,
-    (settings, predictor, (similarity, dissimilar)): (&ImageSettings, FlatePredictor, (Option<JpegSimilarity>, &mut bool)),
+    (settings, predictor, (similarity, verdict)): (&ImageSettings, FlatePredictor, (Option<JpegSimilarity>, &mut Verdict)),
     n: usize,
     keeps_mask: bool,
     budget: &mut ImageBudget,
@@ -870,17 +881,20 @@ fn process(
     let px = pixels(doc, s, n, budget)?;
     let px = if (nw, nh) != (w, h) { resample(&px, n, w, h, nw, nh)? } else { px };
     let compression = match (settings.compression, similarity) {
-        (Compression::Jpeg(q), Some(target)) => match similar::jpeg_quality(&px, (n, nw, nh), q, target, budget) {
+        (Compression::Jpeg(q) | Compression::JpegOnly(q), Some(target)) => match similar::jpeg_quality(&px, (n, nw, nh), q, target, budget) {
             Ok(Found { pick: Pick::Keep, .. }) => {
-                *dissimilar = true;
+                *verdict = Verdict { dissimilar: true, keeps: true, interrupted: false };
                 return None;
             }
             Ok(Found { pick: Pick::Quality(q), missed }) => {
-                *dissimilar = missed;
-                Compression::Jpeg(q)
+                verdict.dissimilar = missed;
+                if matches!(settings.compression, Compression::JpegOnly(_)) { Compression::JpegOnly(q) } else { Compression::Jpeg(q) }
             }
             // No verdict: the image stays, and the allowance has counted it refused.
-            Err(Unsearched::Interrupted) => return None,
+            Err(Unsearched::Interrupted) => {
+                verdict.interrupted = true;
+                return None;
+            }
             Err(Unsearched::Invalid | Unsearched::Unscored) => settings.compression,
         },
         (c, _) => c,
@@ -1892,8 +1906,8 @@ fn decide(
     let n = s.dict.get(b"ColorSpace").and_then(|cs| components(doc, cs));
     // Another picture using its soft mask keeps it in the file, whatever this one does.
     let keeps_mask = smask_of(doc, r).is_some_and(|m| smask_uses.get(&m.num).is_some_and(|uses| *uses > 1));
-    let mut dissimilar = false;
-    let picks = (if n == Some(1) { &settings.gray } else { &settings.color }, settings.flate_predictor, (settings.jpeg_similarity, &mut dissimilar));
+    let mut verdict = Verdict::default();
+    let picks = (if n == Some(1) { &settings.gray } else { &settings.color }, settings.flate_predictor, (settings.jpeg_similarity, &mut verdict));
     let processed = n.and_then(|n| process(doc, s, ppi, picks, n, keeps_mask, budget));
     // A dithered scan, say, downsampled and JPEG-compressed: the smaller wins, counting a soft
     // mask resampled with it, and the one it replaces if that stays.
@@ -1907,9 +1921,11 @@ fn decide(
     };
     let total = |new: &Stream, smask: Option<&(ObjRef, Stream)>| Some(crate::stored_len(new)?.saturating_add(smask_len(smask).unwrap_or(0)));
     // A JPEG that missed the target under `KeepImage` leaves the image as it is, a resampled
-    // packing included; only a lossless packing may still replace it.
-    let keep_as_is = dissimilar && processed.is_none();
-    let packed = packed.filter(|(_, resampled, _)| !(keep_as_is && *resampled));
+    // packing included; only a lossless packing may still replace it. A search the allowance cut
+    // short lets no packing replace it.
+    let dissimilar = verdict.dissimilar;
+    let keep_as_is = verdict.keeps && processed.is_none();
+    let packed = packed.filter(|(_, resampled, _)| !(verdict.interrupted || (keep_as_is && *resampled)));
     let packed_wins = packed.as_ref().is_some_and(|(p, _, _)| {
         processed.as_ref().is_none_or(|(new, smask)| total(p, None).zip(total(new, smask.as_ref())).is_some_and(|(a, b)| a <= b))
     });
@@ -2611,6 +2627,40 @@ mod dimension_tests {
         assert_eq!(*doc.get(image), *before, "as it was");
     }
 
+    /// Vertical bars on a 512 ppi grey image: averaged down they stay mostly one tone, so the
+    /// 1-bit packing resamples them.
+    fn bars() -> Vec<u8> {
+        (0..256 * 256).map(|i| if ((i % 256) / 13) % 2 == 0 { 0 } else { 255 }).collect()
+    }
+
+    /// A search the allowance cuts short leaves the image alone even where a resampled 1-bit
+    /// packing would shrink it.
+    #[test]
+    fn an_interrupted_search_does_not_let_a_resampled_packing_replace_the_image() {
+        let settings = similar_settings(0.999, crate::WhenMissed::KeepImage);
+        let (mut doc, page, _) = drawn_image("DeviceGray", 256, 36, &bars());
+        let mut ample = ImageBudget::with_work(u64::MAX);
+        run(&mut doc, &[page], &settings, &mut Report::default(), &mut |_| true, &mut ample).unwrap();
+        let spent = u64::MAX - ample.work_left();
+        let (mut doc, page, image) = drawn_image("DeviceGray", 256, 36, &bars());
+        let before = doc.get(image).clone();
+        let mut report = Report::default();
+        run(&mut doc, &[page], &settings, &mut report, &mut |_| true, &mut ImageBudget::with_work(spent - 1)).unwrap();
+        assert_eq!((report.images_refused, report.images_resampled, report.images_dissimilar), (1, 0, 0), "{report:?}");
+        assert_eq!(*doc.get(image), *before, "as it was");
+    }
+
+    /// `WriteAtQuality` is the old behaviour plus the count: a missed target does not stop a
+    /// smaller resampled packing from replacing the image.
+    #[test]
+    fn write_at_quality_still_lets_a_resampled_packing_replace_the_image() {
+        let settings = similar_settings(0.999, crate::WhenMissed::WriteAtQuality);
+        let (mut doc, page, _) = drawn_image("DeviceGray", 256, 36, &bars());
+        let mut report = Report::default();
+        run(&mut doc, &[page], &settings, &mut report, &mut |_| true, &mut ImageBudget::with_work(u64::MAX)).unwrap();
+        assert_eq!((report.images_dissimilar, report.images_resampled), (1, 1), "{report:?}");
+    }
+
     /// A JPEG pays for its samples before it is decoded, however few bytes it takes: past what is
     /// left it isn't, and counts as refused.
     #[test]
@@ -2660,7 +2710,7 @@ mod dimension_tests {
         with_mask.dict.set(b"SMask".to_vec(), Object::Ref(masked));
         let spent = |s: &Stream| {
             let mut budget = ImageBudget::with_work(u64::MAX);
-            process(&doc, s, 720.0, (&Settings::default().gray, FlatePredictor::Off, (None, &mut false)), 1, false, &mut budget)
+            process(&doc, s, 720.0, (&Settings::default().gray, FlatePredictor::Off, (None, &mut Verdict::default())), 1, false, &mut budget)
                 .expect("resampled, and smaller");
             u64::MAX - budget.work_left()
         };

@@ -152,7 +152,7 @@ pub enum Compression {
     Retain,
 }
 
-/// Keep-if-similar JPEG ([`Settings::jpeg_similarity`]): each colour or grey image set to JPEG is
+/// Keep-if-similar JPEG ([`Settings::jpeg_similarity`]): each colour or grey image set to JPEG (or to stay a JPEG) is
 /// written at the lowest quality, up to its setting's, whose decoded samples still have at least
 /// `target` structural similarity (SSIM, Wang et al. 2004, on BT.601 luma for RGB) to the samples
 /// being written.
