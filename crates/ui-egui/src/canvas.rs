@@ -2474,7 +2474,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             view.rotation = (view.rotation % 360 + 90) % 360;
         }
         Some(PageMenuAction::Print) => {
-            app.open_print();
+            app.commit_and_open_print(ctx);
         }
         Some(PageMenuAction::SelectTool) => {
             app.quick_tool = QuickTool::Select;

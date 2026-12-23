@@ -351,8 +351,9 @@ impl PdfCraftApp {
 
     /// Start exporting the active document with the dialog's settings.
     pub(crate) fn start_export(&mut self, ctx: &egui::Context, kind: ExportKind) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field (#166) or open text box (#10895) is part of the document.
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         let Some((view, id)) = self.active_ids() else { return };

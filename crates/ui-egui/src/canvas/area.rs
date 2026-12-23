@@ -198,7 +198,7 @@ pub(super) fn run_button(
             app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
         }
         B::Named(n) => match n.as_str() {
-            "Print" => app.open_print(),
+            "Print" => app.commit_and_open_print(ctx),
             // What PdfCraft's XFA buttons use, and what a script's `execMenuItem("Save")`
             // does too: the Save As dialog, so a click never overwrites the file unasked.
             "SaveAs" => app.run_command(ctx, "file.save_as"),
