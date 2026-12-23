@@ -84,6 +84,7 @@ impl PdfCraftApp {
             let pages = PageRangeOptions::value(fields, "range").unwrap_or_default().pages(count, current, &[]);
             let ready = !pages.is_empty() && fields.number("width").is_some_and(|w| w > 0.0);
             ParamDialog::new(KEY, tl!("Fix hairlines"), params(count, current, unit))
+                .shaped(|dialog| dialog.roomy(true))
                 .values(Bind::bound(fields))
                 .ok_label(Label::from(tl!("Fix")))
                 .ok_enabled(ready)

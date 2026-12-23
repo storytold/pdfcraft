@@ -6,10 +6,13 @@ use craft::theme::{
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, clicked,
+    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft::ui::display::Badge;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
+use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use egui::Color32;
@@ -82,10 +85,11 @@ pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// One tool-group row: its icon, label, badge and the pin part.
 fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
-    let mut row = ListRow::new(tl!(g.label).to_owned()).icon(IconSpec::svg(IconId::new(g.icon)));
+    let mut row = ListRow::new(tl!(g.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(g.icon)));
     row = row.hue(data_hue(g), HueTarget::Icon);
     if let Some(b) = g.badge {
-        row = row.trailing_named(tl!(b).to_owned(), tl!(b).to_owned());
+        let badge = Badge::new(tl!(b).to_owned()).variant(Variant::look(Emphasis::Soft, Tone::Info));
+        row = row.trailing_field(badge, |_| {});
     }
     let pin_name = if pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") }.to_owned();
     let face = TrailingFace::Icon(IconSpec::svg(IconId::new("pin")));
@@ -120,6 +124,11 @@ pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
 /// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
 /// Close belong to the dock's group header.
 fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // The natural-height list reveals its focused row through the scroll owner around it.
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| all_tools_body(app, ui));
+}
+
+fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = visible_tools(app.all_tools_expanded);
     let pins: Vec<bool> = shown.iter().map(|g| app.is_tool_pinned(g.id)).collect();
     let out = List::<usize>::new(tl!("All tools").to_owned())
@@ -159,20 +168,23 @@ enum Line {
     Item(&'static ToolItem),
 }
 
-/// One item row: its icon, label and the availability chip.
+/// One item row: its icon, label and the availability chip, if it has one.
 fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> {
     let ready = item.availability == Availability::Ready;
-    let chip = match item.availability {
-        Availability::Ready => tl!("Ready"),
-        Availability::Planned(m) => m,
-        Availability::Provider => "AI",
-    };
-    let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
-    let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
+    let mut row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon)));
+    if let Some(chip) = availability_chip(item.availability) {
+        row = row.trailing_field(Badge::new(chip).variant(Variant::look(Emphasis::Soft, Tone::Neutral)), |_| {});
+    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
+}
+
+/// The chip beside a tool in a tool group: none for a tool that works, "Coming soon" for one that
+/// isn't there yet, "AI" for one that needs a provider (#1839).
+pub(super) fn availability_chip(a: Availability) -> Option<String> {
+    match a {
+        Availability::Ready => None,
+        Availability::Planned(_) => Some(tl!("Coming soon").to_string()),
+        Availability::Provider => Some("AI".to_string()),
     }
 }
 
@@ -183,11 +195,14 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
-    if let Availability::Planned(m) = g.availability {
-        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
+    if let Availability::Planned(_) = g.availability {
+        // The sentence names the chip rows show, from the chip's own translation, so the two
+        // cannot drift apart in a language that translates one but not the other (#9961).
+        let chip = tl!("Coming soon");
+        Notice::new(Tone::Info, crate::i18n::fmt(tl!("Items marked {chip} are not available yet."), &[("chip", chip)])).show(ui);
     }
     if g.id == "measure" {
-        crate::measure_ui::panel(app, ui);
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
         return;
     }
     // Add a stamp: the palette.

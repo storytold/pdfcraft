@@ -857,6 +857,7 @@ mod tests {
         SignatureInfo {
             field: field.into(),
             signed: true,
+            read_only: false,
             page: Some(0),
             rect: Some([200.0, 600.0, 400.0, 720.0]),
             visible: true,
