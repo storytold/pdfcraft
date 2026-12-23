@@ -50,6 +50,7 @@ pub mod open_parameters;
 mod overprint;
 pub use overprint::{OverprintDefault, declares_pdfx};
 pub mod optimizer;
+pub mod overlay;
 mod page_filter;
 mod pictures;
 pub mod print_raster;
