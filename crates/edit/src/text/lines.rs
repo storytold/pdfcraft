@@ -723,7 +723,9 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
             continue;
         }
         for word in Word::all(&l.text, &l.run_fonts) {
-            if crate::indic::shows_visual_order(word.text) && word.drawn_whole() {
+            // The glyphs beside `/ActualText` in a word show the order too: a ि after it still
+            // follows no consonant.
+            if word.parts.iter().any(|(run, _)| !run.actual_text) && crate::indic::shows_visual_order(word.text) {
                 visual.extend(word.fonts().cloned());
             }
         }
@@ -771,7 +773,7 @@ fn reordered_runs(
         let (start, end) = (run.start, run.start + shown.len());
         // Each word of a run has its box, unless a jump inside a word gave it two or the text is
         // `/ActualText`: then the run can't be cut between its words.
-        let cuts = if shown.split_whitespace().count() == ink_end - ink_start {
+        let cuts = if !run.actual_text && shown.split_whitespace().count() == ink_end - ink_start {
             [inside(start).map(|word| word.end), inside(end).map(|word| word.start)]
         } else {
             [None, None]

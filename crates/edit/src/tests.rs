@@ -11989,6 +11989,18 @@ fn plain_glyphs_beside_actual_text_read_in_typing_order() {
     assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (BMN) Tj {ki} ET")), ["दिनकि"]);
     // The plain word alone shows the font's order; नर् in `/ActualText` is no र्न.
     assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC ( BMN) Tj ET"), ["नर् दिन"]);
+    // The same word: the ि after नर् follows no consonant, so its glyphs still show the order.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC (BMN) Tj ET"), ["नर्दिन"]);
+    // In typing order र्कि can be split the same way, and is no evidence.
+    let rka = "/Span << /ActualText <FEFF0930094D0915> >> BDC (RQF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {rka} (BN) Tj ET BT /F1 12 Tf 40 300 Td (MBN) Tj ET")), ["र्किन", "दिन"]);
+    // Which box a word of `/ActualText` is in isn't known, so its run is never cut between words.
+    let doc = shaped_indic_page(
+        "ABCDEF+NotoSansDevanagari-Regular",
+        "BT /F1 12 Tf 40 500 Td (B) Tj /Span << /ActualText <FEFF0915092E002009150928> >> BDC (FN) Tj ( F) Tj EMC ET",
+    );
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].runs().map(|(text, ink, _)| (text, ink.len())).collect::<Vec<_>>(), [("किम कन", 3)]);
     // A conjunct with its text in the middle of a word takes the ि drawn before it: क्षि.
     let ksha = "/Span << /ActualText <FEFF0915094D0937> >> BDC (K) Tj EMC";
     assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (B) Tj {ksha} (N) Tj ET")), ["क्षिन"]);
