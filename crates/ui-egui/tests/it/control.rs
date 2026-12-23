@@ -1514,6 +1514,57 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The Calibrate tool asks what the line drawn measures, shows the scale that makes, sets it on the page in one undo step
+/// and goes on to Distance. Cancel, and a length that can't be read, set nothing.
+#[test]
+fn a_calibrated_line_asks_its_real_length_and_sets_the_scale_it_makes() {
+    use egui_kittest::kittest::NodeT as _;
+    use pdfcraft_engine::measure::{self, Kind};
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    h.set_option("zoom", "100").unwrap();
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Millimetres;
+    let before = h.state().session.get(doc).unwrap().edit_generation();
+    let generation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(doc).unwrap().edit_generation();
+    let draw = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.set_option("quick", "measure-calibrate").unwrap();
+        h.run_steps(3);
+        for x in [30.0, 130.0] {
+            let r = h.state().views[0].page_screen_rect(0).unwrap();
+            ok(h, &c, "ui.click", json!({"x":r.left()+x*r.width()/200.0,"y":r.top()+50.0*r.height()/300.0}));
+            h.run_steps(3);
+        }
+        h.get_by_label("35.3 mm");
+    };
+    let is_shown = |h: &Harness<'static, PdfCraftApp>, text: &str| h.query_by_label_contains(text).is_some();
+
+    draw(&mut h);
+    assert!(h.get_by_label("Set scale").accesskit_node().is_disabled(), "nothing typed yet");
+    let real =
+        |h: &Harness<'static, PdfCraftApp>, text: &str| h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Real length").type_text(text);
+    real(&h, "long");
+    h.run_steps(3);
+    assert!(h.get_by_label("Set scale").accesskit_node().is_disabled() && is_shown(&h, "couldn't read"));
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!((generation(&h), is_shown(&h, "Set scale")), (before, false), "Cancel sets nothing and doesn't ask again");
+
+    draw(&mut h);
+    real(&h, "3.52778 m");
+    h.run_steps(3);
+    assert!(is_shown(&h, "Drawing scale: 1:100"));
+    h.get_by_label("Set scale").click();
+    h.run_steps(4);
+    let line = [[20.0, 30.0], [20.0 + 10.0 * 72.0 / 25.4, 30.0]];
+    let scale = h.state().session.get(doc).unwrap().measurement_scale(0, line[0]).unwrap();
+    let reading = measure::reading(Kind::Distance, &line, &scale).unwrap();
+    assert!((reading.value - 1.0).abs() < 1e-4 && scale.unit == "m", "10 mm on paper is 1 m: {reading:?}");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["quick_tool"], "measure-distance");
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(doc).unwrap().can_undo(), None, "one step");
+}
+
 #[test]
 fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
     use pdfcraft_engine::{

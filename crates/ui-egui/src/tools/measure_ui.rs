@@ -61,6 +61,17 @@ impl Tool {
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
+/// A line drawn on `page` to calibrate its scale, `points` long on paper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CalibratedLine {
+    pub page: usize,
+    pub points: f64,
+    /// The document's edit generation when it was drawn.
+    pub generation: u64,
+    /// The dialog that asks what it measures, once open.
+    pub dialog: Option<craft::ui::dialog::DialogId>,
+}
+
 pub struct MeasureView {
     pub points: Vec<Point>,
     pub page: Option<usize>,
@@ -74,6 +85,8 @@ pub struct MeasureView {
     /// The page side of the drawing scale, in its page unit ([`page_unit_of`]).
     pub drawing_points: f64,
     pub real_distance: f64,
+    /// A line drawn with Calibrate, until its dialog asks what it measures.
+    pub(crate) calibrated: Option<CalibratedLine>,
     pub unit: String,
     /// The unit picked for the page side of the scale; `None` follows `unit`.
     pub page_unit: Option<PageUnit>,
@@ -118,6 +131,7 @@ impl Default for MeasureView {
             sensitivity: 6.0,
             drawing_points: 1.0,
             real_distance: 1.0,
+            calibrated: None,
             unit: "in".into(),
             page_unit: None,
             ratio_text: String::new(),
@@ -578,7 +592,9 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
-                state.drawing_points = measure::distance(a, b) / page_unit_of(state.page_unit, &state.unit, units).points();
+                let points = measure::distance(a, b);
+                state.drawing_points = points / page_unit_of(state.page_unit, &state.unit, units).points();
+                state.calibrated = Some(CalibratedLine { page, points, generation: doc.edit_generation(), dialog: None });
             }
         }
         state.cancel();
@@ -819,24 +835,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         && doc.allows_annotation()
         && let Some(info) = info
     {
-        let result =
-            doc.measurement_to_user(page, [0.0, 0.0]).and_then(|a| doc.measurement_to_user(page, [1.0, 0.0]).map(|b| (a, b))).and_then(|(a, b)| {
-                let page_unit = page_unit_of(state.page_unit, &state.unit, units);
-                Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())
-            });
-        match result {
-            Ok(scale) => {
-                let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-                let a = info.view_to_user(x as f32, y as f32);
-                let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-                app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
-                    page,
-                    bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
-                    name: state.name.clone(),
-                    scale,
-                });
-            }
-            Err(e) => state.error = Some(e.to_string()),
+        match scale_edit(doc, state, page, &info, units) {
+            Ok(edit) => app.views[index].session.pending_edit = Some(edit),
+            Err(e) => state.error = Some(e),
         }
     }
     if let Some((page, annotation, reading, scale)) = select {
@@ -854,6 +855,39 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         export_csv(app);
     }
 }
+/// The edit that sets what the scale fields hold on `page`: over the whole page, or the viewport in the fields.
+fn scale_edit(doc: &Document, state: &MeasureView, page: usize, info: &pdfcraft_render::PageInfo, units: crate::units::Unit) -> Result<Edit, String> {
+    let a = doc.measurement_to_user(page, [0.0, 0.0])?;
+    let b = doc.measurement_to_user(page, [1.0, 0.0])?;
+    let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+    let scale = Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())?;
+    let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
+    let a = info.view_to_user(x as f32, y as f32);
+    let b = info.view_to_user((x + w) as f32, (y + h) as f32);
+    Ok(Edit::SetMeasurementScale {
+        page,
+        bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
+        name: state.name.clone(),
+        scale,
+    })
+}
+
+/// The edit that sets the scale of `line`'s page so that it measures `real` `unit`, which the scale fields then hold.
+pub(crate) fn calibrate(
+    doc: &Document,
+    state: &mut MeasureView,
+    line: CalibratedLine,
+    (real, unit): (f64, &str),
+    units: crate::units::Unit,
+) -> Result<Edit, String> {
+    let info = doc.info.pages.get(line.page).ok_or_else(|| tl!("The page is gone.").to_string())?;
+    state.unit = unit.into();
+    state.drawing_points = line.points / page_unit_of(state.page_unit, &state.unit, units).points();
+    state.real_distance = real;
+    sync_ratio_text(state, units);
+    scale_edit(doc, state, line.page, info, units)
+}
+
 /// The saved measurements as the list's item source, keyed by position.
 struct MeasurementRows(usize);
 
