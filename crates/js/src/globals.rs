@@ -5,6 +5,8 @@ use super::document::{
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
+use boa_engine::builtins::proxy::Proxy;
+
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
     Source, js_string,
@@ -171,10 +173,30 @@ fn open_doc(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     Ok(JsValue::null())
 }
 
-/// The attached file `exportDataObject` names, and whether to open it: from an object
+/// Whether `o` or an object it inherits from holds `key`, looked up without running script code:
+/// a Proxy on the way (its traps could throw or have effects) ends the search with `false`, so an
+/// option that cannot be inspected safely is not reported and never fails the export.
+fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
+    let mut at = Some(o.clone());
+    while let Some(obj) = at {
+        if obj.is::<Proxy>() {
+            return false;
+        }
+        if obj.has_own_property(JsString::from(key), ctx).unwrap_or(false) {
+            return true;
+        }
+        at = obj.prototype();
+    }
+    false
+}
+
+/// The notice that `exportDataObject` ignored a path or authentication option.
+pub(crate) const IGNORED_OPTIONS: &str = "PdfCraft ignores cDIPath and bAllowAuth in exportDataObject().";
+
+/// The attached file, whether to open it and whether options were ignored: from an object
 /// (`{cName, nLaunch}`) or from the arguments (`cName, cDIPath, bAllowAuth, nLaunch`). `nLaunch`
 /// 1 and 2 open the file; 0 (the default) and any other value save it.
-pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool)> {
+pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool, bool)> {
     let first = arg(args, 0);
     // Any object of named parameters is read by key, one without `cName` too, so a missing name
     // is refused rather than read as the object's text.
@@ -191,12 +213,20 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
         None => arg(args, 3),
     };
     let launch = if launch.is_undefined() || launch.is_null() { 0.0 } else { launch.to_number(ctx)? };
-    Ok((name, launch == 1.0 || launch == 2.0))
+    // Check for named options without evaluating getters or logging paths.
+    let ignored = match named {
+        Some(o) => has_plain_key(&o, "cDIPath", ctx) || has_plain_key(&o, "bAllowAuth", ctx),
+        None => args.iter().skip(1).take(2).any(|v| !v.is_undefined() && !v.is_null()),
+    };
+    Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (name, open) = data_object(args, ctx)?;
+    let (name, open, ignored) = data_object(args, ctx)?;
+    if ignored {
+        host(ctx)?.borrow_mut().notice(IGNORED_OPTIONS);
+    }
     host(ctx)?.borrow_mut().request(Request::OpenAttachment { name, open });
     Ok(JsValue::undefined())
 }
