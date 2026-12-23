@@ -421,6 +421,10 @@ mod tests {
         let view = &h.state().views[0];
         assert_eq!(view.current(), 1, "the named destination is shown");
         assert_eq!((view.fit(), view.zoom()), (craft::pages::Fit::None, 1.0));
+        // The destination's point (800 up the page) is still at the top of the window, at the launch zoom.
+        let rect = view.page_screen_rect(1).expect("the destination page on screen");
+        let point = rect.top() + rect.height() * 0.5;
+        assert!((point - view.viewport_rect().top()).abs() < 2.0, "{rect:?} vs {:?}", view.viewport_rect());
         std::fs::remove_file(path).unwrap();
     }
 
