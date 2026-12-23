@@ -401,10 +401,10 @@ pub struct Annotation {
     /// (their corners, `/Vertices`), or a callout (its arrow point and knee: `/CL` without its
     /// end, which follows the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
-    /// An ink drawing's strokes (`/InkList`), thinned to what finding the one under the pointer needs
-    /// ([`pdfcraft_geom::ink::pick_stroke`]), in user space; empty for other comments.
+    /// An ink drawing's strokes (`/InkList`), as finding the one under the pointer needs them
+    /// ([`pdfcraft_geom::ink::PickBudget`]), in user space; empty for other comments.
     pub strokes: Vec<Vec<[f32; 2]>>,
-    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in points.
+    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in user space.
     pub line_width: f32,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,

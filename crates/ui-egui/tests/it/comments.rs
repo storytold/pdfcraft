@@ -1558,6 +1558,24 @@ fn drawn_comments_are_picked_on_their_line_and_a_little_beside_it() {
     }
 }
 
+/// Between two lines, each a little away, a click and a drag take the nearer one, whichever was drawn last.
+#[test]
+fn of_two_lines_near_the_pointer_the_nearer_is_taken() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "line").unwrap());
+    let per_point = at(&h, 0.0, 1.0).y - at(&h, 0.0, 0.0).y;
+    let gap = 13.5 / per_point;
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 100.0));
+    drag_pt(&mut h, (40.0, 100.0 + gap), (140.0, 100.0 + gap));
+    assert_eq!(comments(&h).len(), 2);
+    h.set_option("quick", "select").unwrap();
+    let first = at(&h, 90.0, 100.0);
+    for (off, taken) in [(6.0, 0), (7.5, 1)] {
+        click_pt(&mut h, (250.0, 20.0));
+        click(&mut h, first + egui::vec2(0.0, off));
+        assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, taken)], "{off} below the first");
+    }
+}
+
 /// A thick pen mark is picked anywhere on the ink it shows, at any zoom.
 #[test]
 fn a_thick_stroke_is_picked_across_its_width() {

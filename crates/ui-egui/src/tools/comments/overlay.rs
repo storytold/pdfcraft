@@ -80,7 +80,7 @@ pub(crate) fn show(
         let Some(at) = hover.pointer.filter(|p| idle && page.rect.contains(*p)) else { continue };
         let at = body.view.to_doc(at);
         let (reach, icon_side) = hover.pick;
-        let under = bridge::pick(&map, &on_page, at, reach, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
+        let under = bridge::pick(&map, &on_page, &selected, at, reach, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
         if let Some(a) = under
             && let (page_of, index) = bridge::key_of(a.id)
             && info.annotations.iter().any(|e| e.page == page_of && e.index == index && e.subtype == "Redact")

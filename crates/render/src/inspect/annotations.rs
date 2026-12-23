@@ -126,25 +126,24 @@ pub(super) fn retained(a: &Annotation) -> usize {
             a.subtype.len(),
             std::mem::size_of_val(a.quads.as_slice()),
             std::mem::size_of_val(a.points.as_slice()),
-            a.strokes.iter().map(|s| std::mem::size_of_val(s.as_slice())).fold(0, usize::saturating_add),
             std::mem::size_of::<Annotation>(),
         ])
         .fold(0, usize::saturating_add)
 }
 
 impl<'a> Inspector<'a> {
-    /// An ink drawing's strokes as they are picked, until `budget` bytes of its coordinates are read: a shared array
-    /// costs each time it is listed.
-    fn pick_strokes(&self, list: &[Object], budget: usize) -> Vec<Vec<[f32; 2]>> {
-        let mut left = budget / std::mem::size_of::<f32>();
+    /// An ink drawing's strokes as they are picked; none once `budget` is spent.
+    fn pick_strokes(&self, list: &[Object], budget: &mut pdfcraft_geom::ink::PickBudget) -> Vec<Vec<[f32; 2]>> {
         let mut out = Vec::new();
         for stroke in list {
-            let Object::Array(entries) = self.resolve(stroke) else { continue };
-            let Some(rest) = left.checked_sub(entries.len()) else { break };
-            left = rest;
-            let points = pdfcraft_geom::ink::pick_stroke(entries.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from)));
-            if !points.is_empty() {
-                out.push(points);
+            let entries = match self.resolve(stroke) {
+                Object::Array(entries) => entries.as_slice(),
+                _ => &[],
+            };
+            match budget.stroke(entries.len(), entries.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from))) {
+                Some(points) if points.is_empty() => {}
+                Some(points) => out.push(points),
+                None => return Vec::new(),
             }
         }
         out
@@ -213,6 +212,8 @@ impl<'a> Inspector<'a> {
             }
         }
         let mut kept = 0usize;
+        // Ink strokes only serve the pointer, so they have a budget of their own: no comment goes unlisted for them.
+        let mut ink = pdfcraft_geom::ink::PickBudget::default();
         // Once the comment budget is spent, comments are no longer built, but links and attachments
         // are still listed.
         let mut comments_full = false;
@@ -319,7 +320,7 @@ impl<'a> Inspector<'a> {
             };
             // Keep in step with `pdfcraft_annot::summaries`.
             let strokes = match d.get(b"InkList").map(|o| self.resolve(o)) {
-                Ok(Object::Array(list)) if subtype == "Ink" => self.pick_strokes(list, MAX_ANNOTATION_BYTES.saturating_sub(kept)),
+                Ok(Object::Array(list)) if subtype == "Ink" => self.pick_strokes(list, &mut ink),
                 _ => Vec::new(),
             };
             let line_width = self.border_width(d);

@@ -41,10 +41,10 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
-    /// An ink drawing's strokes (`/InkList`), thinned to what finding the one under the pointer needs
-    /// ([`pdfcraft_geom::ink::pick_stroke`]), in user space; empty for other comments.
+    /// An ink drawing's strokes (`/InkList`), as finding the one under the pointer needs them
+    /// ([`pdfcraft_geom::ink::PickBudget`]), in user space; empty for other comments.
     pub strokes: Vec<Vec<[f32; 2]>>,
-    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in points.
+    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in user space.
     pub line_width: f32,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
@@ -147,6 +147,21 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
+/// An ink drawing's strokes as they are picked; none once `budget` is spent. Keep in step with `pdfcraft_render::inspect`.
+fn pick_strokes(doc: &Document, list: &[Object], budget: &mut pdfcraft_geom::ink::PickBudget) -> Vec<Vec<[f32; 2]>> {
+    let mut out = Vec::new();
+    for stroke in list {
+        let stroke = doc.resolve(stroke);
+        let entries = stroke.as_array().map_or(&[][..], |a| a);
+        match budget.stroke(entries.len(), entries.iter().map(|o| doc.resolve(o).as_f64())) {
+            Some(points) if points.is_empty() => {}
+            Some(points) => out.push(points),
+            None => return Vec::new(),
+        }
+    }
+    out
+}
+
 /// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
@@ -161,6 +176,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             }
         }
     }
+    let mut ink = pdfcraft_geom::ink::PickBudget::default();
     for (page, list) in lists.iter().enumerate() {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
@@ -218,16 +234,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             };
             // Keep in step with `pdfcraft_render::inspect`.
             let strokes = match d.get(b"InkList").filter(|_| subtype == "Ink").map(|o| doc.resolve(o)) {
-                Some(list) => list
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|s| {
-                        let stroke = doc.resolve(s);
-                        pdfcraft_geom::ink::pick_stroke(stroke.as_array().into_iter().flatten().map(|x| doc.resolve(x).as_f64()))
-                    })
-                    .filter(|s| !s.is_empty())
-                    .collect(),
+                Some(list) => list.as_array().map(|list| pick_strokes(doc, list, &mut ink)).unwrap_or_default(),
                 None => Vec::new(),
             };
             let line_width = crate::appearance::border_width(d) as f32;

@@ -317,7 +317,8 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         strokes,
         color: a.color.map_or([255, 240, 0], rgb8),
         opacity: 1.0,
-        stroke_width: map.frame(a.page).map_or(1.0, |f| f.doc_len(f64::from(a.line_width))),
+        // As drawn: in the page's user space, which `/UserUnit` scales.
+        stroke_width: (map.to_doc(a.page, [1.0, 0.0]) - map.to_doc(a.page, [0.0, 0.0])).hypot() * f64::from(a.line_width),
         text: a.contents.clone().unwrap_or_default(),
         locked: a.locked || !allowed,
         aspect: drawn_signature.then(|| rect.width() / rect.height()),
@@ -413,23 +414,39 @@ impl Reach {
     }
 
     /// The reach, in screen points, at which a press at `at` takes one of `anns` (a handle of the last of `selected`,
-    /// or a body): `on` unless only `near` finds one.
+    /// or a body): `on`, else the least up to `near` that finds one, so of two near ones the nearer is taken. Hover,
+    /// cursor and press all ask here, so they agree.
     pub(crate) fn at(self, map: &PageMap<'_>, anns: &[Marked], selected: &[AnnotationId], at: Point, icon_side: f64) -> f32 {
         let primary = selected.last().map_or(&[][..], std::slice::from_ref);
-        if hit(anns, primary, at, map.doc_len(self.on), icon_side).is_some() { self.on } else { self.near }
+        let finds = |reach: f32| hit(anns, primary, at, map.doc_len(reach), icon_side).is_some();
+        if finds(self.on) {
+            return self.on;
+        }
+        if !finds(self.near) {
+            return self.near;
+        }
+        let (mut misses, mut found) = (self.on, self.near);
+        while found - misses > 0.25 {
+            let between = (misses + found) / 2.0;
+            if finds(between) { found = between } else { misses = between }
+        }
+        found
     }
 }
 
-/// The comment under `at`: one the pointer is on before one it is only near.
+/// The comment a press at `at` takes, with `selected` selected: one the pointer is on before one it is only near, and
+/// none where the press takes a handle.
 pub(super) fn pick(
     map: &PageMap<'_>,
     anns: &[Marked],
+    selected: &[AnnotationId],
     at: Point,
     reach: Reach,
     icon_side: f64,
     markers: &[(AnnotationId, Rect)],
 ) -> Option<AnnotationId> {
-    [reach.on, reach.near].into_iter().find_map(|r| pick_at(anns, at, map.doc_len(r), icon_side, markers))
+    let near = || reach.at(map, anns, selected, at, icon_side);
+    pick_at(anns, at, map.doc_len(reach.on), icon_side, markers).or_else(|| pick_at(anns, at, map.doc_len(near()), icon_side, markers))
 }
 
 /// The one part for the comment under the screen point `pointer`, as `pick_at` finds it (so overlapping comments
@@ -454,7 +471,7 @@ pub(crate) fn parts(
     let Some(at) = map.to_page(page, screen) else { return Vec::new() };
     let anns: Vec<Marked> = annotations(info, map, QuickTool::Select, true).into_iter().filter(|a| a.page == page).collect();
     let markers = marker_boxes(map, &anns, icon_side);
-    let Some(id) = pick(map, &anns, at, reach, icon_side, &markers) else { return Vec::new() };
+    let Some(id) = pick(map, &anns, &annotate.selected, at, reach, icon_side, &markers) else { return Vec::new() };
     let Some(found) = anns.iter().find(|a| a.id == id) else { return Vec::new() };
     // A markup's lines, or its box when it has none (a highlight with no /QuadPoints is picked by its box too).
     let lines: Vec<Rect> = if found.kind.is_markup() { found.points.chunks(4).filter_map(bounds).collect() } else { Vec::new() };

@@ -11615,10 +11615,10 @@ trailer << /Root 1 0 R >>
         all
     };
     let opened = listed(&s);
-    assert_eq!(
-        opened,
-        vec![(0, vec![vec![[30.0, 30.0], [100.0, 110.0], [170.0, 30.0]], vec![[40.0, 40.0], [40.2, 40.0]]], 4.0), (1, Vec::new(), 3.0)]
-    );
+    let [(0, ink, ink_width), (1, line, line_width)] = &opened[..] else { panic!("{opened:?}") };
+    let ends: Vec<_> = ink.iter().map(|s| (s[0], s[s.len() - 1])).collect();
+    assert_eq!(ends, [([30.0, 30.0], [170.0, 30.0]), ([40.0, 40.0], [40.2, 40.0])], "each stroke from end to end");
+    assert_eq!((*ink_width, line.len(), *line_width), (4.0, 0, 3.0));
     s.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "seen".into() }).expect("applies");
     assert_eq!(listed(&s), opened);
 }
