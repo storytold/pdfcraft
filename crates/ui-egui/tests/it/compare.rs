@@ -4,7 +4,7 @@
 use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_engine::Session;
 use pdfcraft_ui_egui::panes::Place;
 use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
@@ -434,6 +434,34 @@ fn the_overlay_renders_in_place_of_the_page_and_gives_way_to_side_by_side() {
     assert!(overlay_pages(&h).is_none(), "side by side takes the overlay away");
 }
 
+/// A picture drawn with something left out never shows without saying so: a change that isn't one
+/// would read as real.
+#[test]
+fn an_overlays_first_picture_comes_with_what_it_left_out() {
+    // A colour whose tint transform can't be worked out is painted in a fallback colour.
+    let page = |program: &str| {
+        let content = "/CS1 cs 0.5 0.5 scn 0 0 100 100 re f";
+        format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ColorSpace << /CS1 [/DeviceN [/Spot1 /Spot2] /DeviceRGB 5 0 R] >> >> /Contents 4 0 R >> endobj\n\
+             4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             5 0 obj << /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length {} >> stream\n{program}\nendstream endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
+            program.len()
+        )
+        .into_bytes()
+    };
+    let mut h = compared(page("{ pop pop 0 0 0 }"), page("{ pop pop pop }"));
+    h.get_by_label("Overlay").click();
+    h.run_steps(1);
+    wait_for_overlay(&mut h);
+    // (The announcement for screen readers holds the same words, but has no place on screen.)
+    let said = h.query_all_by_label_contains("drawn in a fallback colour").any(|n| n.accesskit_node().bounding_box().is_some());
+    assert!(said, "said over the drawing in the frame that shows the picture");
+}
+
 /// Two six-page versions, compared ("Old page n" against "New page n").
 fn six_page_comparison() -> Harness<'static, PdfCraftApp> {
     let pages = |prefix: &str| {
@@ -672,13 +700,25 @@ fn the_overlay_follows_edits_deleted_pages_and_a_closed_file() {
 }
 
 /// Picking a difference on the pages shown, with the overlay zoomed in elsewhere, brings the change
-/// into view.
+/// into view, also from split view's other pane.
 #[test]
 fn a_picked_difference_out_of_view_is_brought_into_it() {
+    for split in [false, true] {
+        picked_difference_comes_into_view(split);
+    }
+}
+
+fn picked_difference_comes_into_view(split: bool) {
     let mut h = six_page_comparison();
     h.set_size(egui::vec2(1400.0, 1400.0));
     h.get_by_label("Overlay").click();
     h.run_steps(3);
+    if split {
+        let ctx = h.ctx.clone();
+        let tab = h.state().active.unwrap();
+        h.state_mut().split_tab(&ctx, tab, false);
+        h.run_steps(3);
+    }
     h.get_by_label_contains("Overlay of the old and new drawings").focus();
     h.run_steps(2);
     for key in [egui::Key::Plus; 8].into_iter().chain([egui::Key::ArrowDown; 20]) {
@@ -692,10 +732,14 @@ fn a_picked_difference_out_of_view_is_brought_into_it() {
         ov.pan().y < 100.0 && ov.pan().y + height > 60.0
     };
     assert!(!seen(&h), "panned to the foot of the page");
+    if split {
+        h.state_mut().activate_place(Place::Second);
+        h.run_steps(2);
+    }
     h.get_all_by_label_contains("\"Old\" → \"New\"").next().unwrap().click();
     h.run_steps(3);
     assert_eq!(overlay_pages(&h), Some((0, 0)));
-    assert!(seen(&h), "the change is in view");
+    assert!(seen(&h), "the change is in view (split view: {split})");
 }
 
 /// Picking a difference shows its own two pages, here one apart since the new file has a cover, and

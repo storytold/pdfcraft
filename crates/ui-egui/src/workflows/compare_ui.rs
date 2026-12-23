@@ -355,6 +355,7 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn compare_action(&mut self, ctx: &egui::Context, index: usize, a: PanelAction) {
+        let overlaid = crate::overlay_ui::shown_for(self, index);
         let Some(s) = self.compare.as_mut() else { return };
         let (old, new, pages) = (s.old, s.new, s.pages.clone());
         match a {
@@ -366,11 +367,13 @@ impl PdfCraftApp {
                 let old_target = (ch.old.page, ch.old.rects.first().copied().or(ch.old.near).unwrap_or_default());
                 // The overlay shows the change's own two pages, whatever pair it was on.
                 if let Some(ov) = s.overlay.as_mut() {
-                    ov.act(crate::overlay_ui::OverlayAction::Pages(old_target.0, page));
+                    ov.show_difference(old_target.0, page, rect.map(|x| x as f32));
                 }
                 let v = &mut self.views[index];
                 v.go_to_page(page);
-                v.session.flash = Some((page, rect.map(|x| x as f32), 0.0));
+                if !overlaid {
+                    v.session.flash = Some((page, rect.map(|x| x as f32), 0.0));
+                }
                 // The old file's half jumps to its side of the change too.
                 if let Some(oi) = self.views.iter().position(|v| v.id == old) {
                     let v = &mut self.views[oi];

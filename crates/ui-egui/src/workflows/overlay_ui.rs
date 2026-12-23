@@ -3,9 +3,9 @@
 //! [`pdfcraft_engine::overlay`]). The view zooms and pans on its own; what shows is rendered on a
 //! thread once the view settles, and the last render stands in, scaled, until then.
 
-use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use craft::behavior::IconId;
 use craft::theme::TypeRole;
@@ -59,6 +59,11 @@ pub struct OverlayView {
     worker: Option<Worker>,
     /// The files' bytes the worker draws (old, new): an edit gives a file new ones.
     drawn_from: Option<[Arc<Vec<u8>>; 2]>,
+    /// Held by a render, so one that an edit has outdated ends before the next starts.
+    rendering: Arc<Mutex<()>>,
+    /// A difference picked in the panel (user space, on the new page) and when its outline started
+    /// (seconds; `None` before it is first drawn).
+    flash: Option<([f32; 4], Option<f64>)>,
     shown: Option<Shown>,
     pending: Option<OverlayRequest>,
     /// The last render when it gave no image, so it isn't asked for again until the view changes.
@@ -103,6 +108,8 @@ impl Default for OverlayView {
             render_note: None,
             worker: None,
             drawn_from: None,
+            rendering: Arc::default(),
+            flash: None,
             shown: None,
             pending: None,
             failed: None,
@@ -194,6 +201,7 @@ impl OverlayView {
         self.want = None;
         self.failed = None;
         self.render_note = None;
+        self.flash = None;
         true
     }
 
@@ -218,6 +226,13 @@ impl OverlayView {
         true
     }
 
+    /// Show a difference: its two pages, and for a moment an outline round `rect` (user space, on
+    /// the new one).
+    pub(crate) fn show_difference(&mut self, old: usize, new: usize, rect: [f32; 4]) {
+        self.act(OverlayAction::Pages(old, new));
+        self.flash = (rect != [0.0; 4]).then_some((rect, None));
+    }
+
     /// Let go of the files: the renderer, its thread, and what it drew.
     pub(crate) fn release(&mut self) {
         self.worker = None;
@@ -231,20 +246,26 @@ impl OverlayView {
 }
 
 /// Start rendering `r` on a thread (or keep it to render inline where threads can't start).
-fn start_worker(r: OverlayRenderer, ctx: &egui::Context) -> Worker {
+fn start_worker(r: OverlayRenderer, rendering: &Arc<Mutex<()>>, ctx: &egui::Context) -> Worker {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (jobs, job_rx) = std::sync::mpsc::channel::<OverlayRequest>();
         let (done_tx, done) = std::sync::mpsc::channel();
         let repaint = ctx.clone();
+        let rendering = rendering.clone();
         // The renderer moves to the thread only once it has started, so it can come back.
         let (give, take) = std::sync::mpsc::channel::<OverlayRenderer>();
         let started = std::thread::Builder::new().name("pdfcraft-overlay".into()).spawn(move || {
             let Ok(mut r) = take.recv() else { return };
             while let Ok(mut req) = job_rx.recv() {
-                // Only the latest view matters.
-                while let Ok(newer) = job_rx.try_recv() {
-                    req = newer;
+                let _one = rendering.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Only the latest view matters, and none once the view has let this renderer go.
+                loop {
+                    match job_rx.try_recv() {
+                        Ok(newer) => req = newer,
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
                 }
                 if done_tx.send(r.render(req)).is_err() {
                     break;
@@ -262,7 +283,7 @@ fn start_worker(r: OverlayRenderer, ctx: &egui::Context) -> Worker {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = ctx;
+        let _ = (rendering, ctx);
         Worker::Inline(Box::new(r), None)
     }
 }
@@ -379,7 +400,7 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
     let renderer = ov.worker.is_none().then(|| app.session.overlay_renderer(old, new));
     match renderer {
         Some(Ok(r)) => {
-            ov.worker = Some(start_worker(r, &ctx));
+            ov.worker = Some(start_worker(r, &ov.rendering, &ctx));
             ov.drawn_from = Some(files);
         }
         Some(Err(e)) => ov.note = Some(e.to_string()),
@@ -392,6 +413,12 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
     let clear = clear_of(rect, app.hotbar.shown_rect(&ctx));
     let before = ov.new_page;
     let said_before = ov.render_note.clone();
+    // A finished render is taken before the strip is laid out, so what it couldn't draw is said
+    // with its picture, not a frame after.
+    if let Some(image) = ov.worker.as_mut().and_then(Worker::finished) {
+        ov.finish(&ctx, image);
+        ctx.request_repaint();
+    }
     let caption = caption_bar(ui, &t, rect, clear.x_range(), &names, ov, pages);
     let body = Rect::from_min_max(pos2(rect.min.x, caption.max.y), rect.max);
     let free = Rect::from_x_y_ranges(clear.x_range(), body.y_range());
@@ -418,20 +445,14 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
     // A difference picked in the panel is outlined on the new page for a moment, and brought into
     // view when the zoom leaves it out.
     let now = ui.input(|i| i.time);
-    let flash = app.views.get_mut(index).and_then(|v| {
-        let (_, rect, started) = v.session.flash.filter(|f| f.0 == new_page && f.1 != [0.0; 4])?;
-        let starts = started == 0.0;
-        let started = if starts { now } else { started };
-        let left = 1.0 - ((now - started) / FLASH_SECONDS) as f32;
-        v.session.flash = (left > 0.0).then_some((new_page, rect, started));
-        let xf = PageXform { rect: new_rect, rot: 0, pw: new_size.x, ph: new_size.y };
-        let at = xf.user_rect(&new_doc.info, new_page, rect);
-        (left > 0.0 && at.is_finite()).then_some((at, left, starts))
-    });
-    if let Some((at, _, true)) = flash
-        && !Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom).contains_rect(at)
-    {
-        ov.pan = at.center().to_vec2() - (free.center() - body.min) / zoom;
+    let xf = PageXform { rect: new_rect, rot: 0, pw: new_size.x, ph: new_size.y };
+    // (The strip's arrows may have turned the pages just now, which ends an outline.)
+    let flash = ov.flash.map(|(rect, started)| (xf.user_rect(&new_doc.info, new_page, rect), started)).filter(|(at, _)| at.is_finite());
+    if let Some((at, None)) = flash {
+        ov.flash = ov.flash.map(|(rect, _)| (rect, Some(now)));
+        if !Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom).contains_rect(at) {
+            ov.pan = at.center().to_vec2() - (free.center() - body.min) / zoom;
+        }
     }
     let resp = ui.allocate_rect(body, Sense::click_and_drag());
     let to_screen = |pan: Vec2, zoom: f32, q: Pos2| body.min + (q.to_vec2() - pan) * zoom;
@@ -452,11 +473,16 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         let r = Rect::from_min_max(to_screen(ov.pan, zoom, min), to_screen(ov.pan, zoom, max));
         painter.image(s.tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
     }
-    if let Some((at, left, _)) = flash {
+    // (None once a page turn just now, or its time, has ended the outline.)
+    let share = |started: Option<f64>| 1.0 - ((now - started.unwrap_or(now)) / FLASH_SECONDS) as f32;
+    let outline = flash.filter(|_| ov.flash.is_some()).map(|(at, started)| (at, share(started))).filter(|(_, left)| *left > 0.0);
+    if let Some((at, left)) = outline {
         let r = Rect::from_min_max(to_screen(ov.pan, zoom, at.min), to_screen(ov.pan, zoom, at.max));
         let stroke = egui::Stroke::new(t.flash.width, t.flash.color.gamma_multiply(left));
         painter.rect_stroke(r.expand(4.0), 2.0, stroke, egui::StrokeKind::Outside);
         ui.ctx().request_repaint();
+    } else {
+        ov.flash = None;
     }
     if (ov.shown.is_none() && ov.failed.is_none()) || ov.pending.is_some() {
         let galley = painter.layout_no_wrap(tl!("Rendering…").to_string(), t.small.clone(), t.muted);
@@ -625,7 +651,7 @@ fn render_scale(wanted: Vec2, mut scale: f32, max_side: usize) -> f32 {
     if side > most { scale * most / side } else { scale }
 }
 
-/// Ask for the render the view wants once it has settled, and take a finished one.
+/// Ask for the render the view wants once it has settled.
 fn schedule_render(ov: &mut OverlayView, ui: &egui::Ui, body: Rect, extent: Rect, zoom: f32) {
     // The render the view wants: what shows, and a margin around it for panning.
     let ppp = ui.ctx().pixels_per_point();
@@ -654,10 +680,6 @@ fn schedule_render(ov: &mut OverlayView, ui: &egui::Ui, body: Rect, extent: Rect
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE));
             }
         }
-    }
-    if let Some(image) = ov.worker.as_mut().and_then(Worker::finished) {
-        ov.finish(ui.ctx(), image);
-        ui.ctx().request_repaint();
     }
     if ov.pending.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
