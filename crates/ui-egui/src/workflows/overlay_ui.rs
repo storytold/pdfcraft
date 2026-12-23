@@ -3,6 +3,7 @@
 //! [`pdfcraft_engine::overlay`]). The view zooms and pans on its own; what shows is rendered on a
 //! thread once the view settles, and the last render stands in, scaled, until then.
 
+use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -41,6 +42,8 @@ pub struct OverlayView {
     /// The pages overlaid (0-based).
     pub old_page: usize,
     pub new_page: usize,
+    /// How far the old page is from the new; page turns keep it, also past either end of the old file.
+    distance: i64,
     pub style: OverlayStyle,
     /// Screen points per display point; `None` fits the sheets into the view on the next frame.
     zoom: Option<f32>,
@@ -48,9 +51,11 @@ pub struct OverlayView {
     pan: Vec2,
     /// What the panel says under the controls (why the overlay can't be drawn).
     pub note: Option<String>,
-    /// What the last render couldn't draw or met, said under the note.
+    /// What the last render couldn't draw or met, said in the strip over the drawing.
     pub render_note: Option<String>,
     worker: Option<Worker>,
+    /// The files' bytes the worker draws (old, new): an edit gives a file new ones.
+    drawn_from: Option<[Arc<Vec<u8>>; 2]>,
     shown: Option<Shown>,
     pending: Option<OverlayRequest>,
     /// The last render when it gave no image, so it isn't asked for again until the view changes.
@@ -87,12 +92,14 @@ impl Default for OverlayView {
         Self {
             old_page: 0,
             new_page: 0,
+            distance: 0,
             style: OverlayStyle::default(),
             zoom: None,
             pan: Vec2::ZERO,
             note: None,
             render_note: None,
             worker: None,
+            drawn_from: None,
             shown: None,
             pending: None,
             failed: None,
@@ -113,7 +120,14 @@ pub enum OverlayAction {
 impl OverlayView {
     /// An overlay of page `old_page` of the old file on page `new_page` of the new.
     pub fn of_pages(old_page: usize, new_page: usize) -> Self {
-        Self { old_page, new_page, ..Default::default() }
+        Self { old_page, new_page, distance: old_page as i64 - new_page as i64, ..Default::default() }
+    }
+
+    /// An overlay of page `page` of both files, or of the old file's last when it has fewer.
+    pub(crate) fn at_page(page: usize, pages: [usize; 2]) -> Self {
+        let mut ov = Self::of_pages(page, page);
+        ov.place(page, pages);
+        ov
     }
 
     /// Screen points per display point, once the view has been drawn.
@@ -139,14 +153,16 @@ impl OverlayView {
     /// Take a finished render: show it, or, when neither revision could be drawn, nothing.
     fn finish(&mut self, ctx: &egui::Context, image: OverlayImage) {
         self.pending = None;
-        // What couldn't be drawn, or what the renderer met (content left out would read as a
-        // change), is said under the controls.
-        self.render_note = if !image.errors.is_empty() {
-            Some(image.errors.join("\n"))
-        } else {
-            (!image.warnings.is_empty())
-                .then(|| tl!("Part of a page was left out or drawn in a fallback colour, so it may show as a change.").to_string())
-        };
+        // A render of the pages before a turn says nothing about the ones shown now.
+        if (image.request.old_page, image.request.new_page) != (self.old_page, self.new_page) {
+            return;
+        }
+        // What couldn't be drawn, and what the renderer met: content left out would read as a change.
+        let mut said = image.errors;
+        if !image.warnings.is_empty() {
+            said.push(tl!("Part of a page was left out or drawn in a fallback colour, so it may show as a change.").to_string());
+        }
+        self.render_note = (!said.is_empty()).then(|| said.join("\n"));
         self.failed = image.rgba.is_empty().then_some(image.request);
         self.shown = (!image.rgba.is_empty()).then(|| {
             let img = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba);
@@ -157,33 +173,56 @@ impl OverlayView {
     pub(crate) fn act(&mut self, action: OverlayAction) {
         match action {
             OverlayAction::Pages(old, new) => {
-                if (old, new) != (self.old_page, self.new_page) {
+                if self.show_pair(old, new) {
                     self.zoom = None;
                 }
-                self.old_page = old;
-                self.new_page = new;
+                self.distance = old as i64 - new as i64;
             }
         }
     }
 
-    /// Turn both pages by `by` (the old one keeps its distance from the new), within each file's
-    /// `pages`. Whether a page turned.
-    fn turn(&mut self, by: i64, pages: [usize; 2]) -> bool {
-        let step = |page: usize, n: usize| {
-            let to = (page as i64).saturating_add(by).clamp(0, n.saturating_sub(1) as i64);
-            to as usize
-        };
-        let (old, new) = (step(self.old_page, pages[0]), step(self.new_page, pages[1]));
-        // At either end the new file stops both, so the pair stays matched.
-        if new == self.new_page {
+    /// Show these pages: another pair's picture and what was said of it go. Whether the pair changed.
+    fn show_pair(&mut self, old: usize, new: usize) -> bool {
+        if (old, new) == (self.old_page, self.new_page) {
             return false;
         }
-        self.old_page = old;
-        self.new_page = new;
-        self.turned = Some(by > 0);
+        (self.old_page, self.new_page) = (old, new);
         self.shown = None;
         self.want = None;
+        self.render_note = None;
         true
+    }
+
+    /// Show page `new` of the new file, or its last, with the old page at its distance from it, as
+    /// near as the old file's `pages` allow. Whether the pair changed.
+    fn place(&mut self, new: usize, pages: [usize; 2]) -> bool {
+        let last = pages.map(|n| n.saturating_sub(1));
+        let new = new.min(last[1]);
+        let old = (new as i64).saturating_add(self.distance).clamp(0, last[0] as i64) as usize;
+        self.show_pair(old, new)
+    }
+
+    /// Turn both pages by `by` within each file's `pages`; the new file's ends stop both. Whether
+    /// a page turned.
+    fn turn(&mut self, by: i64, pages: [usize; 2]) -> bool {
+        let before = self.new_page;
+        self.place((before as i64).saturating_add(by).max(0) as usize, pages);
+        if self.new_page == before {
+            return false;
+        }
+        self.turned = Some(by > 0);
+        true
+    }
+
+    /// Let go of the files: the renderer, its thread, and what it drew.
+    pub(crate) fn release(&mut self) {
+        self.worker = None;
+        self.drawn_from = None;
+        self.shown = None;
+        self.pending = None;
+        self.failed = None;
+        self.want = None;
+        self.render_note = None;
     }
 }
 
@@ -250,30 +289,27 @@ pub(crate) fn shown_for(app: &PdfCraftApp, index: usize) -> bool {
     app.compare.as_ref().is_some_and(|c| c.overlay.is_some() && app.views.get(index).is_some_and(|v| v.id == c.new))
 }
 
-/// The overlay in place of the page area. It keeps the new file's tab on the page it shows, so
-/// the page box and arrows beside it read and turn the overlay.
-pub(crate) fn area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let Some(new) = app.compare.as_ref().map(|c| c.new) else { return };
-    let tab = app.views.iter().position(|v| v.id == new);
-    let pages = app.session.get(new).map_or(0, |d| d.info.pages.len());
-    if let (Some(i), Some(ov)) = (tab, app.compare.as_mut().and_then(|c| c.overlay.as_mut())) {
-        let shown = app.views[i].view.current;
+/// The overlay in place of tab `index`'s page area. It keeps the tab on the page it shows, so the
+/// page box and arrows beside it read and turn the overlay.
+pub(crate) fn area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
+    let Some(pages) = app.compare.as_ref().map(|c| c.page_counts(&app.session)) else { return };
+    let Some(shown) = app.views.get(index).map(|v| v.view.current) else { return };
+    if let Some(ov) = app.compare.as_mut().and_then(|c| c.overlay.as_mut()) {
         if ov.synced.is_some_and(|s| s != shown) {
-            let old_pages = app.compare.as_ref().map_or(0, |c| c.old_pages);
-            if let Some(ov) = app.compare.as_mut().and_then(|c| c.overlay.as_mut()) {
-                ov.turn(shown as i64 - ov.new_page as i64, [old_pages, pages]);
-            }
+            ov.turn(shown as i64 - ov.new_page as i64, pages);
         }
+        // Pages deleted since the last frame.
+        ov.place(ov.new_page, pages);
     }
-    draw(app, ui);
+    draw(app, index, pages, ui);
     let page = app.compare.as_mut().and_then(|c| c.overlay.as_mut()).map(|ov| {
         ov.synced = Some(ov.new_page);
         ov.new_page
     });
-    if let (Some(i), Some(page)) = (tab, page)
-        && app.views[i].view.current != page
+    if let (Some(v), Some(page)) = (app.views.get_mut(index), page)
+        && v.view.current != page
     {
-        app.views[i].go_to_page(page);
+        v.go_to_page(page);
     }
 }
 
@@ -305,13 +341,13 @@ fn page_of(page: usize, total: usize) -> String {
     crate::i18n::fmt(tl!("Page {n} of {total}"), &[("n", &(page + 1).to_string()), ("total", &total.to_string())])
 }
 
-fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+/// Draw the overlay for tab `index`, of files with these `pages` (old, new).
+fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::Ui) {
     let t = Paint::of(ui);
     let ctx = ui.ctx().clone();
     let Some((old, new)) = app.compare.as_ref().map(|c| (c.old, c.new)) else { return };
     let size_of = |id, page: usize| app.session.get(id).and_then(|d| d.info.pages.get(page)).map(|p| vec2(p.width, p.height));
     let names = [old, new].map(|id| app.session.get(id).map(|d| d.name.clone()).unwrap_or_default());
-    let pages = [old, new].map(|id| app.session.get(id).map_or(0, |d| d.info.pages.len()));
     let (old_page, new_page) = match app.compare.as_ref().and_then(|c| c.overlay.as_ref()) {
         Some(o) => (o.old_page, o.new_page),
         None => return,
@@ -320,11 +356,21 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Text::new(tl!("The pages to overlay aren't open.")).show(ui);
         return;
     };
-    let renderer =
-        app.compare.as_ref().and_then(|c| c.overlay.as_ref()).is_some_and(|o| o.worker.is_none()).then(|| app.session.overlay_renderer(old, new));
+    let (Some(old_doc), Some(new_doc)) = (app.session.get(old), app.session.get(new)) else { return };
+    let files = [old_doc.bytes.clone(), new_doc.bytes.clone()];
+    // The keyboard is the overlay's while its tab is the active one and nothing covers it.
+    let (covered, active) = (app.covers_pages(), app.active == Some(index));
     let Some(ov) = app.compare.as_mut().and_then(|c| c.overlay.as_mut()) else { return };
+    // An edit to either file, undo included, is drawn afresh.
+    if !ov.drawn_from.as_ref().is_some_and(|from| from.iter().zip(&files).all(|(a, b)| Arc::ptr_eq(a, b))) {
+        ov.release();
+    }
+    let renderer = ov.worker.is_none().then(|| app.session.overlay_renderer(old, new));
     match renderer {
-        Some(Ok(r)) => ov.worker = Some(start_worker(r, &ctx)),
+        Some(Ok(r)) => {
+            ov.worker = Some(start_worker(r, &ctx));
+            ov.drawn_from = Some(files);
+        }
         Some(Err(e)) => ov.note = Some(e.to_string()),
         None => {}
     }
@@ -334,6 +380,7 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Fit keeps the sheets clear of it.
     let clear = clear_of(rect, app.hotbar.shown_rect(&ctx));
     let before = ov.new_page;
+    let said_before = ov.render_note.clone();
     let caption = caption_bar(ui, &t, rect, clear.x_range(), &names, ov, pages);
     let body = Rect::from_min_max(pos2(rect.min.x, caption.max.y), rect.max);
     let free = Rect::from_x_y_ranges(clear.x_range(), body.y_range());
@@ -360,7 +407,7 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let resp = ui.allocate_rect(body, Sense::click_and_drag());
     let to_screen = |pan: Vec2, zoom: f32, q: Pos2| body.min + (q.to_vec2() - pan) * zoom;
 
-    let zoom = navigate(ov, ui, &resp, free, extent, pages, zoom);
+    let zoom = navigate(ov, ui, &resp, &Reach { free, extent, pages, covered, active }, zoom);
     schedule_render(ov, ui, body, extent, zoom);
 
     // Draw: the pasteboard, the sheets' paper, the last render where it belongs.
@@ -389,6 +436,9 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if ov.new_page != before {
         announce(ui.ctx(), page_of(ov.new_page, pages[1]), Politeness::Polite);
     }
+    if let Some(said) = ov.render_note.as_ref().filter(|_| ov.render_note != said_before) {
+        announce(ui.ctx(), said.clone(), Politeness::Polite);
+    }
     let name = crate::i18n::fmt(tl!("Overlay of the old and new drawings, {page}"), &[("page", &page_of(ov.new_page, pages[1]))]);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name.clone()));
 }
@@ -407,9 +457,23 @@ fn clear_of(rect: Rect, toolbar: Option<Rect>) -> Rect {
     if clear.width() < rect.width() / 2.0 { rect } else { clear }
 }
 
-/// The view's input: zoom, pan and page turns. `free` is the view beside the floating toolbar.
-/// Returns the new zoom.
-fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, free: Rect, extent: Rect, pages: [usize; 2], mut zoom: f32) -> f32 {
+/// What the view's input works within.
+struct Reach {
+    /// The view beside the floating toolbar.
+    free: Rect,
+    /// The sheets, in display points of the new page.
+    extent: Rect,
+    /// How many pages each file has (old, new).
+    pages: [usize; 2],
+    /// A dialog, prompt or the palette is over the page area, and has the keyboard.
+    covered: bool,
+    /// The overlay's tab is the active one (split view shows two).
+    active: bool,
+}
+
+/// The view's input: zoom, pan and page turns. Returns the new zoom.
+fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, reach: &Reach, mut zoom: f32) -> f32 {
+    let Reach { free, extent, pages, covered, active } = *reach;
     let body = resp.rect;
     let to_page = |pan: Vec2, zoom: f32, s: Pos2| (pan + (s - body.min) / zoom).to_pos2();
     // Zoom about the pointer (Ctrl or ⌘ with the wheel, or a pinch); the wheel alone and a drag pan.
@@ -452,7 +516,7 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, free: Re
     }
     // With the view focused, the arrows pan (they stay with the view instead of moving focus) and
     // + and - zoom about its centre.
-    if resp.has_focus() {
+    if resp.has_focus() && !covered {
         let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
         let (left, right, up, down, zoom_in, zoom_out) = ui.input(|i| {
@@ -496,8 +560,10 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, free: Re
         ov.pan = vec2(keep(pan.x, extent.min.x, extent.max.x, view.x), keep(pan.y, extent.min.y, extent.max.y, view.y)) - inset;
     }
     // Page Up and Page Down turn both pages, while the view or nothing else has the keyboard.
-    if resp.has_focus() || !ui.ctx().egui_wants_keyboard_input() {
-        let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::PageUp), i.key_pressed(egui::Key::PageDown)));
+    // (With Ctrl or ⌘ they are the tab's own next and previous page, which the overlay follows.)
+    if !covered && (resp.has_focus() || active && !ui.ctx().egui_wants_keyboard_input()) {
+        let pressed = |i: &egui::InputState, key| i.modifiers.is_none() && i.key_pressed(key);
+        let (up, down) = ui.input(|i| (pressed(i, egui::Key::PageUp), pressed(i, egui::Key::PageDown)));
         if up {
             ov.turn(-1, pages);
         } else if down {
@@ -511,22 +577,27 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, free: Re
     zoom
 }
 
+/// The scale to draw `wanted` display points at: `scale`, or less where the picture would hold too
+/// many pixels or be too long on a side for the engine or for the GPU's textures (`max_side`).
+fn render_scale(wanted: Vec2, mut scale: f32, max_side: usize) -> f32 {
+    let px = wanted.x * scale * wanted.y * scale;
+    if px > MAX_RENDER_PIXELS {
+        scale *= (MAX_RENDER_PIXELS / px).sqrt();
+    }
+    // A pixel to spare, as the picture's sides are rounded up.
+    let most = (MAX_RENDER_SIDE.min(max_side as f32) - 1.0).max(1.0);
+    let side = wanted.x.max(wanted.y) * scale;
+    if side > most { scale * most / side } else { scale }
+}
+
 /// Ask for the render the view wants once it has settled, and take a finished one.
 fn schedule_render(ov: &mut OverlayView, ui: &egui::Ui, body: Rect, extent: Rect, zoom: f32) {
     // The render the view wants: what shows, and a margin around it for panning.
     let ppp = ui.ctx().pixels_per_point();
-    let mut scale = zoom * ppp;
     let visible = Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom);
     let wanted = visible.expand2(visible.size() * 0.25).intersect(extent);
     if wanted.is_positive() {
-        let px = wanted.width() * scale * wanted.height() * scale;
-        if px > MAX_RENDER_PIXELS {
-            scale *= (MAX_RENDER_PIXELS / px).sqrt();
-        }
-        let side = wanted.width().max(wanted.height()) * scale;
-        if side > MAX_RENDER_SIDE {
-            scale *= MAX_RENDER_SIDE / side;
-        }
+        let scale = render_scale(wanted.size(), zoom * ppp, ui.input(|i| i.max_texture_side));
         let origin = [f64::from((wanted.min.x * scale).floor()), f64::from((wanted.min.y * scale).floor())];
         let size = [(wanted.width() * scale).ceil().max(1.0) as u32, (wanted.height() * scale).ceil().max(1.0) as u32];
         let req =
@@ -563,7 +634,7 @@ fn rgb([r, g, b]: [u8; 3]) -> Color32 {
 }
 
 /// The strip at the top of `area`: which file is which colour, the page pair, and Fit, laid out
-/// within `clear`. Returns the strip, as tall as its tallest control needs.
+/// within `clear`, then what the render couldn't draw. Returns the strip, as tall as that needs.
 fn caption_bar(ui: &mut egui::Ui, t: &Paint, area: Rect, clear: egui::Rangef, names: &[String; 2], ov: &mut OverlayView, pages: [usize; 2]) -> Rect {
     let ground = ui.painter().add(egui::Shape::Noop);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_x_y_ranges(clear, area.y_range()).shrink2(vec2(10.0, 2.0))));
@@ -586,6 +657,9 @@ fn caption_bar(ui: &mut egui::Ui, t: &Paint, area: Rect, clear: egui::Rangef, na
             ov.zoom = None;
         }
     });
+    if let Some(said) = &ov.render_note {
+        Text::new(said.clone()).role(TypeRole::Caption).show(&mut child);
+    }
     let strip = Rect::from_min_max(area.min, pos2(area.max.x, (child.min_rect().max.y + 2.0).min(area.max.y)));
     ui.painter().set(ground, egui::Shape::rect_filled(strip, 0.0, t.panel));
     strip
@@ -608,7 +682,7 @@ pub(crate) fn panel_section(ui: &mut egui::Ui, ov: &OverlayView, pages: [usize; 
     if picked != [ov.old_page, ov.new_page] {
         action = Some(OverlayAction::Pages(picked[0], picked[1]));
     }
-    for note in [&ov.note, &ov.render_note].into_iter().flatten() {
+    if let Some(note) = &ov.note {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
     }
     Text::new(tl!("Black is in both; red only in the old, teal only in the new.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
@@ -629,6 +703,37 @@ mod tests {
         assert!(!ov.turn(-1, [5, 4]), "nothing before the first page");
         let mut ov = OverlayView::of_pages(3, 3);
         assert!(!ov.turn(1, [5, 4]), "the new file's last page stops both");
+    }
+
+    #[test]
+    fn a_shorter_old_file_keeps_its_pairing_past_its_end() {
+        let mut ov = OverlayView::of_pages(0, 0);
+        let mut pairs = Vec::new();
+        for by in [1, 1, 1, 1, 1, -1, -1, -1, -1, -1] {
+            assert!(ov.turn(by, [3, 6]));
+            pairs.push((ov.old_page, ov.new_page));
+        }
+        assert_eq!(pairs, [(1, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 4), (2, 3), (2, 2), (1, 1), (0, 0)]);
+        // A pair picked in the page boxes keeps its own distance, the old file's end included.
+        ov.act(OverlayAction::Pages(5, 0));
+        assert!(ov.turn(1, [6, 6]) && ov.turn(-1, [6, 6]));
+        assert_eq!((ov.old_page, ov.new_page), (5, 0));
+        // Opened past the old file's end, it goes back to like pages.
+        let mut ov = OverlayView::at_page(4, [3, 6]);
+        assert_eq!((ov.old_page, ov.new_page), (2, 4));
+        assert!(ov.turn(-3, [3, 6]));
+        assert_eq!((ov.old_page, ov.new_page), (1, 1));
+    }
+
+    #[test]
+    fn a_render_fits_the_gpus_textures_and_the_engine() {
+        for (wanted, max_side) in [(vec2(3000.0, 700.0), 2048), (vec2(700.3, 3000.7), 4096), (vec2(5000.0, 100.0), 32_768)] {
+            let scale = render_scale(wanted, 40.0, max_side);
+            let [w, h] = [wanted.x, wanted.y].map(|v| (v * scale).ceil());
+            let most = (max_side as f32).min(MAX_RENDER_SIDE);
+            assert!(w <= most && h <= most && w.max(h) > most * 0.9, "{w} x {h} within {most}");
+        }
+        assert_eq!(render_scale(vec2(600.0, 800.0), 1.5, 8192), 1.5, "a view that fits is drawn at its own scale");
     }
 
     #[test]
@@ -660,12 +765,39 @@ mod tests {
         let image = OverlayImage { request, width: 1, height: 1, rgba: vec![255; 4], errors: Vec::new(), warnings: Vec::new() };
         ov.finish(&ctx, image.clone());
         assert!(ov.rendered().is_some() && ov.render_note.is_none());
-        let next = OverlayRequest { new_page: 1, ..request };
+        let next = OverlayRequest { origin: [1.0, 0.0], ..request };
         assert!(!ov.has(&next));
         let failed = OverlayImage { request: next, width: 0, height: 0, rgba: Vec::new(), errors: vec!["no".into()], ..image };
         ov.finish(&ctx, failed);
-        assert!(ov.rendered().is_none(), "the page before doesn't stand in for one that can't be drawn");
+        assert!(ov.rendered().is_none(), "the view before doesn't stand in for one that can't be drawn");
         assert!(ov.has(&next), "not asked for again");
         assert_eq!(ov.render_note.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn only_a_render_of_the_pages_shown_is_taken_with_all_it_met() {
+        let ctx = egui::Context::default();
+        let mut ov = OverlayView::default();
+        let request = OverlayRequest {
+            old_page: 0,
+            new_page: 0,
+            scale: 1.0,
+            origin: [0.0, 0.0],
+            size: [1, 1],
+            placement: Placement::default(),
+            style: ov.style,
+        };
+        let warning = pdfcraft_engine::overlay::OverlayWarning { old: false, page: 0, warning: pdfcraft_render::RenderWarning::ContentTruncated };
+        let image = OverlayImage { request, width: 1, height: 1, rgba: vec![255; 4], errors: vec!["old: no".into()], warnings: vec![warning] };
+        ov.finish(&ctx, image.clone());
+        assert!(ov.rendered().is_some());
+        assert!(ov.render_note.as_deref().is_some_and(|n| n.starts_with("old: no\n") && n.contains("left out")), "{:?}", ov.render_note);
+        // Another pair, by the page boxes: the picture and its note go, and one still being drawn
+        // when the pages changed is dropped.
+        ov.pending = Some(request);
+        ov.act(OverlayAction::Pages(1, 1));
+        assert!(ov.rendered().is_none() && ov.render_note.is_none());
+        ov.finish(&ctx, image);
+        assert!(ov.rendered().is_none() && ov.render_note.is_none() && ov.pending.is_none());
     }
 }

@@ -649,10 +649,14 @@ impl PdfCraftApp {
                 }
             }
             "view.first_page" | "view.last_page" | "view.next_page" | "view.previous_page" => {
+                // A step is taken by the page view as it draws; the overlay stands in its place.
+                let overlay = active.is_some_and(|i| crate::overlay_ui::shown_for(self, i));
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     match id {
                         "view.first_page" => v.go_to_page(0),
                         "view.last_page" => v.go_to_end(),
+                        "view.next_page" if overlay => v.go_to_page(v.current().saturating_add(1)),
+                        "view.previous_page" if overlay => v.go_to_page(v.current().saturating_sub(1)),
                         // A step turns a whole spread in two-page view.
                         "view.next_page" => v.step_page(true),
                         _ => v.step_page(false),

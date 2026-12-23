@@ -19,8 +19,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::sections::Section;
 use craft::ui::style::DataColor;
 use egui::Color32;
-use pdfcraft_engine::DocId;
 use pdfcraft_engine::compare::{Comparison, Kind};
+use pdfcraft_engine::{DocId, Session};
 
 use crate::{PdfCraftApp, RightPanel};
 
@@ -54,9 +54,13 @@ pub struct CompareState {
     /// Overlay: the old file's page drawn over the new one's, each in its own colour, in place of
     /// the page area. Takes the place of side by side while it is on.
     pub overlay: Option<crate::overlay_ui::OverlayView>,
-    /// How many pages each file has.
-    pub old_pages: usize,
-    pub new_pages: usize,
+}
+
+impl CompareState {
+    /// How many pages each file has now (old, new); none once it is closed.
+    pub(crate) fn page_counts(&self, session: &Session) -> [usize; 2] {
+        [self.old, self.new].map(|id| session.get(id).map_or(0, |d| d.info.pages.len()))
+    }
 }
 
 /// Visual differences are shaded orange.
@@ -205,7 +209,7 @@ fn count_row(ui: &mut egui::Ui, colour: Color32, n: usize, kind: &str) {
 }
 
 /// The Compare panel, a dock body.
-pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) -> Option<PanelAction> {
+pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, session: &Session, id: DocId) -> Option<PanelAction> {
     let Some(s) = state.as_ref().filter(|s| s.new == id) else {
         Notice::new(Tone::Info, tl!("Compare this file with an older version: Compare files… in All tools.").to_string()).show(ui);
         return None;
@@ -248,7 +252,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
             action = Some(if picked == 1 { PanelAction::Overlay } else { PanelAction::SideBySide(picked == 0) });
         }
         if let Some(ov) = &s.overlay
-            && let Some(a) = crate::overlay_ui::panel_section(ui, ov, [s.old_pages, s.new_pages])
+            && let Some(a) = crate::overlay_ui::panel_section(ui, ov, s.page_counts(session))
         {
             action = Some(PanelAction::OverlayDo(a));
         }
@@ -335,8 +339,6 @@ impl PdfCraftApp {
                     show_text: true,
                     show_visual: true,
                     overlay: None,
-                    old_pages,
-                    new_pages: self.session.get(new).map_or(0, |d| d.info.pages.len()),
                 });
                 self.shade_compare(i);
                 self.set_right(Some(RightPanel::Compare));
@@ -362,6 +364,10 @@ impl PdfCraftApp {
                 let rect = ch.new.rects.first().copied().or(ch.new.near).unwrap_or_default();
                 let page = ch.new.page;
                 let old_target = (ch.old.page, ch.old.rects.first().copied().or(ch.old.near).unwrap_or_default());
+                // The overlay shows the change's own two pages, whatever pair it was on.
+                if let Some(ov) = s.overlay.as_mut() {
+                    ov.act(crate::overlay_ui::OverlayAction::Pages(old_target.0, page));
+                }
                 let v = &mut self.views[index];
                 v.go_to_page(page);
                 v.session.flash = Some((page, rect.map(|x| x as f32), 0.0));
@@ -380,8 +386,7 @@ impl PdfCraftApp {
                 if s.overlay.is_none() {
                     // The page in view first, on both sides.
                     let page = self.views.get(index).map_or(0, |v| v.view.current);
-                    let old_page = page.min(s.old_pages.saturating_sub(1));
-                    s.overlay = Some(crate::overlay_ui::OverlayView::of_pages(old_page, page));
+                    s.overlay = Some(crate::overlay_ui::OverlayView::at_page(page, s.page_counts(&self.session)));
                 }
             }
             PanelAction::OverlayDo(a) => {

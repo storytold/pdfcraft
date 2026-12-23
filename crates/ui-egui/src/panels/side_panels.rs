@@ -841,6 +841,7 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
         ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
         if let Some(i) = app.active {
             match crate::compare_ui::side_by_side(app, i) {
+                _ if crate::overlay_ui::shown_for(app, i) => crate::overlay_ui::area(app, i, ui),
                 Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
                 None => crate::canvas::document_area(app, i, ui),
             }
