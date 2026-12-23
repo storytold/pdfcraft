@@ -148,7 +148,9 @@ impl PdfCraftApp {
                 }
                 if let Some(reason) = simulation_warning {
                     let off = tl!("Simulation profile off");
-                    let detail = crate::i18n::fmt(tl!("Couldn't simulate the output intent: {e}"), &[("e", &reason)]);
+                    // A tab in the background reloads too: say which document lost it.
+                    let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
+                    let detail = crate::i18n::fmt(tl!("Couldn't simulate the output intent of {name}: {e}"), &[("name", &name), ("e", &reason)]);
                     self.notify(format!("{off}\n{detail}"));
                 }
             }
@@ -289,7 +291,9 @@ mod tests {
         assert_eq!(doc.info.pages.len(), 2);
         assert!(app.session.simulation_profile(id).is_none());
         let reason = doc.output_intent_profile().unwrap_err();
-        let notice = craft::ui::notices::PostedNotice::new(format!("Simulation profile off\nCouldn't simulate the output intent: {reason}"));
+        let name = &doc.name;
+        let notice =
+            craft::ui::notices::PostedNotice::new(format!("Simulation profile off\nCouldn't simulate the output intent of {name}: {reason}"));
         assert!(app.posted_notices.contains(&notice), "{:?}", app.posted_notices);
     }
 
