@@ -3592,6 +3592,47 @@ fn line_types_are_dashed_borders_that_follow_the_weight() {
     assert!(set_style(&mut doc, 0, note, line(LineType::Dashed), &meta("")).is_err());
 }
 
+/// A line type is drawn with flat ends, so its gaps are as wide as its pattern says also on lines and drawings, whose
+/// ends are otherwise round. Another program's dash keeps the round ends: a dash of no length is a dot by them.
+#[test]
+fn line_types_keep_their_gaps_on_lines_and_drawings() {
+    let kinds = [
+        "/Subtype /Line /L [10 50 90 50] /LE [/None /OpenArrow]",
+        "/Subtype /PolyLine /Vertices [10 10 50 90 90 10] /LE [/None /OpenArrow]",
+        "/Subtype /Polygon /Vertices [10 10 50 90 90 10]",
+        "/Subtype /Ink /InkList [[10 10 50 90 90 10]]",
+    ];
+    for kind in kinds {
+        let drawn = |line: &str| content_of(&format!("<< /Type /Annot {kind} /Rect [0 0 100 100] /C [1 0 0] {line} >>"));
+        let ours = drawn("/BS << /W 2 /S /D /D [2 3] >> /PCLineType /dotted");
+        assert!(ours.contains("0 J [2 3] 0 d\n"), "{ours}");
+        if kind.contains("/LE") {
+            let end = ours.find("1 J [] 0 d\n").expect("the ending is solid with round ends");
+            assert!(ours[end..].contains("S\n"), "{ours}");
+        }
+        for other in ["/BS << /W 2 /S /D /D [2 3] >>", "/BS << /W 2 /S /D /D [0 4] >>"] {
+            assert!(!drawn(other).contains("0 J"), "{other}");
+        }
+    }
+}
+
+/// A new line type leaves a drawing's box as it is, also one that hugs its strokes; only a new weight needs room.
+#[test]
+fn a_line_type_leaves_a_drawings_box_alone() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 600] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Ink /Rect [10 10 90 90] /C [1 0 0] /InkList [[10 10 50 90 90 10]] /BS << /W 1 >> >>",
+    ]);
+    let rect = |doc: &Document| list(doc, 0)[0].get(b"Rect").cloned();
+    let before = rect(&doc);
+    set_style(&mut doc, 0, 0, StyleChange { line: Some(LineType::Dashed), ..Default::default() }, &meta("")).unwrap();
+    assert_eq!(rect(&doc), before);
+    set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(6.0), None), &meta("")).unwrap();
+    assert_ne!(rect(&doc), before);
+}
+
 /// A callout's leader line takes its box's line type, and its arrowhead stays solid.
 #[test]
 fn a_callouts_leader_takes_its_line_type() {

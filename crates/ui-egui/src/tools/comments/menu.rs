@@ -403,9 +403,12 @@ pub(crate) fn quick_bar_controls(
                 if w != style.width {
                     prefs.set_width(tool, w);
                 }
+                if !tool.has_line() {
+                    return false;
+                }
                 // Pen weights as drawings name them.
                 let pens: Vec<Entry<String>> = PENS_MM.iter().map(|mm| Entry::new(mm.to_string(), mm.to_string())).collect();
-                let on = PENS_MM.iter().find(|mm| (pen_points(**mm) - shown_width).abs() < 0.01).map_or_else(String::new, ToString::to_string);
+                let on = PENS_MM.iter().find(|mm| (pen_points(**mm) - shown_width).abs() < 0.001).map_or_else(String::new, ToString::to_string);
                 let mut pen = None;
                 Field::new(tl!("Pen weight (mm)")).show(ui, |ui, _| {
                     pen = Segmented::new(tl!("Pen weight (mm)"), Bind::given(on.clone()), &pens).show(ui).value().cloned();

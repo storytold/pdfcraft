@@ -287,6 +287,12 @@ impl CommentTool {
         self.draws() || self.clicks_points() || matches!(self, Self::TextBox | Self::Callout)
     }
 
+    /// Whether the pen weights and line types apply: tools that make a comment with a line, so not the Eraser, whose
+    /// thickness is its own size.
+    pub fn has_line(self) -> bool {
+        self.has_width() && self.kind().is_some()
+    }
+
     /// Text comments may have no border while retaining visible text or fill.
     fn min_width(self) -> f64 {
         if matches!(self, Self::TextBox | Self::Callout) { 0.0 } else { 0.5 }
@@ -430,7 +436,7 @@ impl CommentPrefs {
 
     /// The tool's line type, where it draws a line.
     pub fn set_line(&mut self, tool: CommentTool, line: pdfcraft_engine::LineType) {
-        if tool.has_width()
+        if tool.has_line()
             && let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool)
         {
             s.line = line;

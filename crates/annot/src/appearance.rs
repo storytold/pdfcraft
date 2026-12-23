@@ -404,11 +404,16 @@ pub(crate) fn dash_lengths(d: &Dict) -> Option<Vec<f64>> {
     }
 }
 
-/// The dash pattern operator for a dashed border ([`dash_lengths`]), if any.
+/// The dash pattern operator for a dashed border ([`dash_lengths`]), if any. A line type of ours is drawn with flat
+/// ends: round ones would lengthen every dash by the line's width and all but close the gaps. [`SOLID`] ends it.
 fn dash(d: &Dict) -> String {
     let Some(arr) = dash_lengths(d) else { return String::new() };
-    format!("[{}] 0 d\n", arr.iter().map(|x| n(*x)).collect::<Vec<_>>().join(" "))
+    let flat = if crate::LineType::marked(d, &arr, border_width(d)).is_some() { "0 J " } else { "" };
+    format!("{flat}[{}] 0 d\n", arr.iter().map(|x| n(*x)).collect::<Vec<_>>().join(" "))
 }
+
+/// Back to a solid line with round ends, for the endings of a line that took a [`dash`].
+const SOLID: &str = "1 J [] 0 d\n";
 
 fn rg(c: Rgb) -> String {
     format!("{} {} {} rg\n", n(c[0]), n(c[1]), n(c[2]))
@@ -1179,7 +1184,7 @@ fn draw_line(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
     for [s, e] in layout.leaders.iter().chain(&layout.strokes).chain(&layout.tick) {
         c.push_str(&format!("{} {} m {} {} l S\n", n(s.0), n(s.1), n(e.0), n(e.1)));
     }
-    c.push_str("[] 0 d\n");
+    c.push_str(SOLID);
     for (end, (tip, from)) in ends.iter().zip([(p, q), (q, p)]) {
         if !line_end(c, end, tip, from, w) {
             return None;
@@ -1252,7 +1257,7 @@ fn draw_polygon(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing
         let (Some(&tip0), Some(&from0)) = (pts.first(), pts.get(1)) else { return None };
         let (Some(&tip1), Some(&from1)) = (pts.last(), pts.get(pts.len().saturating_sub(2))) else { return None };
         let fill = interior_color(d, Some(col)).unwrap_or(col);
-        c.push_str(&format!("[] 0 d\n{}", rg(fill)));
+        c.push_str(&format!("{SOLID}{}", rg(fill)));
         if !line_end(c, start, tip0, from0, w) || !line_end(c, end, tip1, from1, w) {
             return None;
         }
@@ -1584,7 +1589,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
             for (i, p) in pts.iter().enumerate() {
                 c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
             }
-            c.push_str("S\n[] 0 d\n");
+            c.push_str(&format!("S\n{SOLID}"));
             if !line_end(&mut c, &end, pts[0], pts[1], lw) {
                 return None;
             }

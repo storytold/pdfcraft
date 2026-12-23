@@ -2087,6 +2087,23 @@ fn a_shape_takes_a_pen_weight_and_a_line_type() {
     assert_eq!(restored.comment_prefs.style(CommentTool::Rectangle).line, LineType::Dashed);
 }
 
+/// The Eraser's thickness is its own size: it has no pen weights and no line type.
+#[test]
+fn the_eraser_has_a_thickness_and_no_line_type() {
+    use pdfcraft_engine::LineType;
+    use pdfcraft_ui_egui::comments::CommentTool;
+    for (tool, line) in [("square", true), ("eraser", false)] {
+        let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", tool).unwrap());
+        h.get_by_label("Line thickness").click();
+        h.run_steps(3);
+        assert_eq!((h.query_by_label("0.7").is_some(), h.query_by_label("Dashed").is_some()), (line, line), "{tool}");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Slider, "Line thickness").is_some(), "{tool}");
+    }
+    let mut app = crate::control::new_app();
+    app.comment_prefs.set_line(CommentTool::Eraser, LineType::Dashed);
+    assert_eq!(app.comment_prefs.style(CommentTool::Eraser).line, LineType::Solid);
+}
+
 /// A filled rectangle's line and fill, and a text box's text, border and fill, each take an
 /// opacity of their own in Properties; Make Properties Default carries them into the tool, so
 /// the next rectangle is drawn with a see-through fill and an opaque line.

@@ -1458,7 +1458,8 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             }
             d.set(b"BS".to_vec(), Object::Dict(bs));
             d.remove(b"Border");
-            if d.name(b"Subtype") == Some(b"Ink")
+            if width.is_some()
+                && d.name(b"Subtype") == Some(b"Ink")
                 && let Some(rect) = ink_rect_for_width(d, old_w, w)
             {
                 d.set(b"Rect".to_vec(), num_array(&rect));
