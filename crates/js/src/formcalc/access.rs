@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendant_instances, instances,
     resolve_som,
 };
 
@@ -33,9 +33,12 @@ impl Interp<'_> {
         Ok(())
     }
 
-    /// `more` nodes into `out`, each once, never past [`MAX_LIST`].
+    /// `more` nodes into `out`, each once, never past [`MAX_LIST`]. Every node visited costs a
+    /// step, kept or not, and the call itself one more: a search that matches nothing still
+    /// costs work when it is repeated over a long list.
     pub(super) fn gather(&mut self, out: &mut Vec<usize>, seen: &mut HashSet<usize>, more: impl IntoIterator<Item = usize>) -> R<()> {
         for i in more {
+            self.step()?;
             if seen.insert(i) {
                 out.push(i);
                 if out.len() > MAX_LIST {
@@ -43,7 +46,7 @@ impl Interp<'_> {
                 }
             }
         }
-        self.charge(1)
+        self.step()
     }
 
     /// The nodes of `v`, each once.
@@ -263,7 +266,7 @@ impl Interp<'_> {
             }),
             Val::Layout => Ok(Val::Sink),
             Val::Event => Ok(match name.to_ascii_lowercase().as_str() {
-                "name" => Val::Str(self.event.activity.clone()),
+                "name" => Val::Str(self.event.script_name().to_owned()),
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
                 "prevtext" => Val::Str(self.event.prev_text.clone()),
                 "change" => Val::Str(String::new()),
@@ -294,8 +297,10 @@ impl Interp<'_> {
         }
     }
 
-    /// `v` onto `out`: a node only once, never past [`MAX_LIST`].
+    /// `v` onto `out`: a node only once, never past [`MAX_LIST`]. A duplicate costs its step
+    /// too: `all` on a list of same-named siblings makes one for every pair.
     fn list_push(&mut self, out: &mut Vec<Val>, seen: &mut HashSet<usize>, v: Val) -> R<()> {
+        self.step()?;
         if let Val::Node(i) = v
             && !seen.insert(i)
         {
@@ -305,7 +310,7 @@ impl Interp<'_> {
         if out.len() > MAX_LIST {
             return Err(LIST_TOO_LONG.into());
         }
-        self.charge(1)
+        Ok(())
     }
 
     /// Property `name` of form object `i` as FormCalc reads it: its value, attributes,
@@ -424,7 +429,7 @@ impl Interp<'_> {
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
                 }
             }
             other => {

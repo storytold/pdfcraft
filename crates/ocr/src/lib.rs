@@ -20,17 +20,24 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod addon_manifest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod addons;
 pub mod confidence;
+pub mod languages;
 pub mod merge;
 mod ocrs;
+mod pitch;
 pub mod preprocess;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tesseract;
+mod tiles;
 
 pub use confidence::{ConfidenceBand, band_for, is_suspect, low_confidence};
 pub use merge::{MergeStrategy, StrategyOutcome, mean_confidence, recognize_with_strategy, rover_merge};
 pub use ocrs::{
-    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
+    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, MODEL_PAIRS, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL,
+    RECOGNITION_MODEL_SHA256,
 };
 
 pub use pdfcraft_fonts::TextPlan;
@@ -145,11 +152,31 @@ impl OcrImage {
     }
 }
 
+/// How a word's glyphs are turned in the image it was recognised in. A box alone cannot say:
+/// a word turned a quarter has its baseline along one of the box's side edges. The reading
+/// order along the baseline follows from the script; the orders below are those of
+/// left-to-right text, and a right-to-left word turned the same way reads the opposite way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordDirection {
+    /// Upright, the letters' tops up: left-to-right text reads left to right along the box's
+    /// bottom edge.
+    #[default]
+    Across,
+    /// Turned a quarter clockwise, the letters' tops toward the right: left-to-right text reads
+    /// top to bottom along the box's left edge.
+    Down,
+    /// Turned a quarter counter-clockwise, the letters' tops toward the left: left-to-right
+    /// text reads bottom to top along the box's right edge.
+    Up,
+}
+
 /// A recognised word: its text and its box in image pixels `[left, top, right, bottom]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
     pub rect: [f32; 4],
+    /// How the word is turned inside `rect` (upright unless the engine says otherwise).
+    pub direction: WordDirection,
     /// How sure the engine is, 0–100, when it reports a confidence at all (`None`: the ocrs
     /// engine does not).
     pub confidence: Option<f32>,
@@ -160,7 +187,13 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, rect: [f32; 4], source: &str) -> Word {
-        Word { text: text.into(), rect, confidence: None, source: source.into() }
+        Word { text: text.into(), rect, direction: WordDirection::Across, confidence: None, source: source.into() }
+    }
+
+    /// Set the reading direction (builder style).
+    pub fn with_direction(mut self, direction: WordDirection) -> Word {
+        self.direction = direction;
+        self
     }
 
     /// Set the confidence (builder style), clamped to the documented 0–100 scale (a negative
@@ -214,13 +247,17 @@ pub trait Recognizer: Send + Sync {
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError>;
 }
 
-/// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the
-/// vectors along its bottom edge (`across`, left → right as read) and its left edge (`up`).
+/// A word placed on a page, in PDF user space: where its baseline starts (`origin`), the
+/// vector along the baseline (`across`) and the vector to the letters' tops (`up`). The last
+/// two span the word's box, whichever way the word is turned ([`WordDirection`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedWord {
     pub text: String,
+    /// The corner of the box where the baseline starts.
     pub origin: [f64; 2],
+    /// From `origin` along the baseline to the box's next corner.
     pub across: [f64; 2],
+    /// From `origin` toward the letters' tops, to the box's other neighbouring corner.
     pub up: [f64; 2],
     /// Confidence 0–100, when the engine reported one.
     pub confidence: Option<f32>,
@@ -230,17 +267,24 @@ pub struct PlacedWord {
 
 impl PlacedWord {
     /// Place a pixel-space word with `to_user`, which maps an image pixel (x right, y down) to
-    /// user space.
+    /// user space. The word's [`WordDirection`] picks the corner its baseline starts at and
+    /// the edge it runs along, so a word read sideways stays sideways (#7254).
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
         let [l, t, r, b] = word.rect;
-        let o = to_user(l, b);
-        let br = to_user(r, b);
-        let tl = to_user(l, t);
+        // The baseline's start and end, and the top of the first letter, in pixels.
+        let (start, end, top) = match word.direction {
+            WordDirection::Across => ((l, b), (r, b), (l, t)),
+            WordDirection::Down => ((l, t), (l, b), (r, t)),
+            WordDirection::Up => ((r, b), (r, t), (l, b)),
+        };
+        let o = to_user(start.0, start.1);
+        let end = to_user(end.0, end.1);
+        let top = to_user(top.0, top.1);
         PlacedWord {
             text: word.text.clone(),
             origin: o,
-            across: [br[0] - o[0], br[1] - o[1]],
-            up: [tl[0] - o[0], tl[1] - o[1]],
+            across: [end[0] - o[0], end[1] - o[1]],
+            up: [top[0] - o[0], top[1] - o[1]],
             confidence: word.confidence,
             source: word.source.clone(),
         }
@@ -307,9 +351,10 @@ fn planned_runs(plan: &pdfcraft_fonts::TextPlan, word: usize) -> Option<(Vec<Pla
 /// Page content that writes `words` as VISIBLE text at their original boxes: the
 /// editable-text output's page content. WinAnsi words are set in `/PCHelv` (standard
 /// Helvetica); words with characters beyond WinAnsi are set in the plan's Type3 fonts, one run
-/// per font. Each word fills its box — the font size comes from the box height and the
-/// horizontal scaling is computed from the real advances of the font that draws the word
-/// (Helvetica's approximated, the Type3 faces' exact) and emitted as an explicit `Tz`
+/// per font. Each word fills its box — the font size comes from the box's extent across the
+/// baseline (the length of `up`: its height for an upright word, its width for a sideways one),
+/// and the horizontal scaling is computed from the real advances of the font that draws the
+/// word (Helvetica's approximated, the Type3 faces' exact) and emitted as an explicit `Tz`
 /// percentage. Words whose box is empty (or whose text has no measurable width) are skipped; a
 /// page that ends up with nothing simply shows nothing.
 pub fn visible_text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<u8> {
@@ -351,7 +396,8 @@ pub fn visible_text_layer_at(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPl
         // Horizontal scaling as a percentage of the natural advance at this size, so the word
         // lands exactly on its box (100 = no scaling; a long box on a short word stretches it).
         let tz = (across / natural * 100.0).max(1.0);
-        // The baseline sits above the box's bottom edge by the descender depth.
+        // The baseline sits the descender depth in from the box's edge below the letters,
+        // toward their tops.
         let o = [w.origin[0] + vx * DESCENT * size, w.origin[1] + vy * DESCENT * size];
         out.extend_from_slice(format!("{} Tz ", num(tz)).as_bytes());
         match &runs {
@@ -469,6 +515,10 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
 /// The recognised lines as JSON, `[[["word", left, top, right, bottom], …], …]`, with the
 /// word's confidence as a sixth item when it has one: how the web build's OCR workers send what
 /// they found back to the page.
+///
+/// The format carries upright words only: [`Word::direction`] is not written, and
+/// [`lines_from_json`] reads every word back as [`WordDirection::Across`]. A caller whose
+/// engine reports turned words would lose the turn.
 pub fn lines_to_json(lines: &[Line]) -> String {
     let word = |w: &Word| {
         let mut items = vec![serde_json::json!(w.text), w.rect[0].into(), w.rect[1].into(), w.rect[2].into(), w.rect[3].into()];
@@ -805,6 +855,20 @@ mod tests {
         assert_eq!(w.up, [-10.0, 0.0]);
     }
 
+    /// #7254: a word read sideways runs along its box's long edge, its letters' tops on the
+    /// side the turn puts them; an upright word is placed as before.
+    #[test]
+    fn sideways_words_run_along_their_long_edge() {
+        let to_user = |x: f32, y: f32| [x as f64, y as f64];
+        let down = Word::new("ALPHA", [10.0, 20.0, 22.0, 100.0], "tesseract").with_direction(WordDirection::Down);
+        let w = PlacedWord::place(&down, to_user);
+        assert_eq!((w.origin, w.across, w.up), ([10.0, 20.0], [0.0, 80.0], [12.0, 0.0]));
+        let w = PlacedWord::place(&down.with_direction(WordDirection::Up), to_user);
+        assert_eq!((w.origin, w.across, w.up), ([22.0, 100.0], [0.0, -80.0], [-12.0, 0.0]));
+        let w = PlacedWord::place(&Word::new("ALPHA", [10.0, 20.0, 90.0, 32.0], "ocrs"), to_user);
+        assert_eq!((w.origin, w.across, w.up), ([10.0, 32.0], [80.0, 0.0], [0.0, -12.0]));
+    }
+
     /// #103: every release package's layout puts the models where the installed app looks.
     /// Mirrors packaging/{windows/package.ps1,macos/package.sh,linux/package.sh,freebsd/package.sh}.
     #[test]
@@ -866,6 +930,38 @@ mod tests {
         let word = lines.iter().flat_map(|l| &l.words).find(|w| w.text.contains("HELL")).unwrap();
         assert!(word.rect[0] >= 10.0 && word.rect[0] < 60.0, "{word:?}");
     }
+
+    /// A large page with small print: shrunk whole to the detector's input, its letters are too
+    /// small to find; in tiles they are found. The words come back in page pixels, once each,
+    /// also where they lie in the overlap of two tiles or across a cut.
+    #[test]
+    fn finds_small_print_on_a_large_page() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        assert_eq!(ocr.detector_input, Some((600, 800)), "the tiling rule assumes the ocrs detector");
+        let (w, h, dot) = (2480u32, 3508u32, DOT);
+        // An A4 page at 300 dpi is cut at x = 1240 and y = 1754, its tiles overlapping by 99 and
+        // 140 pixels around the cuts. The lines lie: in one tile only; across the vertical cut;
+        // half in the overlap left of it; across the horizontal cut.
+        let at = [(300, 400), (1170, 1000), (1100, 2500), (300, 1748)];
+        let px = test_image::hello_on(w, h, dot, &at);
+        let lines = ocr.recognize(&px, w, h).unwrap();
+        let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
+        // Two words per line, each once: none lost, none doubled where tiles overlap. The letters
+        // are tiny and blocky, so the text itself may be a letter off ("HFLLO").
+        assert_eq!(words.len(), 2 * at.len(), "{lines:?}");
+        for (x, y) in at {
+            let near = |w: &&&Word| (w.rect[0] - x as f32).abs() < 4.0 * dot as f32 && (w.rect[1] - y as f32).abs() < 4.0 * dot as f32;
+            assert_eq!(words.iter().filter(near).count(), 1, "no first word at ({x}, {y}): {lines:?}");
+        }
+        assert!(words.iter().any(|w| w.text == "HELLO"), "{lines:?}");
+    }
+
+    /// The letter size of [`finds_small_print_on_a_large_page`], in pixels per dot of a 5×7 letter.
+    const DOT: u32 = 2;
 
     /// The recognised words name their engine.
     #[test]
@@ -994,6 +1090,14 @@ mod tests {
     mod test_image {
         /// "HELLO WORLD" drawn with blocky 5×7 letters, 4 pixels per dot, black on white.
         pub fn hello() -> (u32, u32, Vec<u8>) {
+            let (dot, x0, y0) = (4u32, 40u32, 40u32);
+            let (w, h) = (x0 * 2 + 11 * 6 * dot, y0 * 2 + 7 * dot);
+            (w, h, hello_on(w, h, dot, &[(x0, y0)]))
+        }
+
+        /// A white `w` × `h` page with "HELLO WORLD" at each of `at` (top left corner), `dot`
+        /// pixels per dot of the letters.
+        pub fn hello_on(w: u32, h: u32, dot: u32, at: &[(u32, u32)]) -> Vec<u8> {
             const GLYPHS: &[(char, [&str; 7])] = &[
                 ('H', ["X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"]),
                 ('E', ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX"]),
@@ -1004,10 +1108,8 @@ mod tests {
                 ('D', ["XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX."]),
             ];
             let text = "HELLO WORLD";
-            let (dot, x0, y0) = (4u32, 40u32, 40u32);
-            let (w, h) = (x0 * 2 + text.len() as u32 * 6 * dot, y0 * 2 + 7 * dot);
             let mut px = vec![255u8; (w * h * 4) as usize];
-            for (i, c) in text.chars().enumerate() {
+            for ((i, c), &(x0, y0)) in at.iter().flat_map(|p| text.chars().enumerate().map(move |c| (c, p))) {
                 let Some((_, rows)) = GLYPHS.iter().find(|g| g.0 == c) else { continue };
                 for (ry, row) in rows.iter().enumerate() {
                     for (rx, b) in row.bytes().enumerate() {
@@ -1025,7 +1127,7 @@ mod tests {
                     }
                 }
             }
-            (w, h, px)
+            px
         }
     }
 }
