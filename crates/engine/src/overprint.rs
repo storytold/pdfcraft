@@ -1,8 +1,8 @@
 //! Overprint preview: whether a document opens with it, and switching it per document.
 //!
-//! The preview itself is the renderer's (`RenderConfig::overprint_preview`). A document opens
-//! with it by the session's [`OverprintDefault`]; none does until the default says so (`PdfX` picks the files made
-//! for print exchange: a PDF/X output intent, ISO 32000-2 §14.11.5).
+//! The preview itself is the renderer's (`RenderConfig::overprint_preview`). A document opens with it by the
+//! session's [`OverprintDefault`]; none does until the default says so (`PdfX` picks the files made for print
+//! exchange: a PDF/X output intent, ISO 32000-2 §14.11.5).
 
 use pdfcraft_cos::Document as Cos;
 
