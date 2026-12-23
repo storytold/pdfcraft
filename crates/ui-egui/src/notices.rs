@@ -214,8 +214,13 @@ fn route(app: &mut PdfCraftApp, end: &NoticeEnd) {
         ProgressKey::ScanClean => app.cancel_scan_clean(),
         ProgressKey::Ocr if app.ocr_batch.is_some() => app.cancel_ocr_batch(),
         ProgressKey::Ocr => app.cancel_ocr(),
+        // A print card offers Cancel only while a recording is shown on it.
+        ProgressKey::Print => {
+            #[cfg(not(target_arch = "wasm32"))]
+            app.cancel_recordings();
+        }
         // These jobs offer no Cancel.
-        ProgressKey::Export | ProgressKey::Action | ProgressKey::Print => {}
+        ProgressKey::Export | ProgressKey::Action => {}
     }
 }
 

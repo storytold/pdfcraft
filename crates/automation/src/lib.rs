@@ -111,6 +111,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// The recording printer's jobs this session (`doc_print` with `record`, `print_recordings`).
+    recorder: pdfcraft_engine::print::record::Recorder,
 }
 
 impl Default for Automation {
@@ -134,6 +136,7 @@ impl Automation {
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            recorder: pdfcraft_engine::print::record::Recorder::new(),
         }
     }
 

@@ -32,6 +32,8 @@ default = ["mcp"]
 mcp = ["dep:base64", "dep:craft-jsonrpc", "dep:craft-mcp-server"]
 
 [dev-dependencies]
+# Driver-dialog settings for the recording printer's tests.
+craft-print = { workspace = true }
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
 craft-image-codecs = { workspace = true }

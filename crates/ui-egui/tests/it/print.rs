@@ -875,6 +875,29 @@ fn the_picked_printer_is_kept_for_the_next_print_while_it_is_listed() {
     assert!(!h.state().print_draft.printer_picked);
 }
 
+/// A job recorded on the recording printer is not remembered as the printer for next time: the
+/// next Print opens on the default, so a person who tried the recorder prints for real next.
+#[test]
+fn the_next_print_after_a_recording_opens_on_the_default_printer() {
+    let mut h = harness();
+    list_printers(&mut h, &["Front Desk", "Office"]);
+    let front = Destination::Printer("Front Desk".into());
+    h.open();
+    h.settle();
+    let recorder = h.hosted().state().printers.last().map(|p| p.name.clone()).expect("the recording printer is listed");
+    assert_ne!(recorder, "Office");
+    h.pick(Some(&recorder));
+    assert!(h.ok().is_none(), "Print closes the dialog");
+    h.run_print();
+    h.open();
+    h.settle();
+    assert_eq!(h.destination(), front, "not the recording printer picked last time");
+    // A real printer picked last time is still kept.
+    h.pick(Some("Office"));
+    h.reopen();
+    assert_eq!(h.destination(), Destination::Printer("Office".into()));
+}
+
 #[test]
 fn architectural_page_can_be_matched_at_100_percent() {
     let mut h = rig_on(ScriptedFiles::new(), |app| {
@@ -926,7 +949,8 @@ fn two_sided_support_is_read_only_for_the_printer_picked() {
     h.open();
     h.settle();
     assert!(h.state().print_draft.two_sided.contains_key("Office PCL"));
-    assert_eq!(h.hosted().state().printers.len(), 3);
+    // The three listed, and the recording printer after them.
+    assert_eq!(h.hosted().state().printers.len(), 4);
     assert!(!h.has_note(TWO_SIDED_NOTE), "a driver that prints two-sided as asked");
     h.pick(Some("Office PS"));
     h.settle();

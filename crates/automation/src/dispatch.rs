@@ -801,6 +801,7 @@ impl Automation {
             "content_delete" => self.content_delete(&a)?,
             "content_copy" => self.content_copy(&a)?,
             "doc_print" => self.doc_print(&a)?,
+            "print_recordings" => self.print_recordings(&a)?,
             "doc_fix_hairlines" => self.fix_hairlines(&a)?,
             "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {

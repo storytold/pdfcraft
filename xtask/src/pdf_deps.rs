@@ -7,6 +7,11 @@ use std::process::Command;
 use serde_json::Value;
 
 const SHARED_REV: &str = "3d597d241e1480be136940bfa5b5ec39f19d73ee";
+/// The `craft-print-record` and `craft-host-record` aliases (storytold/craft-libs#9349) bring a second
+/// craft-libs tree at this rev, used only by `pdfcraft_print::record`, until craft-print's pin
+/// includes #9349. Its packages are left out of the checks below; the aliases and this exception go
+/// with that re-pin.
+const RECORD_ALIAS_REV: &str = "47b331aabddf5fb280d2cbadcf35821af3b66ac6";
 const PACKAGES: &[(&str, &str)] = &[
     ("craft-pdf", "0.1.0"),
     ("hayro", "0.7.1"),
@@ -31,10 +36,19 @@ pub fn run(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The resolved packages called `name`, without the record aliases' craft-libs tree.
+fn named<'a>(packages: &'a [Value], name: &str) -> Vec<&'a Value> {
+    let alias = format!("git+https://github.com/storytold/craft-libs?rev={RECORD_ALIAS_REV}#{RECORD_ALIAS_REV}");
+    packages
+        .iter()
+        .filter(|p| p.get("name").and_then(Value::as_str) == Some(name) && p.get("source").and_then(Value::as_str) != Some(alias.as_str()))
+        .collect()
+}
+
 fn validate(root: &Path, metadata: &Value) -> Result<(), String> {
     let packages = metadata.get("packages").and_then(Value::as_array).ok_or("cargo metadata has no packages")?;
     let one_package = |name: &str| -> Result<&Value, String> {
-        let matches: Vec<_> = packages.iter().filter(|p| p.get("name").and_then(Value::as_str) == Some(name)).collect();
+        let matches = named(packages, name);
         if matches.len() != 1 {
             return Err(format!("{name}: expected one resolved package, found {}", matches.len()));
         }
@@ -65,4 +79,19 @@ fn validate(root: &Path, metadata: &Value) -> Result<(), String> {
         return Err(format!("craft-pdf: expected reader features {expected:?}; got {features:?}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_aliases_tree_is_not_a_second_reader_but_any_other_copy_is() {
+        let at =
+            |rev: &str| serde_json::json!({ "name": "craft-pdf", "source": format!("git+https://github.com/storytold/craft-libs?rev={rev}#{rev}") });
+        let packages = [at(SHARED_REV), at(RECORD_ALIAS_REV)];
+        assert_eq!(named(&packages, "craft-pdf"), [&packages[0]]);
+        let packages = [at(SHARED_REV), at("0123456789abcdef0123456789abcdef01234567")];
+        assert_eq!(named(&packages, "craft-pdf").len(), 2);
+    }
 }
