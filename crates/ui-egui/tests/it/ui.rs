@@ -1379,13 +1379,13 @@ fn read_mode_in_full_screen_keeps_select_and_gives_back_the_default_tool() {
         app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
     });
     h.set_option("quick", "highlight").unwrap();
-    h.state_mut().apply_full_screen(true);
+    h.state_mut().set_full_screen(true);
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
     run_command(&mut h, "view.read_mode");
     h.run_steps(3);
     assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Select), "a click still turns the page");
-    h.state_mut().apply_full_screen(false);
+    h.state_mut().set_full_screen(false);
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Hand, "the reading tool comes back, not the highlighter");
 
@@ -1393,13 +1393,13 @@ fn read_mode_in_full_screen_keeps_select_and_gives_back_the_default_tool() {
     run_command(&mut h, "view.read_mode");
     h.run_steps(2);
     assert_eq!(h.state().mode, Mode::AllTools);
-    h.state_mut().apply_full_screen(true);
+    h.state_mut().set_full_screen(true);
     h.run_steps(2);
     h.set_option("quick", "hand").unwrap();
     run_command(&mut h, "view.read_mode");
     h.run_steps(3);
     assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Select), "Hand picked in full screen");
-    h.state_mut().apply_full_screen(false);
+    h.state_mut().set_full_screen(false);
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Hand);
 }

@@ -123,7 +123,7 @@ impl PdfCraftApp {
     /// the next time Read mode puts the tools down).
     fn put_tool_down_for_reading(&mut self) {
         let tool = self.default_tool.quick_tool();
-        if self.full_screen {
+        if self.full_screen() {
             self.quick_tool = QuickTool::Select;
             self.full_screen_tool = Some(tool);
         } else {
