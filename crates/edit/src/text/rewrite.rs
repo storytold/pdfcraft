@@ -412,7 +412,7 @@ fn wrap_paragraphs(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Wra
 /// A spacing that is set (`Some(0.0)` is none) goes before every such line: every line is laid out
 /// afresh, and it replaces whatever space the page had there. Unset, the paragraphs follow the same
 /// rule as the styled path (`RowSpacing`): a paragraph the draft's line break started anew gets
-/// half the size, and one the page already had keeps the space it had above it, so choosing a
+/// half the size, and one the page already had keeps the space it had above it (scaled with the size), so choosing a
 /// family or applying the draft again moves no source row. Which paragraph is which comes from
 /// aligning the draft to the source's rows ([`row_sources`]).
 fn paragraph_gaps(
@@ -420,7 +420,7 @@ fn paragraph_gaps(
     text: &str,
     starts: &[Option<usize>],
     style: &BlockStyle,
-    (k, size): (f64, f64),
+    LeadScale { k, size, old_size, .. }: &LeadScale,
 ) -> Result<Vec<f64>, EditError> {
     match style.paragraph_spacing {
         Some(p) if p.is_finite() => {
@@ -445,7 +445,7 @@ fn paragraph_gaps(
     Ok(starts
         .iter()
         .map(|s| match s.and_then(|paragraph| sources.get(paragraph)) {
-            Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k,
+            Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k * size / old_size,
             Some(None) => size / 2.0,
             None => 0.0,
         })
@@ -727,7 +727,7 @@ fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &
     if let Some((upper, lower)) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower))) {
         return (upper.frame_origin().1 - lower.frame_origin().1) / scale.k * scale.size / scale.old_size;
     }
-    if scale.leading > 0.0 { scale.leading } else { scale.size * 1.2 }
+    if scale.leading > 0.0 { scale.leading * scale.size / scale.old_size } else { scale.size * 1.2 }
 }
 
 /// The stroking twin of a fill colour operator.
@@ -1275,8 +1275,9 @@ pub(crate) fn rewrite_block_from(
         },
         &mut fonts_res,
     )?;
-    let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
-    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
+    let lead_scale = LeadScale { k, size, old_size, leading: o_state.leading };
+    let lead = line_lead(&b, &lines, style, &lead_scale);
+    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, &lead_scale)?;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is

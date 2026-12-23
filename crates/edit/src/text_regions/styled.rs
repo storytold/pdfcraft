@@ -776,14 +776,16 @@ fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &B
     Ok((dx, dy, style.width.unwrap_or(natural).clamp(1.0, 14_400.0)))
 }
 
-/// How far below a row of `size` the next one is written: the source's leading unless a size
-/// or line spacing is chosen.
-fn row_step(style: &BlockStyle, size: f64, source_leading: f64) -> f64 {
-    if style.line_spacing.is_none() && style.size.is_none() {
-        source_leading
-    } else {
-        style.line_spacing.unwrap_or(1.5).clamp(0.5, 5.0) * style.size.unwrap_or(size)
-    }
+/// How far below a row of `size` the next one is written: `leading` unless a line spacing is chosen.
+fn row_step(style: &BlockStyle, size: f64, leading: f64) -> f64 {
+    style.line_spacing.map_or(leading, |times| times.clamp(0.5, 5.0) * size)
+}
+
+/// The size chosen for the whole paragraph: its own, or that of a range over all of `draft`, which is what
+/// the editor sends when all of the text is selected.
+fn chosen_size(style: &BlockStyle, draft: &str) -> Option<f64> {
+    let whole = style.ranges.iter().find(|range| range.range == (0..draft.len()));
+    whole.and_then(|range| range.size).or(style.size).map(|size| size.max(MIN_SIZE))
 }
 
 type WrappedStyledRows = (StyledRows, RowRanges, Vec<usize>, Vec<bool>, Vec<usize>, ExplicitRows);
@@ -1420,7 +1422,9 @@ struct RowSpacing<'a> {
     /// The source row each output row starts, if any.
     sources: Vec<Option<usize>>,
     explicit: ExplicitRows,
-    /// Rows keep their source baselines unless the size or the line spacing is changed.
+    /// The size chosen for the whole paragraph (see [`chosen_size`]).
+    size: Option<f64>,
+    /// Rows keep their source steps, scaled with a chosen size, unless the line spacing is changed.
     follow_source: bool,
     /// The baseline the row above was drawn on.
     previous: Option<f64>,
@@ -1436,30 +1440,28 @@ impl<'a> RowSpacing<'a> {
         draft: &str,
         explicit: ExplicitRows,
     ) -> Result<Self, EditError> {
+        let size = chosen_size(style, draft);
         let (gap, set) = match style.paragraph_spacing {
             Some(p) if p.is_finite() => (p.clamp(0.0, 14_400.0), true),
             Some(_) => return Err(EditError::Invalid("the paragraph spacing must be a number".into())),
             // Half the size, for a paragraph the page did not have (see `set`).
-            None => (style.size.unwrap_or(first.size) / 2.0, false),
+            None => (size.unwrap_or(first.size) / 2.0, false),
         };
         let row_step = source_row_step(block, lines, first.size * 1.5);
         let sources = row_sources(block, draft, row_ranges, &explicit);
-        Ok(Self {
-            block,
-            lines,
-            first,
-            gap,
-            set,
-            row_step,
-            sources,
-            explicit,
-            follow_source: style.line_spacing.is_none() && style.size.is_none(),
-            previous: None,
-        })
+        Ok(Self { block, lines, first, gap, set, row_step, sources, explicit, size, follow_source: style.line_spacing.is_none(), previous: None })
     }
 
     fn run_of(&self, row: usize) -> Option<&'a TextLine> {
         self.block.rows.get(row).and_then(|r| r.first()).and_then(|i| self.lines.get(*i))
+    }
+
+    /// How much a chosen size grows the text of source row `row`, and so the step down to it. Its longest run
+    /// counts, not a small raised mark that starts it or one large word in it.
+    fn growth(&self, row: usize) -> f64 {
+        let runs = self.block.rows.get(row).into_iter().flatten().filter_map(|i| self.lines.get(*i));
+        let source = self.block.phrase_size().or(runs.max_by_key(|run| run.text.chars().count()).map(|run| run.size));
+        self.size.zip(source.filter(|source| *source > 0.0)).map_or(1.0, |(size, source)| size / source)
     }
 
     /// The baseline of output row `row_index`, given the one the row above ended on (`baseline`),
@@ -1479,9 +1481,11 @@ impl<'a> RowSpacing<'a> {
             match (anchor, above, self.previous) {
                 // The source's step down from the row above, kept from where that row was drawn;
                 // written `here - (above - previous)` so a row below unmoved rows lands exactly
-                // on its source baseline.
+                // on its source baseline. A chosen size scales the step.
                 (Some(a), Some(above), Some(previous)) => {
-                    baseline = a.origin.baseline - a.rise() - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
+                    let here = a.origin.baseline - a.rise();
+                    let growth = source_row.map_or(1.0, |j| self.growth(j));
+                    baseline = here - (above - previous) - (above - here) * (growth - 1.0) - paragraph.map_or(0.0, |gap| gap - existing * growth);
                 }
                 (Some(a), _, None) => baseline = a.origin.baseline - a.rise(),
                 _ => baseline -= paragraph.unwrap_or(0.0),
@@ -2177,13 +2181,20 @@ pub(crate) fn rewrite_styled_block(
         .rfind(|v| *v > 0.0)
         .unwrap_or(first.size * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
+    let size = spacing.size;
+    let leading = source_leading * spacing.growth(block.rows.len().saturating_sub(1));
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
-    let largest =
-        block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| l.size).chain(style.ranges.iter().filter_map(|r| r.size)).fold(first.size, f64::max);
+    let largest = block
+        .lines
+        .iter()
+        .filter_map(|i| lines.get(*i))
+        .map(|l| l.size)
+        .chain(style.ranges.iter().filter_map(|r| r.size))
+        .fold(size.unwrap_or(first.size), f64::max);
     // At least one line of the largest glyphs, so a larger range reaches up as far as it draws.
     const LINE_EM: f64 = 1.2;
-    let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
+    let pitch = leading.max(row_step(style, largest, leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
     let reach = crate::Reach {
         rect: source_block.rect,
@@ -2202,7 +2213,7 @@ pub(crate) fn rewrite_styled_block(
         (baseline, anchor) = spacing.place(row_index, baseline);
         if kept.get(row_index).copied().unwrap_or(false) {
             // Kept rows only occur without spacing or size changes, so this is the step below.
-            baseline -= source_leading;
+            baseline -= leading;
             continue;
         }
         if !row.is_empty() && row_index > 0 {
@@ -2307,7 +2318,7 @@ pub(crate) fn rewrite_styled_block(
             x += segment_width;
             pos = end;
         }
-        baseline -= row_step(style, anchor.size, source_leading);
+        baseline -= row_step(style, size.unwrap_or(anchor.size), leading);
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
