@@ -1887,7 +1887,14 @@ fn files_and_quit_from_the_operating_system() {
     std::fs::remove_file(&path).ok();
     let commands: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    #[cfg(not(target_os = "windows"))]
     assert!(commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+    // The harness has no native Windows raiser. Request attention instead of synthesizing Left Alt (#10340).
+    #[cfg(target_os = "windows")]
+    {
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+        assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)), "{commands:?}");
+    }
     // Quit closes the window like the close button, so unsaved changes are asked about.
     craft::quit::on_menu_event(&h.ctx, craft::quit::QUIT_MENU_ID);
     h.step();
