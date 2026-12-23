@@ -332,13 +332,15 @@ struct Known {
     name: String,
     projected: bool,
     projection: Option<Projection>,
+    /// Degrees from Greenwich to the meridian its longitudes count from.
+    prime_meridian: f64,
 }
 
 /// The common EPSG codes of map PDFs: geographic systems, UTM zones of the usual datums, and Web
 /// Mercator. Anything else needs WKT.
 fn epsg(code: i64) -> Option<Known> {
-    let geographic = |name: &str| Some(Known { name: name.into(), projected: false, projection: None });
-    let projected = |name: String, projection: Option<Projection>| Some(Known { name, projected: true, projection });
+    let geographic = |name: &str| Some(Known { name: name.into(), projected: false, projection: None, prime_meridian: 0.0 });
+    let projected = |name: String, projection: Option<Projection>| Some(Known { name, projected: true, projection, prime_meridian: 0.0 });
     match code {
         4326 => geographic("WGS 84"),
         4269 => geographic("NAD83"),
@@ -386,6 +388,14 @@ impl Node {
     }
     fn label(&self) -> Option<&str> {
         self.strings.first().map(String::as_str)
+    }
+    /// The angular unit this node gives itself, in radians per unit.
+    fn radians_per(&self) -> Option<f64> {
+        self.children
+            .iter()
+            .find(|c| matches!(c.name.as_str(), "ANGLEUNIT" | "UNIT"))
+            .and_then(|u| u.numbers.first().copied())
+            .filter(|r| r.is_finite() && *r > 0.0)
     }
 }
 
@@ -544,15 +554,24 @@ fn from_wkt(text: &str) -> std::result::Result<(Known, std::result::Result<(), S
         [a, inverse_flattening, ..] => Ellipsoid::new(*a, *inverse_flattening),
         _ => None,
     });
+    // Its longitude is in degrees unless it has a unit of its own, whatever the system's unit is:
+    // that is how WKT 1 is written in practice (Paris is 2.33722917 beside a unit of grads).
+    let prime_meridian = root
+        .find(&["PRIMEM", "PRIMEMERIDIAN"])
+        .and_then(|n| n.numbers.first().map(|at| n.radians_per().map_or(*at, |unit| (at * unit).to_degrees())))
+        .filter(|degrees| degrees.abs() <= 180.0)
+        .unwrap_or(0.0);
     match root.name.as_str() {
-        "GEOGCS" | "GEOGCRS" | "GEODCRS" | "GEOGRAPHICCRS" | "GEODETICCRS" => Ok((Known { name, projected: false, projection: None }, Ok(()))),
+        "GEOGCS" | "GEOGCRS" | "GEODCRS" | "GEOGRAPHICCRS" | "GEODETICCRS" => {
+            Ok((Known { name, projected: false, projection: None, prime_meridian }, Ok(())))
+        }
         "PROJCS" | "PROJCRS" | "PROJECTEDCRS" => {
             let projection = projection(&root, ellipsoid.unwrap_or(WGS84));
             let (projection, why) = match projection {
                 Ok(p) => (Some(p), Ok(())),
                 Err(e) => (None, Err(e)),
             };
-            Ok((Known { name, projected: true, projection }, why))
+            Ok((Known { name, projected: true, projection, prime_meridian }, why))
         }
         other => Err(format!("its WKT describes a {other}, not a horizontal coordinate system")),
     }
@@ -569,18 +588,11 @@ fn projection(root: &Node, ellipsoid: Ellipsoid) -> std::result::Result<Projecti
     };
     // A parameter without a unit of its own is in the base geographic system's angular unit
     // (OGC 01-009 §7; ISO 19162 §9.3), in radians per unit; degrees when that names none.
-    let radians_per = |n: &Node| {
-        n.children
-            .iter()
-            .find(|c| matches!(c.name.as_str(), "ANGLEUNIT" | "UNIT"))
-            .and_then(|u| u.numbers.first().copied())
-            .filter(|r| r.is_finite() && *r > 0.0)
-    };
-    let base = root.find(&["GEOGCS", "BASEGEOGCRS", "BASEGEODCRS"]).and_then(radians_per).unwrap_or(1f64.to_radians());
+    let base = root.find(&["GEOGCS", "BASEGEOGCRS", "BASEGEODCRS"]).and_then(Node::radians_per).unwrap_or(1f64.to_radians());
     let angle = |names: &[&str]| -> Option<f64> {
         let p = params.iter().find(|p| p.label().is_some_and(|l| names.contains(&squash(l).as_str())))?;
         let v = p.numbers.first().copied()?;
-        Some(v * radians_per(p).unwrap_or(base))
+        Some(v * p.radians_per().unwrap_or(base))
     };
     let lat = angle(&["latitudeoforigin", "latitudeofnaturalorigin", "latitudeoffalseorigin", "latitudeofcenter", "latitudeofprojectioncentre"])
         .unwrap_or(0.0);
@@ -621,6 +633,8 @@ pub struct Registration {
     /// Why the projection isn't implemented, when `method` is [`Method::Approximate`].
     pub note: Option<String>,
     projection: Option<Projection>,
+    /// Degrees from Greenwich to the meridian the control points' longitudes count from.
+    prime_meridian: f64,
     /// The registered area in user space.
     bounds: Vec<Point>,
     /// User space to the model plane, `[a b c d e f]`: `x' = a·x + b·y + c`, `y' = d·x + e·y + f`.
@@ -670,6 +684,15 @@ fn fit_axis(points: &[(Point, f64)]) -> Option<[f64; 3]> {
         syy += y * y;
         sxq += x * q;
         syq += y * q;
+    }
+    // On a line along an axis the spread across it is only what rounding leaves, which the test
+    // relative to the spreads below can't tell from a real one.
+    let flat = |spread: f64, i: usize| {
+        let reach = points.iter().map(|(p, _)| p[i].abs()).fold(0.0, f64::max);
+        spread <= n * (1e-12 * reach) * (1e-12 * reach)
+    };
+    if flat(sxx, 0) || flat(syy, 1) {
+        return None;
     }
     let det = sxx * syy - sxy * sxy;
     if !det.is_finite() || det <= 1e-9 * sxx * syy || det == 0.0 {
@@ -792,7 +815,7 @@ impl Registration {
             return Err(invalid("its unit-square points are out of range"));
         }
         let to_user = |u: &Point| [x0 + u[0] * (x1 - x0), y0 + u[1] * (y1 - y0)];
-        let (crs, projection, note) = crs(doc, d, budget)?;
+        let (crs, projection, prime_meridian, note) = crs(doc, d, budget)?;
         let method = match (&projection, crs.projected) {
             (Some(_), _) => Method::Projected,
             (None, false) => Method::Geographic,
@@ -825,7 +848,7 @@ impl Registration {
             let (fit, unfit, _) = fitted(false)?;
             (fit, unfit)
         };
-        Ok(Self { crs, method, note, projection, bounds: bounds.iter().map(to_user).collect(), fit, unfit })
+        Ok(Self { crs, method, note, projection, prime_meridian, bounds: bounds.iter().map(to_user).collect(), fit, unfit })
     }
 
     /// The latitude and longitude (degrees) of a user-space point, if it is in the registered area.
@@ -844,7 +867,7 @@ impl Registration {
         if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 + 1e-9 {
             return None;
         }
-        let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
+        let lon = (lon + self.prime_meridian + 180.0).rem_euclid(360.0) - 180.0;
         Some((lat.clamp(-90.0, 90.0), if lon.is_finite() { lon } else { 0.0 }))
     }
 
@@ -858,7 +881,7 @@ impl Registration {
     /// (control longitudes may be written 0..360, or continue across the antimeridian).
     fn candidates(&self, lat: f64, lon: f64) -> impl Iterator<Item = Point> + '_ {
         let usable = lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0;
-        let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
+        let lon = (lon - self.prime_meridian + 180.0).rem_euclid(360.0) - 180.0;
         usable.then_some([lon, lon + 360.0, lon - 360.0]).into_iter().flatten().filter_map(move |lon| {
             let m = match &self.projection {
                 Some(p) => p.forward(lat.to_radians(), lon.to_radians())?,
@@ -871,37 +894,47 @@ impl Registration {
 }
 
 /// The coordinate system of a geospatial measure dictionary, its projection when PdfCraft
-/// implements it, and a note when it is approximated.
-fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Projection>, Option<String>)> {
+/// implements it, the meridian its longitudes count from (degrees from Greenwich), and a note when
+/// it is approximated.
+fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Projection>, f64, Option<String>)> {
     let g = d.get(b"GCS").map(|o| doc.resolve(o)).ok_or_else(|| invalid("it has no /GCS (coordinate system)"))?;
     let g = g.as_dict().ok_or_else(|| invalid("its /GCS is not a dictionary"))?;
     let kind = g.get(b"Type").map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
     let code = g.get(b"EPSG").and_then(|o| doc.resolve(o).as_int());
     let wkt = match g.get(b"WKT").map(|o| doc.resolve(o)) {
         Some(o) => match o.as_string() {
-            Some(s) if s.bytes.len() > MAX_WKT => return Err(invalid("its coordinate system WKT is too long")),
-            Some(s) => {
-                *budget = budget.checked_sub(s.bytes.len()).ok_or_else(|| invalid("the page holds too much coordinate system text"))?;
-                Some(s.to_text())
-            }
-            None => None,
+            Some(s) if s.bytes.len() > MAX_WKT => Err("its coordinate system WKT is too long".to_string()),
+            Some(s) => match budget.checked_sub(s.bytes.len()) {
+                Some(left) => {
+                    *budget = left;
+                    Ok(Some(s.to_text()))
+                }
+                None => Err("the page holds too much coordinate system text".to_string()),
+            },
+            None => Ok(None),
         },
-        None => None,
+        None => Ok(None),
     };
-    let from_text = match wkt.as_deref().filter(|w| !w.trim().is_empty()) {
-        Some(w) => Some(from_wkt(w).map_err(|e| invalid(&format!("its coordinate system can't be read: {e}")))?),
-        None => None,
-    };
+    let from_text = wkt.and_then(|wkt| match wkt.as_deref().filter(|w| !w.trim().is_empty()) {
+        Some(w) => from_wkt(w).map(Some).map_err(|e| format!("its coordinate system can't be read: {e}")),
+        None => Ok(None),
+    });
     let known = code.and_then(epsg);
+    // WKT that can't be read takes nothing away from an EPSG code that says it all.
+    let from_text = match from_text {
+        Ok(read) => read,
+        Err(_) if known.is_some() => None,
+        Err(why) => return Err(invalid(&why)),
+    };
     let named = |k: &Known| if k.name.is_empty() { code.map_or_else(|| "Unnamed".into(), |c| format!("EPSG:{c}")) } else { k.name.clone() };
     Ok(match (from_text, known) {
         // The WKT's projection, else the EPSG code's when the WKT's isn't implemented.
-        (Some((k, Ok(()))), _) => (Crs { name: named(&k), epsg: code, projected: k.projected }, k.projection, None),
+        (Some((k, Ok(()))), _) => (Crs { name: named(&k), epsg: code, projected: k.projected }, k.projection, k.prime_meridian, None),
         (Some((k, Err(_))), Some(e)) if e.projected && e.projection.is_some() => {
-            (Crs { name: named(&k), epsg: code, projected: true }, e.projection, None)
+            (Crs { name: named(&k), epsg: code, projected: true }, e.projection, e.prime_meridian, None)
         }
-        (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, Some(why)),
-        (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, None),
+        (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, k.prime_meridian, Some(why)),
+        (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, k.prime_meridian, None),
         // Neither an EPSG code nor WKT: the coordinate system isn't defined.
         (None, None) => {
             let c = code.ok_or_else(|| invalid("its /GCS names no coordinate system (an EPSG code or WKT)"))?;
@@ -911,7 +944,7 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
                 _ => (4000..5000).contains(&c),
             };
             let note = (!geographic).then(|| "the projection of this coordinate system is not supported yet".to_string());
-            (Crs { name: format!("EPSG:{c}"), epsg: code, projected: !geographic }, None, note)
+            (Crs { name: format!("EPSG:{c}"), epsg: code, projected: !geographic }, None, 0.0, note)
         }
     })
 }
@@ -1008,9 +1041,15 @@ impl GeoPage {
         })
     }
 
-    /// The index of the last viewport containing a user-space point: the one that decides there.
+    /// The index of the last viewport containing a user-space point: the one that decides there. Its
+    /// edges are in it within a billionth of its size, as for the registered area ([`inside`]): a
+    /// point found from a latitude and longitude on a map's edge can round to just outside.
     fn top(&self, at: Point) -> Option<usize> {
-        self.viewports.iter().rposition(|v| at[0] >= v.bbox[0] && at[0] <= v.bbox[2] && at[1] >= v.bbox[1] && at[1] <= v.bbox[3])
+        self.viewports.iter().rposition(|v| {
+            let [x0, y0, x1, y1] = v.bbox;
+            let (dx, dy) = (1e-9 * (x1 - x0).max(1.0), 1e-9 * (y1 - y0).max(1.0));
+            at[0] >= x0 - dx && at[0] <= x1 + dx && at[1] >= y0 - dy && at[1] <= y1 + dy
+        })
     }
 }
 

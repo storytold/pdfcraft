@@ -472,3 +472,54 @@ fn wkt1_parameters_without_a_unit_take_the_geographic_unit() {
     near(l.n, 45_f64.to_radians().sin(), 1e-12);
     near(l.lon0, 9_f64.to_radians(), 1e-12);
 }
+
+#[test]
+fn a_maps_corners_and_edges_are_found_wherever_it_is_on_the_page() {
+    // To user space and back rounds, to just inside or just outside the viewport.
+    for i in 0..50 {
+        let (x, y) = (f64::from(i) * 1.37 + 0.1, f64::from(i) * 0.73 + 0.3);
+        let vp = format!("<< /BBox [{x} {y} {} {}] /Measure << /Subtype /GEO {CORNERS} /GCS << /EPSG 4326 >> >> >>", x + 333.3, y + 417.7);
+        let page = GeoPage::read(&page_with(&vp), 0).unwrap();
+        for (lat, lon) in [(34.0, -118.0), (35.0, -118.0), (35.0, -117.0), (34.0, -117.0), (34.5, -118.0), (35.0, -117.3)] {
+            let at = page.find(lat, lon).unwrap_or_else(|| panic!("{lat}, {lon} is not on the map at {x}, {y}"));
+            near(located(&page, at).lat, lat, 1e-9);
+        }
+        assert!(page.find(35.001, -117.5).is_none());
+    }
+}
+
+#[test]
+fn control_points_on_a_line_along_an_axis_are_refused_despite_rounding() {
+    for i in 1..100 {
+        let c = f64::from(i) / 100.0;
+        for lpts in [format!("0 {c} 0.3 {c} 1 {c}"), format!("{c} 0 {c} 0.3 {c} 1")] {
+            let entries = format!("/GPTS [34 -118 34.5 -117.5 36 -117] /LPTS [{lpts}] /Bounds [0 0 0 1 1 1 1 0] /GCS << /EPSG 4326 >>");
+            assert!(unsupported(&GeoPage::read(&page_with(&geo_viewport(&entries)), 0).unwrap()).contains("one line"), "{lpts}");
+        }
+    }
+}
+
+#[test]
+fn a_known_epsg_code_stands_when_its_wkt_cannot_be_read() {
+    let page = GeoPage::read(&page_with(&geo_viewport(&format!("{CORNERS} /GCS << /EPSG 4326 /WKT (LOCAL_CS[\"x\"]) >>"))), 0).unwrap();
+    let at = located(&page, [300.0, 400.0]);
+    near(at.lat, 34.5, 1e-9);
+    assert_eq!(at.crs.name, "WGS 84");
+    // A code PdfCraft doesn't know can't stand in for it.
+    let page = GeoPage::read(&page_with(&geo_viewport(&format!("{CORNERS} /GCS << /EPSG 2 /WKT (LOCAL_CS[\"x\"]) >>"))), 0).unwrap();
+    assert!(unsupported(&page).contains("can't be read"));
+}
+
+#[test]
+fn longitudes_counted_from_another_meridian_are_given_from_greenwich() {
+    // Paris is 2.33722917 degrees (2.5969213 grads) east of Greenwich.
+    for (primem, unit) in [
+        (r#"PRIMEM["Paris",2.33722917]"#, r#"UNIT["grad",0.01570796326794897]"#),
+        (r#"PRIMEM["Paris",2.5969213,ANGLEUNIT["grad",0.01570796326794897]]"#, r#"UNIT["degree",0.0174532925199433]"#),
+    ] {
+        let wkt = format!(r#"GEOGCS["NTF (Paris)",DATUM["D",SPHEROID["Clarke 1880 (IGN)",6378249.2,293.4660212936269]],{primem},{unit}]"#);
+        let page = GeoPage::read(&page_with(&geo_viewport(&format!("/GPTS [48 -1 49 -1 49 1 48 1] /GCS << /WKT ({wkt}) >>"))), 0).unwrap();
+        near(located(&page, [300.0, 400.0]).lon, 2.33722917, 1e-6);
+        near(page.find(48.5, 2.33722917).unwrap()[0], 300.0, 1e-3);
+    }
+}
