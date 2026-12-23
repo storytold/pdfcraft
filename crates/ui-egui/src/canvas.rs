@@ -226,6 +226,9 @@ pub struct DocView {
     /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
     pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
+    /// A right-to-left spread arrow turned in the last pass: the page before the turn and whether it was Right, so
+    /// the next pass lands a row wider than the view at the edge the reader comes from (#2339).
+    pub(crate) spread_turn: Option<(usize, bool)>,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -688,6 +691,7 @@ impl DocView {
             forward: Vec::new(),
             back_places: Vec::new(),
             forward_places: Vec::new(),
+            spread_turn: None,
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -1072,8 +1076,8 @@ struct BodyOut {
     pressed_page: Option<usize>,
     /// An arrow a focused link was given, for the page to scroll or turn by.
     link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
-    /// Right-to-left two-page view: a Left or Right arrow the page tool took, as (Right, with Ctrl or Cmd).
-    spread_arrow: Option<(bool, bool)>,
+    /// Right-to-left two-page view: a plain Left or Right arrow the page tool took (`true` for Right).
+    spread_arrow: Option<bool>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -2120,8 +2124,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some((step, mods)) = body_out.link_arrow {
         view.link_arrow(step, mods, navigation.key_line);
     }
-    if let Some((right, lead)) = body_out.spread_arrow {
-        view.spread_arrow(right, lead, navigation.key_line);
+    // This pass turned for the last pass's arrow: the next pass shows the row from the edge the reader comes from.
+    view.land_spread_arrow_turn(&out.layout, out.spacing.side, rect.width());
+    if let Some(right) = body_out.spread_arrow {
+        view.spread_arrow(right, navigation.key_line, rect);
     }
     // The records readers between frames take; no pass reads them back.
     view.textures = out.textures;

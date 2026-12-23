@@ -37,7 +37,8 @@ For books bound on the right, turn on **View → Page display → Right-to-left 
 two-page view (also on the rail's Page display button and in the command palette). The earlier
 page of each spread moves to the right; a page on its own, such as the cover, keeps the right
 slot. Left then turns to the next spread and Right to the previous one; Page Up, Page Down,
-Home and End keep document order. It is a view setting and does not change the PDF. A file
+Home and End keep document order, and so do Next page and Previous page (Ctrl or Cmd with
+Right and Left). It is a view setting and does not change the PDF. A file
 whose viewer preferences say it is bound on the right (`/Direction /R2L`) opens with it on.
 The UI control channel accepts `set key=rtl value=on` (two-page view only), and `state`
 reports `active.rtl`.

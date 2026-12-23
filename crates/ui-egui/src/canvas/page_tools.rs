@@ -97,8 +97,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) preparing: bool,
     /// Full screen shows the pages: the presenter's keys reach it through the running tool.
     pub(crate) presenting: bool,
-    /// Two-page view lays its spreads right to left (`DocView::reads_right_to_left`, #2339): Left and Right turn
-    /// the other way, so the page tool takes the arrows no tool uses from the page view.
+    /// Two-page view lays its spreads right to left (`DocView::reads_right_to_left`, #2339): plain Left and Right
+    /// turn the other way, so the page tool takes the plain arrows no tool uses from the page view.
     pub(crate) rtl_spreads: bool,
     /// The measuring units.
     pub(crate) units: crate::units::Unit,
@@ -177,7 +177,7 @@ pub(crate) struct PageTool<'a> {
     presenter_keys: Vec<(ToolKey, bool)>,
     /// Right-to-left two-page view ([`PageToolCx::rtl_spreads`]), and the arrow it took for the view this pass.
     rtl_spreads: bool,
-    spread_arrow: Option<(bool, bool)>,
+    spread_arrow: Option<bool>,
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
     button_held: bool,
@@ -206,9 +206,9 @@ pub(crate) struct ToolFinish {
     pub(crate) refused: Option<String>,
     /// Full screen: a page key turned the page, forward when `true`.
     pub(crate) turn: Option<bool>,
-    /// Right-to-left two-page view: a plain Left or Right arrow no tool took, as (Right, with Ctrl or Cmd), for
+    /// Right-to-left two-page view: a plain Left or Right arrow no tool took (`true` for Right), for
     /// `DocView::spread_arrow` after the pass.
-    pub(crate) spread_arrow: Option<(bool, bool)>,
+    pub(crate) spread_arrow: Option<bool>,
     edit: Option<Edit>,
     camera_page: Option<usize>,
     sign_drawn: Option<(usize, [f64; 4])>,
@@ -712,16 +712,19 @@ impl CanvasTool for PageTool<'_> {
             self.delete_content = !self.button_held;
             return true;
         }
-        // The page view turns Right forward; right-to-left spreads turn the other way, so the arrow is the view's
-        // after the pass (#2339). Up, Down and the arrows with Shift or Alt stay the page view's.
+        // The page view turns Right forward; right-to-left spreads turn the other way, so a plain arrow is the view's
+        // after the pass (#2339). Up, Down and the arrows with Shift, Alt, Ctrl or Cmd stay the page view's: Ctrl or
+        // Cmd with Left and Right are Previous page and Next page, which keep document order.
         if self.rtl_spreads
             && let ToolKey::Nudge { direction, mods, .. } = key
             && direction.x != 0.0
             && direction.y == 0.0
             && !mods.shift
             && !mods.alt
+            && !mods.cmd
+            && !mods.ctrl
         {
-            self.spread_arrow = Some((direction.x > 0.0, mods.cmd || mods.ctrl));
+            self.spread_arrow = Some(direction.x > 0.0);
             return true;
         }
         false

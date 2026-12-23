@@ -308,14 +308,13 @@ impl DocView {
     }
 
     /// Left (`right` false) or Right: scroll a key line that way while the current row has more to show there, else
-    /// turn; with `lead` (Ctrl, Cmd) turn at once. The turn goes the way the pages run: in right-to-left two-page
-    /// view ([`Self::reads_right_to_left`], #2339) the next spread is to the left, so Left turns forward. `row` is the
-    /// current row on screen.
+    /// turn the way the pages run: in right-to-left two-page view ([`Self::reads_right_to_left`], #2339) the next
+    /// spread is to the left, so Left turns forward. With `lead` (Ctrl, Cmd) it is Next page (Right) or Previous page
+    /// at once, in document order. `row` is the current row on screen.
     fn side_arrow(&mut self, right: bool, lead: bool, row: egui::Rect, line: f64) {
-        const EDGE: f32 = 0.5;
-        let view = self.viewport_rect();
-        let at_edge = if right { row.max.x <= view.max.x + EDGE } else { row.min.x >= view.min.x - EDGE };
-        if lead || at_edge {
+        if lead {
+            self.step_page(right);
+        } else if row_at_side_edge(row, self.viewport_rect(), right) {
             self.step_page(right != self.reads_right_to_left());
         } else {
             self.view.offset.0 += if right { line } else { -line };
@@ -323,11 +322,41 @@ impl DocView {
     }
 
     /// A plain Left or Right arrow (`right`) on the pages of a right-to-left two-page view, which the page tool took
-    /// from the page view so the turn follows the pages (#2339); `lead` with Ctrl (Cmd). As [`Self::link_arrow`]'s
-    /// Left and Right.
-    pub(crate) fn spread_arrow(&mut self, right: bool, lead: bool, line: f32) {
-        if let Some(row) = self.current_row() {
-            self.side_arrow(right, lead, row, f64::from(line));
+    /// from the page view so the turn follows the pages (#2339); `viewport` is this pass's. As the page view's own
+    /// arrows: a key line sideways while the current row has more to show that way, else a turn, with no Previous
+    /// view entry; Left turns forward. The reader's own move ends following a search, as the page view's keys do.
+    pub(crate) fn spread_arrow(&mut self, right: bool, line: f32, viewport: egui::Rect) {
+        let Some(row) = self.current_row() else { return };
+        self.end_find_following();
+        if !row_at_side_edge(row, viewport, right) {
+            self.view.offset.0 += if right { f64::from(line) } else { -f64::from(line) };
+            return;
+        }
+        let forward = !right;
+        let before = self.view.current;
+        let can_turn = if forward { before.saturating_add(1) < self.page_count } else { before > 0 };
+        if can_turn {
+            self.view.step(forward);
+            self.spread_turn = Some((before, right));
+        }
+    }
+
+    /// After the pass that turned for [`Self::spread_arrow`], whose `layout` (screen points from the content's
+    /// top-left), `side` gutter and `viewport_width` the next pass draws the turned row with: a row wider than the
+    /// view starts at the edge the reader comes from, the right edge going forward with Left, the left edge going back
+    /// with Right, so the next arrow scrolls across it rather than turning again, as the page view does with its own
+    /// arrows.
+    pub(crate) fn land_spread_arrow_turn(&mut self, layout: &craft::pages::layout::PagedLayout, side: f64, viewport_width: f32) {
+        let Some((before, right)) = self.spread_turn.take() else { return };
+        let current = self.view.current;
+        let Some(page) = layout.rects.get(current).filter(|_| current != before) else { return };
+        let row = layout.rects.iter().filter(|r| r.y0 < page.y1 && r.y1 > page.y0).fold(*page, |row, r| row.union(*r));
+        let width = f64::from(viewport_width);
+        if row.width() + 2.0 * side > width {
+            let x = if right { row.x0 - side } else { row.x1 + side - width };
+            if x.is_finite() {
+                self.view.offset.0 = x;
+            }
         }
     }
 
@@ -428,6 +457,12 @@ pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typ
         Some(if negative { 0 } else { digits.parse().unwrap_or(usize::MAX) })
     });
     number.map_or(Typed::Unknown, |n| Typed::Page(n.clamp(1, count) - 1))
+}
+
+/// Whether `row` on screen shows its edge to the right (`right`) or left in `view`: an arrow that way turns.
+fn row_at_side_edge(row: egui::Rect, view: egui::Rect, right: bool) -> bool {
+    const EDGE: f32 = 0.5;
+    if right { row.max.x <= view.max.x + EDGE } else { row.min.x >= view.min.x - EDGE }
 }
 
 #[cfg(test)]

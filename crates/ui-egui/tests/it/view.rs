@@ -3354,22 +3354,88 @@ fn right_to_left_page_order_puts_the_earlier_page_on_the_right() {
     assert!(!h.execute("view.layout.rtl"));
 }
 
-/// With right-to-left spreads the next spread is to the left: Left turns forward and Right back, while Page Down and
-/// Page Up keep document order.
+/// With right-to-left spreads the next spread is to the left: Left turns forward and Right back, as the page view's
+/// own arrows turn, with no Previous view entry, while Page Down, Page Up and Next page and Previous page (Ctrl or Cmd
+/// with Right and Left) keep document order.
 #[test]
 fn left_arrow_turns_forward_in_right_to_left_spreads() {
     let mut h = harness(&[("layout", "two-page"), ("zoom", "50"), ("rtl", "on")]);
-    let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
-        h.key_press(key);
+    let press = |h: &mut Harness<'static, PdfCraftApp>, mods, key| {
+        h.key_press_modifiers(mods, key);
         h.run_steps(4);
         h.state().views[0].current()
     };
-    let pages: Vec<usize> = [Key::ArrowLeft, Key::ArrowRight, Key::PageDown, Key::PageUp].map(|k| press(&mut h, k)).into();
-    assert_eq!(pages, [2, 0, 2, 0], "spreads 1–2 and 3: Left and Page Down forward, Right and Page Up back");
+    let history = |h: &Harness<'static, PdfCraftApp>| (h.state().views[0].back.clone(), h.state().views[0].forward.clone());
+    let before = history(&h);
+    let pages: Vec<usize> = [Key::ArrowLeft, Key::ArrowRight].map(|k| press(&mut h, Modifiers::NONE, k)).into();
+    assert_eq!(pages, [2, 0], "spreads 1–2 and 3: Left forward, Right back");
+    assert_eq!(history(&h), before, "an arrow's turn is not a jump to remember");
+    let pages: Vec<usize> = [Key::PageDown, Key::PageUp].map(|k| press(&mut h, Modifiers::NONE, k)).into();
+    assert_eq!(pages, [2, 0], "Page Down forward, Page Up back");
+    let pages: Vec<usize> = [Key::ArrowRight, Key::ArrowLeft].map(|k| press(&mut h, Modifiers::COMMAND, k)).into();
+    assert_eq!(pages, [2, 0], "Next page and Previous page keep document order");
     // Left to right again, Right is forward.
     h.set_option("rtl", "off").unwrap();
     h.run_steps(4);
-    assert_eq!(press(&mut h, Key::ArrowRight), 2);
+    assert_eq!(press(&mut h, Modifiers::NONE, Key::ArrowRight), 2);
+}
+
+/// Five pages of [`PAGES`]' size in two-page view, right to left: spreads (1, 2), (3, 4) and 5.
+const FIVE_PAGES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /PageLayout /TwoPageLeft >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R >> endobj
+6 0 obj << /Type /Page /Parent 2 0 R >> endobj
+7 0 obj << /Type /Page /Parent 2 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// Zoomed in past the window, a right-to-left arrow's turn starts the new spread at the edge the reader comes from:
+/// Left lands on the spread's right page, the earlier one, so the next Left scrolls across instead of turning again.
+#[test]
+fn right_to_left_arrow_turn_starts_a_wide_spread_at_the_readers_edge() {
+    let mut h = harness(&[]);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "five.pdf", None, FIVE_PAGES.to_vec()).expect("opens");
+    h.run_steps(8);
+    let at = h.state().active.expect("the new tab is active");
+    h.set_option("zoom", "300").unwrap();
+    h.set_option("rtl", "on").unwrap();
+    h.run_steps(8);
+    let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+        h.key_press(key);
+        h.run_steps(4);
+        h.state().views[at].current()
+    };
+    let view = h.state().views[at].viewport_rect();
+    let spread = h.state().views[at].page_screen_rect(0).expect("page 1 on screen");
+    assert!(2.0 * spread.width() > view.width(), "the spread is wider than the window: {spread:?} {view:?}");
+    let mut presses = 0;
+    while press(&mut h, Key::ArrowLeft) == 0 {
+        presses += 1;
+        assert!(presses < 50, "Left never turned to the second spread");
+    }
+    assert_eq!(h.state().views[at].current(), 2);
+    let view = h.state().views[at].viewport_rect();
+    let right_page = h.state().views[at].page_screen_rect(2).expect("page 3, the spread's right page, on screen");
+    assert!(right_page.right() <= view.right() && right_page.right() > view.center().x, "lands at the right edge: {right_page:?} {view:?}");
+    assert_eq!(press(&mut h, Key::ArrowLeft), 2, "the next Left scrolls across the spread");
+    // Back with Right lands at the spread's left edge, so the next Right scrolls across too.
+    while press(&mut h, Key::ArrowLeft) == 2 {
+        presses += 1;
+        assert!(presses < 100, "Left never turned to the last page");
+    }
+    while press(&mut h, Key::ArrowRight) == 4 {
+        presses += 1;
+        assert!(presses < 150, "Right never turned back to the second spread");
+    }
+    assert_eq!(h.state().views[at].current(), 2);
+    let view = h.state().views[at].viewport_rect();
+    let left_page = h.state().views[at].page_screen_rect(3).expect("page 4, the spread's left page, on screen");
+    assert!(left_page.left() >= view.left() && left_page.left() < view.center().x, "lands at the left edge: {left_page:?} {view:?}");
+    assert_eq!(press(&mut h, Key::ArrowRight), 2, "the next Right scrolls across the spread");
 }
 
 /// A file bound on the right opens with its spreads right to left.
