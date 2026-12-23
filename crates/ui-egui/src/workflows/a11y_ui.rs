@@ -12,7 +12,8 @@ use craft::pages::{PageRange, PageScope};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, Outcome as _, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Bind, CollectionEvent, Entry, Outcome as _, Politeness, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
@@ -336,6 +337,11 @@ fn summary(report: &Report) -> String {
 
 /// The Accessibility Checker panel.
 pub(crate) fn panel(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<PanelAction> {
+    // The summary and comparison can grow too. Scroll them and the results tree together (#9686).
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| panel_contents(ui, state, doc)).inner.flatten()
+}
+
+fn panel_contents(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<PanelAction> {
     let A11yState { report, previous, collapsed, expanded, explain, menu, .. } = state;
     let mut action = None;
     let Some((_, report)) = report.as_ref().filter(|(d, _)| *d == doc) else {
@@ -391,6 +397,7 @@ pub(crate) fn panel(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<Pa
     let mut picked = Selection::new(Vec::new(), None, None);
     let out = List::<u64>::new(tl!("Accessibility results"))
         .tree(true)
+        .sizing(Sizing::Content)
         .natural_height(true)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut picked))

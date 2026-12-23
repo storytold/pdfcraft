@@ -81,8 +81,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) button_held: bool,
     /// Where the Pages panel was in the last pass, when it edits: Delete is the panel's with the pointer on it.
     pub(crate) pages_panel: Option<egui::Rect>,
-    /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: the tool in front of the pages
-    /// then leaves Delete to the panel.
+    /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: [`PageTool`] then leaves Delete to
+    /// the panel, whichever tool runs.
     pub(crate) over_pages_panel: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
@@ -175,6 +175,8 @@ pub(crate) struct PageTool<'a> {
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
     button_held: bool,
+    /// The pointer is on the Pages panel, whose Delete removes a page.
+    over_pages_panel: bool,
     delete_content: bool,
 }
 
@@ -339,7 +341,7 @@ pub(crate) fn page_tool<'a>(
                         .and_then(|(page, index)| session.signature_drag.aspect_ratio(page, index).map(|r| (page, index, r)));
                     let view = &mut session.comments;
                     let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
-                    let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
+                    let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                         .image_aspect(aspect)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                         .outcome(&mut session.pending_edit, &mut view.notice);
@@ -395,7 +397,7 @@ pub(crate) fn page_tool<'a>(
             };
             let place = FillSignTool::new(&cx, input, fill, *press);
             let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
-            let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
+            let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                 .image_aspect(aspect)
                 .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                 .outcome(&mut session.pending_edit, &mut view.notice)
@@ -408,11 +410,9 @@ pub(crate) fn page_tool<'a>(
         QuickTool::AddText => {
             Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
         }
-        QuickTool::EditText => Arm::Area(Box::new(
-            EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry())
-                .button_held(cx.button_held)
-                .over_pages_panel(cx.over_pages_panel),
-        )),
+        QuickTool::EditText => {
+            Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held)))
+        }
         QuickTool::Stamp(kind) => {
             Arm::Stamp(StampTool::new(StampChoice::Builtin(kind), cx.by_line.to_owned(), None, cx.author.to_owned(), map, &mut session.stamp_press))
         }
@@ -441,6 +441,7 @@ pub(crate) fn page_tool<'a>(
         presenter_keys: Vec::new(),
         content_delete,
         button_held: cx.button_held,
+        over_pages_panel: cx.over_pages_panel,
         delete_content: false,
     }
 }
@@ -664,6 +665,10 @@ impl CanvasTool for PageTool<'_> {
         if self.content_delete {
             claims = claims.deletes();
         }
+        // A claimed key reaches the tool before the Pages grid's hover key can take it, so with the pointer on the panel
+        // Delete would remove what the tool has selected on the page instead of the pages. Held here, not in a tool, so
+        // that no tool can miss it.
+        claims.deletes &= !self.over_pages_panel;
         if self.presenting { claims.keys(presenter::PRESENT_KEYS) } else { claims }
     }
 
@@ -683,6 +688,9 @@ impl CanvasTool for PageTool<'_> {
         {
             self.presenter_keys.push((key.clone(), cx.mods.shift));
             return true;
+        }
+        if self.over_pages_panel && matches!(key, ToolKey::Delete { .. }) {
+            return false;
         }
         if self.tool_mut().key(key, cx) {
             return true;
