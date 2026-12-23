@@ -268,7 +268,7 @@ fn the_view_auto_state_decides_visibility_and_follows_a_change() {
 }
 
 #[test]
-fn indirect_auto_state_and_usage_are_edited_where_they_are() {
+fn an_indirect_auto_state_is_edited_where_it_is_and_a_usage_is_copied() {
     let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
     let list = doc.add(Object::Array(vec![usage_application("View", "View", l[0])]));
     set_config(&mut doc, "AS", Object::Ref(list));
@@ -278,7 +278,7 @@ fn indirect_auto_state_and_usage_are_edited_where_they_are() {
     set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
     assert_eq!(raw_config_entry(&doc, b"AS"), Some(Object::Ref(list)), "the configuration still points at the list");
     assert!(auto_state_groups(&doc, b"Print").contains(&l[0]), "the referenced list gained a print application");
-    assert!(doc.get(usage).as_dict().is_some_and(|u| u.get(b"Print").is_some()), "the referenced usage holds the print state");
+    assert_eq!(*doc.get(usage), Object::Dict(Dict::new()), "a usage dictionary is the layer's own copy, the object it pointed at is not written");
     assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
 }
 
@@ -296,111 +296,442 @@ fn a_dangling_or_wrong_kind_reference_is_replaced_not_written_through() {
     assert_eq!(*doc.get(number), Object::Int(7), "the object the entry pointed at is left alone");
 }
 
-fn usage_with(category: &str, key: &str, state: &str) -> Object {
-    let mut sub = Dict::new();
-    sub.set(key, Object::name(state));
-    let mut usage = Dict::new();
-    usage.set(category, Object::Dict(sub));
-    Object::Dict(usage)
+/// Replace entry `key` of the catalog's `/OCProperties` with `value`.
+fn set_ocp(doc: &mut Document, key: &str, value: Object) {
+    let root = doc.root().unwrap();
+    let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+    let mut ocp = catalog.get(b"OCProperties").and_then(Object::as_dict).cloned().unwrap();
+    ocp.set(key, value);
+    catalog.set("OCProperties", Object::Dict(ocp));
+    doc.set(root, Object::Dict(catalog));
 }
 
 fn refs(layers: &[ObjRef]) -> Object {
-    Object::Array(layers.iter().map(|l| Object::Ref(*l)).collect())
+    Object::Array(layers.iter().map(|r| Object::Ref(*r)).collect())
+}
+
+fn count(list: &Object, layer: ObjRef) -> usize {
+    list.as_array().map_or(0, |a| a.iter().filter(|o| o.as_ref() == Some(layer)).count())
 }
 
 #[test]
-fn off_outranks_on_when_a_layer_is_in_both_lists() {
-    let mut config = Dict::new();
-    config.set("BaseState", Object::name("OFF"));
-    let (mut doc, l) = layered(&["Walls", "Doors"], config, true);
-    set_config(&mut doc, "ON", refs(&l));
-    set_config(&mut doc, "OFF", refs(&l[..1]));
-    assert!(!properties(&doc, l[0]).unwrap().visible, "listed off wins, as the layer panel reads it");
-    assert!(properties(&doc, l[1]).unwrap().visible);
+fn a_reference_to_a_reference_is_followed_to_the_object_it_ends_at() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let off = doc.add(refs(&[l[1]]));
+    let off_chain = doc.add(Object::Ref(off));
+    set_config(&mut doc, "OFF", Object::Ref(off_chain));
+    set_ocp(&mut doc, "OCGs", refs(&l));
+    let root = doc.root().unwrap();
+    let real = doc.get(root).as_dict().and_then(|c| c.get(b"OCProperties").cloned()).unwrap();
+    let inner = doc.add(real);
+    let outer = doc.add(Object::Ref(inner));
+    let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+    catalog.set("OCProperties", Object::Ref(outer));
+    doc.set(root, Object::Dict(catalog));
+
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), locked: Some(true), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().visible && properties(&doc, l[0]).unwrap().locked);
+    assert!(!properties(&doc, l[1]).unwrap().visible, "the other layer the chained list named is still in it");
+    assert!(lists(&doc.get(off), l[0]) && lists(&doc.get(off), l[1]), "the list at the end of the chain was edited");
+    assert_eq!(*doc.get(off_chain), Object::Ref(off), "the links of the chain are kept");
+    assert_eq!(*doc.get(outer), Object::Ref(inner));
 }
 
 #[test]
-fn a_print_or_export_state_counts_only_where_an_application_applies_it() {
-    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
-    let mut usage = usage_with("Print", "PrintState", "OFF");
-    if let Object::Dict(u) = &mut usage {
-        u.set("Export", usage_with("Export", "ExportState", "ON").as_dict().and_then(|d| d.get(b"Export")).cloned().unwrap());
+fn off_decides_a_layer_that_both_lists_name() {
+    for base in ["ON", "OFF"] {
+        let mut config = Dict::new();
+        config.set("BaseState", Object::name(base));
+        let (mut doc, l) = layered(&["Walls"], config, true);
+        set_config(&mut doc, "ON", refs(&l));
+        set_config(&mut doc, "OFF", refs(&l));
+        assert!(!properties(&doc, l[0]).unwrap().visible, "base state {base}: /OFF is read before /ON, as the renderer reads it");
     }
-    set_usage(&mut doc, l[0], usage);
-    let p = properties(&doc, l[0]).unwrap();
-    assert_eq!((p.print, p.export), (OutputState::WhenVisible, OutputState::WhenVisible), "no application applies them");
-    // An application for the right event but another category does not apply it either.
-    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "View", l[0])]));
-    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
-    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0]), usage_application("Export", "Export", l[0])]));
-    let p = properties(&doc, l[0]).unwrap();
-    assert_eq!((p.print, p.export), (OutputState::Never, OutputState::Always));
+}
+
+/// A `/ViewState /OFF` layer in a View application at `position` among all the groups the
+/// applications list, the earlier groups being `filler`.
+fn view_state_at(position: usize, applications: usize) -> bool {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut view = Dict::new();
+    view.set("ViewState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut groups = vec![Object::Ref(l[1]); position];
+    groups.push(Object::Ref(l[0]));
+    let per = groups.len().div_ceil(applications);
+    let apps: Vec<Object> = groups
+        .chunks(per)
+        .map(|chunk| {
+            let mut app = Dict::new();
+            app.set("Event", Object::name("View"));
+            app.set("Category", Object::Array(vec![Object::name("View")]));
+            app.set("OCGs", Object::Array(chunk.to_vec()));
+            Object::Dict(app)
+        })
+        .collect();
+    set_config(&mut doc, "AS", Object::Array(apps));
+    properties(&doc, l[0]).unwrap().visible
 }
 
 #[test]
-fn a_print_state_is_applied_through_an_application_of_its_own_category() {
-    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
-    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "View", l[0])]));
-    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
-    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never, "it is read back as the file applies it");
-    let apps = config_entry(&doc, b"AS");
-    assert_eq!(apps.as_array().unwrap().len(), 2, "the View-category application is kept and a Print one added");
-    // Back to as it shows: the Print application lets go of the layer, the other stays.
-    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
-    assert_eq!(config_entry(&doc, b"AS").as_array().unwrap().len(), 1);
-    assert!(auto_state_groups(&doc, b"Print").contains(&l[0]));
+fn the_view_auto_state_reads_a_group_budget_shared_by_all_the_applications() {
+    assert!(!view_state_at(4095, 1), "the last group inside the budget is read");
+    assert!(view_state_at(4096, 1), "the next one is not");
+    assert!(view_state_at(4096, 4), "the budget is over all the applications, not each");
+    assert!(!view_state_at(100, 4));
 }
 
 #[test]
-fn the_view_auto_state_reads_no_more_groups_than_the_renderer_does() {
+fn a_list_shared_by_two_entries_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let shared = doc.add(refs(&l[..1]));
+    set_ocp(&mut doc, "OCGs", Object::Ref(shared));
+    set_config(&mut doc, "OFF", Object::Ref(shared));
+    assert!(!properties(&doc, l[0]).unwrap().visible, "in /OFF as the fixture is made");
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible, "and shown, and still one of the document's layers");
+    assert!(lists(&doc.get(shared), l[0]), "the registry the other entry named is untouched");
+
     let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
-    set_usage(&mut doc, l[0], usage_with("View", "ViewState", "OFF"));
-    let filler = doc.add(Object::Dict(Dict::new()));
-    let mut groups: Vec<ObjRef> = vec![filler; 4096];
-    groups.push(l[0]);
-    let mut app = Dict::new();
-    app.set("Event", Object::name("View"));
-    app.set("Category", Object::Array(vec![Object::name("View")]));
-    app.set("OCGs", refs(&groups));
-    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app)]));
-    assert!(properties(&doc, l[0]).unwrap().visible, "listed past the cap: the list state stands");
+    let shared = doc.add(refs(&l));
+    set_ocp(&mut doc, "OCGs", Object::Ref(shared));
+    set_config(&mut doc, "Order", Object::Ref(shared));
+    let new = add_layer(&mut doc, "Doors", &edit()).unwrap();
+    assert_eq!(count(&config_entry(&doc, b"Order"), new), 1, "listed once in /Order");
+    let catalog = doc.get(doc.root().unwrap());
+    let ocgs = doc.resolve(doc.resolve(catalog.as_dict().unwrap().get(b"OCProperties").unwrap()).as_dict().unwrap().get(b"OCGs").unwrap());
+    assert_eq!(count(&ocgs, new), 1, "and once in /OCGs");
+}
+
+/// The Print-event applications of `doc`: their categories and groups.
+fn print_applications(doc: &Document) -> Vec<(Vec<Vec<u8>>, Vec<ObjRef>)> {
+    let list = config_entry(doc, b"AS");
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| doc.resolve(a).as_dict().cloned())
+        .filter(|a| a.name(b"Event") == Some(&b"Print"[..]))
+        .map(|a| {
+            let cats =
+                doc.resolve(a.get(b"Category").unwrap()).as_array().map(|c| c.iter().filter_map(|n| n.as_name().map(<[u8]>::to_vec)).collect());
+            let groups = doc.resolve(a.get(b"OCGs").unwrap()).as_array().map(|g| g.iter().filter_map(Object::as_ref).collect());
+            (cats.unwrap_or_default(), groups.unwrap_or_default())
+        })
+        .collect()
+}
+
+#[test]
+fn a_print_state_is_applied_by_an_application_of_its_own() {
+    for state in [OutputState::Always, OutputState::Never] {
+        let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+        let mut zoom = usage_application("Print", "Zoom", l[0]);
+        let mut mixed = usage_application("Print", "Print", l[0]);
+        let mut view = Dict::new();
+        view.set("ViewState", Object::name("OFF"));
+        let mut usage = Dict::new();
+        usage.set("View", Object::Dict(view));
+        set_usage(&mut doc, l[0], Object::Dict(usage));
+        if let Object::Dict(d) = &mut mixed {
+            d.set("Category", Object::Array(vec![Object::name("Print"), Object::name("View")]));
+        }
+        if let Object::Dict(d) = &mut zoom {
+            d.set("Category", Object::name("Zoom"));
+        }
+        set_config(&mut doc, "AS", Object::Array(vec![zoom, mixed]));
+        set_properties(&mut doc, l[0], &LayerEdit { print: Some(state), ..edit() }).unwrap();
+        let apps = print_applications(&doc);
+        let own = |cats: &[Vec<u8>]| cats.iter().all(|c| c == b"Print") && !cats.is_empty();
+        assert!(apps.iter().any(|(c, g)| own(c) && g.contains(&l[0])), "{state:?}: an application of the Print category alone lists it: {apps:?}");
+        assert!(
+            apps.iter().all(|(c, g)| own(c) || !g.contains(&l[0]) || !c.iter().any(|n| n == b"View")),
+            "{state:?}: no application that also recommends a view state lists it: {apps:?}"
+        );
+        assert_eq!(properties(&doc, l[0]).unwrap().print, state);
+    }
+}
+
+#[test]
+fn print_and_export_are_read_only_where_an_application_applies_them() {
+    let (mut doc, l) = layered(&["Notes"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "a state no application applies is not in effect");
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0])]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Export", "Print", l[0])]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "the application is for another event");
 }
 
 #[test]
 fn a_usage_dictionary_two_layers_share_is_not_written_through() {
     let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
-    let shared = doc.add(usage_with("Print", "PrintState", "ON"));
-    set_usage(&mut doc, l[0], Object::Ref(shared));
-    set_usage(&mut doc, l[1], Object::Ref(shared));
-    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0])]));
-    set_config(
-        &mut doc,
-        "AS",
-        Object::Array(vec![Object::Dict({
-            let mut app = Dict::new();
-            app.set("Event", Object::name("Print"));
-            app.set("Category", Object::Array(vec![Object::name("Print")]));
-            app.set("OCGs", refs(&l));
-            app
-        })]),
-    );
-    assert_eq!((properties(&doc, l[0]).unwrap().print, properties(&doc, l[1]).unwrap().print), (OutputState::Always, OutputState::Always));
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("ON"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    let shared = doc.add(Object::Dict(usage));
+    for layer in &l {
+        set_usage(&mut doc, *layer, Object::Ref(shared));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[1])]));
+    let before = doc.get(shared);
     set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_eq!(doc.get(shared), before, "the shared object is as it was");
     assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
-    assert_eq!(properties(&doc, l[1]).unwrap().print, OutputState::Always, "the other layer keeps what it had");
-    assert!(doc.get(shared).as_dict().is_some_and(|u| u.get(b"Print").is_some()), "the shared object is as it was");
+    assert_eq!(properties(&doc, l[1]).unwrap().print, OutputState::Always, "the other layer prints as it did");
 }
 
 #[test]
-fn a_print_state_is_refused_when_its_application_would_pass_the_limit_the_print_path_reads() {
+fn a_property_already_as_asked_leaves_the_file_alone() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let before = doc.get(off);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(doc.get(off), before, "a layer already in the list stays where it is");
+}
+
+#[test]
+fn edits_do_not_write_nulls_for_what_is_not_there() {
     let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
-    let views = vec![usage_application("View", "View", l[0]); 1024];
+    let dangling = Object::Ref(ObjRef::new(9999, 0));
+    set_config(&mut doc, "OFF", dangling.clone());
+    set_config(&mut doc, "Locked", dangling.clone());
+    let mut app = Dict::new();
+    app.set("Event", Object::name("Print"));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app.clone())]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), locked: Some(false), print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    assert_eq!(raw_config_entry(&doc, b"OFF"), Some(dangling.clone()));
+    assert_eq!(raw_config_entry(&doc, b"Locked"), Some(dangling));
+    assert_eq!(raw_config_entry(&doc, b"AS"), Some(Object::Array(vec![Object::Dict(app)])), "an application without groups is as it was");
+}
+
+#[test]
+fn a_new_layer_makes_an_order_when_the_one_there_lists_nothing() {
+    for order in [Object::Array(Vec::new()), Object::Int(4), Object::name("x")] {
+        let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+        set_ocp(&mut doc, "OCGs", refs(&[l[0], l[1], l[0]]));
+        set_config(&mut doc, "Order", order.clone());
+        let new = add_layer(&mut doc, "Notes", &edit()).unwrap();
+        let listed = config_entry(&doc, b"Order");
+        assert!(l.iter().chain([&new]).all(|r| count(&listed, *r) == 1), "{order:?}: every layer once: {listed:?}");
+    }
+}
+
+#[test]
+fn a_layer_without_a_name_is_called_layer() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    doc.update_dict(l[0], |g| {
+        g.remove(b"Name");
+    })
+    .unwrap();
+    assert_eq!(properties(&doc, l[0]).unwrap().name, "Layer");
+}
+
+/// A Print-state `/OFF` layer listed by a Print application of its own, after a Print application
+/// that recommends only a view state and lists `filler` groups.
+fn print_state_after_a_view_application(filler: usize) -> OutputState {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut earlier = usage_application("Print", "View", l[1]);
+    if let Object::Dict(d) = &mut earlier {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1]); filler]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![earlier, usage_application("Print", "Print", l[0])]));
+    properties(&doc, l[0]).unwrap().print
+}
+
+#[test]
+fn a_print_application_for_a_view_state_uses_up_the_budget_printing_reads() {
+    // 65,536 items: the earlier application's category, its groups, then the next one's category and group.
+    assert_eq!(print_state_after_a_view_application(65_533), OutputState::Never, "the last group inside the budget is read");
+    assert_eq!(print_state_after_a_view_application(65_534), OutputState::WhenVisible, "the next one is not");
+}
+
+/// A document with `applications` as its `/AS`, asked to print layer 0 never.
+fn print_never_after(applications: Vec<Object>) -> (Document, ObjRef, Result<(), LayerError>) {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    set_config(&mut doc, "AS", Object::Array(applications));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    (doc, l[0], result)
+}
+
+#[test]
+fn a_print_state_past_the_applications_readers_read_is_refused_and_changes_nothing() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let views: Vec<Object> = (0..1024).map(|_| usage_application("View", "View", l[1])).collect();
+    set_config(&mut doc, "AS", Object::Array(views.clone()));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "nothing was written");
+
+    let (doc, layer, result) = print_never_after(views[..1023].to_vec());
+    assert_eq!(result, Ok(()), "the last application readers read takes it");
+    assert_eq!(properties(&doc, layer).unwrap().print, OutputState::Never);
+}
+
+#[test]
+fn a_print_state_past_the_group_budget_is_refused_where_the_layer_is_added_to_an_application() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut own = usage_application("Print", "Print", l[1]);
+    if let Object::Dict(d) = &mut own {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1]); 65_535]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![own]));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
+}
+
+#[test]
+fn an_indirect_list_nested_in_the_order_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    set_config(&mut doc, "Order", Object::Array(vec![Object::Array(vec![Object::Ref(inner)])]));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert!(lists(&doc.get(inner), l[0]), "the list the order names is untouched");
+}
+
+#[test]
+fn an_order_too_large_to_read_makes_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    let mut order: Vec<Object> = vec![Object::Ref(l[0]); 65_536];
+    order.push(Object::Array(vec![Object::Ref(inner)]));
+    set_config(&mut doc, "Order", Object::Array(order));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(inner), l[0]), "a list the order may name is copied, not written through");
+}
+
+#[test]
+fn an_order_nested_too_deep_makes_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    let mut nested = Object::Array(vec![Object::Ref(inner)]);
+    for _ in 0..40 {
+        // deeper than the 32 levels read
+        nested = Object::Array(vec![nested]);
+    }
+    set_config(&mut doc, "Order", Object::Array(vec![nested]));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(inner), l[0]));
+}
+
+#[test]
+fn a_list_an_alternate_configuration_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let mut alternate = Dict::new();
+    alternate.set("OFF", Object::Ref(off));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert!(lists(&doc.get(off), l[0]), "the alternate configuration still hides the layer");
+}
+
+#[test]
+fn a_refused_new_layer_leaves_the_document_as_it_was() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let views: Vec<Object> = (0..1024).map(|_| usage_application("View", "View", l[0])).collect();
     set_config(&mut doc, "AS", Object::Array(views));
-    let before = doc.get(l[0]);
-    let refused = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), locked: Some(true), ..edit() });
-    assert_eq!(refused, Err(LayerError::TooManyApplications));
-    assert_eq!(doc.get(l[0]), before, "nothing was written");
-    assert!(!properties(&doc, l[0]).unwrap().locked);
-    // Print as it shows needs no application, so it is still allowed.
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = add_layer(&mut doc, "Doors", &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn an_edit_that_pushes_another_layers_print_state_past_the_budget_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    let mut first = usage_application("Print", "Print", l[2]);
+    if let Object::Dict(d) = &mut first {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[2]); 65_533]));
+    }
+    let mut second = usage_application("Print", "Print", l[1]);
+    if let Object::Dict(d) = &mut second {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1])]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![first, second]));
+    assert_eq!(auto_state_groups_for(&doc, l[1]), 1, "Doors is read before the edit");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+fn auto_state_groups_for(doc: &Document, layer: ObjRef) -> usize {
+    print_applications(doc).iter().flat_map(|(_, groups)| groups).filter(|g| **g == layer).count()
+}
+
+#[test]
+fn lists_an_alternate_configurations_order_and_applications_name_are_copied_too() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    let nested = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    set_config(&mut doc, "ON", Object::Ref(nested));
+    let mut alternate = Dict::new();
+    alternate.set("Order", Object::Array(vec![Object::Ref(off)]));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(off), l[0]), "the alternate's order names the list");
+
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let groups = doc.add(refs(&l));
+    let mut app = usage_application("Print", "Print", l[0]);
+    if let Object::Dict(d) = &mut app {
+        d.set("OCGs", Object::Ref(groups));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![app.clone()]));
+    let mut alternate = Dict::new();
+    alternate.set("AS", Object::Array(vec![app]));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
     set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    assert!(lists(&doc.get(groups), l[0]), "the alternate's application still lists the layer");
+}
+
+#[test]
+fn more_alternate_configurations_than_are_read_make_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let mut alternate = Dict::new();
+    alternate.set("OFF", Object::Ref(off));
+    let mut configs = vec![Object::Null; 1024];
+    configs.push(Object::Dict(alternate));
+    set_ocp(&mut doc, "Configs", Object::Array(configs));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(off), l[0]));
+}
+
+#[test]
+fn an_export_state_that_pushes_other_layers_past_the_budget_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Windows", "Filler"], Dict::new(), true);
+    let mut first = usage_application("Export", "Export", l[3]);
+    let mut second = usage_application("Export", "Export", l[1]);
+    if let (Object::Dict(a), Object::Dict(b)) = (&mut first, &mut second) {
+        a.set("OCGs", Object::Array(vec![Object::Ref(l[3]); 65_533]));
+        b.set("OCGs", Object::Array(vec![Object::Ref(l[1]), Object::Ref(l[2])]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![first, second]));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::Always), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Export")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }

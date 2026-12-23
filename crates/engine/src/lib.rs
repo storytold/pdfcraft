@@ -218,6 +218,8 @@ pub const MAX_STAMP_LINE: usize = 200;
 #[cfg(test)]
 mod document_actions_tests;
 #[cfg(test)]
+mod layer_edit_tests;
+#[cfg(test)]
 mod link_javascript_tests;
 #[cfg(test)]
 mod measurement_group_tests;
