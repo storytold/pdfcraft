@@ -298,6 +298,10 @@ pub(crate) fn page_tool<'a>(
     press: &'a PressState,
 ) -> PageTool<'a> {
     let tool = seen_tool(session, chosen);
+    // A callout's pointed arrow is dropped with the tool.
+    if chosen != QuickTool::Comment(comments::CommentTool::Callout) || !cx.allowed {
+        session.comments.callout = comments::CalloutClicks::default();
+    }
     let ToolBench { texts: texts_slot, xforms, map: map_slot } = bench;
     let sizes = cx.sizes;
     let size = move |page: usize| sizes.get(page).copied().unwrap_or_default();
@@ -344,7 +348,8 @@ pub(crate) fn page_tool<'a>(
                     let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                         .image_aspect(aspect)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
-                        .outcome(&mut session.pending_edit, &mut view.notice);
+                        .outcome(&mut session.pending_edit, &mut view.notice)
+                        .callout(&mut view.callout, &mut view.composer);
                     let annotate = match snap {
                         Some(snap) => annotate.caret_snap(snap),
                         None => annotate,

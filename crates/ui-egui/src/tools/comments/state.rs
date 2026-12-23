@@ -118,6 +118,15 @@ impl CommentView {
     }
 }
 
+/// A callout placed by clicks: one points its arrow, the next places its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CalloutClicks {
+    /// Where the open press began: it may turn out to be a click.
+    pub(crate) press: Option<Pos2>,
+    /// The page and the user-space point the arrow points at, while the box is still to be placed.
+    pub tip: Option<(usize, [f64; 2])>,
+}
+
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
 pub struct CommentView {
@@ -143,6 +152,8 @@ pub struct CommentView {
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,
     pub composer: Option<Composer>,
+    /// The callout being placed by clicks.
+    pub callout: CalloutClicks,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
@@ -245,6 +256,9 @@ impl CommentView {
             _ => c.page >= page_count,
         }) {
             self.composer = None;
+        }
+        if self.callout.tip.is_some_and(|(page, _)| page >= page_count) {
+            self.callout = CalloutClicks::default();
         }
         // A drawing on a page that is gone ends with nothing made.
         if !self.tool.drawing().is_empty() && self.tool.page >= page_count {
