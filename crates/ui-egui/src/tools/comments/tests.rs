@@ -589,10 +589,10 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     assert_eq!(parts(&view, Some(over)).len(), 1, "the selected comment is still pressed and tipped where it is");
 }
 
-/// Where a selected comment's handle and another comment's line both lie under the pointer, a press takes the handle, so
-/// the pointer shows the selected comment.
+/// Where a selected comment's handle and another comment's line both lie under the pointer, the pointer shows the selected
+/// comment, whose handle the framework's press takes first.
 #[test]
-fn a_selected_comments_handle_goes_before_a_line_under_it() {
+fn a_selected_comment_shows_at_its_handle_over_another_comments_line() {
     let page = PageInfo { width: 200.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), rot: 0, pw: 200.0, ph: 200.0 };
     let square = Annotation { rect: [50.0, 50.0, 150.0, 150.0], ..annotation("Square", None, false) };

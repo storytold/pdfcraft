@@ -43,12 +43,12 @@ impl PickBudget {
             return None;
         };
         self.reads = reads;
-        let points = curve(thinned(entries.into_iter().take(len)));
-        let Some(left) = self.points.checked_sub(points.len() + STROKE_COST) else {
+        let most = self.points.saturating_sub(STROKE_COST);
+        let Some(points) = curve(thinned(entries.into_iter().take(len)), most) else {
             self.reads = 0;
             return None;
         };
-        self.points = left;
+        self.points = most - points.len();
         Some(points)
     }
 }
@@ -71,9 +71,12 @@ fn thinned<I: IntoIterator<Item = Option<f64>>>(entries: I) -> Vec<[f32; 2]> {
 
 /// `points` with the curve drawn through them (`pdfcraft_annot`'s `smooth_segments`: a sixth of the
 /// way between a point's neighbours to each control), in as many straight steps as keep to
-/// [`CURVE_ERROR`]. Two points are a line.
-fn curve(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
-    let [first, _, .., last] = points[..] else { return points };
+/// [`CURVE_ERROR`]. Two points are a line. `None` as soon as that takes more than `most` points.
+fn curve(points: Vec<[f32; 2]>, most: usize) -> Option<Vec<[f32; 2]>> {
+    if points.len() > most {
+        return None;
+    }
+    let [first, _, .., last] = points[..] else { return Some(points) };
     let mut out = Vec::with_capacity(points.len());
     for (i, pair) in points.windows(2).enumerate() {
         let [p1, p2] = [pair[0], pair[1]];
@@ -82,16 +85,25 @@ fn curve(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
         let p3 = points.get(i + 2).copied().unwrap_or(last);
         let a = [0, 1].map(|k| p1[k] + (p2[k] - p0[k]) / 6.0);
         let b = [0, 1].map(|k| p2[k] - (p3[k] - p1[k]) / 6.0);
-        // Controls that lie on the line between the points bend nothing.
+        // Controls that lie on the line between the points, and between them, bend nothing. (Past an
+        // end, the curve runs past it and back.)
         let (dx, dy) = (p2[0] - p1[0], p2[1] - p1[1]);
-        let off = |c: [f32; 2]| ((c[0] - p1[0]) * dy - (c[1] - p1[1]) * dx).abs() / dx.hypot(dy).max(f32::MIN_POSITIVE);
-        if off(a).max(off(b)) < CURVE_ERROR {
+        let length = dx.hypot(dy).max(f32::MIN_POSITIVE);
+        let straight = |c: [f32; 2]| {
+            let (x, y) = (c[0] - p1[0], c[1] - p1[1]);
+            let along = (x * dx + y * dy) / length;
+            ((x * dy - y * dx) / length).abs() < CURVE_ERROR && (-CURVE_ERROR..=length + CURVE_ERROR).contains(&along)
+        };
+        if straight(a) && straight(b) {
             continue;
         }
         // A cubic cut in n equal steps strays from its chords by at most 3/4 of its control polygon's
         // largest second difference over n².
         let bend = |x: [f32; 2], y: [f32; 2], z: [f32; 2]| (x[0] - 2.0 * y[0] + z[0]).hypot(x[1] - 2.0 * y[1] + z[1]);
         let steps = (0.75 * bend(p1, a, b).max(bend(a, b, p2)) / CURVE_ERROR).sqrt().ceil().clamp(1.0, 64.0);
+        if out.len() + steps as usize > most {
+            return None;
+        }
         for step in 1..steps as u32 {
             let t = step as f32 / steps;
             let u = 1.0 - t;
@@ -99,7 +111,7 @@ fn curve(points: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
         }
     }
     out.push(last);
-    out
+    (out.len() <= most).then_some(out)
 }
 
 #[cfg(test)]
@@ -147,6 +159,9 @@ mod tests {
         }
         assert_eq!(picked(&some(&[0.0, 0.0, 90.0, 0.0])).len(), 2, "two points are a line");
         assert_eq!(picked(&some(&[0.0, 0.0, 30.0, 0.0, 60.0, 0.0])).len(), 3, "a straight stroke needs no more");
+        // Drawn back along itself past its ends: a long step beside short ones.
+        let past = picked(&some(&[0.0, 0.0, 100.0, 0.0, 101.0, 0.0, 102.0, 0.0]));
+        assert!(past.iter().any(|p| p[0] > 107.0), "{past:?}");
     }
 
     #[test]
@@ -156,6 +171,10 @@ mod tests {
         let read = (0..1000).take_while(|_| budget.stroke(zeros.len(), zeros.iter().copied()).is_some()).count();
         assert!((1..50).contains(&read), "{read}");
         assert_eq!(budget.stroke(2, [Some(1.0), Some(2.0)]), None);
+        // One stroke whose curve would take far more points than it has is given up before they are made.
+        let zigzag: Vec<_> = (0..1 << 20).flat_map(|i| [f64::from(i % 2) * 1000.0, f64::from(i / 2 % 2) * 1000.0]).map(Some).collect();
+        assert_eq!(super::curve(super::thinned(zigzag.iter().copied()), 1 << 20), None);
+        assert_eq!(PickBudget::default().stroke(zigzag.len(), zigzag), None);
         // One-point strokes keep little each, but not nothing.
         let mut budget = PickBudget::default();
         let read = (0..10_000_000).take_while(|_| budget.stroke(2, [Some(1.0), Some(2.0)]).is_some()).count();
