@@ -1122,6 +1122,10 @@ impl PdfCraftApp {
                 (view.view.display, view.view.continuous) = display;
             }
             if let Some(zoom) = zoom {
+                // A pending /FitR would refit on the next page pass. Keep its page and centre, not its zoom.
+                if let Some(craft::pages::ui::view::GoTo::Rect { page, rect, .. }) = view.view.go_to {
+                    view.view.go_to_point(page, rect.center(), (0.5, 0.5));
+                }
                 (view.view.zoom, view.view.fit) = (f64::from(zoom), canvas::Fit::None);
             }
         }

@@ -302,6 +302,63 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Our two blank pages, with a real cross-reference table and an optional opening destination.
+    fn launch_pdf(action: &str) -> String {
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut entries = String::new();
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 1600] /Resources << >> >>";
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {action} >>");
+        let pages = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>";
+        for (i, object) in [catalog.as_str(), pages, page, page].iter().enumerate() {
+            entries.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        format!("{pdf}xref\n0 5\n0000000000 65535 f \n{entries}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+    }
+
+    #[test]
+    fn launch_zoom_keeps_the_opening_rectangle_centred() {
+        use craft::pages::Fit;
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-fitr-{}.pdf", std::process::id()));
+        for (fitr, defaults) in [(false, false), (true, true), (true, false)] {
+            let action = if fitr { "/OpenAction [4 0 R /FitR 650 420 850 620]" } else { "" };
+            std::fs::write(&path, launch_pdf(action)).unwrap();
+            for explicit in [false, true] {
+                let file = path.to_str().unwrap();
+                let mut args = if explicit { parse(&["--zoom", "100", file]) } else { parse(&[file]) };
+                let mut app = test_app();
+                app.always_default_view = defaults;
+                open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+                assert!(args.options.is_empty());
+                let mut h = shown(app);
+                h.run_steps(4);
+                let view = &h.state().views[0];
+                let page = usize::from(fitr);
+                assert_eq!(view.current(), page);
+                let rect = view.page_screen_rect(page).expect("opening page on screen");
+                let window = view.viewport_rect();
+                // The rectangle's centre is (750, 520) in PDF user space, measured from the bottom.
+                let centre = rect.min + egui::vec2(rect.width() * 750.0 / 1200.0, rect.height() * 1080.0 / 1600.0);
+                if fitr && !defaults {
+                    assert!(centre.distance(window.center()) < 2.0, "{centre:?} vs {window:?}");
+                    if !explicit {
+                        assert!(view.zoom() > 1.0, "the opening rectangle is fitted");
+                    }
+                } else {
+                    assert!(window.y_range().contains(rect.top()), "page top visible: {rect:?} vs {window:?}");
+                    if !explicit {
+                        assert_eq!(view.fit(), Fit::Width);
+                    }
+                }
+                if explicit {
+                    assert_eq!((view.fit(), view.zoom()), (Fit::None, 1.0));
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn launch_zoom_only_changes_the_active_launch_file() {
         let path = std::env::temp_dir().join(format!("pdfcraft-multi-zoom-{}.pdf", std::process::id()));
