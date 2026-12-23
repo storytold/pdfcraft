@@ -180,3 +180,13 @@ fn an_unusable_output_intent_profile_falls_back_to_the_device_formulas() {
         assert_eq!(at(&s, 20, 20), [0, 0, 0, 50]);
     }
 }
+
+/// A profile that can print to (BToA) but not show (no AToB) would leave plates from the press
+/// beside a composite and swatches from another conversion; it is refused instead.
+#[test]
+fn an_output_intent_profile_that_cannot_be_shown_is_refused() {
+    let profile = stream("/N 4", &synthetic_icc::cmyk_profile_print_only(PRESS));
+    let pdf = pressed("0.5 0.5 0.5 rg 0 0 40 40 re f", profile);
+    let err = renderer(pdf).separate(0, 1.0, true).expect_err("refused");
+    assert!(err.contains("screen colour"), "{err}");
+}
