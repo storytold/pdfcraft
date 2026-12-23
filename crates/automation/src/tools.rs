@@ -65,6 +65,14 @@ fn measure_schema() -> Value {
     )
 }
 
+fn count_symbol() -> Value {
+    json!({"type":"string","enum":pdfcraft_engine::count_markers::CountSymbol::ALL.map(|s| s.argument())})
+}
+
+fn count_size() -> Value {
+    json!({"type":"number","minimum":pdfcraft_engine::count_markers::MIN_SIZE,"maximum":pdfcraft_engine::count_markers::MAX_SIZE,"description":"Side length in displayed points."})
+}
+
 fn color() -> Value {
     json!({ "type": "string", "description": "#RRGGBB or a name: yellow, red, orange, green, blue, purple, pink, black, gray, white." })
 }
@@ -319,7 +327,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "find", "replace"],
             )),
-        t("page_rotate", "Rotate pages", "Rotate pages by a multiple of 90 degrees (positive is clockwise): the listed pages (default all), filtered like Acrobat's Rotate Pages by subset (all, even, odd page numbers) and orientation (all, landscape, portrait). Undoable.")
+        t("page_rotate", "Rotate pages", "Rotate pages by a multiple of 90 degrees (positive is clockwise): the listed pages (default all), filtered like Acrobat's Rotate Pages by subset (all, even, odd page numbers) and orientation (all, landscape, portrait). If the document allows annotation, PdfCraft redraws unlocked count markers it can draw, upright. Undoable.")
             .cmd("page.rotate")
             .with(schema(
                 json!({
@@ -1007,7 +1015,17 @@ pub fn tools() -> Vec<ToolDef> {
             .with(schema(json!({"doc":doc(),"group":{"type":"integer","minimum":0},"move_to":{"type":"integer","minimum":0}}), &["doc","group"])),
         t("measure_group_assign", "Move measurements to a group", "Move measurements (page and index from measure_list) into a measurement group; 0 puts them back in the default group. A member key other than page and index is refused, and so is anything that is not a measurement, or a measurement written inside its page's annotation list (it stays in the default group), or one the saved groups don't list yet whose shape can't be read (one already listed moves with its saved shape). One move adds at most 2^20 coordinates of new shapes to the saved groups; past that it is refused, so move fewer at once. Undoable.")
             .with(schema(json!({"doc":doc(),"group":{"type":"integer","minimum":0},"members":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1}},"required":["page","index"],"additionalProperties":false}}}), &["doc","group","members"])),
-        t("comment_list", "List comments", "Every comment (annotation other than links, form widgets and pop-ups) with its page, index, id, type, author, text, date, rectangle, colour, review status, checkmark and replies (each with its own status and checkmark); the points that shape a line, polygon or callout, and a callout's text box. Annotations grouped with a comment (/RT /Group) are listed once, as that comment with its attributes, and named in its `group`. comment_delete deletes just the member named, as Acrobat does (Replace Text's strikeout and caret go together).")
+        t("count_add", "Add count markers", "Add one marker centred on each point in one undo step. Type names have at most 256 characters after trimming and match exactly, including case. By default, a new type uses an unused symbol when available. Size sets a new type's side length (1–400 pt, default 14 pt). For an existing type, any symbol, color or size given must match the look that count_list reports without a page. To change the look of an existing type, use count_type_edit. The total is the type's count across the whole document. It excludes markers that are Hidden or NoView, markers with an opacity of 0% or less, and markers centred more than 0.01 pt outside the crop. Returns each added marker's page and index and how many centres exceed the crop's 0.01 pt edge allowance.")
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"type":{"type":"string","minLength":1},"points":{"type":"array","items":point(),"minItems":1,"maxItems":1000},"symbol":count_symbol(),"color":color(),"size":{"type":"number","description":"Side length in displayed points."},"author":{"type":"string"}}), &["doc","page","type","points"])),
+        t("count_list", "List count types and markers", "List types in page and annotation order, with the first marker's look and mixed set when looks differ. A marker's size is its shorter side; mixed compares symbol, color and size. Type names match exactly after trimming, including case. Hidden and NoView markers and markers with an opacity of 0% or less go in hidden, even outside the page crop. Among the remaining markers, those centred inside the crop or no more than 0.01 pt past any edge count toward totals. The rest go in outside_page. Marker page and index are the same ones comment_list gives.")
+            .ro()
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc"])),
+        t("count_type_edit", "Edit a count type", "Rename or restyle a type on all pages in one undo step, keeping marker centres. Type names match exactly after trimming, including case. A new name has at most 256 characters after trimming. Set merge to true to join an existing type and use its look for properties you omit. When merging, changed includes the markers of the type merged into. Every marker of the type gets the type's square look, including markers resized with comment_edit. A locked marker (in either type when merging) or one PdfCraft can't draw prevents the edit.")
+            .with(schema(json!({"doc":doc(),"type":{"type":"string"},"name":{"type":"string","minLength":1},"symbol":count_symbol(),"color":color(),"size":count_size(),"merge":{"type":"boolean"}}), &["doc","type"])),
+        t("count_type_delete", "Delete a count type", "Delete every marker of a type with its pop-up and the replies on its page in one undo step. Type names match exactly after trimming, including case. A locked marker or one of its locked replies on the same page prevents deletion. Returns how many markers were deleted, including markers of other types removed as replies, and on how many pages the type's markers were listed.")
+            .destructive()
+            .with(schema(json!({"doc":doc(),"type":{"type":"string"}}), &["doc","type"])),
+        t("comment_list", "List comments", "Every comment (annotation other than links, form widgets and pop-ups) with its page, index, id, type, author, text, date, rectangle, colour, review status, checkmark and replies (each with its own status and checkmark); the points that shape a line, polygon or callout, and a callout's text box. Count markers are reported with type \"Count marker\". Annotations grouped with a comment (/RT /Group) are listed once, as that comment with its attributes, and named in its `group`. comment_delete deletes just the member named, as Acrobat does (Replace Text's strikeout and caret go together).")
             .ro()
             .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1, "description": "Only this page." } }), &["doc"])),
         t(

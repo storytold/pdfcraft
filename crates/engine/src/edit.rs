@@ -177,6 +177,15 @@ pub enum Edit {
     },
     /// Add, rename or delete a measurement group, or move measurements into one.
     MeasurementGroup(measure::groups::GroupEdit),
+    /// Rename, restyle or merge a count type.
+    EditCountType {
+        name: String,
+        change: crate::count_markers::TypeChange,
+    },
+    /// Delete a count type's markers and their comment threads.
+    DeleteCountType {
+        name: String,
+    },
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size

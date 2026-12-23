@@ -1,4 +1,4 @@
-use super::draw::draw_appearance;
+use super::draw::{draw_appearance, draw_on_page};
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
 use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
@@ -90,6 +90,13 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
             }
             r
         }
+        Shape::CountMarker { rect, .. } => {
+            let r = normalize(*rect);
+            if !finite(rect) || !crate::count::valid_spans(r) {
+                return Err(bad("count marker rectangle"));
+            }
+            r
+        }
         Shape::Line { from, to, start, end } => {
             if !finite(from) || !finite(to) || (from[0] - to[0]).hypot(from[1] - to[1]) < 1.0 {
                 return Err(bad("line (too short)"));
@@ -170,7 +177,7 @@ pub(crate) fn base_dict(subtype: &str, rect: [f64; 4], page: ObjRef, contents: &
 }
 
 /// Acrobat's `/Subj` for each tool (shown as the comment type in other viewers).
-fn subject(shape: &Shape) -> &'static str {
+fn subject(shape: &Shape) -> &str {
     match shape {
         Shape::Note { .. } => "Sticky Note",
         Shape::TextMarkup { kind: Markup::Highlight, .. } => "Highlight",
@@ -186,6 +193,7 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::TextBox { .. } => "Text Box",
         Shape::Typewriter { .. } => "Typewriter",
         Shape::Mark { mark, .. } => mark.label(),
+        Shape::CountMarker { type_name, .. } => type_name.trim(),
         Shape::Signature { .. } => "Signature",
         Shape::Redact { .. } => "Redact",
         Shape::Stamp { stamp, .. } => match stamp.group() {
@@ -321,7 +329,13 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     let style = &new.style;
     validate_style(style)?;
     let rect = rect_for(&new.shape, style)?;
-    let mut d = base_dict(new.shape.subtype(), rect, page, &new.contents, &new.author, meta);
+    let contents = if let Shape::CountMarker { type_name, .. } = &new.shape {
+        crate::count::checked_name(type_name)?;
+        ""
+    } else {
+        &new.contents
+    };
+    let mut d = base_dict(new.shape.subtype(), rect, page, contents, &new.author, meta);
     d.set(b"Subj".to_vec(), PdfString::text(subject(&new.shape)));
     if style.fill_opacity.into_iter().chain(style.text_opacity).any(|o| !o.is_finite()) {
         return Err(AnnotError::Invalid("invalid opacity".into()));
@@ -364,6 +378,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"LE".to_vec(), ending_pair(*start, *end));
             }
             border(&mut d);
+        }
+        Shape::CountMarker { symbol, .. } => {
+            d.set(b"C".to_vec(), rgb(style.color));
+            d.set(b"Name".to_vec(), Object::name(symbol.name()));
         }
         Shape::Mark { mark, .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
@@ -507,6 +525,11 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
         // Survives a later subject edit, so flatten-on-save still finds the mark.
         d.set(b"PCFillSign".to_vec(), Object::Bool(true));
     }
+    place_annotation(doc, page, d, contents, popup)
+}
+
+/// The last step of [`add_annotation`]: add `d`, draw it and list it on `page`.
+fn place_annotation(doc: &mut Document, page: ObjRef, d: Dict, contents: &str, popup: Option<[f64; 4]>) -> Result<usize, AnnotError> {
     // A redaction's overlay text becomes page content when it is applied, where `?` would be there
     // for good: refused before anything is added. A comment's own text is stored as typed and
     // drawn with `?` for what the standard fonts can't draw (marked, see `draw_appearance`).
@@ -515,9 +538,13 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     {
         return Err(AnnotError::Undrawable(pdfcraft_fonts::undrawable_message(what, c)));
     }
-    refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
+    refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), contents)?;
     let r = doc.add(Object::Dict(d.clone()));
-    draw_appearance(doc, r)?;
+    if crate::count::symbol(doc, &d).is_some() {
+        draw_on_page(doc, r, page)?;
+    } else {
+        draw_appearance(doc, r)?;
+    }
     let mut list = annots(doc, page);
     let index = list.len();
     list.push(Object::Ref(r));

@@ -404,6 +404,12 @@ pub enum Shape {
     Signature {
         strokes: Vec<Vec<[f64; 2]>>,
     },
+    /// A count stamp in `rect`, with its symbol and type name.
+    CountMarker {
+        rect: [f64; 4],
+        symbol: crate::CountSymbol,
+        type_name: String,
+    },
     /// A rubber stamp from the stamp palette; `by` is the dynamic stamps' second line.
     Stamp {
         rect: [f64; 4],
@@ -514,7 +520,9 @@ impl Shape {
             Shape::Line { .. } => "Line",
             Shape::Ink { .. } | Shape::FreehandHighlight { .. } | Shape::Signature { .. } => "Ink",
             Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. } => "FreeText",
-            Shape::Mark { .. } | Shape::Stamp { .. } | Shape::CustomStamp { .. } | Shape::TypedSignature { .. } => "Stamp",
+            Shape::CountMarker { .. } | Shape::Mark { .. } | Shape::Stamp { .. } | Shape::CustomStamp { .. } | Shape::TypedSignature { .. } => {
+                "Stamp"
+            }
             Shape::Redact { .. } => "Redact",
             Shape::Polygon { .. } => "Polygon",
             Shape::PolyLine { .. } => "PolyLine",
@@ -750,6 +758,7 @@ impl Style {
             Shape::Ink { .. } => ([0.0, 0.4, 0.87], 2.0),
             Shape::TextBox { .. } | Shape::Typewriter { .. } => ([0.0, 0.0, 0.0], 0.0),
             Shape::Mark { .. } => ([0.0, 0.0, 0.0], 1.5),
+            Shape::CountMarker { .. } => (crate::count::DEFAULT_COLOR, 0.0),
             Shape::Signature { .. } => ([0.0, 0.0, 0.0], 1.5),
             Shape::Stamp { stamp, .. } => (stamp.color(), 2.0),
             Shape::CustomStamp { .. } => ([0.0, 0.0, 0.0], 0.0),

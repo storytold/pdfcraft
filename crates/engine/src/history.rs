@@ -62,6 +62,8 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::AddCustomStamp { .. }
         | Edit::AddModel3d { .. }
         | Edit::DeleteAnnotation { .. }
+        | Edit::EditCountType { .. }
+        | Edit::DeleteCountType { .. }
         | Edit::SetAnnotationContents { .. }
         | Edit::ReplyToAnnotation { .. }
         | Edit::SetAnnotationStatus { .. }

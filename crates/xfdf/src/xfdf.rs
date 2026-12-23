@@ -139,7 +139,14 @@ fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
             (border.get(2).and_then(|w| doc.resolve(w).as_f64()), (!dash.is_empty()).then(|| b"D".to_vec()), dash)
         }
     };
-    let cloudy = d.get(b"BE").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).filter(|b| b.name(b"S") == Some(b"C".as_slice()));
+    // Table 169: a cloud shows only with /I above 0 (the default is 0); otherwise the border keeps its own style.
+    let cloudy = d
+        .get(b"BE")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict().cloned())
+        .filter(|b| b.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"C".as_slice())))
+        .and_then(|b| b.get(b"I").and_then(|i| doc.resolve(i).as_f64()))
+        .filter(|i| i.is_finite() && *i > 0.0);
     let fmt = AnnotFormat {
         width,
         border_style: match style.as_deref() {
@@ -150,7 +157,7 @@ fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
             _ => None,
         },
         dashes: (!dashes.is_empty()).then_some(dashes),
-        cloudy_intensity: cloudy.map(|be| be.get(b"I").and_then(|i| doc.resolve(i).as_f64()).filter(|i| i.is_finite())),
+        cloudy_intensity: cloudy.map(Some),
         rotation: d.get(b"Rotate").and_then(|o| doc.resolve(o).as_int()),
         justification: d.get(b"Q").and_then(|o| doc.resolve(o).as_int()),
         fringe: nums_of(doc, d.get(b"RD")).try_into().ok(),
@@ -1127,7 +1134,10 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     let redact = d.name(b"Subtype") == Some(b"Redact".as_slice());
     // A redaction mark with an area removes something when applied.
     let marks = redact && d.contains(b"QuadPoints");
-    let keep_appearance = !redact && super::appearance::has_appearance(doc, &d);
+    let count = pdfcraft_annot::count::symbol(doc, &d).is_some();
+    let has_appearance = super::appearance::has_appearance(doc, &d);
+    // A count marker that arrives without an appearance is drawn, even where its supplied one would be kept.
+    let draw = redact || !has_appearance || (count && pdfcraft_annot::count::may_redraw_imported(doc, &d));
     let nm = d.get(b"NM").and_then(|n| n.as_string().map(|s| s.to_text()));
     let annots: Vec<Object> = doc
         .get(page_ref)
@@ -1174,9 +1184,9 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
         }
         None => doc.add(Object::Dict(d)),
     };
-    // Otherwise our own appearance where we can draw one; others keep none (viewers draw a default).
-    if !keep_appearance {
-        let drawn = pdfcraft_annot::set_appearance(doc, r);
+    // When allowed, draw our own appearance; viewers can draw a default for missing appearances.
+    if draw {
+        let drawn = if count { pdfcraft_annot::draw_on_page(doc, r, page_ref) } else { pdfcraft_annot::set_appearance(doc, r) };
         // A redaction mark that removes something but shows nothing is refused: applying it
         // would remove content the reviewer never saw marked.
         if let Err(why) = drawn
@@ -1286,9 +1296,15 @@ pub(crate) fn import_xfdf_with(
             let own_page = node.attr("page").and_then(|p| p.parse::<usize>().ok());
             let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
             let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
+            if let Some([dx, dy]) = offset {
+                translate(&mut d, dx, dy);
+            }
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
-            // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
-            if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
+            // PdfCraft draws redactions and count markers it may redraw itself (see `place`).
+            if let Some(ap) = node.child(craft_xml::Local("appearance"))
+                && *subtype != "Redact"
+                && !pdfcraft_annot::count::may_redraw_imported(doc, &d)
+            {
                 let text = el_text(ap);
                 match super::appearance::decode(&text, &mut appearance_budget) {
                     Ok(tree) => {
@@ -1302,9 +1318,6 @@ pub(crate) fn import_xfdf_with(
             if let Some(name) = &assigned {
                 // A copy under a name of its own (one even where the original had none).
                 d.set(b"NM".to_vec(), PdfString::text(name));
-            }
-            if let Some([dx, dy]) = offset {
-                translate(&mut d, dx, dy);
             }
             let r = place(doc, page, d)?;
             // A later same-name record replaces this comment, including its reply relation.

@@ -2285,6 +2285,202 @@ fn fdf_with(body: &str, objects: &[String]) -> Vec<u8> {
     out.into_bytes()
 }
 
+#[test]
+fn count_marker_fdf_import_ignores_a_broken_appearance() {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |p| p.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    // A synthetic /AP whose references nest too deeply to copy.
+    let mut objects = vec!["<< /Subtype /Stamp /Name /PCCountTriangle /Subj (Door) /Rect [38 118 62 142] /Page 0 /AP << /N 3 0 R >> >>".into()];
+    objects.extend((4..=303).map(|next| format!("[{next} 0 R]")));
+    objects.push("null".into());
+    let fdf = fdf_with("/Annots [2 0 R]", &objects);
+
+    let report = import(&mut doc, &fdf).unwrap();
+    assert_eq!(report.comments, 1);
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let markers = pdfcraft_annot::count::list(&doc);
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].symbol, pdfcraft_annot::CountSymbol::Triangle);
+    let annots = annots_of(&doc);
+    let normal = annots[0].get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+    let normal = doc.resolve(normal);
+    let Object::Stream(appearance) = normal.as_ref() else { panic!("expected a drawn appearance") };
+    let matrix = appearance.dict.get(b"Matrix").unwrap().as_array().unwrap();
+    // The appearance counter-rotates the triangle to stay upright on the 90-degree page.
+    assert_eq!(matrix[..4].iter().map(Object::as_f64).collect::<Vec<_>>(), [Some(0.0), Some(1.0), Some(-1.0), Some(0.0)]);
+}
+
+fn assert_import_keeps_count_appearance(data: &[u8]) {
+    let mut doc = blank();
+    let report = import(&mut doc, data).unwrap();
+    assert_kept_count_appearance(&doc, &report);
+}
+
+fn assert_kept_count_appearance(doc: &Document, report: &Report) {
+    assert_eq!(report.comments, 1);
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let annots = annots_of(doc);
+    assert_eq!(pdfcraft_annot::count::symbol(doc, &annots[0]), Some(pdfcraft_annot::CountSymbol::Triangle));
+    let ap = doc.resolve(annots[0].get(b"AP").expect("the imported stamp should keep its appearance"));
+    let normal = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    let Object::Stream(appearance) = normal.as_ref() else { panic!("expected the supplied appearance stream") };
+    assert_eq!(&*appearance.decoded().unwrap(), b"0 0 1 1 re f");
+}
+
+#[test]
+fn count_marker_xfdf_import_keeps_the_appearance_of_an_undrawable_stamp() {
+    use base64::Engine as _;
+
+    let appearance = base64::engine::general_purpose::STANDARD.encode(
+        r#"<DICT KEY="AP"><STREAM KEY="N"><NAME KEY="Type" VAL="XObject"/><NAME KEY="Subtype" VAL="Form"/>
+        <ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="1"/><INT VAL="1"/></ARRAY>
+        <DATA MODE="filtered" ENCODING="ascii">0 0 1 1 re f</DATA></STREAM></DICT>"#,
+    );
+    // PdfCraft cannot draw a cloudy border on a stamp.
+    let xfdf = format!(
+        r#"<xfdf><annots><stamp page="0" rect="38,118,62,142" icon="PCCountTriangle" style="cloudy"><appearance>{appearance}</appearance></stamp></annots></xfdf>"#
+    );
+    assert_import_keeps_count_appearance(xfdf.as_bytes());
+}
+
+#[test]
+fn count_marker_fdf_import_keeps_the_appearance_of_an_undrawable_stamp() {
+    let fdf = fdf_with(
+        "/Annots [2 0 R]",
+        &[
+            "<< /Subtype /Stamp /Name /PCCountTriangle /Rect [38 118 62 142] /Page 0 /BE << /S /C /I 1 >> /AP << /N 3 0 R >> >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream".into(),
+        ],
+    );
+    assert_import_keeps_count_appearance(&fdf);
+}
+
+fn turned_plan() -> Document {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |p| p.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    doc
+}
+
+// A synthetic, visibly different stamp appearance shared by the XFDF import and paste cases.
+fn locked_count_stamp_xfdf() -> String {
+    use base64::Engine as _;
+
+    let appearance = base64::engine::general_purpose::STANDARD.encode(
+        r#"<DICT KEY="AP"><STREAM KEY="N"><NAME KEY="Type" VAL="XObject"/><NAME KEY="Subtype" VAL="Form"/>
+        <ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="1"/><INT VAL="1"/></ARRAY>
+        <DATA MODE="filtered" ENCODING="ascii">0 0 1 1 re f</DATA></STREAM></DICT>"#,
+    );
+    format!(
+        r#"<xfdf><annots><stamp page="0" rect="38,118,62,142" icon="PCCountTriangle" flags="locked"><appearance>{appearance}</appearance></stamp></annots></xfdf>"#
+    )
+}
+
+#[test]
+fn count_marker_xfdf_import_keeps_a_locked_appearance_on_a_turned_page() {
+    let mut doc = turned_plan();
+    let xfdf = locked_count_stamp_xfdf();
+    let report = import(&mut doc, xfdf.as_bytes()).unwrap();
+    assert!(pdfcraft_annot::count::list(&doc)[0].locked);
+    assert_kept_count_appearance(&doc, &report);
+}
+
+#[test]
+fn count_marker_xfdf_import_draws_a_locked_marker_that_comes_without_an_appearance() {
+    let mut doc = turned_plan();
+    let xfdf = r#"<xfdf><annots><stamp page="0" rect="38,118,62,142" icon="PCCountTriangle" flags="locked"/></annots></xfdf>"#;
+    import(&mut doc, xfdf.as_bytes()).unwrap();
+    let marker = &pdfcraft_annot::count::list(&doc)[0];
+    assert!(marker.locked);
+    let d = doc.get(marker.object.unwrap());
+    assert!(d.as_dict().unwrap().get(b"AP").is_some(), "a locked marker without a supplied appearance still gets one");
+}
+
+#[test]
+fn count_marker_fdf_import_keeps_a_locked_appearance_on_a_turned_page() {
+    let mut doc = turned_plan();
+    let fdf = fdf_with(
+        "/Annots [2 0 R]",
+        &[
+            "<< /Subtype /Stamp /Name /PCCountTriangle /Rect [38 118 62 142] /Page 0 /F 128 /AP << /N 3 0 R >> >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream".into(),
+        ],
+    );
+    let report = import(&mut doc, &fdf).unwrap();
+    assert!(pdfcraft_annot::count::list(&doc)[0].locked);
+    assert_kept_count_appearance(&doc, &report);
+}
+
+#[test]
+fn count_marker_paste_keeps_a_locked_appearance_on_a_turned_page() {
+    let mut doc = turned_plan();
+    let xfdf = locked_count_stamp_xfdf();
+    let report = import_comments(&mut doc, &xfdf, Some(0), Some("paste1"), Some([10.0, 20.0])).unwrap();
+    assert!(pdfcraft_annot::count::list(&doc)[0].locked);
+    assert_kept_count_appearance(&doc, &report);
+}
+
+#[test]
+fn count_marker_copy_keeps_its_appearance_when_its_cloudy_style_is_given_by_reference() {
+    let mut src = blank();
+    import_comments(&mut src, &locked_count_stamp_xfdf(), Some(0), None, None).unwrap();
+    let page = pdfcraft_model::pages(&src)[0].dict.clone();
+    let marker = src.resolve(page.get(b"Annots").unwrap()).as_array().unwrap().last().and_then(Object::as_ref).unwrap();
+    let style = src.add(Object::Name(b"C".to_vec()));
+    let mut cloudy = Dict::new();
+    cloudy.set(b"S".to_vec(), Object::Ref(style));
+    cloudy.set(b"I".to_vec(), Object::Int(1));
+    src.update_dict(marker, |d| {
+        d.set(b"F".to_vec(), Object::Int(4));
+        d.set(b"BE".to_vec(), Object::Dict(cloudy));
+    })
+    .unwrap();
+    let which: Vec<(usize, usize)> = summaries(&src).iter().map(|c| (c.page, c.index)).collect();
+    let xfdf = export_xfdf_comments(&src, &which, "src.pdf");
+
+    let mut dst = blank();
+    let report = import_comments(&mut dst, &xfdf, Some(0), Some("paste1"), Some([10.0, 20.0])).unwrap();
+    assert_kept_count_appearance(&dst, &report);
+}
+
+/// Table 169: a cloudy border with no intensity draws in its own style, and a copy keeps that style.
+#[test]
+fn a_copied_cloudy_border_without_an_intensity_keeps_its_dashes() {
+    let mut src = blank();
+    let shape = Shape::Rectangle { rect: [100.0, 100.0, 180.0, 160.0] };
+    let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "s".into(), author: "Ada".into() };
+    add_annotation(&mut src, &new, &Meta { date: Some("D:20261023120000Z".into()), id: "s1".into() }).unwrap();
+    let page = pdfcraft_model::pages(&src)[0].dict.clone();
+    let annots = src.resolve(page.get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let square = annots
+        .iter()
+        .filter_map(Object::as_ref)
+        .find(|r| src.get(*r).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Square".as_slice())))
+        .unwrap();
+    let style = src.add(Object::Name(b"C".to_vec()));
+    let mut be = Dict::new();
+    be.set(b"S".to_vec(), Object::Ref(style));
+    let mut dashed = Dict::new();
+    dashed.set(b"S".to_vec(), Object::name("D"));
+    dashed.set(b"D".to_vec(), arr(&[3.0, 2.0]));
+    src.update_dict(square, |d| {
+        d.set(b"BE".to_vec(), Object::Dict(be));
+        d.set(b"BS".to_vec(), Object::Dict(dashed));
+    })
+    .unwrap();
+    let which: Vec<(usize, usize)> = summaries(&src).iter().map(|c| (c.page, c.index)).collect();
+    let xfdf = export_xfdf_comments(&src, &which, "src.pdf");
+
+    let mut dst = blank();
+    import_comments(&mut dst, &xfdf, Some(0), Some("p"), None).unwrap();
+    let copy = annots_of(&dst).into_iter().find(|d| d.name(b"Subtype") == Some(b"Square".as_slice())).unwrap();
+    let intensity = copy.get(b"BE").and_then(Object::as_dict).and_then(|b| b.get(b"I")).and_then(Object::as_f64).unwrap_or(0.0);
+    assert_eq!(intensity, 0.0, "{xfdf}");
+    let style = copy.get(b"BS").and_then(Object::as_dict).and_then(|b| b.name(b"S").map(<[u8]>::to_vec));
+    assert_eq!(style.as_deref(), Some(b"D".as_slice()), "{xfdf}");
+}
+
 /// A field that lists itself as a kid is read once.
 #[test]
 fn an_fdf_field_listing_itself_is_read_once() {

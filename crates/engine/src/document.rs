@@ -415,6 +415,12 @@ impl Document {
         crate::edit::check_measures_rescale(&e.cos, pages, request).map_err(|e| e.to_string())?;
         pdfcraft_organize::shared_measures(&e.cos, pages, request).map_err(|e| e.to_string())
     }
+    /// The document's count markers in page and annotation order.
+    pub fn count_markers(&self) -> Result<Vec<crate::count_markers::Marker>, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(crate::count_markers::list(&e.cos))
+    }
+
     /// The document's measurement groups and the measurements in each.
     pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
