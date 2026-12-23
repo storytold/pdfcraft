@@ -21,7 +21,10 @@ use egui::{Color32, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use pdfcraft_engine::overlay::{OverlayImage, OverlayRenderer, OverlayRequest, OverlayStyle, Placement};
 
 use crate::PdfCraftApp;
+use crate::canvas::PageXform;
+use crate::canvas::page_overlays::FLASH_SECONDS;
 use crate::canvas::rulers::token_color;
+use crate::panes::Place;
 
 /// How long the view stays still before what shows is rendered again, in seconds.
 const SETTLE: f64 = 0.15;
@@ -189,6 +192,7 @@ impl OverlayView {
         (self.old_page, self.new_page) = (old, new);
         self.shown = None;
         self.want = None;
+        self.failed = None;
         self.render_note = None;
         true
     }
@@ -284,9 +288,13 @@ impl Worker {
     }
 }
 
-/// Whether tab `index` shows the comparison's overlay instead of its page.
+/// Whether tab `index` shows the comparison's overlay instead of its page. In split view with the
+/// new file in both panes the main one does, and the other shows its page.
 pub(crate) fn shown_for(app: &PdfCraftApp, index: usize) -> bool {
-    app.compare.as_ref().is_some_and(|c| c.overlay.is_some() && app.views.get(index).is_some_and(|v| v.id == c.new))
+    let Some(new) = app.compare.as_ref().filter(|c| c.overlay.is_some()).map(|c| c.new) else { return false };
+    let shows_new = |i: usize| app.views.get(i).is_some_and(|v| v.id == new);
+    let beside = !app.full_screen() && app.place_of(index) == Some(Place::Second) && app.pane_front(Place::Main).is_some_and(shows_new);
+    shows_new(index) && !beside
 }
 
 /// The overlay in place of tab `index`'s page area. It keeps the tab on the page it shows, so the
@@ -319,6 +327,8 @@ struct Paint {
     panel: Color32,
     muted: Color32,
     focus: egui::Stroke,
+    /// Round a picked difference.
+    flash: egui::Stroke,
     small: egui::FontId,
 }
 
@@ -331,6 +341,7 @@ impl Paint {
             panel: token_color(c.surface.panel.0),
             muted: token_color(c.text.muted.0),
             focus: egui::Stroke::new(env.tokens.stroke.focus, token_color(c.line.focus.0)),
+            flash: egui::Stroke::new(env.tokens.stroke.thick, token_color(c.accent.solid.0)),
             small: egui::TextStyle::Small.resolve(ui.style()),
         }
     }
@@ -404,6 +415,24 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         let view_h = body.height() / zoom;
         ov.pan.y = if top { extent.min.y.min(extent.max.y - view_h) } else { extent.max.y - view_h };
     }
+    // A difference picked in the panel is outlined on the new page for a moment, and brought into
+    // view when the zoom leaves it out.
+    let now = ui.input(|i| i.time);
+    let flash = app.views.get_mut(index).and_then(|v| {
+        let (_, rect, started) = v.session.flash.filter(|f| f.0 == new_page && f.1 != [0.0; 4])?;
+        let starts = started == 0.0;
+        let started = if starts { now } else { started };
+        let left = 1.0 - ((now - started) / FLASH_SECONDS) as f32;
+        v.session.flash = (left > 0.0).then_some((new_page, rect, started));
+        let xf = PageXform { rect: new_rect, rot: 0, pw: new_size.x, ph: new_size.y };
+        let at = xf.user_rect(&new_doc.info, new_page, rect);
+        (left > 0.0 && at.is_finite()).then_some((at, left, starts))
+    });
+    if let Some((at, _, true)) = flash
+        && !Rect::from_min_size(ov.pan.to_pos2(), body.size() / zoom).contains_rect(at)
+    {
+        ov.pan = at.center().to_vec2() - (free.center() - body.min) / zoom;
+    }
     let resp = ui.allocate_rect(body, Sense::click_and_drag());
     let to_screen = |pan: Vec2, zoom: f32, q: Pos2| body.min + (q.to_vec2() - pan) * zoom;
 
@@ -422,6 +451,12 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         let max = min + vec2(s.request.size[0] as f32 / k, s.request.size[1] as f32 / k);
         let r = Rect::from_min_max(to_screen(ov.pan, zoom, min), to_screen(ov.pan, zoom, max));
         painter.image(s.tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    if let Some((at, left, _)) = flash {
+        let r = Rect::from_min_max(to_screen(ov.pan, zoom, at.min), to_screen(ov.pan, zoom, at.max));
+        let stroke = egui::Stroke::new(t.flash.width, t.flash.color.gamma_multiply(left));
+        painter.rect_stroke(r.expand(4.0), 2.0, stroke, egui::StrokeKind::Outside);
+        ui.ctx().request_repaint();
     }
     if (ov.shown.is_none() && ov.failed.is_none()) || ov.pending.is_some() {
         let galley = painter.layout_no_wrap(tl!("Rendering…").to_string(), t.small.clone(), t.muted);
@@ -771,6 +806,10 @@ mod tests {
         ov.finish(&ctx, failed);
         assert!(ov.rendered().is_none(), "the view before doesn't stand in for one that can't be drawn");
         assert!(ov.has(&next), "not asked for again");
+        ov.act(OverlayAction::Pages(1, 1));
+        ov.act(OverlayAction::Pages(0, 0));
+        assert!(!ov.has(&next), "asked for again on coming back, since what went wrong is no longer said");
+        ov.finish(&ctx, OverlayImage { request: next, width: 0, height: 0, rgba: Vec::new(), errors: vec!["no".into()], warnings: Vec::new() });
         assert_eq!(ov.render_note.as_deref(), Some("no"));
     }
 

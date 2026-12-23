@@ -617,17 +617,26 @@ fn the_overlay_leaves_page_keys_to_a_dialog_and_to_the_other_pane() {
     h.state_mut().split_tab(&ctx, tab, false);
     h.run_steps(3);
     assert_eq!(h.query_all_by_label_contains("Overlay of the old and new drawings").count(), 1, "one pane of the two showing the new file");
+    // The active second pane shows the page, whose own Next page turns a whole spread there, not the overlay.
+    assert_eq!(h.state().active.map(|i| h.state().views[i].place()), Some(Place::Second));
+    h.state_mut().run_command(&ctx, "view.layout.two_up");
+    h.run_steps(3);
+    h.state_mut().run_command(&ctx, "view.next_page");
+    h.run_steps(4);
+    let second = |h: &Harness<'_, PdfCraftApp>| h.state().views.iter().find(|v| v.id == new && v.place() == Place::Second).unwrap().current();
+    assert_eq!((second(&h), overlay_pages(&h)), (2, Some((0, 0))), "each pane its own page");
     let twin = h.state().views.iter().position(|v| v.id == new && v.place() == Place::Main).unwrap();
     h.state_mut().close_tab(twin);
     h.run_steps(3);
     let place = |h: &Harness<'_, PdfCraftApp>| h.state().views.iter().find(|v| v.id == new).unwrap().place();
     assert_eq!(place(&h), Place::Second);
     assert_eq!(h.query_all_by_label_contains("Overlay of the old and new drawings").count(), 1, "shown in the second pane");
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "on the page its tab was on");
     h.state_mut().activate_place(Place::Main);
     h.run_steps(2);
     h.key_press(egui::Key::PageDown);
     h.run_steps(3);
-    assert_eq!(overlay_pages(&h), Some((0, 0)), "the other pane is active");
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "the other pane is active");
 }
 
 /// An edit to a compared file is drawn afresh, pages deleted from it leave the page boxes and the
@@ -660,6 +669,33 @@ fn the_overlay_follows_edits_deleted_pages_and_a_closed_file() {
     assert!(overlay_rendered(&h).is_none(), "nothing of the closed file is kept");
     h.run_steps(3);
     assert!(h.query_by_label("The pages to overlay aren't open.").is_some());
+}
+
+/// Picking a difference on the pages shown, with the overlay zoomed in elsewhere, brings the change
+/// into view.
+#[test]
+fn a_picked_difference_out_of_view_is_brought_into_it() {
+    let mut h = six_page_comparison();
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    for key in [egui::Key::Plus; 8].into_iter().chain([egui::Key::ArrowDown; 20]) {
+        h.key_press(key);
+        h.run_steps(1);
+    }
+    // The words stand 60 to 100 points down the page.
+    let seen = |h: &Harness<'_, PdfCraftApp>| {
+        let ov = h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).unwrap();
+        let height = h.get_by_label_contains("Overlay of the old and new drawings").rect().height() / ov.zoom().unwrap();
+        ov.pan().y < 100.0 && ov.pan().y + height > 60.0
+    };
+    assert!(!seen(&h), "panned to the foot of the page");
+    h.get_all_by_label_contains("\"Old\" → \"New\"").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)));
+    assert!(seen(&h), "the change is in view");
 }
 
 /// Picking a difference shows its own two pages, here one apart since the new file has a cover, and
