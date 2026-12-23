@@ -188,21 +188,10 @@ impl OutputPreview {
             return;
         }
         let source = Source { display: Arc::as_ptr(&frame.doc.display) as usize, generation: frame.doc.edit_generation(), overprint: self.overprint };
-        // The Web build has no worker lanes: the owner runs the waiting job, one a pass.
-        #[cfg(target_arch = "wasm32")]
-        if let Some(queue) = &self.queue {
-            queue.run_inline(1);
-        }
-        self.take_finished();
         let mut wanted: Vec<usize> = std::iter::once(frame.current).chain(frame.on_screen.iter().copied().filter(|p| *p != frame.current)).collect();
         wanted.truncate(KEEP);
-        self.pages.retain(|page, entry| wanted.contains(page) && entry.source == source);
-        match running_fate(self.running, source, &wanted) {
-            Fate::Keep => {}
-            Fate::Release => self.release(),
-            // Scrolled away: the page in view does not wait behind a page nobody shows.
-            Fate::Cancel => self.cancel(),
-        }
+        // The Web build has no worker lanes: the owner runs the waiting job, one a pass.
+        self.advance(source, &wanted, usize::from(cfg!(target_arch = "wasm32")));
         if self.running.is_none()
             && let Some(page) = wanted.into_iter().find(|p| !self.pages.contains_key(p))
         {
@@ -212,6 +201,22 @@ impl OutputPreview {
         if self.running.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+    }
+
+    /// Drop what is no longer wanted, then run up to `inline` waiting jobs here and take what finished. Dropping comes
+    /// first, so a job for a page the reader has left is cancelled instead of run.
+    fn advance(&mut self, source: Source, wanted: &[usize], inline: usize) {
+        self.pages.retain(|page, entry| wanted.contains(page) && entry.source == source);
+        match running_fate(self.running, source, wanted) {
+            Fate::Keep => {}
+            Fate::Release => self.release(),
+            // Scrolled away: the page in view does not wait behind a page nobody shows.
+            Fate::Cancel => self.cancel(),
+        }
+        if let Some(queue) = &self.queue {
+            queue.run_inline(inline);
+        }
+        self.take_finished();
     }
 
     fn take_finished(&mut self) {
@@ -338,6 +343,25 @@ mod tests {
     fn a_separation_of_another_document_state_is_released() {
         let other = Source { generation: 2, ..source() };
         assert_eq!(running_fate(running(3, other), source(), &[3]), Fate::Release);
+    }
+
+    #[test]
+    fn a_waiting_job_for_a_page_the_reader_left_is_not_run_inline() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for (wanted, runs) in [([3], false), ([0], true)] {
+            let queue = JobQueue::new(Arc::new(craft::host::ManualJobs::new()), Wake::none(), QueueOptions::default());
+            let ran = Arc::new(AtomicBool::new(false));
+            let flag = ran.clone();
+            queue.submit(1, Priority::VISIBLE, move |_| {
+                flag.store(true, Ordering::SeqCst);
+                Err(String::new())
+            });
+            let mut state = OutputPreview { queue: Some(queue), running: running(0, source()), ..OutputPreview::default() };
+            state.advance(source(), &wanted, 1);
+            assert_eq!(ran.load(Ordering::SeqCst), runs);
+            assert_eq!(state.pages.contains_key(&0), runs);
+        }
     }
 
     #[test]
