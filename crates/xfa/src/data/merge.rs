@@ -3,7 +3,7 @@ use super::import::{ImportNode, serialize_nodes};
 use super::path::path_som;
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
-use super::{DataPath, DataWriteOptions, GroupedAttributes, HashMap, MAX_NODES, XFA_DATA_NS};
+use super::{BoundNames, DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
@@ -98,14 +98,14 @@ pub(super) const WRAP_CLOSE: &str = "</pdfcraft-wrap>";
 /// change: values go into the data nodes (or attributes, beside no element of the field's name)
 /// they bind to, missing nodes are added, and everything else (data no field binds to, other
 /// namespaces, other attributes, comments, layout) stays as written. A data value given element
-/// children moves its attributes to elements ([`GroupedAttributes`]).
+/// children moves the attributes `bound` says a field binds to elements, and keeps the rest.
 /// The prefix bound to the XFA data namespace where `n` is (`None`: unbound or the default
 /// namespace, which attributes can't use).
 fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
-fn merge(text: &str, within: Within, op: Op, write: DataWriteOptions, warnings: &mut Vec<String>) -> Merged {
+fn merge(text: &str, within: Within, op: Op, bound: &BoundNames, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
         Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
@@ -179,7 +179,7 @@ fn merge(text: &str, within: Within, op: Op, write: DataWriteOptions, warnings: 
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, write, &mut edits, warnings),
+            Op::Values(w) => merge_values(src, data, w, bound, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -341,7 +341,7 @@ fn locate<'a>(data: crate::xml::Node<'a>, path: &DataPath, index: &mut ChildInde
 }
 
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], opts: DataWriteOptions, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], bound: &BoundNames, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
     let mut index = ChildIndex::new();
     let tree = data.document();
     // Nodes to add, per existing element they go into.
@@ -349,9 +349,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], opts: DataWri
     let mut budget = NewNodes::new();
     let located: Vec<_> = wants.iter().map(|w| locate(data, &w.path, &mut index)).collect();
     let mut promoted = promoted_parents(wants, &located);
-    if opts.grouped_attributes == GroupedAttributes::Promote {
-        grouped_parents(data, wants, &located, &mut promoted);
-    }
+    grouped_parents(data, wants, &located, bound, &mut promoted);
     for (w, &(node, depth, have)) in wants.iter().zip(&located) {
         let (escaped, dropped) = escape(&w.text);
         let promote = promoted.iter().any(|p| p.matches(node, w, depth));
@@ -499,6 +497,9 @@ fn add_missing(
         }
     };
     match added.get_mut(pos).and_then(|(_, b)| b.at(&rest, budget)) {
+        // Another widget of the field, or an instance asked for, may share a node added here: an
+        // empty value never blanks one already given text.
+        Some(_) if w.text.is_empty() => {}
         Some(b) => b.text = w.text.clone(),
         None => {
             skipped(warnings, TOO_MANY, &w.som);
@@ -559,9 +560,16 @@ fn promoted_parents(wants: &[Want], located: &[(crate::xml::Node, usize, usize)]
 }
 
 /// The parents where a want gives element children to a data value carrying attributes: as a
-/// group it no longer binds them (XFA 3.3 p. 181), so each is promoted there as [`Promoted`]
-/// says ([`GroupedAttributes::Promote`]). A value of its own (`matchTemplate`) binds none.
-fn grouped_parents(data: crate::xml::Node, wants: &[Want], located: &[(crate::xml::Node, usize, usize)], out: &mut Vec<Promoted>) {
+/// group it no longer binds them (XFA 3.3 p. 181), so each one a field binds (`bound`, p. 202)
+/// is promoted there as [`Promoted`] says; the others stay attributes. A value of its own
+/// (`matchTemplate`) binds none.
+fn grouped_parents(
+    data: crate::xml::Node,
+    wants: &[Want],
+    located: &[(crate::xml::Node, usize, usize)],
+    bound: &BoundNames,
+    out: &mut Vec<Promoted>,
+) {
     for (w, &(owner, depth, _)) in wants.iter().zip(located) {
         let adds = !(w.text.is_empty() && !w.ensure) && !w.own_node;
         let is_value = !owner.children().any(|c| c.is_element()) && !marked_data_group(owner);
@@ -577,7 +585,7 @@ fn grouped_parents(data: crate::xml::Node, wants: &[Want], located: &[(crate::xm
         for a in owner.attributes().filter(|a| a.namespace().is_none()) {
             let name = a.name();
             let hidden = parent_node.children().any(|c| c.is_element() && c.tag_name().name() == name);
-            if hidden || out.iter().any(|p| p.node == parent_node.id() && p.name == name) {
+            if hidden || !bound.binds(parent, name) || out.iter().any(|p| p.node == parent_node.id() && p.name == name) {
                 continue;
             }
             let mut at = parent.to_vec();
@@ -664,13 +672,13 @@ pub(super) fn merge_all(
     text: &str,
     within: Within,
     ops: &[Op],
-    opts: DataWriteOptions,
+    bound: &BoundNames,
     warnings: &mut Vec<String>,
     removed: &mut Vec<DataPath>,
 ) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
-        match merge(current.as_deref().unwrap_or(text), within, *op, opts, warnings) {
+        match merge(current.as_deref().unwrap_or(text), within, *op, bound, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
                     removed.push(path.clone());

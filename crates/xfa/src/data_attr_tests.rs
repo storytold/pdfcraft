@@ -242,73 +242,114 @@ fn an_instance_past_the_attributes_writes_them_all_as_elements() {
     assert_eq!([at(&live, 0), at(&live, 1), at(&live, 2)], [at(&d, 0), at(&d, 1), at(&d, 2)], "{live:?}");
 }
 
-/// The apartment, live and after saving, when one batch writes `ops` with `opts`.
-fn apt_after(ops: &[DataOp], opts: crate::data::DataWriteOptions) -> (Option<String>, Option<String>, String) {
+/// The apartment, live and after saving, when one batch writes `ops`, with the `street` data
+/// node live and reopened.
+fn apt_after(ops: &[DataOp]) -> (Option<String>, Option<String>, String, crate::data::DataNode, crate::data::DataNode) {
     let xdp = registration("");
     let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
     let tpl = crate::script::template_of(&doc).unwrap();
     let mut live = parse_datasets(&xdp).unwrap();
     for op in ops {
-        live.apply_with(op, opts);
+        live.apply_for(op, &tpl);
     }
-    let w = crate::data::write_data_ops_with_options(&mut doc, &tpl, ops, None, opts).unwrap();
+    let w = write_data_ops_with(&mut doc, &tpl, ops, None).unwrap();
     assert!(w.written && w.warnings.is_empty(), "{w:?}");
     let apt = som_to_path("registration[0].apt[0]");
+    let street = som_to_path("registration[0].street[0]");
     let read = |d: &crate::data::DataNode| d.text_at(&apt).map(str::to_string);
-    (read(&live), read(&parse_datasets(&saved(&doc)).unwrap()), saved(&doc))
+    let reopened = parse_datasets(&saved(&doc)).unwrap();
+    let (a, b) = (live.get(&street).unwrap().clone(), reopened.get(&street).unwrap().clone());
+    (read(&live), read(&reopened), saved(&doc), a, b)
 }
 
 #[test]
-fn a_data_value_given_children_keeps_its_attributes_readable_as_elements() {
-    use crate::data::{DataWriteOptions, GroupedAttributes};
+fn a_data_value_given_children_promotes_only_the_attributes_a_field_binds() {
     let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
     let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
-    let promote = DataWriteOptions::new();
-    assert_eq!(promote.grouped_attributes, GroupedAttributes::Promote, "the default");
-    // `street` becomes a group (XFA 3.3 p. 181): its attributes go beside it as elements.
+    let note = ("note".to_string(), "kept".to_string());
+    // `street` becomes a group (XFA 3.3 p. 181): `apt`, which a field binds, goes beside it as an
+    // element; `note`, which no field binds, stays an attribute, live as after reopening.
     for ops in [[line.clone(), apt.clone()], [apt.clone(), line.clone()]] {
-        let (live, saved, xdp) = apt_after(&ops, promote);
+        let (live, saved, xdp, live_street, saved_street) = apt_after(&ops);
         assert_eq!((live.as_deref(), saved.as_deref()), (Some("3"), Some("3")), "{xdp}");
-        assert!(xdp.contains("<apt>3</apt>") && xdp.contains("<note>kept</note>") && xdp.contains("<line>Flat 2</line>"), "{xdp}");
-        // Moved, not copied: no attribute is left to bind again later.
-        assert!(!xdp.contains("apt=") && !xdp.contains("note="), "{xdp}");
+        assert!(xdp.contains("<apt>3</apt>") && xdp.contains("<line>Flat 2</line>") && !xdp.contains("apt="), "{xdp}");
+        assert!(xdp.contains("note='kept'") && !xdp.contains("<note>"), "{xdp}");
+        assert_eq!(live_street.attributes, vec![note.clone()], "live");
+        assert_eq!(saved_street.attributes, vec![note.clone()], "reopened");
     }
     // Not written in the batch, the attribute's own value is the one kept.
-    let (live, saved, xdp) = apt_after(std::slice::from_ref(&line), promote);
+    let (live, saved, xdp, ..) = apt_after(std::slice::from_ref(&line));
     assert_eq!((live.as_deref(), saved.as_deref()), (Some("2"), Some("2")), "{xdp}");
-    // Kept as attributes, they bind nothing once `street` is a group, live as after saving.
-    let keep = DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep);
-    let (live, saved, xdp) = apt_after(&[apt, line], keep);
-    assert_eq!((live, saved), (None, None), "{xdp}");
-    assert!(xdp.contains(r#"apt="3""#) && !xdp.contains("<apt>") && !xdp.contains("<note>"), "{xdp}");
 }
 
 #[test]
-fn keep_is_the_opt_in_exception_where_a_live_value_does_not_survive_reopening() {
-    use crate::data::{DataWriteOptions, GroupedAttributes};
+fn without_a_template_no_attribute_is_known_bound_so_all_stay() {
+    let xdp = registration("");
     let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
-    let apt = DataOp::Value { path: som_to_path("registration[0].apt[0]"), text: "3".into() };
-    let keep = DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep);
-    // The documented exception, opt-in and never taken by an ordinary edit: the live tree adds an
-    // element for the value, the packet keeps it in an attribute no field binds once `street` is
-    // a group. The default (`Promote`) agrees live and saved, in the tests above.
-    let (live, saved, xdp) = apt_after(&[line, apt], keep);
-    assert_eq!((live.as_deref(), saved), (Some("3"), None), "{xdp}");
-    assert!(xdp.contains(r#"apt="3""#) && !xdp.contains("<apt>"), "{xdp}");
+    let mut live = parse_datasets(&xdp).unwrap();
+    live.apply(&line);
+    let street = live.get(&som_to_path("registration[0].street[0]")).unwrap();
+    assert_eq!(street.attributes.len(), 2, "{street:?}");
+    assert_eq!(live.text_at(&som_to_path("registration[0].apt[0]")), None, "a group binds no attribute (p. 181)");
+}
+
+/// An address form whose data value `address` carries an `id` no field binds.
+fn address_form() -> String {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<subform name="address" layout="tb"><field name="street" w="200pt" h="18pt"><ui><textEdit/></ui></field></subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><address id="7"/></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+        .to_string()
+}
+
+#[test]
+fn filling_a_field_under_a_value_keeps_an_attribute_no_field_binds() {
+    let xdp = address_form();
+    let street = som_to_path("form[0].address[0].street[0]");
+    let address = som_to_path("form[0].address[0]");
+    let op = DataOp::Value { path: street.clone(), text: "Main St".into() };
+    let kept = vec![("id".to_string(), "7".to_string())];
+    // A script edit, live and saved.
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let tpl = crate::script::template_of(&doc).unwrap();
+    let mut live = parse_datasets(&xdp).unwrap();
+    live.apply_for(&op, &tpl);
+    assert_eq!(live.get(&address).unwrap().attributes, kept, "live");
+    let w = write_data_ops_with(&mut doc, &tpl, std::slice::from_ref(&op), None).unwrap();
+    assert!(w.written && w.warnings.is_empty(), "{w:?}");
+    let packet = saved(&doc);
+    assert!(packet.contains(r#"<address id="7"><street>Main St</street></address>"#) && !packet.contains("<id>"), "{packet}");
+    let reopened = parse_datasets(&packet).unwrap();
+    assert_eq!(reopened.get(&address).unwrap().attributes, kept, "reopened");
+    assert_eq!(reopened.text_at(&street), Some("Main St"));
+    // Typing into the field.
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let typed = [FieldDatum { obj: ObjRef::new(90, 0), name: "form[0].address[0].street[0]".into(), data: FieldData::Text("Main St".into()) }];
+    assert!(write_datasets(&mut doc, &typed).unwrap().written);
+    let packet = saved(&doc);
+    assert!(packet.contains(r#"<address id="7"><street>Main St</street></address>"#) && !packet.contains("<id>"), "{packet}");
+    // Choosing a picture under it.
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    crate::write_data_image(&mut doc, &som_to_path("form[0].address[0].photo[0]"), "image/png", b"x", None).unwrap();
+    let packet = saved(&doc);
+    assert!(packet.contains(r#"<address id="7">"#) && !packet.contains("<id>"), "{packet}");
 }
 
 #[test]
 fn an_empty_value_at_a_missing_node_adds_nothing_live_as_in_the_packet() {
-    use crate::data::{DataWriteOptions, GroupedAttributes};
     let xdp = registration("");
+    let tpl = crate::script::template_of(&Document::open(Arc::new(shell(&xdp))).unwrap()).unwrap();
     let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: String::new() };
     let apt = som_to_path("registration[0].apt[0]");
-    for opts in [DataWriteOptions::new(), DataWriteOptions::new().with_grouped_attributes(GroupedAttributes::Keep)] {
-        let mut live = parse_datasets(&xdp).unwrap();
-        live.apply_with(&line, opts);
-        assert_eq!(live, parse_datasets(&xdp).unwrap(), "{opts:?}");
-        assert_eq!(live.text_at(&apt), Some("2"), "{opts:?}");
-    }
+    let mut live = parse_datasets(&xdp).unwrap();
+    live.apply_for(&line, &tpl);
+    assert_eq!(live, parse_datasets(&xdp).unwrap());
+    assert_eq!(live.text_at(&apt), Some("2"));
 }
 
 #[test]
@@ -321,7 +362,7 @@ fn in_match_template_mode_an_empty_value_at_a_missing_node_adds_it_live_as_in_th
     let tpl = crate::script::template_of(&doc).unwrap();
     let mut live = parse_datasets(&xdp).unwrap();
     assert!(live.get(&apt).is_none());
-    live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+    live.apply_for(&ops[0], &tpl);
     let w = write_data_ops_with(&mut doc, &tpl, &ops, None).unwrap();
     assert!(w.written, "{w:?}");
     let packet = parse_datasets(&saved(&doc)).unwrap();
@@ -344,7 +385,7 @@ fn in_match_template_mode_a_value_goes_to_an_element_not_a_kept_attribute_live_a
         let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
         let tpl = crate::script::template_of(&doc).unwrap();
         let mut live = parse_datasets(&registration("")).unwrap();
-        live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+        live.apply_for(&ops[0], &tpl);
         let w = write_data_ops_with(&mut doc, &tpl, &ops, None).unwrap();
         assert!(w.written, "{som}: {w:?}");
         let packet = parse_datasets(&saved(&doc)).unwrap();
@@ -394,7 +435,7 @@ fn match_template_rows_added_under_a_data_value_promote_none_of_its_attributes()
     // Live, the row is added and nothing is copied out either, as in the saved form. The tree
     // is parsed without the template, so it still holds `street`'s attributes.
     let mut live = parse_datasets(&registration("")).unwrap();
-    live.apply_for(&ops[0], &tpl, crate::data::DataWriteOptions::new());
+    live.apply_for(&ops[0], &tpl);
     let street = live.get(&som_to_path("registration[0].street[0]")).unwrap();
     assert_eq!(street.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["line"], "{street:?}");
     let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
@@ -421,7 +462,7 @@ fn a_promoted_attribute_is_moved_so_removing_its_element_rebinds_nothing_live_as
     let gone = [DataOp::Remove(som_to_path("registration[0].apt[0]")), DataOp::Remove(som_to_path("registration[0].street[0].line[0]"))];
     for first in [[line.clone(), apt.clone()], [apt.clone(), line.clone()]] {
         let ops: Vec<DataOp> = first.into_iter().chain(gone.iter().cloned()).collect();
-        let (live, saved, xdp) = apt_after(&ops, crate::data::DataWriteOptions::new());
+        let (live, saved, xdp, ..) = apt_after(&ops);
         assert_eq!((live, saved), (None, None), "{xdp}");
         assert!(!xdp.contains("apt=") && !xdp.contains("<apt"), "{xdp}");
     }
@@ -509,10 +550,23 @@ fn a_picture_chosen_under_a_data_value_in_a_match_template_form_promotes_none_of
     let mut doc = Document::open(Arc::new(shell(&registration(r#"mergeMode="matchTemplate""#)))).unwrap();
     crate::write_data_image(&mut doc, &path, "image/png", b"x", None).unwrap();
     assert!(saved(&doc).contains(r#"apt="2""#), "{}", saved(&doc));
-    // The default mode moves the attributes of the data value that becomes a group.
+    // The default mode moves the attributes a field binds of the data value that becomes a group.
     let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
     crate::write_data_image(&mut doc, &path, "image/png", b"x", None).unwrap();
     assert!(!saved(&doc).contains(r#"apt="2""#), "{}", saved(&doc));
+    // Only those a field binds: `note` stays an attribute.
+    assert!(saved(&doc).contains("note='kept'") && !saved(&doc).contains("<note>"), "{}", saved(&doc));
+}
+
+#[test]
+fn in_match_template_mode_an_empty_widget_sharing_a_missing_node_keeps_the_typed_value() {
+    let typed = FieldDatum { obj: ObjRef::new(92, 0), name: "registration[0].code[0]".into(), data: FieldData::Text("G2".into()) };
+    let empty = FieldDatum { obj: ObjRef::new(94, 0), name: "registration[0].code[0]".into(), data: FieldData::Text(String::new()) };
+    for widgets in [[typed.clone(), empty.clone()], [empty.clone(), typed.clone()]] {
+        let mut doc = Document::open(Arc::new(shell(&registration(r#"mergeMode="matchTemplate""#)))).unwrap();
+        assert!(write_datasets(&mut doc, &widgets).unwrap().written);
+        assert!(saved(&doc).contains("<code>G2</code>"), "{}", saved(&doc));
+    }
 }
 
 /// The registration form with a picture field `photo` after `city`.

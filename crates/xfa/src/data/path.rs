@@ -308,6 +308,24 @@ pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
     out
 }
 
+/// The data paths `tpl`'s fields bind to, by name: indices are dropped, as [`fields_with_som`]
+/// lists a repeating subform's fields once. Empty without a template.
+#[derive(Debug, Default)]
+pub(crate) struct BoundNames(std::collections::HashSet<Vec<String>>);
+
+impl BoundNames {
+    pub(crate) fn of(tpl: Option<&Template>) -> Self {
+        let Some(tpl) = tpl else { return Self::default() };
+        Self(fields_with_som(tpl).iter().map(|(som, _)| data_path(tpl, som).into_iter().map(|(n, _)| n).collect()).collect())
+    }
+
+    /// Does a field bind the node named `name` under `parent`?
+    pub(crate) fn binds(&self, parent: &[(String, usize)], name: &str) -> bool {
+        let key: Vec<String> = parent.iter().map(|(n, _)| n.clone()).chain(std::iter::once(name.to_string())).collect();
+        self.0.contains(&key)
+    }
+}
+
 pub(super) fn path_som(path: &DataPath) -> String {
     path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".")
 }

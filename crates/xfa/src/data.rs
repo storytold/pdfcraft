@@ -38,15 +38,15 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, has_password_values};
+pub(crate) use path::{BoundNames, fields_with_ids, fields_with_som, template_field, template_object};
 pub use path::{data_path, parse_datasets, som_to_path};
-pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
 pub(crate) use times::{canonical_to_pattern, is_time_field, pattern_to_canonical, time_letters, time_pattern, time_pattern_is_ambiguous};
 pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{
-    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_with, write_data_ops_with_options, write_data_value,
-    write_datasets, write_datasets_reusing, write_datasets_with,
+    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_with, write_data_value, write_datasets,
+    write_datasets_reusing, write_datasets_with,
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -193,50 +193,6 @@ pub enum DataOp {
     Remove(DataPath),
 }
 
-/// What a write does with the attributes of a data value it gives element children. As a data
-/// group the value no longer binds its attributes (XFA 3.3 p. 181), while p. 202 has fields bind
-/// the attributes of data values; neither says how a writer keeps a value bound such an
-/// attribute held, so this is a choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum GroupedAttributes {
-    /// Each attribute is moved to an element of its name beside the value (with every
-    /// same-named attribute there), so a field bound to it reads the same value after saving.
-    #[default]
-    Promote,
-    /// The attributes stay as they are, and no field binds them once the value is a group.
-    ///
-    /// This is the one exception to a form showing the same values before saving and after
-    /// reopening, and no ordinary edit uses it (every edit path takes [`Self::Promote`]). A
-    /// batch that sets an attribute after giving its value children differs:
-    /// [`DataNode::apply_with`] adds an element for it, which a field reads, while the packet
-    /// keeps it in the attribute, which no field reads after reopening.
-    Keep,
-}
-
-/// How [`write_data_ops_with_options`] and [`DataNode::apply_with`] write the data.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DataWriteOptions {
-    /// See [`GroupedAttributes`].
-    pub grouped_attributes: GroupedAttributes,
-}
-
-impl DataWriteOptions {
-    /// The defaults.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { grouped_attributes: GroupedAttributes::Promote }
-    }
-
-    /// With `grouped_attributes` (see [`GroupedAttributes`]).
-    #[must_use]
-    pub const fn with_grouped_attributes(mut self, grouped_attributes: GroupedAttributes) -> Self {
-        self.grouped_attributes = grouped_attributes;
-        self
-    }
-}
-
 impl DataNode {
     /// Before the last step of `path` adds an element where none of its name is: every
     /// attribute so named on the data values beside it, as an element of that value, in order,
@@ -261,9 +217,10 @@ impl DataNode {
         parent.children.extend(moved.into_iter().map(|text| DataNode { name: name.clone(), text, ..Default::default() }));
     }
 
-    /// Before `path` adds children to a data value carrying attributes: each of them promoted
-    /// beside it ([`GroupedAttributes::Promote`]), as [`Self::promote_hidden`] does.
-    fn promote_grouped(&mut self, path: &[(String, usize)], budget: &mut usize) {
+    /// Before `path` adds children to a data value carrying attributes: as a group it no longer
+    /// binds them (XFA 3.3 p. 181), so each one a field of `tpl` binds (p. 202) is promoted
+    /// beside it, as [`Self::promote_hidden`] does, and the rest stay attributes.
+    fn promote_grouped(&mut self, path: &[(String, usize)], budget: &mut usize, tpl: Option<&Template>) {
         // The deepest node of `path` that exists, and how many steps down it is.
         let mut depth = 0;
         let mut node: &DataNode = self;
@@ -279,8 +236,12 @@ impl DataNode {
         if depth == 0 || depth >= path.len() || !node.is_value() {
             return;
         }
-        let names: Vec<String> = node.attributes.iter().map(|(k, _)| k.clone()).collect();
         let Some(parent) = depth.checked_sub(1).and_then(|d| path.get(..d)) else { return };
+        if node.attributes.is_empty() {
+            return;
+        }
+        let bound = BoundNames::of(tpl);
+        let names: Vec<String> = node.attributes.iter().map(|(k, _)| k.clone()).filter(|k| bound.binds(parent, k)).collect();
         for name in names {
             let mut at = parent.to_vec();
             at.push((name, 0));
@@ -315,29 +276,24 @@ impl DataNode {
 
     /// Apply `op` to this tree (the root is the `xfa:data` element), as [`write_data_ops`]
     /// will to the packet, so scripts that run before it is written see the change.
+    /// No field is known here, so a value given children keeps all its attributes;
+    /// [`Self::apply_for`] promotes those its template's fields bind.
     pub fn apply(&mut self, op: &DataOp) {
-        self.apply_with(op, DataWriteOptions::new());
+        self.apply_in(op, None, false);
     }
 
-    /// [`Self::apply`] as [`write_data_ops_with_options`] writes the packet with `opts`, for a
-    /// template that binds in the default mode.
-    pub fn apply_with(&mut self, op: &DataOp, opts: DataWriteOptions) {
-        self.apply_in(op, opts, false);
-    }
-
-    /// [`Self::apply_with`] for `tpl`, as [`write_data_ops_with_options`] writes the packet for
-    /// it: in `matchTemplate` mode (XFA 3.3 p. 185) every value has a node of its own, even an
-    /// empty one.
-    pub fn apply_for(&mut self, op: &DataOp, tpl: &Template, opts: DataWriteOptions) {
-        self.apply_in(op, opts, tpl.match_template);
+    /// [`Self::apply`] for `tpl`, as [`write_data_ops_with`] writes the packet for it: in
+    /// `matchTemplate` mode (XFA 3.3 p. 185) every value has a node of its own, even an empty
+    /// one.
+    pub fn apply_for(&mut self, op: &DataOp, tpl: &Template) {
+        self.apply_in(op, Some(tpl), tpl.match_template);
     }
 
     /// `own_node`: as the packet writer does in `matchTemplate` mode, a value is never written
     /// to an attribute, no attribute is promoted, and an empty value at a missing node adds it.
-    fn apply_in(&mut self, op: &DataOp, opts: DataWriteOptions, own_node: bool) {
+    fn apply_in(&mut self, op: &DataOp, tpl: Option<&Template>, own_node: bool) {
         // One budget for the op's whole path, as `Build::at` bounds a write.
         let mut budget = build::MAX_NEW_NAME_BYTES;
-        let grouped = opts.grouped_attributes == GroupedAttributes::Promote;
         match op {
             DataOp::Value { path, text } => {
                 // In `matchTemplate` mode a value is never an attribute, as in the packet.
@@ -351,9 +307,7 @@ impl DataNode {
                 }
                 // The packet writer promotes no attribute in `matchTemplate` mode.
                 if !own_node {
-                    if grouped {
-                        self.promote_grouped(path, &mut budget);
-                    }
+                    self.promote_grouped(path, &mut budget, tpl);
                     self.promote_hidden(path, &mut budget);
                 }
                 if let Some(n) = self.ensure(path, &mut budget) {
@@ -378,9 +332,7 @@ impl DataNode {
                     let mut path = parent.clone();
                     path.push((name.clone(), last.min(MAX_INDEX.saturating_sub(1))));
                     if !own_node {
-                        if grouped {
-                            self.promote_grouped(&path, &mut budget);
-                        }
+                        self.promote_grouped(&path, &mut budget, tpl);
                         self.promote_hidden(&path, &mut budget);
                     }
                     let _ = self.ensure(&path, &mut budget);

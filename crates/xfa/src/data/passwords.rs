@@ -1,6 +1,6 @@
 use super::import::datasets_packet;
 use super::merge::Op;
-use super::path::{data_path, parse_datasets_packet};
+use super::path::{BoundNames, data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
 use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
@@ -226,7 +226,8 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, XfaError> {
     }
     let count = wants.len();
     let reuse = datasets_stream_ref(doc);
-    let report = rewrite(doc, &[Op::Values(&wants)], reuse)?;
+    let bound = with_template(doc, None, BoundNames::of);
+    let report = rewrite(doc, &[Op::Values(&wants)], reuse, &bound)?;
     if !report.written || !password_dataset_wants(doc)?.is_empty() {
         let reason = report.warnings.first().map_or("the XFA datasets password values could not be cleared", String::as_str);
         return Err(XfaError::Malformed(reason.to_string()));
