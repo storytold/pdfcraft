@@ -131,20 +131,20 @@ fn usage_application(event: &str, layer: ObjRef) -> Object {
     Object::Dict(d)
 }
 
-/// Whether an application for `event` that is for its category alone already lists `layer`.
+/// Whether an application for `event` that is for its category alone lists `layer` where readers
+/// read it; one past their budget does not count.
 fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) -> bool {
-    entries.iter().take(auto::OUTPUT.applications()).any(|entry| {
-        let app = doc.resolve(entry);
-        let Some(app) = app.as_dict() else { return false };
-        if auto::event_of(doc, app).as_deref() != Some(event.as_bytes()) {
-            return false;
-        }
-        let mut left = usize::MAX;
-        let named = auto::categories(doc, app, &OUTPUT, &mut left);
-        let recommending: Vec<_> = named.iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
-        let groups = doc.resolve(app.get(b"OCGs").unwrap_or(&Object::Null));
-        !recommending.is_empty()
-            && recommending.iter().all(|c| c.as_slice() == event.as_bytes())
-            && groups.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
-    })
+    let mut found = false;
+    auto::walk_applied(doc, entries, event.as_bytes(), event.as_bytes(), &auto::OUTPUT, &mut |app, group| {
+        found |= group == layer && is_own(doc, app, event);
+    });
+    found
+}
+
+/// Whether every category `app` recommends from is `event`'s own, and it has one.
+fn is_own(doc: &Document, app: &Dict, event: &str) -> bool {
+    let mut left = usize::MAX;
+    let named = auto::categories(doc, app, &OUTPUT, &mut left);
+    let mut recommending = named.iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).peekable();
+    recommending.peek().is_some() && recommending.all(|c| c.as_slice() == event.as_bytes())
 }
