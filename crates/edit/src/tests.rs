@@ -9709,7 +9709,7 @@ fn fill_sign_flatten_bakes_marks_keeps_other_comments_and_does_not_reuse_pcfl0()
 }
 
 /// A one-page document from its objects (object 1 is the catalog).
-fn build(objs: &[&str]) -> Document {
+pub(crate) fn build(objs: &[&str]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -9725,7 +9725,7 @@ fn build(objs: &[&str]) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
-fn stream(dict: &str, data: &str) -> String {
+pub(crate) fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
