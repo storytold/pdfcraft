@@ -85,7 +85,7 @@ impl Automation {
             return Err(bad(format!("page {} has no ink {missing:?}; its inks are {}", page + 1, names.join(", "))));
         }
         let enabled: Vec<bool> = s.inks.iter().map(|i| only.as_ref().is_none_or(|o| o.contains(&i.name()))).collect();
-        let mut out = vec![Content::Json(report(&s, &enabled, limit as f32, &points))];
+        let mut out = vec![Content::Json(report(&s, &enabled, limit, &points))];
         match image {
             "composite" => {
                 let pixels = s.composite(&enabled, mark.then_some((limit as f32, MARK)));
@@ -115,7 +115,7 @@ fn simulation(s: &Simulation) -> Value {
 }
 
 /// The tool's JSON: inks, total area coverage and the coverage at `points`.
-fn report(s: &Separations, enabled: &[bool], limit: f32, points: &[[f64; 2]]) -> Value {
+fn report(s: &Separations, enabled: &[bool], limit: f64, points: &[[f64; 2]]) -> Value {
     let scale = f64::from(s.scale);
     let stats = s.stats(enabled);
     let inks: Vec<Value> = s
@@ -135,7 +135,7 @@ fn report(s: &Separations, enabled: &[bool], limit: f32, points: &[[f64; 2]]) ->
         })
         .collect();
     let to_points = |x: u32, y: u32| [(f64::from(x) + 0.5) / scale, (f64::from(y) + 0.5) / scale].map(|v| (v * 10.0).round() / 10.0);
-    let above = s.above(limit, enabled);
+    let above = s.above(limit as f32, enabled);
     let above_area = above.count as f32 * 100.0 / above.mask.len().max(1) as f32;
     let max = stats.max_total_at.map(|(x, y)| json!({ "percent": pct(stats.max_total), "at": to_points(x, y) }));
     let at: Vec<Value> = points
@@ -164,6 +164,7 @@ fn report(s: &Separations, enabled: &[bool], limit: f32, points: &[[f64; 2]]) ->
         "simulation": simulation(&s.simulation),
         "inks": inks,
         "unseparated": s.unseparated,
+        "spot_inks_truncated": s.spot_list_truncated(),
         "total_area_coverage": { "max": max, "limit": limit, "above_area": pct(above_area) },
         "points": at,
     })

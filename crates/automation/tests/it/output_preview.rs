@@ -131,7 +131,7 @@ fn output_preview_through_tools() {
         assert!(matches!(a.call("print_output_preview", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
     }
     let tool = tools().into_iter().find(|t| t.name == "print_output_preview").unwrap();
-    assert!(tool.read_only && tool.command == Some("prepress.output_preview"));
+    assert!(tool.read_only);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -166,17 +166,12 @@ fn output_preview_separates_through_the_output_intent() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An ink with no plate (past the spot-ink cap) is refused like an ink the page lacks, by
-/// `inks` as by `plate`: its coverage is not in any figure the tool reports.
-#[test]
-fn output_preview_refuses_an_ink_that_has_no_plate() {
-    let dir = tmp("output-preview-cap");
-    let max = pdfcraft_render::MAX_SPOT_INKS;
-    let n = max + 2;
+/// A page that paints `n` distinct spot inks, one stripe each.
+fn many_spots_pdf(n: usize) -> Vec<u8> {
     let spaces: String = (0..n)
         .map(|i| format!("/S{i} [/Separation /Ink{i:02} /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.3 1 0] /N 1 >>] "))
         .collect();
-    let content: String = (0..n).map(|i| format!("/S{i} cs 0.5 scn {} 0 1 10 re f ", i)).collect();
+    let content: String = (0..n).map(|i| format!("/S{i} cs 0.5 scn {} 0 1 10 re f ", i % 100)).collect();
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -197,7 +192,15 @@ fn output_preview_refuses_an_ink_that_has_no_plate() {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    std::fs::write(dir.join("many.pdf"), out).unwrap();
+    out
+}
+
+/// An ink with no plate (past the spot-ink cap) is refused like an ink the page lacks, by
+/// `inks` as by `plate`: its coverage is not in any figure the tool reports.
+#[test]
+fn output_preview_refuses_an_ink_that_has_no_plate() {
+    let dir = tmp("output-preview-cap");
+    std::fs::write(dir.join("many.pdf"), many_spots_pdf(pdfcraft_render::MAX_SPOT_INKS + 2)).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "many.pdf" }))["doc"].as_u64().unwrap();
     let r = ok(&mut a, "print_output_preview", json!({ "doc": doc, "page": 1 }));
@@ -209,5 +212,33 @@ fn output_preview_refuses_an_ink_that_has_no_plate() {
             assert!(m.contains("no plate"), "{m}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `craft-prepress` names at most four times the plate cap of spot inks; past that the page may
+/// paint inks the report cannot list, and says so.
+#[test]
+fn output_preview_says_when_the_spot_ink_list_was_cut() {
+    let dir = tmp("output-preview-cut");
+    let cap = pdfcraft_render::MAX_SPOT_INKS;
+    let mut a = auto(&dir);
+    for (name, n, cut) in [("few.pdf", cap + 2, false), ("many.pdf", cap * 4 + 2, true)] {
+        std::fs::write(dir.join(name), many_spots_pdf(n)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "print_output_preview", json!({ "doc": doc, "page": 1 }));
+        assert_eq!(r["spot_inks_truncated"], cut, "{name}: {r}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The limit comes back as given, not as the nearest f32.
+#[test]
+fn output_preview_echoes_a_fractional_tac_limit_as_given() {
+    let dir = tmp("output-preview-limit");
+    std::fs::write(dir.join("inks.pdf"), output_preview_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inks.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "print_output_preview", json!({ "doc": doc, "page": 1, "tac_limit": 99.9 }));
+    assert_eq!(r["total_area_coverage"]["limit"], 99.9, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }

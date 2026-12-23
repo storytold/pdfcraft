@@ -40,18 +40,27 @@ pub fn srgb_gray_lightness(v: f64) -> f64 {
 /// A CMYK output profile (`prtr`) of the synthetic printing condition, described as
 /// `description`. With `btoa` false it has no PCS-to-device tables (and so can't be printed to).
 pub fn cmyk_profile(description: &str, btoa_tables: bool) -> Vec<u8> {
+    cmyk_tables(description, true, btoa_tables)
+}
+
+/// The printing condition with PCS-to-device tables but no device-to-PCS ones: plates can be
+/// made through it, but its inks cannot be shown on a screen.
+pub fn cmyk_profile_print_only(description: &str) -> Vec<u8> {
+    cmyk_tables(description, false, true)
+}
+
+fn cmyk_tables(description: &str, atob_tables: bool, btoa_tables: bool) -> Vec<u8> {
     let atob_table = lut16(4, 3, 2, false, |node| {
         let cmyk = [node[0], node[1], node[2], node[3]];
         encode_lab(atob(cmyk))
     });
-    let mut tags: Vec<(&[u8; 4], Vec<u8>)> = vec![
-        (b"desc", text_description(description)),
-        (b"cprt", text(b"No copyright, synthetic test data")),
-        (b"wtpt", xyz(D50)),
-        (b"A2B0", atob_table.clone()),
-        (b"A2B1", atob_table.clone()),
-        (b"A2B2", atob_table),
-    ];
+    let mut tags: Vec<(&[u8; 4], Vec<u8>)> =
+        vec![(b"desc", text_description(description)), (b"cprt", text(b"No copyright, synthetic test data")), (b"wtpt", xyz(D50))];
+    if atob_tables {
+        tags.push((b"A2B0", atob_table.clone()));
+        tags.push((b"A2B1", atob_table.clone()));
+        tags.push((b"A2B2", atob_table));
+    }
     if btoa_tables {
         let btoa_table = lut16(3, 4, BTOA_GRID, true, |node| {
             let [l, a, b] = grid_lab([node[0], node[1], node[2]]);

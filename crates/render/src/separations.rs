@@ -118,8 +118,13 @@ impl Separations {
         let plates = craft_prepress::plates(bytes, page, dpi, &opts).map_err(|e| e.to_string())?;
         let (simulation, press) = match &plates.conversion {
             Conversion::OutputIntent { profile, condition } => {
-                let press =
-                    craft_prepress::press_profile(bytes, page, &opts).ok().flatten().and_then(|p| CmsConversion::from_profile(p).ok()).map(Arc::new);
+                let press = craft_prepress::press_profile(bytes, page, &opts).ok().flatten().and_then(|p| CmsConversion::from_profile(p).ok());
+                // The plates are in this profile's inks; the swatches and composite need it to
+                // show them, so a profile that cannot is refused, not shown another way.
+                if let Some(press) = &press {
+                    press.to_srgb8(&[0; 4], &mut [0; 3]).ok_or("the output intent's CMYK profile cannot convert ink values to screen colour")?;
+                }
+                let press = press.map(Arc::new);
                 (Simulation::OutputIntent { profile: profile.clone(), condition: condition.clone() }, press)
             }
             _ => (Simulation::DeviceFormulas, None),
@@ -145,6 +150,14 @@ impl Separations {
         Ok(separations)
     }
 
+    /// Whether the page may paint spot inks that are in neither [`Self::inks`] nor
+    /// [`Self::unseparated`]: `craft-prepress` stops naming spot inks at four times
+    /// [`MAX_SPOT_INKS`], so a list that long may have been cut. Approximate: spots seen only by later stages
+    /// of the backend can leave the list short of that while still cut.
+    pub fn spot_list_truncated(&self) -> bool {
+        self.inks.iter().filter(|i| i.spot).count() + self.unseparated.len() >= MAX_SPOT_INKS * 4
+    }
+
     fn conversion(&self) -> &dyn CmykConversion {
         match &self.press {
             Some(press) => press.as_ref(),
@@ -155,8 +168,15 @@ impl Separations {
     /// Ink `id` alone and solid on one pixel of paper, as it shows.
     fn swatch(&self, id: InkId) -> [u8; 3] {
         let planes = (0..self.plates.planes.len()).map(|k| vec![if k == id.index() { 255 } else { 0 }]).collect();
-        let mut one = self.plates.clone();
-        (one.width, one.height, one.planes) = (1, 1, planes);
+        let one = Plates {
+            inks: self.plates.inks.clone(),
+            unseparated: Vec::new(),
+            width: 1,
+            height: 1,
+            dpi: self.plates.dpi,
+            conversion: self.plates.conversion.clone(),
+            planes,
+        };
         match one.composite(&[], self.conversion()).as_chunks::<3>().0 {
             [px, ..] => *px,
             [] => [255, 255, 255],
