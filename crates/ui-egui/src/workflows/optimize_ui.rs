@@ -587,6 +587,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     #[cfg(target_arch = "wasm32")]
     app.space_audit_jobs.run_inline(1);
+    let shown = app.space_audit_shown();
     let current = app.active_ids().and_then(|(_, id)| app.session.get(id).map(|doc| (id, doc.edit_generation())));
     if app.space_audit_of != current {
         app.space_audit.write().unwrap_or_else(PoisonError::into_inner).clear();
@@ -610,6 +611,11 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         || app.dialogs.get_by_id::<HostedParamDialog>(dialog_id((OPTIMIZER_AUDIT_KEY, AUDIT_INSTANCE))).is_some();
     if audit_open || app.space_audit_pending.load(Ordering::Acquire) {
         app.measure_space_audit();
+    }
+    // The dialogs drew before this pass: show a cleared, started or completed audit now, not at the next event.
+    // Only a change asks, as a pending audit stays unequal to `current` until it completes.
+    if app.space_audit_shown() != shown {
+        ctx.request_repaint();
     }
 }
 
@@ -700,6 +706,11 @@ fn summary(r: &OptimizeReport) -> String {
 }
 
 impl PdfCraftApp {
+    /// What the audit rows show: whose rows are held and whether "Measuring…" is up. A change needs a repaint.
+    pub(crate) fn space_audit_shown(&self) -> (Option<(DocId, u64)>, bool) {
+        (self.space_audit_of, self.space_audit_pending.load(Ordering::Acquire))
+    }
+
     /// Measure the active document's space use in the background. With no document the audit is empty.
     pub(crate) fn measure_space_audit(&mut self) {
         let Some((_, id)) = self.active_ids() else {
