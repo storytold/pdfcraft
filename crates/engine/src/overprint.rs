@@ -1,8 +1,8 @@
 //! Overprint preview: whether a document opens with it, and switching it per document.
 //!
 //! The preview itself is the renderer's (`RenderConfig::overprint_preview`). A document opens
-//! with it by the session's [`OverprintDefault`]; by default only files made for print exchange
-//! (a PDF/X output intent, ISO 32000-2 §14.11.5) do.
+//! with it by the session's [`OverprintDefault`]; none does until the default says so (`PdfX` picks the files made
+//! for print exchange: a PDF/X output intent, ISO 32000-2 §14.11.5).
 
 use pdfcraft_cos::Document as Cos;
 
@@ -16,9 +16,9 @@ const MAX_INTENTS: usize = 64;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverprintDefault {
     /// Files with a PDF/X output intent.
-    #[default]
     PdfX,
     Always,
+    #[default]
     Never,
 }
 
@@ -129,10 +129,16 @@ mod tests {
     }
 
     #[test]
-    fn pdfx_files_open_with_the_preview_by_default_and_others_without() {
-        assert!(opened(OverprintDefault::default(), PDFX));
-        assert!(!opened(OverprintDefault::default(), PDFA));
+    fn no_file_opens_with_the_preview_until_a_default_says_so() {
+        assert!(!opened(OverprintDefault::default(), PDFX));
         assert!(!opened(OverprintDefault::default(), ""));
+    }
+
+    #[test]
+    fn the_pdfx_default_opens_pdfx_files_with_the_preview_and_others_without() {
+        assert!(opened(OverprintDefault::PdfX, PDFX));
+        assert!(!opened(OverprintDefault::PdfX, PDFA));
+        assert!(!opened(OverprintDefault::PdfX, ""));
     }
 
     #[test]

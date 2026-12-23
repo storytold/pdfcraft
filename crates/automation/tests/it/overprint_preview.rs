@@ -70,8 +70,12 @@ fn the_preview_mixes_overprinting_inks_and_switching_it_redraws_the_page() {
 }
 
 #[test]
-fn pdfx_files_open_with_the_preview_unless_the_default_says_otherwise() {
+fn pdfx_files_open_with_the_preview_once_the_default_says_pdfx() {
     let (dir, mut a) = setup("pdfx");
+    let first = ok(&mut a, "doc_open", json!({ "path": "pdfx.pdf" }))["doc"].as_u64().unwrap();
+    let state = ok(&mut a, "view_overprint_preview", json!({ "doc": first }));
+    assert_eq!((state["on"].clone(), state["default"].clone()), (json!(false), json!("never")), "nothing opens with it until asked: {state}");
+    ok(&mut a, "view_overprint_preview", json!({ "doc": first, "default": "pdfx" }));
     let pdfx = ok(&mut a, "doc_open", json!({ "path": "pdfx.pdf" }))["doc"].as_u64().unwrap();
     let state = ok(&mut a, "view_overprint_preview", json!({ "doc": pdfx }));
     assert_eq!((state["on"].clone(), state["pdfx"].clone()), (json!(true), json!(true)), "{state}");
@@ -90,8 +94,8 @@ fn pdfx_files_open_with_the_preview_unless_the_default_says_otherwise() {
 fn a_rejected_call_changes_neither_setting() {
     let (dir, mut a) = setup("rejected");
     let doc = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
-    assert!(a.call("view_overprint_preview", &json!({ "doc": doc, "default": "never", "on": "bad" })).is_err());
+    assert!(a.call("view_overprint_preview", &json!({ "doc": doc, "default": "always", "on": "bad" })).is_err());
     let state = ok(&mut a, "view_overprint_preview", json!({ "doc": doc }));
-    assert_eq!((state["default"].clone(), state["on"].clone()), (json!("pdfx"), json!(false)), "{state}");
+    assert_eq!((state["default"].clone(), state["on"].clone()), (json!("never"), json!(false)), "{state}");
     let _ = std::fs::remove_dir_all(dir);
 }
