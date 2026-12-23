@@ -84,6 +84,8 @@ pub(crate) struct PageToolCx<'a> {
     /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: [`PageTool`] then leaves Delete to
     /// the panel, whichever tool runs.
     pub(crate) over_pages_panel: bool,
+    /// How far from a comment a press still takes it, filled from the body each run.
+    pub(crate) reach: comments::Reach,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
@@ -343,6 +345,7 @@ pub(crate) fn page_tool<'a>(
                     let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
                     let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                         .image_aspect(aspect)
+                        .reach(cx.reach)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                         .outcome(&mut session.pending_edit, &mut view.notice);
                     let annotate = match snap {

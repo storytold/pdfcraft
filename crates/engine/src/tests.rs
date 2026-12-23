@@ -11594,6 +11594,35 @@ fn shown(s: &Session, id: DocId, page: usize) -> pdfcraft_render::RenderedPage {
     }
 }
 
+/// An ink drawing is picked by its strokes and line width: the list read when the file opens and the one read after a
+/// comment edit give the same ones.
+#[test]
+fn ink_strokes_are_listed_alike_on_opening_and_after_an_edit() {
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [6 0 R [40 40 40.2 40 (x)]] /BS << /W 4 >> >> endobj
+5 0 obj << /Type /Annot /Subtype /Line /Rect [20 20 180 120] /L [20 20 180 120] /Border [0 0 3] >> endobj
+6 0 obj [30 30 100 110 170 30] endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("ink.pdf", None, Arc::new(pdf.to_vec()), None).expect("opens");
+    let listed = |s: &Session| {
+        let mut all: Vec<_> = s.get(id).unwrap().info.annotations.iter().map(|a| (a.index, a.strokes.clone(), a.line_width)).collect();
+        all.sort_by_key(|(index, ..)| *index);
+        all
+    };
+    let opened = listed(&s);
+    assert_eq!(
+        opened,
+        vec![(0, vec![vec![[30.0, 30.0], [100.0, 110.0], [170.0, 30.0]], vec![[40.0, 40.0], [40.2, 40.0]]], 4.0), (1, Vec::new(), 3.0)]
+    );
+    s.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "seen".into() }).expect("applies");
+    assert_eq!(listed(&s), opened);
+}
+
 /// #260 (page 7): comments without an appearance stream, here a FreeText box (`/C` background,
 /// blue `/DA` text) and an Ink stroke, weren't drawn. The page view now draws them from
 /// appearances made for display only; the working file and what Save writes stay as they were.

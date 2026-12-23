@@ -1,7 +1,6 @@
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft::behavior::{Input, Sense};
 use craft::pages::ui::PageBody;
-use craft::review::annotate::pick_at;
 use craft::review::ui::annotate::{AnnotationOverlay, BodyPaint};
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule};
 use craft::ui::canvas::ToolContext;
@@ -24,8 +23,8 @@ pub(crate) struct Hover {
     pub pointer: Option<Pos2>,
     /// The user's Redaction Tool Properties fill and opacity.
     pub redact: ([f64; 3], f64),
-    /// The document-unit `(tolerance, icon side)` of the hit test.
-    pub pick: (f64, f64),
+    /// The reach of the hit test and the icon side in document units.
+    pub pick: (bridge::Reach, f64),
     /// The document allows commenting.
     pub allowed: bool,
 }
@@ -80,8 +79,8 @@ pub(crate) fn show(
         overlay.show_at(ui, body.rect);
         let Some(at) = hover.pointer.filter(|p| idle && page.rect.contains(*p)) else { continue };
         let at = body.view.to_doc(at);
-        let (tolerance, icon_side) = hover.pick;
-        let under = pick_at(&on_page, at, tolerance, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
+        let (reach, icon_side) = hover.pick;
+        let under = bridge::pick(&map, &on_page, at, reach, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
         if let Some(a) = under
             && let (page_of, index) = bridge::key_of(a.id)
             && info.annotations.iter().any(|e| e.page == page_of && e.index == index && e.subtype == "Redact")

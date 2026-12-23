@@ -61,6 +61,8 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
         fill_sign: false,
         no_rotate,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     };
@@ -99,6 +101,8 @@ fn listed(page: usize, index: usize, contents: &str, parent: Option<(usize, usiz
         fill_sign: false,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     }
@@ -200,6 +204,8 @@ fn annotation(subtype: &str, contents: Option<&str>, fill_sign: bool) -> Annotat
         fill_sign,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     }
@@ -539,6 +545,8 @@ fn a_replace_text_group_makes_replace_text_defaults() {
         fill_sign: false,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     };
@@ -561,6 +569,7 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     let map = page_map(&placed, &info, 0);
     let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     let tolerance = map.doc_len(SLOP);
+    let reach = bridge::Reach { on: SLOP, near: SLOP };
     let side = icon_side(&map);
     let over = Point::new(100.0, 100.0);
     let annotations = bridge::annotations(&info, &map, QuickTool::Select, true);
@@ -570,7 +579,7 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     // PLAN: the outline shape itself is the overlay's `HoverOutline` (pdf-comments-w8); a request to w8 for an `overlay` helper
     // the test can compare against the part's annotation. The part registered at the pointer is asserted here.
     let parts =
-        |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, tolerance, side, false);
+        |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, reach, side, false);
     assert_eq!(parts(&view, Some(over)).len(), 1, "one part for the comment under the pointer");
     assert!(parts(&view, None).is_empty(), "no pointer, no part");
     assert!(parts(&view, Some(Point::new(5.0, 5.0))).is_empty(), "nor where nothing would take the press");

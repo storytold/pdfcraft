@@ -9,9 +9,10 @@ use chrono::NaiveDate;
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CanvasView, Cursor, CursorIcon};
 use craft::pages::ui::PlacedPage;
-use craft::review::annotate::{marker_rect, pick_at};
+use craft::review::annotate::{hit, marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
+use craft::ui::runtime::env::Env;
 
 use super::geometry::{CARET_SIZE, frame, on_text, reshapable, resizable};
 use super::popups::has_popup;
@@ -252,8 +253,8 @@ pub(crate) fn rgb8(c: [f32; 3]) -> [u8; 3] {
 
 /// The framework's annotation for `a`, in `map`'s document space, with `members` (its group's subordinates) joined
 /// to its shape.
-// PLAN: `DocInfo` carries no ink strokes, opacity or line width, and the image signatures' aspect lives in the view's
-// signature drag: `strokes` is empty, opacity 1 and width 1, and `aspect` is only a drawn signature's box.
+// PLAN: `DocInfo` carries no opacity, and the image signatures' aspect lives in the view's signature drag: opacity is
+// 1, and `aspect` is only a drawn signature's box.
 pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation], allowed: bool) -> Option<Marked> {
     let info = map.info;
     let page = info.pages.get(a.page)?;
@@ -285,6 +286,19 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
     } else {
         Vec::new()
     };
+    let strokes: Vec<Vec<Point>> = if matches!(kind, AnnotationKind::Ink | AnnotationKind::FreehandHighlight) {
+        // Every drawing on the page is mapped in every pass: the map is affine, so three points give it.
+        let [o, x, y] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(|p| map.to_doc(a.page, p));
+        let (ex, ey) = (x - o, y - o);
+        let strokes: Vec<Vec<Point>> =
+            a.strokes.iter().map(|s| s.iter().map(|[x, y]| o + ex * f64::from(*x) + ey * f64::from(*y)).collect()).collect();
+        // A drawing with no readable stroke is picked by its frame.
+        let frame =
+            || vec![vec![rect.origin(), Point::new(rect.x1, rect.y0), Point::new(rect.x1, rect.y1), Point::new(rect.x0, rect.y1), rect.origin()]];
+        if strokes.is_empty() { frame() } else { strokes }
+    } else {
+        Vec::new()
+    };
     let drawn_signature = a.fill_sign && a.subtype == "Ink" && rect.height() > 0.0;
     let measured = matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"));
     let handle_rule = if measured {
@@ -300,10 +314,10 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         kind,
         rect,
         points,
-        strokes: Vec::new(),
+        strokes,
         color: a.color.map_or([255, 240, 0], rgb8),
         opacity: 1.0,
-        stroke_width: 1.0,
+        stroke_width: map.frame(a.page).map_or(1.0, |f| f.doc_len(f64::from(a.line_width))),
         text: a.contents.clone().unwrap_or_default(),
         locked: a.locked || !allowed,
         aspect: drawn_signature.then(|| rect.width() / rect.height()),
@@ -382,9 +396,45 @@ pub(crate) fn tips(info: &DocInfo, prefs: &CommentPrefs, tool: QuickTool) -> Vec
         .collect()
 }
 
+/// How far from a comment a press still takes it, in screen points: first what lies right under the pointer, a handle
+/// at its drawn size, then the nearest within the theme's reach. So a thin line is picked beside it, and what the
+/// pointer is on always goes before what is only near.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Reach {
+    pub on: f32,
+    pub near: f32,
+}
+
+impl Reach {
+    /// The reach `env`'s theme gives.
+    pub(crate) fn of(env: &Env) -> Self {
+        let on = env.tokens.size.hit.slop.max(env.tokens.size.handle.md / 2.0);
+        Self { on, near: env.hit_reach().max(on) }
+    }
+
+    /// The reach, in screen points, at which a press at `at` takes one of `anns` (a handle of the last of `selected`,
+    /// or a body): `on` unless only `near` finds one.
+    pub(crate) fn at(self, map: &PageMap<'_>, anns: &[Marked], selected: &[AnnotationId], at: Point, icon_side: f64) -> f32 {
+        let primary = selected.last().map_or(&[][..], std::slice::from_ref);
+        if hit(anns, primary, at, map.doc_len(self.on), icon_side).is_some() { self.on } else { self.near }
+    }
+}
+
+/// The comment under `at`: one the pointer is on before one it is only near.
+pub(super) fn pick(
+    map: &PageMap<'_>,
+    anns: &[Marked],
+    at: Point,
+    reach: Reach,
+    icon_side: f64,
+    markers: &[(AnnotationId, Rect)],
+) -> Option<AnnotationId> {
+    [reach.on, reach.near].into_iter().find_map(|r| pick_at(anns, at, map.doc_len(r), icon_side, markers))
+}
+
 /// The one part for the comment under the screen point `pointer`, as `pick_at` finds it (so overlapping comments
-/// never meet the arena's nearest-centre rule). `tolerance` and `icon_side` are page units ([`PageMap::doc_len`] of
-/// the tool host's slop and icon side). Registers only under Select. With `on_link` (a link lies under the pointer) a
+/// never meet the arena's nearest-centre rule). `icon_side` is in page units ([`PageMap::doc_len`]
+/// of the tool host's icon side). Registers only under Select. With `on_link` (a link lies under the pointer) a
 /// highlight there takes only its right-click: a click on it follows the link, as production's did.
 // PLAN: `pointer` is a screen point (the sheet says `Option<Point>`): `page_at` finds its page.
 #[allow(clippy::too_many_arguments)]
@@ -395,7 +445,7 @@ pub(crate) fn parts(
     tool: QuickTool,
     pointer: Option<Point>,
     annotate: &AnnotateTool,
-    tolerance: f64,
+    reach: Reach,
     icon_side: f64,
     on_link: bool,
 ) -> Vec<PagePart> {
@@ -404,7 +454,7 @@ pub(crate) fn parts(
     let Some(at) = map.to_page(page, screen) else { return Vec::new() };
     let anns: Vec<Marked> = annotations(info, map, QuickTool::Select, true).into_iter().filter(|a| a.page == page).collect();
     let markers = marker_boxes(map, &anns, icon_side);
-    let Some(id) = pick_at(&anns, at, tolerance, icon_side, &markers) else { return Vec::new() };
+    let Some(id) = pick(map, &anns, at, reach, icon_side, &markers) else { return Vec::new() };
     let Some(found) = anns.iter().find(|a| a.id == id) else { return Vec::new() };
     // A markup's lines, or its box when it has none (a highlight with no /QuadPoints is picked by its box too).
     let lines: Vec<Rect> = if found.kind.is_markup() { found.points.chunks(4).filter_map(bounds).collect() } else { Vec::new() };
@@ -425,6 +475,7 @@ pub(crate) fn parts(
         .iter()
         .filter_map(|r| Some(egui::Rect::from_two_pos(map.to_screen(page, Point::new(r.x0, r.y0))?, map.to_screen(page, Point::new(r.x1, r.y1))?)))
         .collect();
+    let tolerance = map.doc_len(reach.at(map, &anns, &annotate.selected, at, icon_side));
     let icon = match annotate.cursor_at(at, tolerance, icon_side) {
         Cursor::System(icon) => icon,
         _ => CursorIcon::Default,

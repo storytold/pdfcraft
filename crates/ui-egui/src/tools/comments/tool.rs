@@ -51,6 +51,8 @@ pub(crate) struct CommentsTool<'a> {
     hidden: bool,
     caret: Option<CaretSnap>,
     image_aspect: Option<(craft::review::AnnotationId, f64)>,
+    /// How far from a comment a press under Select takes it.
+    reach: Option<bridge::Reach>,
 }
 
 impl<'a> CommentsTool<'a> {
@@ -72,6 +74,7 @@ impl<'a> CommentsTool<'a> {
             hidden: false,
             caret: None,
             image_aspect: None,
+            reach: None,
         }
     }
 
@@ -86,6 +89,20 @@ impl<'a> CommentsTool<'a> {
     pub(crate) fn settings(mut self, quick: QuickTool, prefs: &'a CommentPrefs, allowed: bool, hidden: bool) -> Self {
         (self.quick, self.prefs, self.allowed, self.hidden) = (quick, Some(prefs), allowed, hidden);
         self
+    }
+
+    /// How far from a comment a press under Select still takes it.
+    pub(crate) fn reach(mut self, reach: bridge::Reach) -> Self {
+        self.reach = Some(reach);
+        self
+    }
+
+    /// The slop the annotation tool reads a press at `pos` with: under Select the reach that finds a comment there, so
+    /// the press takes what the pointer shows it will (`bridge::parts`).
+    fn slop_at(&self, pos: Pos2, cx: &ToolContext<'_>) -> f32 {
+        let (Some(reach), QuickTool::Select, Some(space)) = (self.reach, self.quick, cx.space()) else { return cx.slop };
+        let icon_side = space.view.doc_len(cx.icon_side());
+        reach.at(&self.map, &self.annotate.annotations, &self.annotate.selected, space.view.to_doc(pos), icon_side)
     }
 
     /// The embedded image's proportions, in the displayed view's axes.
@@ -266,7 +283,10 @@ impl CanvasTool for CommentsTool<'_> {
             self.annotate.page = page;
             self.annotate.annotations = if self.hidden { Vec::new() } else { self.annotations(page) };
         }
+        let slop = cx.slop;
+        cx.slop = self.slop_at(pointer.pos, cx);
         let action = self.annotate.press(pointer, cx);
+        cx.slop = slop;
         *self.pressed = action != ToolAction::Ignored;
         // A press on no comment passes through to the tool beneath (`EmptyPress::PassThrough`): it leaves the comments
         // selected only while Shift or Cmd adds to the selection. A press that began off the pages is no page's and
@@ -361,7 +381,13 @@ impl CanvasTool for CommentsTool<'_> {
         if self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some()) {
             return Cursor::System(CursorIcon::Grabbing);
         }
-        let own = self.annotate.cursor(cx);
+        let own = match (cx.space(), cx.pointer) {
+            (Some(space), Some(p)) if self.quick == QuickTool::Select && !self.annotating() => {
+                let tolerance = space.view.doc_len(self.slop_at(p.pos, cx));
+                self.annotate.cursor_at(space.view.to_doc(p.pos), tolerance, space.view.doc_len(cx.icon_side()))
+            }
+            _ => self.annotate.cursor(cx),
+        };
         if self.annotating() {
             return own;
         }

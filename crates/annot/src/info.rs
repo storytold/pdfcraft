@@ -41,6 +41,11 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// An ink drawing's strokes (`/InkList`), thinned to what finding the one under the pointer needs
+    /// ([`pdfcraft_geom::ink::pick_stroke`]), in user space; empty for other comments.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in points.
+    pub line_width: f32,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
@@ -211,6 +216,21 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_render::inspect`.
+            let strokes = match d.get(b"InkList").filter(|_| subtype == "Ink").map(|o| doc.resolve(o)) {
+                Some(list) => list
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|s| {
+                        let stroke = doc.resolve(s);
+                        pdfcraft_geom::ink::pick_stroke(stroke.as_array().into_iter().flatten().map(|x| doc.resolve(x).as_f64()))
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                None => Vec::new(),
+            };
+            let line_width = crate::appearance::border_width(d) as f32;
             let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));
@@ -249,6 +269,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 fill_sign: is_fill_sign(doc, d),
                 no_rotate: drawn_upright(doc, d),
                 points,
+                strokes,
+                line_width,
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
             });

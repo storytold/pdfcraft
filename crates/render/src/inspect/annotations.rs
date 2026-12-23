@@ -126,12 +126,39 @@ pub(super) fn retained(a: &Annotation) -> usize {
             a.subtype.len(),
             std::mem::size_of_val(a.quads.as_slice()),
             std::mem::size_of_val(a.points.as_slice()),
+            a.strokes.iter().map(|s| std::mem::size_of_val(s.as_slice())).fold(0, usize::saturating_add),
             std::mem::size_of::<Annotation>(),
         ])
         .fold(0, usize::saturating_add)
 }
 
 impl<'a> Inspector<'a> {
+    /// An ink drawing's strokes as they are picked, until `budget` bytes of its coordinates are read: a shared array
+    /// costs each time it is listed.
+    fn pick_strokes(&self, list: &[Object], budget: usize) -> Vec<Vec<[f32; 2]>> {
+        let mut left = budget / std::mem::size_of::<f32>();
+        let mut out = Vec::new();
+        for stroke in list {
+            let Object::Array(entries) = self.resolve(stroke) else { continue };
+            let Some(rest) = left.checked_sub(entries.len()) else { break };
+            left = rest;
+            let points = pdfcraft_geom::ink::pick_stroke(entries.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from)));
+            if !points.is_empty() {
+                out.push(points);
+            }
+        }
+        out
+    }
+
+    /// The width a comment's lines are drawn with. Keep in step with `pdfcraft_annot::appearance::border_width`.
+    fn border_width(&self, d: &Dictionary) -> f32 {
+        let width = match d.get(b"BS").ok().and_then(|o| o.as_dict().ok()) {
+            Some(bs) => bs.get(b"W").ok().and_then(|w| w.as_float().ok()),
+            None => d.get(b"Border").ok().and_then(|o| o.as_array().ok()).and_then(|b| b.get(2)).and_then(|w| w.as_float().ok()),
+        };
+        width.filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(1.0)
+    }
+
     /// Whether an annotation is a Fill & Sign mark. Keep in step with
     /// `pdfcraft_annot::is_fill_sign`, which the engine's comment list uses.
     fn is_fill_sign(&self, d: &Dictionary, subtype: &str) -> bool {
@@ -290,6 +317,12 @@ impl<'a> Inspector<'a> {
                 Some((lead, text_box)) if subtype == "FreeText" => (lead, Some(text_box)),
                 _ => (points, None),
             };
+            // Keep in step with `pdfcraft_annot::summaries`.
+            let strokes = match d.get(b"InkList").map(|o| self.resolve(o)) {
+                Ok(Object::Array(list)) if subtype == "Ink" => self.pick_strokes(list, MAX_ANNOTATION_BYTES.saturating_sub(kept)),
+                _ => Vec::new(),
+            };
+            let line_width = self.border_width(d);
             // Only the comment's own pop-up: a pop-up annotation whose /Parent, if any, is a
             // reference to this comment (keep in step with `pdfcraft_annot::summaries`).
             let own = self.resolved_id(a);
@@ -337,6 +370,8 @@ impl<'a> Inspector<'a> {
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
+                strokes,
+                line_width,
                 text_box,
                 popup,
             };
