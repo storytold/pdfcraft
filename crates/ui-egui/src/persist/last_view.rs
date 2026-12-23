@@ -25,9 +25,10 @@ pub struct LastView {
     pub display: String,
     /// Whether two-page view showed a cover page (the first page on its own).
     pub cover: bool,
-    /// Whether two-page view put the earlier page of each spread on the right (#2339). Settings
-    /// written before it have none, which reads as off.
-    pub rtl: bool,
+    /// Whether two-page view put the earlier page of each spread on the right (#2339). `None` for
+    /// an entry written before the setting existed: it then leaves the file's own direction
+    /// (`/ViewerPreferences /Direction`) in place instead of turning it off.
+    pub rtl: Option<bool>,
 }
 
 /// As `last_session` keys files (and the web has no paths to remember).
@@ -65,7 +66,7 @@ impl PdfCraftApp {
             zoom: zoom_text(shown.fit, shown.zoom),
             display: canvas::display_token(shown.display, shown.continuous).to_string(),
             cover: shown.cover,
-            rtl: shown.rtl,
+            rtl: Some(shown.rtl),
         })
     }
 
@@ -104,7 +105,7 @@ impl PdfCraftApp {
                 let display = e["display"].as_str().filter(|d| canvas::parse_display_token(d).is_some())?.to_string();
                 let page = usize::try_from(e["page"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let cover = e["cover"].as_bool().unwrap_or(false);
-                let rtl = e["rtl"].as_bool().unwrap_or(false);
+                let rtl = e["rtl"].as_bool();
                 Some(LastView { path, page, zoom, display, cover, rtl })
             })
             .collect();
@@ -129,7 +130,9 @@ impl PdfCraftApp {
                 view.view.continuous = continuous;
             }
             view.view.cover = last.cover;
-            view.view.rtl = last.rtl;
+            if let Some(rtl) = last.rtl {
+                view.view.rtl = rtl;
+            }
             if let Some(defaults) = ViewDefaults::default().with_zoom(&last.zoom) {
                 match defaults.fit {
                     canvas::Fit::None => {

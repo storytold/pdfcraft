@@ -258,6 +258,23 @@ fn a_remembered_zoom_wins_over_the_layouts_fit_page() {
     assert_eq!((v.fit(), v.zoom(), v.current()), (Fit::None, 0.625, 1));
 }
 
+/// #2339: a view remembered before the right-to-left setting existed says nothing about it, so a
+/// file bound on the right still opens right to left; a remembered choice still wins.
+#[test]
+fn a_view_remembered_without_the_order_keeps_a_right_bound_files_order() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-rtl-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let json_path = serde_json::to_string(&path).unwrap();
+    let bound_right = "/PageLayout /TwoPageLeft /ViewerPreferences << /Direction /R2L >>";
+    let open = |entry: &str| {
+        let mut app = crate::control::new_app();
+        app.apply_settings(&pdfcraft_ui_egui::settings::import_json(&format!(r#"{{"last_views": [{{"path": {json_path}, {entry}}}]}}"#)).0);
+        app.open_bytes(&egui::Context::default(), "x.pdf", Some(path.clone()), fixture(bound_right)).unwrap();
+        app.views[0].view.rtl
+    };
+    assert!(open(r#""page": 1, "zoom": "fit-page", "display": "two-up""#), "an older entry keeps the file's order");
+    assert!(!open(r#""page": 1, "zoom": "fit-page", "display": "two-up", "rtl": false"#), "a remembered choice wins");
+}
+
 #[test]
 fn always_default_view_wins_over_a_remembered_view() {
     let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-always-default-{}.pdf", std::process::id())).to_string_lossy().into_owned();
