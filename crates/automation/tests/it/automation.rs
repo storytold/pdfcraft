@@ -8707,6 +8707,9 @@ fn link_add_with_a_file_opens_the_target() {
     assert_eq!(ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index }))["document"]["pages"], 2);
     let edited = ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": "notes.txt" }));
     assert_eq!(edited["warning"], "This file is not a PDF, so PdfCraft cannot open it; other PDF readers may.");
+    // The name is stored trimmed, so this one is a PDF.
+    let trimmed = ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": "target.pdf " }));
+    assert!(trimmed.get("warning").is_none(), "{trimmed}");
     for args in [
         json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "target.pdf", "url": "https://example.org" }),
         json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "target.pdf", "to_page": 1 }),
@@ -8724,6 +8727,7 @@ fn link_add_with_a_file_opens_the_target() {
         err(&mut a, "link_add", json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "http://example.org/x.pdf" })),
         ToolError::Failed(_)
     ));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A `file` link to a non-ASCII name opens its target, and one to an absolute path still needs
@@ -8744,6 +8748,7 @@ fn link_add_with_a_file_round_trips_non_ascii_and_absolute_paths() {
     assert!(matches!(&refused, Err(ToolError::Failed(m)) if m.contains("absolute")), "an absolute target opened without allow_absolute: {refused:?}");
     let opened = ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index, "allow_absolute": true }));
     assert_eq!(opened["document"]["pages"], 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `link_edit` with a page and no zoom keeps the link's zoom, and with it the link's own `/XYZ`

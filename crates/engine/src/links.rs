@@ -202,7 +202,10 @@ pub fn relative_file_path(document: &str, target: &str) -> Option<String> {
     let folders = target.split_last()?.1;
     let common = folder.iter().zip(folders).take_while(|(a, b)| same(a, b)).count();
     let up = std::iter::repeat_n("..", folder.len() - common);
-    Some(up.chain(target.get(common..)?.iter().copied()).collect::<Vec<_>>().join("/"))
+    let path = up.chain(target.get(common..)?.iter().copied()).collect::<Vec<_>>().join("/");
+    // A colon in the first component would read as a URL scheme or a drive.
+    let colon_first = path.split('/').next().is_some_and(|first| first.contains(':'));
+    Some(if colon_first { format!("./{path}") } else { path })
 }
 
 /// A stored file specification as this platform writes paths: on Windows the drive form below

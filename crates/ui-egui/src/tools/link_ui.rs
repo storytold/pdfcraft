@@ -26,6 +26,7 @@ use craft::ui::text::{NumberField, TextField};
 use egui::{Pos2, Rect};
 use pdfcraft_engine::{
     Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom, is_file_target, is_pdf_file, local_file_path, relative_file_path,
+    remote_document_path_is_absolute, stored_file_path,
 };
 use pdfcraft_render::{DocInfo, LinkTarget};
 
@@ -337,10 +338,16 @@ impl LinkPropsDialog {
         std::mem::take(&mut self.browse)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Shows a picked file; `relative` applies when OK is pressed, so ticking it later still works.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_picked_file(&mut self, picked: std::path::PathBuf) {
         self.draft.file_path = picked.to_string_lossy().into_owned();
+    }
+
+    /// The link this dialog edits, so a late Browse… answer fills no other link's dialog.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn subject(&self) -> (Option<String>, usize, Option<usize>, [f64; 4]) {
+        (self.doc_path.clone(), self.draft.page, self.draft.index, self.draft.rect)
     }
 
     /// Sets the link's colour: the colour picker's answer.
@@ -387,7 +394,23 @@ fn ok_reason(d: &LinkDraft) -> String {
 /// The preview under the field and the edit share it.
 fn stored_path(file_path: &str, relative: bool, doc_path: Option<&str>) -> String {
     let path = file_path.trim();
-    doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).unwrap_or_else(|| path.to_string())
+    let path = doc_path.filter(|_| relative).and_then(|doc| relative_file_path(doc, path)).unwrap_or_else(|| path.to_string());
+    stored_file_path(&path).unwrap_or(path)
+}
+
+/// Whether the dialog opens with the relative box ticked: not for a link that stores an absolute
+/// path, which an appearance edit must leave absolute.
+fn stores_relative(action: &LinkAction) -> bool {
+    !matches!(action, LinkAction::File(f) if remote_document_path_is_absolute(f))
+}
+
+/// Whether OK's `new` action is the one the link already has. A file also counts in this
+/// platform's spelling of the stored path, which is what the field shows.
+fn keeps_action(current: Option<&LinkAction>, new: &LinkAction) -> bool {
+    match (current, new) {
+        (Some(LinkAction::File(old)), LinkAction::File(new)) => old == new || stored_file_path(&local_file_path(old)).as_ref() == Some(new),
+        _ => current == Some(new),
+    }
 }
 
 /// The "Open a file" choice: its path, Browse…, the relative box and what will be saved.
@@ -608,7 +631,7 @@ impl PdfCraftApp {
                     LinkAction::File(f) => local_file_path(f),
                     _ => String::new(),
                 },
-                relative: true,
+                relative: stores_relative(&l.action),
                 target: match l.action {
                     LinkAction::Page { page, .. } => page + 1,
                     _ => 1,
@@ -634,16 +657,19 @@ impl PdfCraftApp {
     pub(crate) fn link_props_pass(&mut self, ctx: &egui::Context) {
         if self.dialogs.get_mut::<LinkPropsDialog>().is_some_and(|d| d.take_browse()) {
             #[cfg(not(target_arch = "wasm32"))]
-            self.pick_first(
-                craft::host::PickRequest::open("link.file").title(tl!("Open a file").to_string()),
-                None,
-                move |app: &mut PdfCraftApp, _: &egui::Context, path| {
-                    // The answer belongs to the dialog that asked: closed meanwhile, nothing to fill.
-                    if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>() {
-                        d.set_picked_file(path);
-                    }
-                },
-            );
+            {
+                let asked = self.dialogs.get_mut::<LinkPropsDialog>().map(|d| d.subject());
+                self.pick_first(
+                    craft::host::PickRequest::open("link.file").title(tl!("Open a file").to_string()),
+                    None,
+                    move |app: &mut PdfCraftApp, _: &egui::Context, path| {
+                        // The answer belongs to the link that asked: closed meanwhile, nothing to fill.
+                        if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>().filter(|d| Some(d.subject()) == asked) {
+                            d.set_picked_file(path);
+                        }
+                    },
+                );
+            }
         }
         if let Some(request) = self.dialogs.get_mut::<LinkPropsDialog>().and_then(|d| d.take_colour_request()) {
             self.open_colour_picker(PickerHost::App, request, |app: &mut PdfCraftApp, _: &egui::Context, picked: Srgba| {
@@ -710,7 +736,7 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
             page: d.page,
             index,
             rect: None,
-            action: (!d.preserve_action).then(|| action_for(d)).filter(|a| d.current.as_ref() != Some(a)),
+            action: (!d.preserve_action).then(|| action_for(d)).filter(|a| !keeps_action(d.current.as_ref(), a)),
             style: Some(d.style),
         },
     }
@@ -762,11 +788,30 @@ mod tests {
     fn the_relative_box_applies_whenever_it_is_ticked() {
         let mut d = LinkDraft { file_path: r"C:\docs\plans.pdf".into(), relative: false, ..LinkDraft::default() };
         let doc = Some(r"C:\docs\devis.pdf");
-        assert_eq!(super::stored_path(&d.file_path, d.relative, doc), r"C:\docs\plans.pdf");
+        assert_eq!(super::stored_path(&d.file_path, d.relative, doc), "/C/docs/plans.pdf");
         d.relative = true;
         assert_eq!(super::stored_path(&d.file_path, d.relative, doc), "plans.pdf");
         // An unsaved document has no folder to be relative to.
-        assert_eq!(super::stored_path(&d.file_path, d.relative, None), r"C:\docs\plans.pdf");
+        assert_eq!(super::stored_path(&d.file_path, d.relative, None), "/C/docs/plans.pdf");
+    }
+
+    #[test]
+    fn an_appearance_edit_keeps_a_file_link_as_stored() {
+        let doc = Some("/C/docs/devis.pdf");
+        // `/C:/…` is another writer's spelling of the same drive path.
+        for stored in ["/C/docs/plans.pdf", "/C:/docs/plans.pdf", "plans.pdf", "../plans.pdf"] {
+            let current = LinkAction::File(stored.into());
+            let mut d = draft(current.clone());
+            d.kind = LinkActionKind::File;
+            d.relative = super::stores_relative(&current);
+            d.file_path = super::stored_path(&super::local_file_path(stored), d.relative, doc);
+            assert!(matches!(edit_for(&d), Edit::SetLink { action: None, .. }), "{stored}");
+        }
+        // Ticking the box on an absolute link asks for the change.
+        let mut d = draft(LinkAction::File("/C/docs/plans.pdf".into()));
+        d.kind = LinkActionKind::File;
+        d.file_path = super::stored_path("/C/docs/plans.pdf", true, Some("/C/docs/devis.pdf"));
+        assert!(matches!(edit_for(&d), Edit::SetLink { action: Some(LinkAction::File(f)), .. } if f == "plans.pdf"));
     }
 
     #[test]

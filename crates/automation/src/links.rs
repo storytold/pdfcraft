@@ -381,7 +381,8 @@ impl Automation {
 /// not open such a file. A `.pdf` target in any case is a GoToR, which it does open.
 fn non_pdf_file_warning(action: &LinkAction) -> Option<&'static str> {
     match action {
-        LinkAction::File(path) if !pdfcraft_engine::is_pdf_file(path) => {
+        // Judged as it is written: `target.pdf ` is stored trimmed, a PDF.
+        LinkAction::File(path) if !pdfcraft_engine::is_pdf_file(pdfcraft_engine::stored_file_path(path).as_deref().unwrap_or(path)) => {
             Some("This file is not a PDF, so PdfCraft cannot open it; other PDF readers may.")
         }
         _ => None,

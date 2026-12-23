@@ -1624,6 +1624,42 @@ fn file_links_write_a_file_specification_action() {
 }
 
 #[test]
+fn only_file_actions_that_rewrite_without_loss_list_as_files() {
+    use crate::links::{self, LinkAction, LinkStyle};
+    // A link PdfCraft wrote, its action then changed as another writer might have written it.
+    let listed = |change: &dyn Fn(&mut pdfcraft_cos::Dict)| {
+        let mut doc = fixture();
+        let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("a.pdf".into()), &LinkStyle::default()).unwrap();
+        let obj = links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().obj.unwrap();
+        let mut d = doc.get(obj).as_dict().cloned().unwrap();
+        let mut a = d.get(b"A").and_then(|o| o.as_dict()).cloned().unwrap();
+        change(&mut a);
+        d.set(b"A".to_vec(), Object::Dict(a));
+        doc.set(obj, Object::Dict(d));
+        links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().action
+    };
+    let spec = |a: &mut pdfcraft_cos::Dict, entries: &[(&str, &str)]| {
+        let mut fs = pdfcraft_cos::Dict::new();
+        for (k, v) in entries {
+            fs.set(k.as_bytes().to_vec(), pdfcraft_cos::PdfString::text(v));
+        }
+        a.set(b"F".to_vec(), Object::Dict(fs));
+    };
+    let file = LinkAction::File("a.pdf".into());
+    assert_eq!(listed(&|_| {}), file);
+    assert_eq!(listed(&|a| spec(a, &[("F", "a.pdf")])), file);
+    assert_eq!(listed(&|a| spec(a, &[("UF", "a.pdf")])), file);
+    let other = LinkAction::Other("GoToR".into());
+    assert_eq!(listed(&|a| spec(a, &[("F", "legacy.pdf"), ("UF", "a.pdf")])), other, "two names would become one");
+    let long = format!("{}.pdf", "a".repeat(4096));
+    assert_eq!(listed(&|a| spec(a, &[("F", &long), ("UF", &long)])), other, "the viewer does not follow so long a name");
+    for bad in [long.as_str(), "web+demo://host/x.pdf", &format!("{}.pdf", "é".repeat(2100))] {
+        let mut doc = fixture();
+        assert!(links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File(bad.into()), &LinkStyle::default()).is_err(), "{bad:.40}");
+    }
+}
+
+#[test]
 fn page_links_keep_their_zoom() {
     use crate::links::{self, LinkAction, LinkStyle, LinkZoom};
     let page1 = page_refs(&fixture()).unwrap()[1];

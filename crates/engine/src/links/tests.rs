@@ -81,6 +81,9 @@ fn a_relative_file_path_is_made_from_the_document_folder() {
         (r"C:\docs\sub\report.pdf", r"C:\docs\a.pdf", "../a.pdf"),
         (r"C:\report.pdf", r"C:\a.pdf", "a.pdf"),
         ("/docs/report.pdf", "/docs/dossier résumé/a b.pdf", "dossier résumé/a b.pdf"),
+        ("/docs/report.pdf", "/docs/draft:notes.pdf", "./draft:notes.pdf"),
+        ("/docs/report.pdf", "/docs/a:b/c.pdf", "./a:b/c.pdf"),
+        ("/docs/report.pdf", "/docs/sub/a:b.pdf", "sub/a:b.pdf"),
     ] {
         assert_eq!(relative(document, target).as_deref(), Some(expected), "{document} -> {target}");
     }

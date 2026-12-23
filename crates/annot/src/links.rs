@@ -192,33 +192,50 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
 }
 
 /// `a` as [`LinkAction::File`], if rewriting it as one would lose nothing: the keys and the
-/// destination `write_action` writes, and a path [`file_path`] keeps as it is.
+/// destination `write_action` writes, one file name of at most [`MAX_FILE_PATH_BYTES`], and a
+/// path [`file_path`] keeps as it is.
 fn file_action(doc: &Document, a: &Dict, text_budget: &mut usize) -> Option<LinkAction> {
     let only = |d: &Dict, keys: &[&[u8]]| d.iter().all(|(k, _)| keys.contains(&k.as_slice()));
     if !only(a, &[b"Type", b"S", b"F", b"D"]) {
         return None;
     }
+    // The action's shape first, so one that stays `Other` costs no path processing.
+    let pdf = match a.name(b"S") {
+        Some(b"GoToR") => {
+            let d = doc.resolve(a.get(b"D")?);
+            let d = d.as_array()?;
+            if d.len() != 2 || d.first()?.as_f64() != Some(0.0) || d.get(1)?.as_name() != Some(b"Fit") {
+                return None;
+            }
+            true
+        }
+        Some(b"Launch") if a.get(b"D").is_none() => false,
+        _ => return None,
+    };
+    // The length first: many links can share one huge string.
+    let text = |o: &Object| {
+        let o = doc.resolve(o);
+        let s = o.as_string()?;
+        (s.bytes.len() <= MAX_FILE_PATH_BYTES).then(|| PdfString::to_text(s))
+    };
     let file = doc.resolve(a.get(b"F")?);
-    let file = match file.as_dict() {
-        Some(spec) if only(spec, &[b"Type", b"F", b"UF"]) => doc.resolve(spec.get(b"UF").or_else(|| spec.get(b"F"))?),
+    let path = match file.as_dict() {
+        Some(spec) if only(spec, &[b"Type", b"F", b"UF"]) => match (spec.get(b"F"), spec.get(b"UF")) {
+            // Rewriting writes one name into both, so two different names are kept as they are.
+            (Some(f), Some(uf)) => {
+                let name = text(uf)?;
+                if text(f)? != name {
+                    return None;
+                }
+                name
+            }
+            (Some(one), None) | (None, Some(one)) => text(one)?,
+            (None, None) => return None,
+        },
         Some(_) => return None,
-        None => file,
+        None => text(a.get(b"F")?)?,
     };
-    let bytes = &file.as_string()?.bytes;
-    if bytes.len() > *text_budget {
-        return None;
-    }
-    let path = PdfString::to_text(file.as_string()?);
-    let first_page = a.get(b"D").map(|d| doc.resolve(d)).and_then(|d| {
-        let d = d.as_array()?;
-        Some(d.len() == 2 && d.first()?.as_f64() == Some(0.0) && d.get(1)?.as_name() == Some(b"Fit"))
-    });
-    let ours = match a.name(b"S") {
-        Some(b"GoToR") => is_pdf_file(&path) && first_page == Some(true),
-        Some(b"Launch") => !is_pdf_file(&path) && a.get(b"D").is_none(),
-        _ => false,
-    };
-    if !ours || file_path(&path).ok().as_ref() != Some(&path) {
+    if is_pdf_file(&path) != pdf || file_path(&path).ok().as_ref() != Some(&path) {
         return None;
     }
     *text_budget = text_budget.checked_sub(path.len())?;
@@ -318,10 +335,21 @@ fn uri_bytes(u: &str) -> Vec<u8> {
     out
 }
 
+/// The longest file name a file link writes or reads back, in bytes, both as the PDF string
+/// and as text: the viewer does not follow a longer one.
+const MAX_FILE_PATH_BYTES: usize = 4096;
+
 /// Normalise a file target for a file specification (§7.11): `/` separators, a Windows drive
-/// (`C:\a\b.pdf`) as `/C/a/b.pdf`, relative paths kept relative. Empty paths, URLs and
-/// UNC/network paths (`\\server\share`, `//server/share`) are refused.
+/// (`C:\a\b.pdf`) as `/C/a/b.pdf`, relative paths kept relative. Empty paths, URLs,
+/// UNC/network paths (`\\server\share`, `//server/share`) and names longer than
+/// [`MAX_FILE_PATH_BYTES`] are refused.
 fn file_path(path: &str) -> Result<String, AnnotError> {
+    let stored = normalised_path(path)?;
+    let fits = stored.len() <= MAX_FILE_PATH_BYTES && PdfString::text(&stored).bytes.len() <= MAX_FILE_PATH_BYTES;
+    if fits { Ok(stored) } else { Err(AnnotError::Invalid("the file path is too long".into())) }
+}
+
+fn normalised_path(path: &str) -> Result<String, AnnotError> {
     let p = path.trim();
     if p.is_empty() || p.chars().any(|c| c.is_control()) {
         return Err(AnnotError::Invalid("the file path is empty".into()));
@@ -346,7 +374,7 @@ fn file_path(path: &str) -> Result<String, AnnotError> {
     }
     // A scheme (`http:`, `file:`, …) before any separator is a URL, not a file.
     let is_scheme =
-        |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
+        |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     if p.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme)) {
         return Err(AnnotError::Invalid("a URL is not a file target".into()));
     }
@@ -365,6 +393,11 @@ pub fn is_pdf_file(path: &str) -> bool {
 /// Whether [`LinkAction::File`] accepts `path`, for a dialog to say so before writing.
 pub fn is_file_target(path: &str) -> bool {
     file_path(path).is_ok()
+}
+
+/// `path` as a file link stores it (`C:\a.pdf` as `/C/a.pdf`); `None` where it is refused.
+pub fn stored_file_path(path: &str) -> Option<String> {
+    file_path(path).ok()
 }
 
 /// The file specification for `stored` (§7.11.4): `/F` and `/UF`, each as
