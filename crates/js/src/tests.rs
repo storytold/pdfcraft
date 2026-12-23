@@ -622,6 +622,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         retained: 0,
         dropped: 0,
         layers_changed: Default::default(),
+        ocg_filter_noticed: false,
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
@@ -3721,6 +3722,19 @@ fn layer_page_filter_reports_document_wide_results() {
     let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
     assert_eq!(o.error, None);
     assert_eq!(o.console.len(), 1, "{:?}", o.console);
+    // With the console full, the notice is left out once, not once per call.
+    let script = "for (var i = 0; i < 1000; i++) console.println('x'); getOCGs(0); getOCGs(1); getOCGs(2); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1001, "{:?}", o.console.last());
+    assert!(o.console.last().is_some_and(|line| line.contains("1 more were left out")), "{:?}", o.console.last());
+    // A cleared console does not bring the notice back: it takes no room from later output.
+    let script = "getOCGs(0); console.clear(); for (var i = 0; i < 999; i++) console.println('x'); getOCGs(1); console.println('last'); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1000, "{:?}", o.console.last());
+    assert_eq!(o.console.last().map(String::as_str), Some("last"));
+    assert!(o.console.iter().all(|line| !line.contains("getOCGs")), "the notice was added again");
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
