@@ -11,7 +11,7 @@ mod upright_image;
 use craft_image_codecs::jp2_probe::JP2_SIGNATURE;
 use craft_image_codecs::jp2_probe::{is_jpx, probe_jpx};
 use craft_image_codecs::jpeg_probe::probe_jpeg;
-pub use extract::{ExtractedImage, ImageExport, extract_images, image_file, image_file_within};
+pub use extract::{ExtractedImage, ImageExport, Masks, extract_images, image_file, image_file_reusing, image_file_within};
 pub use upright_image::jpeg_exif_orientation;
 mod office;
 #[cfg(not(target_arch = "wasm32"))]
@@ -283,8 +283,33 @@ fn jpeg(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     Ok(Embedded { dict: d, data: bytes.to_vec(), filtered: true, smask: None, icc: probe.icc, px: (probe.width, probe.height), dpi: probe.dpi })
 }
 
+/// The decoded size the PNG header at the start of `bytes` declares: width x height x channels x
+/// bit depth, in bytes, rounded up. `None` when the header is not a readable `IHDR`.
+fn png_declared_bytes(bytes: &[u8]) -> Option<u64> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let rest = bytes.strip_prefix(SIGNATURE)?;
+    let header = rest.get(8..8 + 13).filter(|_| rest.get(4..8) == Some(b"IHDR"))?;
+    let word = |at: usize| u64::from(u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]));
+    let channels = match header[9] {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    Some(word(0).saturating_mul(word(4)).saturating_mul(channels).saturating_mul(u64::from(header[8])).div_ceil(8))
+}
+
+/// Deflate cannot expand data more than about 1032 to 1, so a PNG whose header declares many times
+/// that many bytes more than the file holds cannot decode to them: it is refused before anything is
+/// allocated for it. Interlacing adds under 15%; the factor leaves room for it.
+const PNG_MAX_EXPANSION: u64 = 1200;
+
 fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     let bad = |m: String| CreateError::Image(name.into(), m);
+    if png_declared_bytes(bytes).is_some_and(|declared| declared > (bytes.len() as u64).saturating_mul(PNG_MAX_EXPANSION).saturating_add(1 << 20)) {
+        return Err(bad("image too large: its header declares far more pixels than the file holds".into()));
+    }
     let opts = craft_image_codecs::DecodeOptions {
         keep_orientation: true,
         limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
@@ -689,6 +714,65 @@ pub enum ImageResolution {
     Dpi(f64),
 }
 
+/// How the page an image is placed on is sized.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ImagePage {
+    /// The page is the image's own size at its resolution, so a page is as large as its photo
+    /// (a 4000 × 3000 phone picture with no stored resolution gives a 4000 × 3000 pt page).
+    #[default]
+    Image,
+    /// Every page is this size in points, with the image scaled to fit inside it and centred,
+    /// so a set of photos of different pixel sizes gives one paper size throughout.
+    Fixed {
+        width: f64,
+        height: f64,
+        /// Turn the sheet to match each image, so a landscape photo gets a landscape page
+        /// instead of being shrunk into a portrait one.
+        turn: bool,
+    },
+}
+
+impl ImagePage {
+    /// A4, Letter and the rest are resolved by the caller: the paper table lives in
+    /// `pdfcraft-print`, which is this crate's own layer, so names are parsed above both.
+    pub fn fixed(size: (f64, f64), turn: bool) -> Self {
+        Self::Fixed { width: size.0, height: size.1, turn }
+    }
+
+    /// Refuse a page this crate cannot make.
+    ///
+    /// Public so a caller that acts before converting can refuse the size before the side effect:
+    /// `doc_create_multiple` in mode "separate" makes `out_dir` first, and an out-of-range size
+    /// reported only by the conversion would leave the folder behind.
+    pub fn check(self) -> Result<(), CreateError> {
+        let Self::Fixed { width, height, .. } = self else { return Ok(()) };
+        if !(width.is_finite() && height.is_finite() && (3.0..=MAX_SIDE).contains(&width) && (3.0..=MAX_SIDE).contains(&height)) {
+            return Err(CreateError::Invalid(format!("the page must be between 3 and {MAX_SIDE} points on each side")));
+        }
+        Ok(())
+    }
+
+    /// The page `(width, height)` for an image of `(w, h)` points, and where to draw it:
+    /// `(scaled width, scaled height, x, y)`.
+    fn place(self, w: f64, h: f64) -> ((f64, f64), (f64, f64, f64, f64)) {
+        let Self::Fixed { width, height, turn } = self else { return ((w, h), (w, h, 0.0, 0.0)) };
+        // A square image keeps the page as given; only a clear difference turns the sheet.
+        let (pw, ph) = if turn && (w > h) != (width > height) && w != h { (height, width) } else { (width, height) };
+        // A scale is a ratio, not a length, so `MAX_SIDE` has no business capping it: it bounds
+        // a page side, which `ImagePage::check` has already applied. Capping the scale with it
+        // only shrank a small image on a large sheet (a 4 x 2 image at 1200 dpi covered 3456 pt
+        // of a 14400 pt page instead of all of it). The fit scale needs no cap of its own: it is
+        // `min(pw / w, ph / h)`, so the drawn size is the page's by construction.
+        //
+        // `w` and `h` are above zero, so the division is defined: a decoded image has at least
+        // one pixel, and every decoder here falls back to 72 dpi rather than pass on a
+        // non-positive resolution (`xppu > 0 && yppu > 0` for PNG, `> 1.0` for JPEG).
+        let k = (pw / w).min(ph / h);
+        let (dw, dh) = (w * k, h * k);
+        ((pw, ph), (dw, dh, (pw - dw) / 2.0, (ph - dh) / 2.0))
+    }
+}
+
 /// One page per image, each the size of its image at the image's resolution.
 pub fn from_images(images: &[(String, Vec<u8>)]) -> Result<Document, CreateError> {
     from_images_with_resolution(images, ImageResolution::Embedded)
@@ -696,11 +780,17 @@ pub fn from_images(images: &[(String, Vec<u8>)]) -> Result<Document, CreateError
 
 /// Create image pages with embedded resolution or a fixed dpi (72 gives one point per pixel).
 pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: ImageResolution) -> Result<Document, CreateError> {
+    from_images_with(images, resolution, ImagePage::Image)
+}
+
+/// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
+pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
         return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
     }
+    page.check()?;
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));
     }
@@ -717,13 +807,14 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
         let k = (MAX_SIDE / w.max(h)).min(1.0);
         w *= k;
         h *= k;
+        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
         let xr = add_image(&mut doc, img, &mut profiles);
         let mut xobj = Dict::new();
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
         let mut res = Dict::new();
         res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, w, h, res, Some(content));
+        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
+        tree.add(&mut doc, pw, ph, res, Some(content));
     }
     tree.finish(&mut doc)?;
     if let Some((name, _)) = images.first() {

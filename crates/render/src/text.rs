@@ -82,6 +82,14 @@ pub struct TextGlyph {
     pub direction: [f32; 2],
 }
 
+impl TextGlyph {
+    /// Whether the glyph's centre lies above the selection's footer margin.
+    /// An infinite cutoff keeps the original unfiltered text layer.
+    pub fn above(&self, bottom: f32) -> bool {
+        bottom == f32::INFINITY || self.rect[1].midpoint(self.rect[3]) < bottom
+    }
+}
+
 /// `s` folded for case-insensitive search, one character for one character.
 ///
 /// The dotted and dotless i of Turkish and Azerbaijani (`İ` U+0130, `ı` U+0131) and the Latin
@@ -111,6 +119,13 @@ pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words:
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
+/// `text`'s lines and runs of white space as one line, a query for [`PageText::find`]: a line
+/// break is a single space, except where the page search reads none (between two Chinese or
+/// Japanese characters, after a soft hyphen), where a space would stop the query matching.
+pub fn query_of_lines(text: &str) -> String {
+    search::query_of_lines(text)
+}
+
 /// The text of one page, in content order, with line structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageText {
@@ -131,11 +146,20 @@ impl PageText {
 
     /// Text of glyphs `range` with spaces and line breaks reconstructed.
     pub fn text_of(&self, range: std::ops::Range<usize>) -> String {
+        self.text_above(range, f32::INFINITY)
+    }
+
+    /// Reading-order text above a horizontal cutoff in the page's top-left-origin view space.
+    /// Glyph indices continue to refer to the unfiltered text layer.
+    pub fn text_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
         let mut s = String::new();
         let mut prev_line = None;
-        for i in range.clone() {
+        for i in range {
             let Some(g) = self.glyphs.get(i) else { break };
-            if i != range.start {
+            if !g.above(bottom) {
+                continue;
+            }
+            if prev_line.is_some() {
                 if prev_line != Some(self.line_of[i]) {
                     s.push('\n');
                 } else if self.space_before[i] {
@@ -223,6 +247,11 @@ impl PageText {
     /// stamp set up the gutter is level with every line beside it, and is no row of theirs.
     pub fn nearest(&self, x: f32, y: f32) -> Option<usize> {
         self.nearest_where(x, y, |_| true)
+    }
+
+    /// The nearest selectable glyph, using the same hit testing as [`Self::nearest`].
+    pub fn nearest_above(&self, x: f32, y: f32, bottom: f32) -> Option<usize> {
+        self.nearest_where(x, y, |g| g.above(bottom))
     }
 
     /// [`Self::nearest`], of the glyphs `keep` passes.
@@ -318,12 +347,17 @@ impl PageText {
     /// anchor's lines ([`Self::up_the_side`]), a stamp in the gutter or margin: the pointer over
     /// it is beside those lines still, and reaches the nearest glyph that runs their way.
     pub fn nearest_from(&self, anchor: usize, x: f32, y: f32) -> Option<usize> {
-        let hit = self.nearest(x, y)?;
+        self.nearest_from_above(anchor, x, y, f32::INFINITY)
+    }
+
+    /// [`Self::nearest_from`], of the selectable glyphs ([`Self::nearest_above`]).
+    pub fn nearest_from_above(&self, anchor: usize, x: f32, y: f32, bottom: f32) -> Option<usize> {
+        let hit = self.nearest_above(x, y, bottom)?;
         let hit = match self.glyphs.get(anchor) {
-            Some(a) if self.up_the_side(a, hit) => self.nearest_where(x, y, |g| !runs_across(a, g))?,
+            Some(a) if self.up_the_side(a, hit) => self.nearest_where(x, y, |g| g.above(bottom) && !runs_across(a, g))?,
             _ => hit,
         };
-        Some(self.kept_in_column(anchor, hit, x, y).unwrap_or(hit))
+        Some(self.kept_in_column(anchor, hit, (x, y), bottom).unwrap_or(hit))
     }
 
     /// Whether a drag's pointer at a view-space point, beside the line of its head glyph `hit`, is
@@ -370,7 +404,7 @@ impl PageText {
 
     /// The glyph of the anchor's column nearest to a point that has not crossed the gutter beside
     /// that column, when [`Self::nearest`] found `hit` across it (see [`Self::nearest_from`]).
-    fn kept_in_column(&self, anchor: usize, hit: usize, x: f32, y: f32) -> Option<usize> {
+    fn kept_in_column(&self, anchor: usize, hit: usize, (x, y): (f32, f32), bottom: f32) -> Option<usize> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(hit)?);
         // Over the next column's text the drag has gone there. The space that ends a line reaches
         // into the gutter, and is not text to be over.
@@ -408,7 +442,8 @@ impl PageText {
         let middle = (g0 + g1) / 2.0;
         let spans: HashMap<u32, (f32, f32)> = lines.iter().map(|&(l, r)| (l, (r[0], r[2]))).collect();
         let in_column = |i: usize, g: &TextGlyph| {
-            ((g.rect[0] + g.rect[2]) / 2.0 < middle) == leftward
+            g.above(bottom)
+                && ((g.rect[0] + g.rect[2]) / 2.0 < middle) == leftward
                 && !runs_across(a, g)
                 && self.line_of.get(i).and_then(|l| spans.get(l)).is_none_or(|&(l0, l1)| if leftward { l1 > a0 } else { l0 < a1 })
         };
@@ -477,6 +512,15 @@ impl PageText {
     /// Merge the boxes of `range` into one rectangle per line (for highlighting).
     pub fn line_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
         self.merged_rects(range)
+    }
+
+    /// Highlight rectangles of the selected glyphs above the footer margin.
+    pub fn line_rects_above(&self, range: std::ops::Range<usize>, bottom: f32) -> Vec<[f32; 4]> {
+        if bottom == f32::INFINITY {
+            return self.line_rects(range);
+        }
+        let indices = range.start..range.end.min(self.glyphs.len());
+        self.merged_rects(indices.filter(|&i| self.glyphs[i].above(bottom)))
     }
 
     /// One rectangle per run of consecutive glyphs on one line, for glyph indices in ascending

@@ -5,14 +5,17 @@
 //! back to engine edits, and draws the header's filter and "…" buttons for the chrome.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use craft::behavior::IconId;
 use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, comments_filter_menu, comments_more_menu};
 use craft::review::{CommentAnchor, CommentThread, PageOrder, ReviewStatus, ReviewerStatus, ThreadId};
+use craft::theme::{ControlSize, TypeRole};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Entry, Props as _, SelectMode, Show as _};
+use craft::ui::display::{Shade, Text};
 use craft::ui::primitives::{IconSpec, SubmitKey};
+use craft::ui::runtime::env::Env;
 use pdfcraft_engine::{Edit, NoteIcon, ReviewState, Shape};
 use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
@@ -50,6 +53,7 @@ pub fn kind_label(a: &Annotation) -> &str {
         Some("FreeTextCallout") => "Callout",
         Some("PolygonCloud") => "Cloud",
         Some("FreeTextTypeWriter") => "Typewriter",
+        Some("FreehandHighlight") if a.subtype == "Ink" => "Freehand-Highlight",
         _ => subtype_label(&a.subtype),
     }
 }
@@ -137,7 +141,7 @@ fn reviewer_statuses(states: &ReviewStates<'_>, a: &Annotation) -> Vec<ReviewerS
 fn message(a: &Annotation, deletable: bool) -> craft::review::CommentMessage {
     craft::review::CommentMessage {
         author: a.author.clone().unwrap_or_default(),
-        created: a.modified.as_deref().and_then(pdf_date_seconds).unwrap_or(0),
+        created: a.modified_pdf.as_deref().and_then(pdf_date_seconds).unwrap_or(0),
         modified: None,
         text: a.contents.clone().unwrap_or_default(),
         reactions: Vec::new(),
@@ -240,9 +244,8 @@ fn card_rows(doc: &pdfcraft_engine::Document, map: &ThreadMap, thread: &CommentT
     rows
 }
 
-// PLAN: the comments area has no shared clock yet (w10's note popups read one too); this is the only read here.
 fn now_seconds() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
+    crate::platform::wall_time().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
 }
 
 /// Draw the panel. Returns an edit to apply (posting, replying, deleting…).
@@ -297,6 +300,14 @@ pub(crate) fn show(
             message.deletable = map.key(lead, index).is_some_and(|(page, at)| doc.annotation_deletable(page, at));
         }
     }
+    // The dock title has one line. Lay out its subtitle before the composer so both get their own space.
+    let replies = reply_count(info);
+    if replies > 0 {
+        let caption = crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies");
+        Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+    }
+    // The panel ends an edit at or after a deleted reply. Below, the editor of a later reply follows that reply up.
+    let edited_before = view.session.comments.panel.editing.clone();
     let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
         .page_order(PageOrder::Document)
@@ -344,14 +355,13 @@ pub(crate) fn show(
                 {
                     if index == 0 {
                         view.session.comments.clear_selection();
-                    } else if let Some((et, ei, _)) = view.session.comments.panel.editing.as_mut()
-                        && *et == thread
+                    } else if let Some((et, ei, text)) = edited_before.clone()
+                        && et == thread
+                        && ei > index
                     {
-                        if *ei == index {
-                            view.session.comments.panel.editing = None;
-                        } else if *ei > index {
-                            *ei -= 1;
-                        }
+                        // The reply the editor was on moved up one place. Otherwise the panel's own answer stands: it ended
+                        // an edit of the deleted reply, and an edit of an earlier reply keeps its place and its draft.
+                        view.session.comments.panel.editing = Some((et, ei - 1, text));
                     }
                     applied.push(Edit::DeleteAnnotation { page, index: at });
                 }
@@ -416,7 +426,7 @@ pub(crate) fn show(
     }
 }
 
-/// The Comments panel header's filter and "…" buttons, with their menus. Returns the command of
+/// The Comments panel header's search toggle and its filter and options menus. Returns the command of
 /// the "…" menu row picked, for the caller to run.
 pub(crate) fn header(
     ui: &mut egui::Ui,
@@ -426,7 +436,32 @@ pub(crate) fn header(
     enabled: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
     let (list, _) = threads(doc, prefs);
-    let more = IconButton::new(IconSpec::svg(IconId::new("more"))).label(tl!("More options").to_string()).show(ui);
+    let env = Env::of(ui);
+    // The dock supplies the small Close button immediately after these three actions.
+    let action_width = 4.0 * env.tokens.size.control.sm + 3.0 * env.tokens.space.gap.item;
+    let room = ui.available_width();
+    if room.is_finite() && !ui.is_sizing_pass() && room > action_width {
+        ui.add_space(room - action_width);
+    }
+    let state = &mut view.session.comments.panel;
+    let search = IconButton::new(IconSpec::svg(IconId::new("search")))
+        .label(tl!("Search comments").to_string())
+        .size(ControlSize::Sm)
+        .selected(state.search_open)
+        .show(ui);
+    if craft::ui::contract::clicked(&search) {
+        state.search_open = !state.search_open;
+        if !state.search_open {
+            state.search.clear();
+        }
+    }
+    let filter = IconButton::new(IconSpec::svg(IconId::new("funnel")))
+        .size(ControlSize::Sm)
+        .label(tl!("Filter comments").to_string())
+        .selected(state.filter.is_active())
+        .show(ui);
+    comments_filter_menu(ui, &filter, &list, state);
+    let more = IconButton::new(IconSpec::svg(IconId::new("more"))).size(ControlSize::Sm).label(tl!("More options").to_string()).show(ui);
     let hide_all = if doc.comments_hidden() { tl!("Show all comments") } else { tl!("Hide all comments") };
     let rows = [
         Entry::new("comment.hide_all", hide_all.to_string()).enabled(enabled("comment.hide_all")),
@@ -437,11 +472,64 @@ pub(crate) fn header(
         Entry::separator(),
         Entry::new("comment.flatten", tl!("Flatten comments").to_string()).enabled(enabled("comment.flatten")),
     ];
-    let command = comments_more_menu(ui, &more, &list, &mut view.session.comments.panel, &rows);
-    let filter = IconButton::new(IconSpec::svg(IconId::new("funnel")))
-        .label(tl!("Filter comments").to_string())
-        .selected(view.session.comments.panel.filter.is_active())
-        .show(ui);
-    comments_filter_menu(ui, &filter, &list, &mut view.session.comments.panel);
-    command
+    comments_more_menu(ui, &more, &list, state, &rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_render::Annotation;
+
+    use super::*;
+
+    /// Builds a minimal annotation for comments-panel tests.
+    fn mock_annotation(subtype: &str, intent: Option<&str>) -> Annotation {
+        Annotation {
+            page: 0,
+            subtype: subtype.into(),
+            author: None,
+            contents: None,
+            modified: None,
+            modified_pdf: None,
+            name: None,
+            in_reply_to: None,
+            parent: None,
+            grouped: false,
+            rect: [0.0; 4],
+            color: None,
+            index: 0,
+            state: None,
+            quads: Vec::new(),
+            locked: false,
+            intent: intent.map(str::to_owned),
+            fill_sign: false,
+            no_rotate: false,
+            points: Vec::new(),
+            text_box: None,
+            popup: None,
+        }
+    }
+
+    /// Checks that a freehand highlight annotation uses its localized kind label.
+    #[test]
+    fn comment_messages_keep_the_seconds_from_the_pdf_date() {
+        let mut annotation = mock_annotation("Text", None);
+        annotation.modified = Some("2026-12-01 08:02".into());
+        annotation.modified_pdf = Some("D:20261201080217+08'00'".into());
+        let first = message(&annotation, false).created;
+        assert_eq!(first, chrono::DateTime::parse_from_rfc3339("2026-12-01T08:02:17+08:00").unwrap().timestamp());
+        annotation.modified_pdf = Some("D:20261201080218+08'00'".into());
+        assert_eq!(message(&annotation, false).created, first + 1);
+    }
+
+    #[test]
+    fn freehand_highlight_kind_label() {
+        let freehand = mock_annotation("Ink", Some("FreehandHighlight"));
+        assert_eq!(kind_label(&freehand), "Freehand-Highlight");
+
+        let plain_ink = mock_annotation("Ink", None);
+        assert_eq!(kind_label(&plain_ink), "Drawing");
+
+        let non_ink = mock_annotation("Square", Some("FreehandHighlight"));
+        assert_eq!(kind_label(&non_ink), "Rectangle");
+    }
 }
