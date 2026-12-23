@@ -320,6 +320,9 @@ pub struct PdfCraftApp {
     /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
     /// left edge as the pane closes and opens.
     pub(crate) toolbar_tools_open: bool,
+    /// Whether the Tools pane was at the start edge the last time it was open: closing it moves the page area's left edge,
+    /// and so the toolbar, only then.
+    pub(crate) toolbar_tools_at_start: bool,
     /// The page area's left edge and the floating toolbar's left edge as the last pass that showed the toolbar placed
     /// them: the toolbar follows that edge as the rail and its panel move it. `None` until the toolbar has shown floating.
     pub(crate) toolbar_margin: Option<(f32, f32)>,
@@ -371,6 +374,9 @@ pub struct PdfCraftApp {
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
     pub reading_colors: pdfcraft_render::ReadingColors,
+    /// The last custom reading colours (Preferences ▸ Reading colours ▸ Custom), kept while a
+    /// preset or Off is chosen, so choosing Custom again brings them back.
+    pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
     /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.
@@ -809,6 +815,9 @@ pub struct PdfCraftApp {
     pub(crate) page_scale_shared: Option<dialogs::page_scale_shared_ui::Pending>,
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
+    /// Per-document export folders chosen earlier in this run, keyed by document path.
+    /// In-memory only: never persisted across runs (#9214).
+    pub(crate) export_folders: std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,
     /// A running export's progress.
     export_status: Option<std::sync::Arc<JobCount>>,
     pub(crate) export_jobs: export_ui::ExportJobs,
