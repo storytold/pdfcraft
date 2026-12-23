@@ -244,6 +244,18 @@ impl PdfCraftApp {
                 }
                 v.view.cover = on;
             }
+            // Right-to-left page order (#2339), as View ▸ Page display ▸ Right-to-left page order.
+            ("rtl", Some(v)) => {
+                let on = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("rtl must be on or off".into()),
+                };
+                if on && !v.cover_applies() {
+                    return Err("switch to two-page view first to read the pages right to left".into());
+                }
+                v.view.rtl = on;
+            }
             ("default-layout", _) => {
                 let (display, continuous) =
                     canvas::parse_display_token(value).ok_or("default-layout must be single, continuous, two-up or two-page")?;
@@ -537,6 +549,7 @@ impl PdfCraftApp {
                     "continuous",
                     "page-gaps",
                     "cover",
+                    "rtl",
                     "organize",
                     "grid-zoom",
                     "thumbnail-zoom",

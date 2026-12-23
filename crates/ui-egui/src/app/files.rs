@@ -66,6 +66,13 @@ impl PdfCraftApp {
             }
         }
         let view = &mut self.views[index];
+        // A file bound on the right (`/ViewerPreferences /Direction /R2L`, ISO 32000-2 Table 147) reads its
+        // spreads right to left (#2339); the setting shows once the view is in two-page view. Reading
+        // direction is how the file is bound, not a zoom or layout, so Always use my default zoom and page
+        // layout keeps it.
+        if v.right_to_left {
+            view.view.rtl = true;
+        }
         if !self.always_default_view {
             match v.layout {
                 // The view opened in Default page display already.

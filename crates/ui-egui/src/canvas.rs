@@ -97,6 +97,8 @@ pub struct SavedDisplay {
     pub continuous: bool,
     /// Whether two-page spreads started with the first page alone.
     pub cover: bool,
+    /// Whether two-page spreads put the earlier page on the right (#2339).
+    pub rtl: bool,
     /// The fit the view had.
     pub fit: Fit,
     /// The zoom the view had (1.0 = 100%).

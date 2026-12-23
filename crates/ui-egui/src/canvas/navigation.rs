@@ -290,10 +290,7 @@ impl DocView {
             return;
         }
         let view = self.viewport_rect();
-        let Some(page) = self.page_screen_rect(self.view.current) else { return };
-        // The row the current page is in: the pages that share its height, a spread's two pages.
-        let row =
-            self.session.placed.iter().filter(|p| p.rect.min.y < page.max.y && p.rect.max.y > page.min.y).fold(page, |row, p| row.union(p.rect));
+        let Some(row) = self.current_row() else { return };
         let line = f64::from(line);
         match step {
             NavMove::Up | NavMove::Down if !mods.lead => {
@@ -305,17 +302,29 @@ impl DocView {
                     self.view.offset.1 += if forward { line } else { -line };
                 }
             }
-            NavMove::Back | NavMove::Forward => {
-                let forward = step == NavMove::Forward;
-                let at_edge = if forward { row.max.x <= view.max.x + EDGE } else { row.min.x >= view.min.x - EDGE };
-                if mods.lead || at_edge {
-                    self.step_page(forward);
-                } else {
-                    self.view.offset.0 += if forward { line } else { -line };
-                }
-            }
+            NavMove::Back | NavMove::Forward => self.side_arrow(step == NavMove::Forward, mods.lead, row, line),
             _ => {}
         }
+    }
+
+    /// Left (`right` false) or Right: scroll a key line that way while the current row has more to show there, else
+    /// turn the way the pages run: in right-to-left two-page view ([`Self::reads_right_to_left`], #2339) the next
+    /// spread is to the left, so Left turns forward. With `lead` (Ctrl, Cmd) it is Next page (Right) or Previous page
+    /// at once, in document order. `row` is the current row on screen.
+    fn side_arrow(&mut self, right: bool, lead: bool, row: egui::Rect, line: f64) {
+        if lead {
+            self.step_page(right);
+        } else if row_at_side_edge(row, self.viewport_rect(), right) {
+            self.step_page(right != self.reads_right_to_left());
+        } else {
+            self.view.offset.0 += if right { line } else { -line };
+        }
+    }
+
+    /// The row the current page is in on screen: the pages that share its height, a spread's two pages.
+    fn current_row(&self) -> Option<egui::Rect> {
+        let page = self.page_screen_rect(self.view.current)?;
+        Some(self.session.placed.iter().filter(|p| p.rect.min.y < page.max.y && p.rect.max.y > page.min.y).fold(page, |row, p| row.union(p.rect)))
     }
 
     /// Page-editor focus and drafts belong to a document, even while another tab is active.
@@ -409,6 +418,12 @@ pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typ
         Some(if negative { 0 } else { digits.parse().unwrap_or(usize::MAX) })
     });
     number.map_or(Typed::Unknown, |n| Typed::Page(n.clamp(1, count) - 1))
+}
+
+/// Whether `row` on screen shows its edge to the right (`right`) or left in `view`: an arrow that way turns.
+fn row_at_side_edge(row: egui::Rect, view: egui::Rect, right: bool) -> bool {
+    const EDGE: f32 = 0.5;
+    if right { row.max.x <= view.max.x + EDGE } else { row.min.x >= view.min.x - EDGE }
 }
 
 #[cfg(test)]
