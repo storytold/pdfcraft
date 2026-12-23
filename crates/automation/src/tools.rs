@@ -1819,6 +1819,21 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_reduce", "Reduce file size", "Write a smaller copy to `path`. With quality=screen (default), colour and grey images above 225 ppi are downsampled to 150 ppi at JPEG quality 60; black-and-white scans use the existing 300 ppi and CCITT Group 4 settings, or 1-bit Flate when smaller. With quality=print, supported unmasked JPEGs use quality 85 and are downsampled to 300 ppi above 450 ppi. Lossless graphics and masked images keep their samples and resolution in print mode. Both modes drop thumbnails, merge duplicate resources, drop unused objects and use compressed object streams. Images past the decode budget stay as they are and are counted in images_refused; streams only being converted from LZW to Flate remain LZW past the budget and are not counted. If the copy would not be smaller, nothing is written and written is false. A smaller copy that cannot be reopened with its pages is refused and nothing is written, as doc_save refuses one. The open document is unchanged.")
             .cmd("optimize.reduce")
             .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "quality": { "type": "string", "enum": ["screen", "print"] } }), &["doc", "path"])),
+        t("doc_print_presets", "Print presets", "Read the print entries of the document's viewer preferences (actual size and whether it is enforced, sides, paper tray by page size, page ranges, copies, print area and clip) and what a print job would use once they sit under the job's own options. Options given (scale fit, actual or shrink; scale_percent; pages; copies; duplex simplex, short_edge or long_edge; pick_tray) are the job's and are never overridden except by an enforced actual size; ignore_presets drops every preset. Changes nothing.")
+            .ro()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "scale": { "type": "string", "enum": ["fit", "actual", "shrink"] },
+                    "scale_percent": { "type": "integer", "minimum": 1, "maximum": 6400 },
+                    "pages": { "type": "string" },
+                    "copies": { "type": "integer", "minimum": 1 },
+                    "duplex": { "type": "string", "enum": ["simplex", "short_edge", "long_edge"] },
+                    "pick_tray": { "type": "boolean" },
+                    "ignore_presets": { "type": "boolean" },
+                }),
+                &["doc"],
+            )),
         t("doc_initial_view", "Initial view", "Read or change how the document opens (Document Properties ▸ Initial View) and its reading options: navigation (page, bookmarks, pages, attachments, layers), layout (default, single, continuous, two_up, two_up_continuous, two_up_cover, two_up_continuous_cover), magnification (default, actual, fit_page, fit_width, fit_height, fit_visible, or a percentage), page, window options (fit_window, center_window, full_screen, display_title), interface options (hide_menubar, hide_toolbar, hide_window_ui), language and binding (left, right). Only the given ones change; returns the result. Undoable.").with(schema(
             json!({
                 "doc": doc(),

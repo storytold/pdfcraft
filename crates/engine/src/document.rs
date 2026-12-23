@@ -610,6 +610,11 @@ impl Document {
         }
     }
 
+    /// The print presets the document's `/ViewerPreferences` carries.
+    pub fn print_presets(&self) -> pdfcraft_organize::PrintPresets {
+        self.editor.as_ref().map(|e| pdfcraft_organize::print_presets(&e.cos)).unwrap_or_default()
+    }
+
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
     }

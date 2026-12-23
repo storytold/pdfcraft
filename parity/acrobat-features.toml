@@ -3705,11 +3705,11 @@ title = "Print dialog presets in document properties"
 area = "D"
 tier = "P2"
 milestone = "M10"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["doc_print_presets"]
+evidence = ["crates/organize/src/print_presets_tests.rs::every_print_entry_is_read", "crates/organize/src/print_presets_tests.rs::actual_size_yields_to_a_chosen_scale_unless_enforced", "crates/automation/tests/it/print_presets.rs::the_documents_presets_become_the_job"]
+notes = "Reads the document's print scaling (with Enforce), duplex, paper tray by page size, page ranges, copies and print area/clip, and merges them under a print job's own options. Not yet: the print dialog using them, and editing them in Document Properties"
 
 [[feature]]
 id = "organize.base-url"
