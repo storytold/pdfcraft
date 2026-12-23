@@ -5,7 +5,7 @@
 use crate::support::{self, AppHarness as _};
 use egui::Pos2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
 
 #[path = "../../../render/tests/support/synthetic_icc.rs"]
