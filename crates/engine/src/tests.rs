@@ -779,7 +779,7 @@ trailer << /Root 1 0 R >>
     // the display-only fallback too; otherwise Chinese disappears after a file refresh.
     let bytes = doc.bytes.clone();
     assert!(s.set_hide_comments(id, true));
-    s.reload(id, bytes).unwrap();
+    assert!(s.reload(id, bytes).unwrap().is_none());
     let doc = s.get(id).unwrap();
     assert!(doc.comments_hidden());
     doc.renderer.set_queue(vec![pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
@@ -5880,7 +5880,7 @@ fn reload_reads_the_new_file_into_the_same_document() {
     let other = s.open("other.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let before = s.get(id).unwrap().edit_generation();
-    s.reload(id, Arc::new(fixture(3))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(3))).unwrap().is_none());
     let d = s.get(id).unwrap();
     assert_eq!((d.id, d.name.as_str()), (id, "fixture.pdf"), "same document, same name");
     assert_eq!(page_texts(&s, id), ["Page 1", "Page 2", "Page 3"], "the new version");
@@ -5921,14 +5921,14 @@ fn reload_keeps_reading_colours_and_hidden_comments() {
     assert!(dark_share(&s, id) < 0.1, "a white page as the file draws it");
     assert!(s.set_reading_colors(id, ReadingColors::WHITE_ON_BLACK));
     assert!(dark_share(&s, id) > 0.9, "white on black");
-    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
     assert_eq!(s.reading_colors(id), Some(ReadingColors::WHITE_ON_BLACK));
     assert!(dark_share(&s, id) > 0.9, "the reloaded page is drawn white on black too");
     assert!(!s.get(id).unwrap().comments_hidden());
 
     let (mut s, id) = session_with(1);
     assert!(s.set_hide_comments(id, true));
-    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
     assert!(s.get(id).unwrap().comments_hidden(), "hidden comments stay hidden");
     assert_eq!(s.reading_colors(id), Some(ReadingColors::default()));
     assert!(dark_share(&s, id) < 0.1);
@@ -5936,7 +5936,7 @@ fn reload_keeps_reading_colours_and_hidden_comments() {
     let (mut s, id) = session_with(1);
     let grey = SimulationProfile::from_bytes(&craft_cms::Builtin::SGray.profile().to_bytes()).unwrap();
     assert!(s.set_simulation_profile(id, Some(grey.clone())));
-    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
     assert_eq!(s.simulation_profile(id), Some(&grey), "the simulation profile stays on");
 }
 
@@ -18567,11 +18567,12 @@ fn reload_reads_a_simulated_output_intent_from_the_new_file() {
     let intent = s.get(id).unwrap().output_intent_profile().unwrap();
     assert!(s.set_simulation_profile(id, Some(intent)));
 
-    s.reload(id, pdf_with_output_intents(std::slice::from_ref(&cmyk))).unwrap();
+    assert!(s.reload(id, pdf_with_output_intents(std::slice::from_ref(&cmyk))).unwrap().is_none());
     let now = s.get(id).unwrap().output_intent_profile().unwrap();
     assert_eq!(s.simulation_profile(id), Some(&now), "the new file's profile");
 
-    s.reload(id, pdf_with_output_intents(&[])).unwrap();
+    let reason = s.reload(id, pdf_with_output_intents(&[])).unwrap();
+    assert_eq!(reason, s.get(id).unwrap().output_intent_profile().err());
     assert_eq!(s.simulation_profile(id), None, "the new file asks for no proof");
 }
 

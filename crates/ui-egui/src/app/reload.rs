@@ -130,7 +130,7 @@ impl PdfCraftApp {
     fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return };
         match self.session.reload(id, bytes) {
-            Ok(()) => {
+            Ok(simulation_warning) => {
                 // Whatever was unsaved is gone, so there is nothing left to recover, and no
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
@@ -145,6 +145,11 @@ impl PdfCraftApp {
                 if self.active == Some(i) {
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
+                }
+                if let Some(reason) = simulation_warning {
+                    let off = tl!("Simulation profile off");
+                    let detail = crate::i18n::fmt(tl!("Couldn't simulate the output intent: {e}"), &[("e", &reason)]);
+                    self.notify(format!("{off}\n{detail}"));
                 }
             }
             Err(e) => {
@@ -264,6 +269,28 @@ mod tests {
             let app = self.h.state();
             app.session.get(app.views[0].id).unwrap()
         }
+    }
+
+    #[test]
+    fn reloading_reports_why_output_intent_simulation_turned_off() {
+        let (_dir, path) = TempDir::new("simulation-reload", &fixture(1));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        let app = r.app();
+        let id = app.views[0].id;
+        let grey = craft_cms::Builtin::SGray.profile().to_bytes();
+        let profile = pdfcraft_engine::simulation_profile_from_bytes(&grey).unwrap().from_output_intent();
+        assert!(app.session.set_simulation_profile(id, Some(profile)));
+        app.posted_notices.clear();
+
+        app.reload_view(&ctx, 0, Arc::new(fixture(2)));
+
+        let doc = app.session.get(id).unwrap();
+        assert_eq!(doc.info.pages.len(), 2);
+        assert!(app.session.simulation_profile(id).is_none());
+        let reason = doc.output_intent_profile().unwrap_err();
+        let notice = craft::ui::notices::PostedNotice::new(format!("Simulation profile off\nCouldn't simulate the output intent: {reason}"));
+        assert!(app.posted_notices.contains(&notice), "{:?}", app.posted_notices);
     }
 
     /// Reload from disk drops the unsaved Apply redactions step in every view of the document.

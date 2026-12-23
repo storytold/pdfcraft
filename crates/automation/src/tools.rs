@@ -1996,22 +1996,22 @@ pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
 }
 
 /// Commands a tool runs besides its own [`ToolDef::command`], each with the argument that makes
-/// the tool do what the command does: Update header & footer is `doc_header_footer`'s `update`.
-const MORE_COMMANDS: &[(&str, &str, &str)] = &[
-    ("edit.header_footer.update", "doc_header_footer", "update"),
-    ("page.duplicate_before", "page_duplicate", "at"),
-    ("view.simulation.none", "view_simulation_profile", "profile"),
-    ("view.simulation.output_intent", "view_simulation_profile", "profile"),
+/// the tool do what the command does and, when needed, the argument's required value.
+const MORE_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("edit.header_footer.update", "doc_header_footer", "update", None),
+    ("page.duplicate_before", "page_duplicate", "at", None),
+    ("view.simulation.none", "view_simulation_profile", "profile", Some("none")),
+    ("view.simulation.output_intent", "view_simulation_profile", "profile", Some("output-intent")),
 ];
 
 pub(crate) fn tool_for_command(id: &str) -> Option<&'static str> {
-    let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, _)| *tool);
+    let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, ..)| *tool);
     TOOLS.iter().find(|t| t.command == Some(id)).map(|t| t.name).or_else(more)
 }
 
-/// The argument command `id` needs, when its tool does something else without it.
-pub(crate) fn command_needs(id: &str) -> Option<&'static str> {
-    MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(.., arg)| *arg)
+/// The argument and optional fixed value command `id` needs.
+pub(crate) fn command_needs(id: &str) -> Option<(&'static str, Option<&'static str>)> {
+    MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(.., arg, value)| (*arg, *value))
 }
 
 /// Reject unknown and missing arguments (types are checked when each value is read).
@@ -2035,7 +2035,7 @@ mod tests {
     /// Each extra command is a registered one, run by a tool that takes the argument it needs.
     #[test]
     fn more_commands_name_real_commands_tools_and_arguments() {
-        for (command, tool, arg) in super::MORE_COMMANDS {
+        for (command, tool, arg, _) in super::MORE_COMMANDS {
             assert!(pdfcraft_engine::commands::command(command).is_some(), "{command} is not registered");
             assert!(super::TOOLS.iter().all(|t| t.command != Some(*command)), "{command} already has a tool");
             let def = super::find(tool).unwrap_or_else(|| panic!("{tool} is not a tool"));

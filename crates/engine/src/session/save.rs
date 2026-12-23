@@ -191,7 +191,8 @@ impl Session {
     /// layout and scripts, signatures, repairs), but the document keeps its id, name and path,
     /// so its tab and view stay with it. Undo history goes, as with Revert. The password it was
     /// opened with is tried; on any failure the document is left as it was.
-    pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<(), OpenError> {
+    /// On success, returns the reason if the new version's output intent couldn't be simulated.
+    pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<Option<String>, OpenError> {
         let old = self.docs.iter().position(|d| d.id == id).ok_or_else(|| OpenError::Invalid("the document is not open".into()))?;
         let doc = &self.docs[old];
         // Opening the replacement can initialize a new worker. Wait for the old
@@ -210,10 +211,17 @@ impl Session {
         // How the document is shown is the reader's, not the file's: reading colours, hidden
         // comments and the simulation profile stay as they were (#3443). `open` built the renderer
         // with the defaults.
+        let mut simulation_warning = None;
         if let Some(old) = self.docs.get(old) {
             // An output intent is the file's own, so it is read again from the new version.
             let simulation = match &old.config.simulation {
-                Some(p) if p.is_output_intent() => doc.output_intent_profile().ok(),
+                Some(p) if p.is_output_intent() => match doc.output_intent_profile() {
+                    Ok(profile) => Some(profile),
+                    Err(reason) => {
+                        simulation_warning = Some(reason);
+                        None
+                    }
+                },
                 other => other.clone(),
             };
             if doc.config.reading_colors != old.config.reading_colors
@@ -232,7 +240,7 @@ impl Session {
         doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
-        Ok(())
+        Ok(simulation_warning)
     }
 
     /// Every open document with its edit generation and whether it has unsaved changes: what the

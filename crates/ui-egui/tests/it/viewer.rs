@@ -981,7 +981,7 @@ fn page_label_input_same_document_replacement_refreshes_the_focused_label() {
         // The file watcher uses this same reload/replacement path without changing DocId.
         let ctx_h = h.ctx.clone();
         let app = h.state_mut();
-        app.session.reload(id, replacement.clone()).unwrap();
+        assert!(app.session.reload(id, replacement.clone()).unwrap().is_none());
         let doc = app.session.get(id).unwrap();
         app.views[0].document_replaced(&ctx_h, &doc.info);
         h.run_steps(3);
@@ -1032,7 +1032,7 @@ fn page_label_input_same_document_replacement_keeps_full_label_selected_for_typi
         let replacement = source.save_bytes(source_id).unwrap();
         let ctx_h = h.ctx.clone();
         let app = h.state_mut();
-        app.session.reload(id, replacement.clone()).unwrap();
+        assert!(app.session.reload(id, replacement.clone()).unwrap().is_none());
         let doc = app.session.get(id).unwrap();
         app.views[0].document_replaced(&ctx_h, &doc.info);
         // Cover the reproduced settled case and typing before the replacement's first frame.

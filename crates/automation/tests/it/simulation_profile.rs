@@ -137,3 +137,28 @@ fn the_view_menu_commands_run_headless() {
         assert_eq!(approximate, profile != "none", "{got}");
     }
 }
+
+#[test]
+fn simulation_command_aliases_reject_other_profiles() {
+    let dir = workdir();
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "intent.pdf");
+    for (id, selector, other) in [("view.simulation.none", "none", "output-intent"), ("view.simulation.output_intent", "output-intent", "none")] {
+        for profile in [other, "press.icc"] {
+            let result = a.call("command_run", &json!({ "id": id, "params": { "doc": doc, "profile": profile } }));
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(&format!("params.profile to be {selector:?}")), "{id} with {profile}: {error}");
+        }
+        let matching = ok(&mut a, "command_run", json!({ "id": id, "params": { "doc": doc, "profile": selector } }));
+        assert_eq!(matching["profile"], selector);
+    }
+    let file = ok(
+        &mut a,
+        "command_run",
+        json!({
+            "id": "view.simulation.file",
+            "params": { "doc": doc, "profile": "press.icc" }
+        }),
+    );
+    assert_eq!(file["profile"], "file");
+}
