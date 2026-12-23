@@ -124,7 +124,7 @@ impl PdfCraftApp {
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
             if self.session.set_reading_colors(self.views[i].id, colors) {
-                self.views[i].invalidate_content();
+                self.views[i].invalidate_display();
             }
         }
     }

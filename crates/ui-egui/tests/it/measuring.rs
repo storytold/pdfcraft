@@ -99,6 +99,8 @@ fn a_finished_measurement_stays_drawn_until_the_page_picture_has_it() {
     h.run_steps(2);
     assert!(!line_painted(&h, e, f), "not drawn while comments are hidden");
     h.state_mut().run_command(&egui::Context::default(), "comment.hide_all");
+    h.run_steps(2);
+    assert!(line_painted(&h, e, f), "drawn again once comments show, before the page is drawn again");
     support::settle_held(&mut h, &jobs);
     h.set_option("quick", "measure-distance").unwrap();
     h.run_steps(2);
