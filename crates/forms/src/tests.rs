@@ -8476,7 +8476,7 @@ fn simple_calculation_counts_the_first_value_of_a_multiple_selection_list() {
 
 /// A page with open and close actions of its own (one script a stream), an animation's widget
 /// with page actions (one of them not a script), buttons acting on mouse down, and a screen
-/// annotation with a page-open action.
+/// annotation with page-open and page-close actions.
 fn page_actions_fixture() -> Document {
     document(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>".into(), // 1
@@ -8486,19 +8486,23 @@ fn page_actions_fixture() -> Document {
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (step) /Rect [0 0 10 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (step\\(\\);) >> >> >>".into(), // 5
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (both) /Rect [20 0 30 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (down\\(\\);) >> /U << /S /JavaScript /JS (up\\(\\);) >> >> >>".into(), // 6
         "<< /Length 7 >>\nstream\nclose()\nendstream".into(), // 7
-        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> >> >>".into(), // 8
+        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> /PC << /S /JavaScript /JS (screen_close\\(\\);) >> /PI << /S /JavaScript /JS (screen_hide\\(\\);) >> >> >>".into(), // 8
     ])
 }
 
 #[test]
-fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
+fn page_scripts_open_the_page_first_and_close_its_annotations_first() {
     let doc = page_actions_fixture();
     let open = page_scripts(&doc, 0, PageEvent::Open);
     let got: Vec<(Option<&str>, &str)> = open.iter().map(|s| (s.field.as_deref(), s.script.as_str())).collect();
     assert_eq!(got, [(None, "page_open();"), (Some("anim"), "start();"), (Some("anim"), "start();"), (None, "screen();")]);
     let close = page_scripts(&doc, 0, PageEvent::Close);
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
-    assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
+    assert_eq!(
+        got,
+        [(Some("anim"), "stop();"), (None, "screen_close();"), (None, "screen_hide();"), (None, "close()")],
+        "a URI action is not a script"
+    );
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
 }
 
@@ -8866,4 +8870,29 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     let (sa, ca) = (normal_look(&doc, s).unwrap(), normal_look(&doc, c).unwrap());
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
+}
+
+/// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
+/// the new alignment too, so the text moves.
+#[test]
+fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /FT /Tx /T (f) /Q 0 /V (AB) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Q 0 /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let text_x = |doc: &Document| {
+        let look = saved_look(doc, "f");
+        let tm = pdfcraft_content::parse(look.as_bytes()).ops.into_iter().find(|op| op.is("Tm")).expect("the value is drawn");
+        tm.operands[4].as_f64().unwrap()
+    };
+    let left = text_x(&doc);
+    set_props(&mut doc, "f", &FieldProps { quadding: Some(2), ..FieldProps::default() }).unwrap();
+    let doc = reopen(&doc);
+    let right = text_x(&doc);
+    assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }

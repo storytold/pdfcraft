@@ -97,6 +97,8 @@ pub struct Behavior {
     pub right_panel_closed: Option<bool>,
     /// JSON text: the Scan & OCR choices.
     pub ocr: Option<String>,
+    /// The last confirmed Reduce File Size quality.
+    pub reduce_quality: Option<String>,
     pub default_zoom: Option<String>,
     /// Which documents open with overprint preview: the engine's `OverprintDefault` id (`pdfx`, `always`, `never`).
     pub overprint_preview: Option<String>,
@@ -125,6 +127,8 @@ impl Behavior {
 #[serde(default)]
 pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
+    /// The last custom reading colours, kept while a preset is chosen so Custom brings them back.
+    pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
@@ -696,6 +700,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             comments_panel_closed: r.bool("comments_panel_closed"),
             right_panel_closed: r.bool("right_panel_closed"),
             ocr: r.text("ocr"),
+            reduce_quality: r.string("reduce_quality"),
             default_zoom: r.string("default_zoom"),
             overprint_preview: r.string("overprint_preview"),
             language: r.string("language"),
@@ -716,6 +721,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let mut r = Reader::new(&root, View::KEY, &mut errors);
         View {
             reading_colors: r.typed("reading_colors"),
+            custom_reading_colors: r.typed("custom_reading_colors"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),

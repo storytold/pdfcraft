@@ -266,7 +266,8 @@ fn save_as_remembers_the_destination_across_documents() {
     let first = output.join("renamed.pdf");
     let fallback = || Answer::Unavailable("show the in-app chooser".into());
     let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
-    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    // The panel's name joining is off: this test is about the remembered folder (#10265 has its own).
+    let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(files), false);
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
     let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
     let ctx = egui::Context::default();
@@ -296,6 +297,90 @@ fn save_as_remembers_the_destination_across_documents() {
     std::fs::remove_dir_all(source).unwrap();
 }
 
+/// #10265: a document saved under its own name (here after a Fill & Sign signature was
+/// locked into it) is Save-As'd. rfd 0.17.2's macOS save panel appends the suggested name to
+/// the starting folder and gives NSSavePanel the result as a folder; when that file exists,
+/// macOS shows "The operation couldn't be completed. Not a directory" and saves nothing.
+#[test]
+fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
+    use craft::dialogs::{Answer, service::FileService};
+    use craft::host::PickKind;
+
+    let dir = staging_dir("save-as-locked");
+    let source = dir.join("contract.pdf");
+    let chosen = dir.join("contract copy.pdf");
+    let bytes = one_page_pdf();
+    std::fs::write(&source, &bytes).unwrap();
+    let (service, mut panels) = FileService::scripted(Wake::none(), Vec::<Answer>::new());
+    // What the macOS panel does: it gets the folder with the suggested name appended.
+    let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(service), true);
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "contract.pdf", Some(source.to_string_lossy().into_owned()), bytes).unwrap();
+    let id = app.views[0].id;
+
+    // A Fill & Sign signature is placed: the save offers to lock it into the page (#2149).
+    let shape = pdfcraft_engine::Shape::Typewriter { rect: [20.0, 40.0, 140.0, 60.0], font_size: 10.0 };
+    let mark = pdfcraft_engine::NewAnnotation {
+        page: 0,
+        style: pdfcraft_engine::Style::default_for(&shape),
+        shape,
+        contents: "Ada Lovelace".into(),
+        author: String::new(),
+    };
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
+    app.placed_signatures.insert(id);
+
+    // File › Save As asks to lock first; Lock and save is the default answer.
+    assert!(!app.save_active(&ctx, SaveTarget::As), "the lock question holds the save");
+    let lock = app.prompts.lock_signatures.expect("the lock question is open");
+    assert!(app.dialogs.confirm_by_id(&ctx, lock), "Lock and save can be answered");
+    app.prompts_pass(&ctx);
+    assert!(app.pending_lock.is_none(), "the question was answered");
+
+    // The save panel's request: the document's folder, without the name that is a file there.
+    let pending = app.host.files().pending_pick().expect("the Save As picker is open");
+    assert_eq!(pending.request.kind, PickKind::Save);
+    assert_eq!(pending.request.directory.as_deref(), Some(dir.as_path()), "the panel starts beside the document");
+    assert_eq!(pending.request.file_name, None, "contract.pdf exists, so NSSavePanel must not be told it is a folder");
+
+    // The same name first: the panel answers the document's own file, which is written and
+    // stays clean.
+    let before = std::fs::read(&source).unwrap();
+    app.host.files().answer_next(Picked::Saved { path: source.clone(), file_type: None }).unwrap();
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert_ne!(std::fs::read(&source).unwrap(), before, "the Save As wrote the document's own file");
+    {
+        let doc = app.session.get(id).unwrap();
+        assert!(!doc.dirty, "the document stays clean after being saved over itself");
+        let source_text = source.to_string_lossy().into_owned();
+        assert_eq!(doc.path.as_deref(), Some(source_text.as_str()));
+    }
+
+    // Then a new name: another edit makes the document dirty, and Save As asks again.
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    assert!(!app.save_active(&ctx, SaveTarget::As), "the picker holds the second Save As");
+
+    // The panel answers the chosen path: the save writes it and the document takes it.
+    app.host.files().answer_next(Picked::Saved { path: chosen.clone(), file_type: None }).unwrap();
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert!(chosen.is_file(), "the Save As wrote the chosen file");
+    let chosen_text = chosen.to_string_lossy().into_owned();
+    let (dirty, path_now) = {
+        let doc = app.session.get(id).unwrap();
+        (doc.dirty, doc.path.clone())
+    };
+    assert!(!dirty);
+    assert_eq!(path_now.as_deref(), Some(chosen_text.as_str()));
+    let said = crate::notices::texts(&mut app, &ctx).join("; ");
+    assert!(said.contains("Saved"), "{said}");
+    assert!(!said.contains("Not a directory"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alone() {
     let dir = staging_dir("mail-temp");
@@ -320,6 +405,54 @@ fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alo
     let app = h.state_mut();
     assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #10241: Save that opens the picker because the file is an email attachment's temporary copy
+/// says why, as the picker opens; a document with no file, which opens the same picker, and an
+/// ordinary file saved in place say nothing of the kind.
+#[test]
+fn save_says_why_it_asks_where_to_keep_an_email_attachment() {
+    let mail_notice = || craft::ui::notices::PostedNotice::new(super::save::mail_copy_notice());
+    let dir = staging_dir("mail-temp-notice");
+    let cache = dir.join("INetCache").join("Content.Outlook").join("AB12CD34");
+    std::fs::create_dir_all(&cache).unwrap();
+    let attachment = cache.join("Quote.pdf");
+    std::fs::write(&attachment, one_page_pdf()).unwrap();
+    let ordinary = dir.join("Kept.pdf");
+    std::fs::write(&ordinary, one_page_pdf()).unwrap();
+    let ctx = egui::Context::default();
+
+    // The attachment's copy: the picker opens and a notice says why.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Quote.pdf", Some(attachment.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(app.posted_notices.contains(&mail_notice()), "Save said why it asks: {:?}", app.posted_notices);
+
+    // A document with no file opens the same picker without that notice.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Untitled.pdf", None, one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(!app.posted_notices.contains(&mail_notice()), "a new document is no email attachment: {:?}", app.posted_notices);
+
+    // An ordinary file saves in place without it.
+    let (mut h, _files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Kept.pdf", Some(ordinary.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    assert!(app.save_active(&ctx, SaveTarget::InPlace), "an ordinary file is written in place");
+    assert!(!app.posted_notices.contains(&mail_notice()), "an ordinary file is no email attachment: {:?}", app.posted_notices);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

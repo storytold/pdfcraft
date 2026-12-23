@@ -6754,6 +6754,8 @@ version = "0.23.1"
 dependencies = [
  "boa_engine",
  "chrono",
+ "getrandom 0.4.3",
+ "js-sys",
 ]
 
 [[package]]
@@ -6789,6 +6791,7 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-bidi",
 ]
 
 [[package]]
