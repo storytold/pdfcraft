@@ -353,14 +353,13 @@ pub(crate) fn overlay_parts(
     if !shown {
         return out;
     }
-    let (info, form) = (&doc.info, &doc.form);
-    let empty = sign_tabs(&doc.signatures, form, page, can_fill);
+    let info = &doc.info;
+    let empty = sign_tabs(&doc.signatures, &doc.form, page, can_fill);
     if empty.is_empty() {
         return out;
     }
     let width = SignTabMetrics::new(tl!("Sign")).show_at(ui, Rect::from_min_size(xf.rect.min, Vec2::ZERO)).width;
-    for (name, [x0, y0, x1, y1]) in empty {
-        let Some(field) = form.iter().position(|f| f.name == name) else { continue };
+    for (_, [x0, y0, x1, y1], field) in empty {
         let on_screen = xf.user_rect(info, page, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
         let Some(tab) = sign_tab_on_page(on_screen, xf.rect, width) else { continue };
         out.parts.push(
