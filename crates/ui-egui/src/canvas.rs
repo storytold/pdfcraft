@@ -213,6 +213,10 @@ pub struct DocView {
     pub close_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
+    /// Baseline bytes of an imported image document used to detect user edits independently of undo history (#4942).
+    pub(crate) imported_image_baseline: Option<std::sync::Arc<Vec<u8>>>,
+    /// Cached dirty state for an imported image baseline: `(generation, dirty)`.
+    pub(crate) imported_image_dirty: std::cell::Cell<Option<(u64, bool)>>,
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
@@ -258,8 +262,10 @@ pub struct DocView {
     /// take pages.
     pub grid_gap: Option<usize>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
-    /// (cleared each frame before the panels draw).
+    /// (the last place it had, when it has closed since).
     pub pages_panel: Option<Rect>,
+    /// The pass that last drew the Pages panel for this view: its place counts only while it is still drawn.
+    pub pages_panel_pass: u64,
     /// The Pages-panel gap under the pointer (where dropped files go), when it can take pages.
     pub panel_gap: Option<usize>,
     /// Files dropped on a gap of the page grid or the Pages panel, with the gap, until the app
@@ -394,8 +400,8 @@ pub struct PageSession {
     pub(crate) image_serials: craft::ui::primitives::Serials,
     /// Select tool: the picture clicked, to copy in its original format.
     pub picked_image: Option<crate::image_pick::PickedImage>,
-    /// A click (page, user-space point, document generation) whose picture is still being looked for.
-    pub(crate) pending_pick: Option<(usize, [f64; 2], u64)>,
+    /// A click whose picture is still being looked for.
+    pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
     /// Commenting state: selected comment, the comments tool, composer.
@@ -674,6 +680,8 @@ impl DocView {
             disk_changed: false,
             close_requested: false,
             snapshot: None,
+            imported_image_baseline: None,
+            imported_image_dirty: std::cell::Cell::new(None),
             back: Vec::new(),
             forward: Vec::new(),
             back_places: Vec::new(),
@@ -694,6 +702,7 @@ impl DocView {
             insert_at: None,
             grid_gap: None,
             pages_panel: None,
+            pages_panel_pass: 0,
             panel_gap: None,
             dropped_files: None,
             pages_focus_id: None,
@@ -790,9 +799,11 @@ impl DocView {
     /// points into the old version.
     pub(crate) fn follow_document(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let continuous = self.view.continuous;
+        let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
         self.document_replaced(ctx, info);
         self.view.continuous = continuous;
+        self.imported_image_baseline = baseline;
         self.set_redaction_state(redactions);
     }
 
@@ -809,6 +820,7 @@ impl DocView {
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;
         v.full_screen_fill = self.full_screen_fill;
+        v.imported_image_baseline = self.imported_image_baseline.clone();
         v
     }
 
@@ -1928,7 +1940,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
-    let pages_panel = view.pages_panel;
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there. Whether it was drawn in this pass or the last says so for every way it can show (docked,
+    // floating, a collapsed window's flyout) or be hidden (F8, full screen); the dock's layout alone does not.
+    let pages_panel = view.pages_panel.filter(|_| ui.ctx().cumulative_pass_nr().saturating_sub(view.pages_panel_pass) <= 1);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
