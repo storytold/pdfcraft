@@ -139,7 +139,7 @@ impl StoredSamples {
                 }
                 let bits_per_pixel = components.checked_mul(usize::try_from(bits_per_component).ok()?)?;
                 let len = row_bytes(w, bits_per_pixel)?.checked_mul(usize::try_from(h).ok()?)?;
-                let mut data = budget.decode(doc, s, images::allowance(len, h)?).ok()?;
+                let mut data = budget.decode(doc, &images::with_direct_size(doc, s), images::allowance(len, h)?).ok()?;
                 // Fewer bytes would leave rows unpainted; readers ignore what follows the last row.
                 if data.len() < len {
                     return None;

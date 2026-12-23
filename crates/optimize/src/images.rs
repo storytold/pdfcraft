@@ -1,5 +1,6 @@
 //! Image resampling and recompression.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -55,6 +56,23 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
 /// `/Height` can be either).
 pub(crate) fn int_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<i64> {
     d.get(key).and_then(|v| doc.resolve(v).as_int())
+}
+
+/// Image `s` with its `/Width` and `/Height` in place, as [`ImageBudget`] has to be given it: it
+/// follows no reference to them, so it would refuse fax and JBIG2 data and charge nothing for the
+/// pixels of other images.
+pub(crate) fn with_direct_size<'s>(doc: &Document, s: &'s Stream) -> Cow<'s, Stream> {
+    let sides = [&b"Width"[..], b"Height"];
+    if !sides.iter().any(|key| matches!(s.dict.get(key), Some(Object::Ref(_)))) {
+        return Cow::Borrowed(s);
+    }
+    let mut s = s.clone();
+    for key in sides {
+        if let Some(side) = int_of(doc, &s.dict, key) {
+            s.dict.set(key.to_vec(), Object::Int(side));
+        }
+    }
+    Cow::Owned(s)
 }
 
 /// Forms nested deeper than this aren't followed.
@@ -569,7 +587,7 @@ pub(crate) fn pixels(doc: &Document, s: &Stream, n: usize, budget: &mut ImageBud
         count_decoded(u64::from(w) * u64::from(h));
         (v.len() == bytes).then_some(v)
     } else {
-        let v = budget.decode_filters(doc, s, allowance(bytes, h)?).ok()?;
+        let v = budget.decode_filters(doc, &with_direct_size(doc, s), allowance(bytes, h)?).ok()?;
         Some(v.get(..bytes)?.to_vec())
     }
 }
@@ -1009,7 +1027,7 @@ fn one_bit(doc: &Document, s: &Stream, pack: bool, defaults: bool, budget: &mut 
             _ => allowance(len, h)?,
         };
         count_decoded(u64::from(w) * u64::from(h));
-        let mut data = budget.decode(doc, s, max).ok()?;
+        let mut data = budget.decode(doc, &with_direct_size(doc, s), max).ok()?;
         if data.len() < len {
             return None;
         }
@@ -1078,7 +1096,7 @@ fn one_bit(doc: &Document, s: &Stream, pack: bool, defaults: bool, budget: &mut 
     count_decoded(u64::from(w) * u64::from(h));
     // Through its parameters given by reference too: without a PNG predictor's tag bytes taken
     // off, rows of 0 and 255 (or palette entries 0 and 1) would still pass below, each shifted.
-    let samples = budget.decode_filters(doc, s, allowance(row_len.checked_mul(hu)?, h)?).ok()?;
+    let samples = budget.decode_filters(doc, &with_direct_size(doc, s), allowance(row_len.checked_mul(hu)?, h)?).ok()?;
     Some((packed_rows(&samples, row_len, wu, hu, (n, bpc, white))?, w, h, Some(packed)))
 }
 
@@ -2193,6 +2211,25 @@ mod dimension_tests {
         assert!(decoded(&behind, &settings) > 0, "behind another filter it can be stored again");
         let jbig2 = MonoSettings { compression: MonoCompression::Jbig2, ..MonoSettings::REDUCE };
         assert!(decoded(&alone, &jbig2) > 0, "stored as JBIG2 its symbols may come out smaller");
+    }
+
+    /// An image whose size is given by reference costs the run's allowance what it costs with it direct.
+    #[test]
+    fn a_size_given_by_reference_is_charged_as_a_direct_one() {
+        let mut doc = Document::new_empty();
+        let mut dict = Dict::new();
+        dict.set(b"Width".to_vec(), Object::Int(16));
+        dict.set(b"Height".to_vec(), Object::Int(8));
+        let direct = Stream::flate(dict, &[7; 16 * 8]);
+        let mut by_reference = direct.clone();
+        by_reference.dict.set(b"Width".to_vec(), Object::Ref(doc.add(Object::Int(16))));
+        by_reference.dict.set(b"Height".to_vec(), Object::Ref(doc.add(Object::Int(8))));
+        let left = |s: &Stream| {
+            let mut budget = ImageBudget::with_work(1 << 20);
+            assert!(pixels(&doc, s, 1, &mut budget).is_some());
+            budget.work_left()
+        };
+        assert_eq!(left(&by_reference), left(&direct));
     }
 
     /// A run has one allowance for all its JBIG2 images. Those past it stay as they are, and the

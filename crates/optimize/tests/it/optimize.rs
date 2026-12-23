@@ -312,19 +312,22 @@ fn images_whose_size_is_given_by_reference_come_out_as_with_it_direct() {
         let photo = image(&mut doc, 600, 400, 3, true, None);
         let grey = [("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))];
         let scan = mono_image(&mut doc, 1200, 480, &bilevel(1200, 480, false), None, &grey);
-        let before = [masked, photo, scan].map(|r| stream(&doc, r).raw);
+        // Group 4 behind ASCIIHexDecode: stored again as Group 4 alone.
+        let fax = g4_image(&mut doc, &bilevel(1200, 480, false), (1200, 480), true);
+        let before = [masked, photo, scan, fax].map(|r| stream(&doc, r).raw);
         if by_reference {
-            give_size_by_reference(&mut doc, &[mask, masked, photo, scan]);
+            give_size_by_reference(&mut doc, &[mask, masked, photo, scan, fax]);
         }
         page(
             &mut doc,
-            &[("A", masked), ("B", photo), ("C", scan)],
-            "q 72 0 0 72 36 36 cm /A Do Q q 600 0 0 400 0 120 cm /B Do Q q 300 0 0 120 20 600 cm /C Do Q",
+            &[("A", masked), ("B", photo), ("C", scan), ("D", fax)],
+            "q 72 0 0 72 36 36 cm /A Do Q q 600 0 0 400 0 120 cm /B Do Q q 300 0 0 120 20 600 cm /C Do Q \
+             q 300 0 0 120 320 600 cm /D Do Q",
         );
         let pages = pdfcraft_annot::page_refs(&doc).unwrap();
         let ppi = effective_resolutions(&doc, &pages);
         let report = optimize(&mut doc, &Settings::default()).unwrap();
-        let after = [masked, photo, scan].map(|r| stream(&doc, r));
+        let after = [masked, photo, scan, fax].map(|r| stream(&doc, r));
         assert!(before.iter().zip(&after).all(|(b, a)| *b != a.raw), "all stored again: {report:?}");
         let new_mask = stream(&doc, after[0].dict.reference(b"SMask").unwrap());
         let sizes = after.each_ref().map(|s| (s.dict.int(b"Width"), s.dict.int(b"Height")));

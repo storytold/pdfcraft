@@ -164,6 +164,24 @@ fn an_image_whose_size_is_given_by_reference_is_cut_too() {
     assert!(tiled(true) == tiled(false), "the tiled pages differ");
 }
 
+/// So is a fax image, whose decoder needs the size.
+#[test]
+fn a_fax_image_whose_size_is_given_by_reference_is_cut_too() {
+    let g4 = pdfcraft_filters::encode_g4(&texture(W.div_ceil(8), H, 1), W, H).unwrap();
+    let (mut doc, _) = page_drawing(W, H, "", |doc| {
+        let mut parms = Dict::new();
+        parms.set("K", Object::Int(-1));
+        parms.set("Columns", Object::Int(i64::from(W)));
+        let mut d = image_dict(W, H, &[("ColorSpace", Object::name("DeviceGray")), ("BitsPerComponent", Object::Int(1))]);
+        d.set("Width", Object::Ref(doc.add(Object::Int(i64::from(W)))));
+        d.set("Height", Object::Ref(doc.add(Object::Int(i64::from(H)))));
+        d.set("Filter", Object::name("CCITTFaxDecode"));
+        d.set("DecodeParms", Object::Dict(parms));
+        doc.add(Object::Stream(Stream::from_raw(d, g4)))
+    });
+    assert_eq!(tile_large_images(&mut doc), TileReport { tiled: 1, left_whole: 0 });
+}
+
 #[test]
 fn a_stencil_mask_paints_the_fill_colour_through_its_tiles() {
     let bits: Vec<u8> = texture(W.div_ceil(8), H, 1);
