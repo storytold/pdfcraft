@@ -391,18 +391,22 @@ fn dash_array(o: &Object) -> Option<Vec<f64>> {
     (v.iter().all(|x| x.is_finite() && *x >= 0.0) && v.iter().any(|x| *x > 0.0)).then_some(v)
 }
 
-/// Dash pattern operator for a dashed border, if any: `/BS /S /D` with its `/D` (default `[3]`,
+/// The dash lengths of a dashed border, if any: `/BS /S /D` with its `/D` (default `[3]`,
 /// Table 168), or, without `/BS`, the dash array that may follow the width in `/Border` (Table 166).
-fn dash(d: &Dict) -> String {
-    let arr = match d.get(b"BS").and_then(Object::as_dict) {
-        Some(bs) if bs.name(b"S") != Some(b"D") => return String::new(),
+pub(crate) fn dash_lengths(d: &Dict) -> Option<Vec<f64>> {
+    match d.get(b"BS").and_then(Object::as_dict) {
+        Some(bs) if bs.name(b"S") != Some(b"D") => None,
         Some(bs) => match bs.get(b"D") {
             None => Some(vec![3.0]),
             Some(o) => dash_array(o),
         },
         None => d.get(b"Border").and_then(Object::as_array).and_then(|b| b.get(3)).and_then(dash_array),
-    };
-    let Some(arr) = arr else { return String::new() };
+    }
+}
+
+/// The dash pattern operator for a dashed border ([`dash_lengths`]), if any.
+fn dash(d: &Dict) -> String {
+    let Some(arr) = dash_lengths(d) else { return String::new() };
     format!("[{}] 0 d\n", arr.iter().map(|x| n(*x)).collect::<Vec<_>>().join(" "))
 }
 

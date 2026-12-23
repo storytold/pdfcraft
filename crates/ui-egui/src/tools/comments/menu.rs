@@ -1,9 +1,9 @@
 use craft::behavior::{IconId, Mixed};
 use craft::ui::buttons::{IconButton, ToggleButton};
-use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::choice::{Radio, RadioGroup, Segmented, Swatch};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
-use craft::ui::form::SliderField;
+use craft::ui::form::{Field, SliderField};
 
 use craft::review::ui::annotate::AnnotateWords;
 use craft::ui::menu::{Menu, MenuItem};
@@ -176,7 +176,15 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
                     action = Some(if several {
                         CanvasAction::Colour(c)
                     } else {
-                        CanvasAction::Edit(Box::new(Edit::StyleAnnotation { page, index, color: Some(c), opacity: None, width: None, endings: None }))
+                        CanvasAction::Edit(Box::new(Edit::StyleAnnotation {
+                            page,
+                            index,
+                            color: Some(c),
+                            opacity: None,
+                            width: None,
+                            endings: None,
+                            line: None,
+                        }))
                     });
                 }
                 if let Some(request) = pick.request {
@@ -254,6 +262,14 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
     action
 }
 
+/// Pen weights as plotted, in mm (ISO 128's line widths).
+const PENS_MM: [f64; 6] = [0.18, 0.25, 0.35, 0.5, 0.7, 1.0];
+
+/// A pen weight in mm as a line width in points.
+fn pen_points(mm: f64) -> f64 {
+    mm * 72.0 / 25.4
+}
+
 /// What the quick bar's controls reported this pass, for the selected comments this tool made too. The colour's and
 /// the fill's are kept apart, so that a fill, from a swatch or from the picker, never becomes a colour.
 #[derive(Default)]
@@ -266,6 +282,10 @@ pub(crate) struct QuickBarPick {
     pub(crate) fill: Option<Option<Rgb>>,
     /// The Other… cell of the fill palette was activated: the caller opens the picker for it.
     pub(crate) fill_request: Option<ColorRequest>,
+    /// The pen weight picked, in points.
+    pub(crate) width: Option<f64>,
+    /// The line type picked.
+    pub(crate) line: Option<pdfcraft_engine::LineType>,
 }
 
 /// A control that opens a popover under it: `opener` draws the control, a click on it opens and closes the
@@ -379,6 +399,27 @@ pub(crate) fn quick_bar_controls(
                 SliderField::new(tl!("Line thickness"), Bind::bound(&mut w), tool.min_width()..=super::MAX_LINE_WIDTH).step(0.5).unit("pt").show(ui);
                 if w != style.width {
                     prefs.set_width(tool, w);
+                }
+                // Pen weights as drawings name them.
+                let pens: Vec<Entry<String>> = PENS_MM.iter().map(|mm| Entry::new(mm.to_string(), mm.to_string())).collect();
+                let on = PENS_MM.iter().find(|mm| (pen_points(**mm) - style.width).abs() < 0.01).map_or_else(String::new, ToString::to_string);
+                let mut pen = None;
+                Field::new(tl!("Pen weight (mm)")).show(ui, |ui, _| {
+                    pen = Segmented::new(tl!("Pen weight (mm)"), Bind::given(on.clone()), &pens).show(ui).value().cloned();
+                });
+                if let Some(mm) = pen.filter(|p| *p != on).and_then(|p| p.parse::<f64>().ok()) {
+                    prefs.set_width(tool, pen_points(mm));
+                    out.width = Some(pen_points(mm));
+                }
+                let mut line = style.line;
+                RadioGroup::new(tl!("Line type"), Bind::bound(&mut line)).show(ui, |ui, _| {
+                    for t in pdfcraft_engine::LineType::ALL {
+                        Radio::new(t).label(super::line_type_name(t)).show(ui);
+                    }
+                });
+                if line != style.line {
+                    prefs.set_line(tool, line);
+                    out.line = Some(line);
                 }
                 false
             },

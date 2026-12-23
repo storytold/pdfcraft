@@ -109,6 +109,9 @@ fn opening(o: &CommentProps) -> DialogFields {
     if let Some(w) = o.width {
         f.set("width", FieldValue::Number(w));
     }
+    if let Some(line) = o.line {
+        f.set("line", line.key());
+    }
     for (i, ending) in o.endings.iter().flatten().enumerate() {
         f.set(ending_key(i), ending.name());
     }
@@ -146,6 +149,9 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     if let Some(w) = fields.number("width").filter(|_| e.width.is_some()) {
         e.width = Some(w);
+    }
+    if let Some(name) = text("line").filter(|_| e.line.is_some()) {
+        e.line = pdfcraft_engine::LineType::from_key(&name).or(e.line);
     }
     if let Some(fo) = percent("fill_opacity").filter(|_| e.fill_opacity.is_some()) {
         e.fill_opacity = Some(fo);
@@ -288,6 +294,10 @@ fn comment_props_dialog<'b>(
                 .unit(UnitKind::Points),
         ));
     }
+    if o.line.is_some() {
+        let options = pdfcraft_engine::LineType::ALL.into_iter().map(|l| (l.key().to_string(), crate::comments::line_type_name(l).into())).collect();
+        rows.push(PropertyRow::field(Param::new("line", tl!("Line type"), ParamKind::choice(options, None))));
+    }
     for i in 0..o.endings.as_ref().map_or(0, Vec::len) {
         let options = LineEnding::ALL.into_iter().map(|l| (l.name().to_string(), ending_label(l).into())).collect();
         let label = if i == 0 { tl!("Line ending").to_string() } else { crate::i18n::fmt(tl!("Line ending {n}"), &[("n", &(i + 1).to_string())]) };
@@ -426,6 +436,9 @@ impl PdfCraftApp {
         if let Some(w) = p.width {
             self.comment_prefs.set_width(tool, w);
         }
+        if let Some(line) = p.line {
+            self.comment_prefs.set_line(tool, line);
+        }
         if let Some(size) = p.font_size {
             self.comment_prefs.set_font_size(tool, size);
         }
@@ -444,7 +457,24 @@ impl PdfCraftApp {
             ctx,
             only,
             |_| true,
-            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None },
+            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None, line: None },
+        );
+    }
+
+    /// Give the selected comments that `only` picks the line weight `width` (points) and the line type `line`, where
+    /// set, as one undo step: those that are drawn with a line, whose look can change and that aren't locked.
+    pub(crate) fn line_selection(
+        &mut self,
+        ctx: &egui::Context,
+        width: Option<f64>,
+        line: Option<pdfcraft_engine::LineType>,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+    ) {
+        self.restyle_selection(
+            ctx,
+            only,
+            |c| c.line.is_some() && (width.is_some_and(|w| c.width != Some(w)) || line.is_some_and(|l| c.line != Some(l))),
+            |page, index| Edit::StyleAnnotation { page, index, color: None, opacity: None, width, endings: None, line },
         );
     }
 
@@ -629,8 +659,9 @@ fn changes(o: &CommentProps, e: &CommentProps, page: usize, index: usize, t: &Co
     let width = (e.width != o.width).then_some(e.width).flatten().filter(|_| t.width.is_some());
     let endings =
         (e.endings != o.endings).then(|| e.endings.clone()).flatten().filter(|ends| t.endings.as_ref().is_some_and(|own| own.len() == ends.len()));
-    if t.restylable && (color.is_some() || opacity.is_some() || width.is_some() || endings.is_some()) {
-        out.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings });
+    let line = (e.line != o.line).then_some(e.line).flatten().filter(|_| t.line.is_some());
+    if t.restylable && (color.is_some() || opacity.is_some() || width.is_some() || endings.is_some() || line.is_some()) {
+        out.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings, line });
     }
     if t.restylable && t.fillable && e.fill != o.fill {
         out.push(Edit::FillAnnotation { page, index, fill: e.fill });

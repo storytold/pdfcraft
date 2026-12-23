@@ -348,7 +348,7 @@ fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
 fn set_fill_text_colour(app: &mut PdfCraftApp, ctx: &egui::Context, color: Rgb) {
     app.fill_text_color = color;
     if let Some((page, index)) = selected_fill_text(app) {
-        app.apply_edit(ctx, Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None });
+        app.apply_edit(ctx, Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None, line: None });
     }
 }
 
@@ -483,7 +483,7 @@ fn fill_text_border_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, picked: O
             // One undo step for what one choice changed (Border ▸ None takes a circle's line and its shape).
             let mut edits = Vec::new();
             if border.width != was.width {
-                edits.push(Edit::StyleAnnotation { page, index, color: None, opacity: None, width: Some(border.width), endings: None });
+                edits.push(Edit::StyleAnnotation { page, index, color: None, opacity: None, width: Some(border.width), endings: None, line: None });
             }
             if border.color != was.color {
                 edits.push(Edit::BorderColorAnnotation { page, index, color: border.color });
@@ -586,6 +586,9 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
         && may_comment(app)
     {
         app.fill_selection(ui.ctx(), fill, |a| comments::made_by(a, tool));
+    }
+    if (pick.width.is_some() || pick.line.is_some()) && may_comment(app) {
+        app.line_selection(ui.ctx(), pick.width, pick.line, |a| comments::made_by(a, tool));
     }
     // A colour from the picker does what a swatch's does: the colour of new comments and of the selected ones (#10500).
     if let Some(request) = pick.colour_request {

@@ -2040,6 +2040,43 @@ fn a_border_set_in_properties_takes_its_opacity_in_the_same_dialog() {
     assert_eq!((p.width, p.opacity), (Some(2.0), 0.5), "the border is on and takes 50 %");
 }
 
+/// The tool bar's line control: a pen weight and a line type become the rectangle tool's, the selected rectangle takes
+/// them, the next one is drawn with them, and they are remembered. Properties changes them for one comment.
+#[test]
+fn a_shape_takes_a_pen_weight_and_a_line_type() {
+    use pdfcraft_engine::LineType;
+    use pdfcraft_ui_egui::comments::CommentTool;
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+    h.get_by_label("Line thickness").click();
+    h.run_steps(3);
+    h.get_by_label("0.7").click();
+    h.run_steps(3);
+    h.get_by_label("Dashed").click();
+    h.run_steps(3);
+    let pen = 0.7 * 72.0 / 25.4;
+    let style = h.state().comment_prefs.style(CommentTool::Rectangle);
+    assert!((style.width - pen).abs() < 0.01 && style.line == LineType::Dashed, "{style:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.set_option("quick", "square").unwrap();
+    drag_pt(&mut h, (160.0, 100.0), (220.0, 40.0));
+    let lines = |h: &Harness<'static, PdfCraftApp>| -> Vec<(LineType, bool)> {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        (0..2).map(|i| doc.comment_props(0, i).unwrap()).map(|p| (p.line.unwrap(), p.width.is_some_and(|w| (w - pen).abs() < 0.01))).collect()
+    };
+    assert_eq!(lines(&h), [(LineType::Dashed, true); 2], "the selected rectangle and the next one");
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    set_prop(&mut h, "line", FieldValue::from("dotted"));
+    accept_props(&mut h);
+    assert_eq!(lines(&h), [(LineType::Dotted, true), (LineType::Dashed, true)], "one comment's own, by Properties");
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.comment_prefs.style(CommentTool::Rectangle).line, LineType::Dashed);
+}
+
 /// A filled rectangle's line and fill, and a text box's text, border and fill, each take an
 /// opacity of their own in Properties; Make Properties Default carries them into the tool, so
 /// the next rectangle is drawn with a see-through fill and an opaque line.
@@ -3007,6 +3044,7 @@ fn make_current_properties_default() {
             opacity: Some(0.5),
             width: Some(5.0),
             endings: None,
+            line: None,
         },
     );
     h.run_steps(2);
@@ -3193,6 +3231,7 @@ fn an_arrows_default_does_not_restyle_lines() {
             opacity: Some(0.5),
             width: Some(6.0),
             endings: None,
+            line: None,
         },
     );
     h.run_steps(2);
@@ -3899,6 +3938,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             text_opacity: None,
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
+            line: pdfcraft_engine::LineType::Solid,
         };
         let ctx_h = h.ctx.clone();
         assert!(h.state_mut().apply_edit(

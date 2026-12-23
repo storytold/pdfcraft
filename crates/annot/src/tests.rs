@@ -3560,6 +3560,56 @@ fn bad_dash_arrays_draw_solid() {
     }
 }
 
+/// A comment's `/BS`: its style name, dash lengths and width.
+fn border_style_of(d: &Dict) -> (Vec<u8>, Vec<f64>, f64) {
+    let bs = d.get(b"BS").and_then(Object::as_dict).cloned().unwrap_or_default();
+    let dash = bs.get(b"D").and_then(Object::as_array).map(|a| a.iter().filter_map(Object::as_f64).collect()).unwrap_or_default();
+    (bs.name(b"S").unwrap_or_default().to_vec(), dash, bs.get(b"W").and_then(Object::as_f64).unwrap_or(-1.0))
+}
+
+/// Line types are dashed borders (`/BS /S /D`) whose dashes scale with the weight: a new shape gets its type's pattern,
+/// a heavier weight stretches it, another type redraws it, and solid drops it. Properties reads the type back.
+#[test]
+fn line_types_are_dashed_borders_that_follow_the_weight() {
+    for t in LineType::ALL {
+        assert_eq!((LineType::from_key(t.key()), LineType::of(Some(&t.pattern(2.0)), 2.0)), (Some(t), t));
+    }
+    let mut doc = fixture();
+    let mut shape = new(0, Shape::Rectangle { rect: [10.0, 10.0, 100.0, 60.0] });
+    (shape.style.line, shape.style.width) = (LineType::DashDot, 2.0);
+    let r = add_annotation(&mut doc, &shape, &meta("r")).unwrap();
+    let (style, dash, width) = border_style_of(&list(&doc, 0)[r]);
+    assert_eq!((style, dash.len(), width), (b"D".to_vec(), 4, 2.0));
+    set_style(&mut doc, 0, r, StyleChange::new(None, None, Some(4.0), None), &meta("")).unwrap();
+    assert_eq!(border_style_of(&list(&doc, 0)[r]).1, dash.iter().map(|d| d * 2.0).collect::<Vec<_>>(), "a line twice as heavy");
+    let line = |t| StyleChange { line: Some(t), ..Default::default() };
+    set_style(&mut doc, 0, r, line(LineType::Hidden), &meta("")).unwrap();
+    assert_eq!(props(&reopen(&doc), 0, r).unwrap().line, Some(LineType::Hidden));
+    set_style(&mut doc, 0, r, line(LineType::Solid), &meta("")).unwrap();
+    assert_eq!(border_style_of(&list(&doc, 0)[r]), (b"S".to_vec(), vec![], 4.0));
+    // A comment without a line has no pattern to change.
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    assert!(set_style(&mut doc, 0, note, line(LineType::Dashed), &meta("")).is_err());
+}
+
+/// Another program's dash is shown as Dashed and kept as it is when only the weight changes, whether `/BS` or the older
+/// `/Border` gives it.
+#[test]
+fn another_programs_dash_is_kept_by_a_new_weight() {
+    for style in ["/BS << /W 1 /S /D /D [7 1] >>", "/Border [0 0 1 [7 1]]"] {
+        let body = format!("<< /Type /Annot /Subtype /Square /Rect [10 10 100 60] /C [1 0 0] {style} >>");
+        let mut doc = document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 600] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            body.as_bytes(),
+        ]);
+        assert_eq!(props(&doc, 0, 0).unwrap().line, Some(LineType::Dashed), "{style}");
+        set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
+        assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), vec![7.0, 1.0], 3.0), "{style}");
+    }
+}
+
 /// Table 182: an ink annotation's `/BS` gives the width and dash pattern its paths are drawn with.
 #[test]
 fn ink_draws_its_border_style_dashes() {
@@ -5283,18 +5333,20 @@ fn freehand_highlight_is_compatible_ink_with_marker_blending() {
         list(doc, 0)[idx].get(b"Rect").unwrap().as_array().unwrap().iter().filter_map(Object::as_f64).collect()
     };
     let rect_before = rect_of(&doc, index);
-    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(34.0), endings: None }, &meta("wider")).unwrap();
+    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(34.0), endings: None, line: None }, &meta("wider")).unwrap();
     let rect_after = rect_of(&doc, index);
     assert!((rect_after[0] - (rect_before[0] - 10.0)).abs() < 1e-4);
     assert!((rect_after[2] - (rect_before[2] + 10.0)).abs() < 1e-4);
 
     // Repeated increase/decrease cycles must keep bounds stable and never accumulate padding.
-    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(14.0), endings: None }, &meta("narrower")).unwrap();
+    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(14.0), endings: None, line: None }, &meta("narrower"))
+        .unwrap();
     let rect_restored = rect_of(&doc, index);
     for (a, b) in rect_restored.iter().zip(rect_before.iter()) {
         assert!((a - b).abs() < 1e-4, "expected {rect_before:?}, got {rect_restored:?}");
     }
-    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(34.0), endings: None }, &meta("wider-again")).unwrap();
+    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(34.0), endings: None, line: None }, &meta("wider-again"))
+        .unwrap();
     let rect_second_wide = rect_of(&doc, index);
     for (a, b) in rect_second_wide.iter().zip(rect_after.iter()) {
         assert!((a - b).abs() < 1e-4, "expected {rect_after:?}, got {rect_second_wide:?}");
@@ -5309,7 +5361,8 @@ fn freehand_highlight_is_compatible_ink_with_marker_blending() {
         d.set(b"Rect".to_vec(), create::num_array(&[5.0, 85.0, 135.0, 115.0]));
     })
     .unwrap();
-    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(10.0), endings: None }, &meta("border-shrink")).unwrap();
+    set_style(&mut doc, 0, index, StyleChange { color: None, opacity: None, width: Some(10.0), endings: None, line: None }, &meta("border-shrink"))
+        .unwrap();
     let rect_from_border = rect_of(&doc, index);
     for (a, b) in rect_from_border.iter().zip([10.0, 90.0, 130.0, 110.0]) {
         assert!((a - b).abs() < 1e-4, "expected [10, 90, 130, 110], got {rect_from_border:?}");
@@ -6303,7 +6356,7 @@ stream
 endstream",
     ]);
     assert_eq!(
-        set_style(&mut doc, 0, 0, StyleChange { color: Some([1.0, 0.0, 0.0]), opacity: None, width: None, endings: None }, &meta("")),
+        set_style(&mut doc, 0, 0, StyleChange { color: Some([1.0, 0.0, 0.0]), opacity: None, width: None, endings: None, line: None }, &meta("")),
         Err(AnnotError::Invalid("the comment is locked".into()))
     );
     let page = doc.get(page_refs(&doc).unwrap()[0]);

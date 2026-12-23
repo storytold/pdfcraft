@@ -2792,6 +2792,32 @@ fn statuses_set_on_a_reply_chain_on_that_reply_through_tools() {
     assert_eq!(irt(second), Some(first));
 }
 
+/// Shapes and lines are drawn with a line type through the tools, and a measurement takes one without losing its reading;
+/// comment_list reports it (solid is not reported). A comment with no line has none, and only the six types exist.
+#[test]
+fn lines_and_measurements_take_a_line_type_through_the_tools() {
+    let dir = workdir("line-type");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "polyline", "points": [[10, 10], [60, 10], [60, 50]], "line_type": "dashdot" }));
+    ok(&mut a, "measure_perimeter", json!({ "doc": doc, "page": 1, "points": [[10, 80], [70, 80], [70, 120]] }));
+    let list = |a: &mut Automation| ok(a, "comment_list", json!({ "doc": doc, "page": 1 }))["comments"].as_array().unwrap().clone();
+    let types = |a: &mut Automation| list(a).iter().map(|c| c["line_type"].clone()).collect::<Vec<_>>();
+    assert_eq!(types(&mut a), [json!("dashdot"), Value::Null]);
+    let measured = list(&mut a)[1].clone();
+    let readings = |a: &mut Automation| ok(a, "measure_list", json!({ "doc": doc }));
+    let before = readings(&mut a);
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": measured["index"], "line_type": "dotted" }));
+    assert_eq!(types(&mut a), [json!("dashdot"), json!("dotted")]);
+    assert_eq!(readings(&mut a), before, "it measures as before");
+    for args in [
+        json!({ "doc": doc, "page": 1, "type": "note", "at": [20, 20], "line_type": "dashed" }),
+        json!({ "doc": doc, "page": 1, "type": "line", "from": [10, 10], "to": [60, 60], "line_type": "wavy" }),
+    ] {
+        assert!(matches!(a.call("comment_add", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+}
+
 /// Typed text and text boxes take an oval or a circle for their border through the tools;
 /// comment_list reports it (a rectangle is not reported). Only typed text, dates and text boxes
 /// have one, and only the three shapes.
