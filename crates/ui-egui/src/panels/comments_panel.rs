@@ -437,10 +437,11 @@ pub(crate) fn header(
 ) -> Option<&'static str> {
     let (list, _) = threads(doc, prefs);
     let env = Env::of(ui);
-    // The dock supplies the small Close button immediately after these three actions.
+    // The dock supplies the small Close button immediately after these three actions. A measuring run takes the space
+    // before them too: a header narrower there than here reads as a changed layout, and the window is laid out again.
     let action_width = 4.0 * env.tokens.size.control.sm + 3.0 * env.tokens.space.gap.item;
     let room = ui.available_width();
-    if room.is_finite() && !ui.is_sizing_pass() && room > action_width {
+    if room.is_finite() && room > action_width {
         ui.add_space(room - action_width);
     }
     let state = &mut view.session.comments.panel;
