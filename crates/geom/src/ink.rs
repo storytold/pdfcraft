@@ -3,9 +3,9 @@
 //! The inspector and the comment summaries both list ink strokes; they go through [`PickBudget`]
 //! so a drawing is picked in the same places however its comment was read.
 
-/// Points of a stroke nearer to the last one kept than this are left out: a pen reports far more
-/// points than finding the stroke under the pointer needs.
-const PICK_SPACING: f32 = 1.0;
+/// Points of a stroke nearer to the last one kept than this are left out: they tell nothing more
+/// about where the stroke is.
+const PICK_SPACING: f32 = 0.1;
 
 /// Most the straight lines between a stroke's points may stray from the curve drawn, in user space:
 /// well under a screen point at the closest zoom.
@@ -33,18 +33,18 @@ impl Default for PickBudget {
 
 impl PickBudget {
     /// The points in user space a stroke of `len` array `entries` is picked by (`None` for an entry
-    /// that is not a number): its first and last point and those between at least a point apart, with
-    /// points of the smooth curve it is drawn as where that bends away from them. Entries that are not
-    /// numbers `f32` can hold are skipped; an odd one at the end is dropped. `None` once the budget
-    /// is spent, which it then stays.
+    /// that is not a number): those of the smooth curve it is drawn as, from its first point to its
+    /// last. Entries that are not numbers `f32` can hold are skipped; an odd one at the end is
+    /// dropped, and a stroke with no point has none. `None` once a stroke takes more than the budget
+    /// has left, which is then spent.
     pub fn stroke<I: IntoIterator<Item = Option<f64>>>(&mut self, len: usize, entries: I) -> Option<Vec<[f32; 2]>> {
         let Some(reads) = self.reads.checked_sub(len.saturating_add(STROKE_COST)) else {
             self.reads = 0;
             return None;
         };
         self.reads = reads;
-        let most = self.points.saturating_sub(STROKE_COST);
-        let Some(points) = curve(thinned(entries.into_iter().take(len)), most) else {
+        let made = self.points.checked_sub(STROKE_COST).and_then(|most| Some((most, curve(&points_of(entries.into_iter().take(len)), most)?)));
+        let Some((most, points)) = made else {
             self.reads = 0;
             return None;
         };
@@ -53,34 +53,26 @@ impl PickBudget {
     }
 }
 
-fn thinned<I: IntoIterator<Item = Option<f64>>>(entries: I) -> Vec<[f32; 2]> {
-    let mut out: Vec<[f32; 2]> = Vec::new();
-    let mut skipped = None;
+fn points_of<I: IntoIterator<Item = Option<f64>>>(entries: I) -> Vec<[f32; 2]> {
     let mut entries = entries.into_iter().flatten().map(|v| v as f32).filter(|v| v.is_finite());
-    while let (Some(x), Some(y)) = (entries.next(), entries.next()) {
-        if out.last().is_some_and(|[a, b]| (x - a).hypot(y - b) < PICK_SPACING) {
-            skipped = Some([x, y]);
-        } else {
-            out.push([x, y]);
-            skipped = None;
-        }
-    }
-    out.extend(skipped);
-    out
+    std::iter::from_fn(|| Some([entries.next()?, entries.next()?])).collect()
 }
 
-/// `points` with the curve drawn through them (`pdfcraft_annot`'s `smooth_segments`: a sixth of the
-/// way between a point's neighbours to each control), in as many straight steps as keep to
-/// [`CURVE_ERROR`]. Two points are a line. `None` as soon as that takes more than `most` points.
-fn curve(points: Vec<[f32; 2]>, most: usize) -> Option<Vec<[f32; 2]>> {
-    if points.len() > most {
-        return None;
-    }
-    let [first, _, .., last] = points[..] else { return Some(points) };
-    let mut out = Vec::with_capacity(points.len());
-    for (i, pair) in points.windows(2).enumerate() {
+/// The curve drawn through `points` (`pdfcraft_annot`'s `smooth_segments`: a sixth of the way between
+/// a point's neighbours to each control), in as many straight steps as keep to [`CURVE_ERROR`]. Two
+/// points are a line. `None` as soon as that takes more than `most` points.
+fn curve(points: &[[f32; 2]], most: usize) -> Option<Vec<[f32; 2]>> {
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    let mut keep = |p: [f32; 2], end: bool| {
+        if end || out.last().is_none_or(|l| (p[0] - l[0]).hypot(p[1] - l[1]) >= PICK_SPACING) {
+            out.push(p);
+        }
+        (out.len() <= most).then_some(())
+    };
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return Some(out) };
+    keep(first, true)?;
+    for (i, pair) in points.windows(2).enumerate().filter(|_| points.len() > 2) {
         let [p1, p2] = [pair[0], pair[1]];
-        out.push(p1);
         let p0 = i.checked_sub(1).and_then(|i| points.get(i)).copied().unwrap_or(first);
         let p3 = points.get(i + 2).copied().unwrap_or(last);
         let a = [0, 1].map(|k| p1[k] + (p2[k] - p0[k]) / 6.0);
@@ -88,29 +80,34 @@ fn curve(points: Vec<[f32; 2]>, most: usize) -> Option<Vec<[f32; 2]>> {
         // Controls that lie on the line between the points, and between them, bend nothing. (Past an
         // end, the curve runs past it and back.)
         let (dx, dy) = (p2[0] - p1[0], p2[1] - p1[1]);
-        let length = dx.hypot(dy).max(f32::MIN_POSITIVE);
+        let length = dx.hypot(dy);
         let straight = |c: [f32; 2]| {
             let (x, y) = (c[0] - p1[0], c[1] - p1[1]);
+            if length < CURVE_ERROR {
+                return x.hypot(y) < CURVE_ERROR;
+            }
             let along = (x * dx + y * dy) / length;
             ((x * dy - y * dx) / length).abs() < CURVE_ERROR && (-CURVE_ERROR..=length + CURVE_ERROR).contains(&along)
         };
-        if straight(a) && straight(b) {
-            continue;
+        if !(straight(a) && straight(b)) {
+            // A cubic cut in n equal steps strays from its chords by at most 3/4 of its control
+            // polygon's largest second difference over n².
+            let bend = |x: [f32; 2], y: [f32; 2], z: [f32; 2]| (x[0] - 2.0 * y[0] + z[0]).hypot(x[1] - 2.0 * y[1] + z[1]);
+            let steps = (0.75 * bend(p1, a, b).max(bend(a, b, p2)) / CURVE_ERROR).sqrt().ceil().max(1.0);
+            if steps > most as f32 {
+                return None;
+            }
+            for step in 1..steps as u32 {
+                let t = step as f32 / steps;
+                let u = 1.0 - t;
+                keep([0, 1].map(|k| u * u * u * p1[k] + 3.0 * u * u * t * a[k] + 3.0 * u * t * t * b[k] + t * t * t * p2[k]), false)?;
+            }
         }
-        // A cubic cut in n equal steps strays from its chords by at most 3/4 of its control polygon's
-        // largest second difference over n².
-        let bend = |x: [f32; 2], y: [f32; 2], z: [f32; 2]| (x[0] - 2.0 * y[0] + z[0]).hypot(x[1] - 2.0 * y[1] + z[1]);
-        let steps = (0.75 * bend(p1, a, b).max(bend(a, b, p2)) / CURVE_ERROR).sqrt().ceil().clamp(1.0, 64.0);
-        if out.len() + steps as usize > most {
-            return None;
-        }
-        for step in 1..steps as u32 {
-            let t = step as f32 / steps;
-            let u = 1.0 - t;
-            out.push([0, 1].map(|k| u * u * u * p1[k] + 3.0 * u * u * t * a[k] + 3.0 * u * t * t * b[k] + t * t * t * p2[k]));
-        }
+        keep(p2, false)?;
     }
-    out.push(last);
+    if points.len() > 1 && out.last() != Some(&last) {
+        out.push(last);
+    }
     (out.len() <= most).then_some(out)
 }
 
@@ -128,11 +125,11 @@ mod tests {
 
     #[test]
     fn close_points_are_thinned_and_both_ends_kept() {
-        let long: Vec<f64> = (0..=100).flat_map(|i| [f64::from(i) * 0.1, 5.0]).collect();
+        let long: Vec<f64> = (0..=1000).flat_map(|i| [f64::from(i) * 0.01, 5.0]).collect();
         let thinned = picked(&some(&long));
         assert_eq!((thinned.first(), thinned.last()), (Some(&[0.0, 5.0]), Some(&[10.0, 5.0])));
-        assert!(thinned.len() <= 12, "{thinned:?}");
-        assert_eq!(picked(&some(&[1.0, 2.0, 1.2, 2.0])), vec![[1.0, 2.0], [1.2, 2.0]]);
+        assert!((10..=102).contains(&thinned.len()), "{thinned:?}");
+        assert_eq!(picked(&some(&[1.0, 2.0, 1.02, 2.0])), vec![[1.0, 2.0], [1.02, 2.0]]);
     }
 
     #[test]
@@ -142,26 +139,47 @@ mod tests {
         assert!(picked(&some(&[3.0])).is_empty());
     }
 
+    /// The largest distance from the curve `annot` draws through `points` to the line it is picked by.
+    fn stray(points: &[[f32; 2]]) -> f32 {
+        let line = picked(&points.iter().flatten().map(|v| Some(f64::from(*v))).collect::<Vec<_>>());
+        let point = |i: isize| points[i.clamp(0, points.len() as isize - 1) as usize];
+        let mut most = 0.0_f32;
+        for i in 0..points.len() as isize - 1 {
+            let [p0, p1, p2, p3] = [-1, 0, 1, 2].map(|d| point(i + d));
+            for step in 0..=257 {
+                let t = step as f32 / 257.0;
+                let at = |k: usize| {
+                    let (a, b) = (p1[k] + (p2[k] - p0[k]) / 6.0, p2[k] - (p3[k] - p1[k]) / 6.0);
+                    (1.0 - t).powi(3) * p1[k] + 3.0 * (1.0 - t).powi(2) * t * a + 3.0 * (1.0 - t) * t * t * b + t.powi(3) * p2[k]
+                };
+                let (x, y) = (at(0), at(1));
+                let away = line.windows(2).map(|w| {
+                    let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                    let along = (((x - w[0][0]) * dx + (y - w[0][1]) * dy) / (dx * dx + dy * dy).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+                    (x - w[0][0] - along * dx).hypot(y - w[0][1] - along * dy)
+                });
+                most = most.max(away.fold(f32::MAX, f32::min));
+            }
+        }
+        most
+    }
+
     #[test]
-    fn points_far_apart_follow_the_curve_drawn_through_them() {
-        let arch = picked(&some(&[30.0, 30.0, 100.0, 110.0, 170.0, 30.0]));
-        // The first curve, by its controls, at places no step need fall on.
-        let (p, q) = ([30.0_f32, 125.0 / 3.0, 230.0 / 3.0, 100.0], [30.0_f32, 130.0 / 3.0, 110.0, 110.0]);
-        for t in [0.07_f32, 0.125, 0.31, 0.5, 0.83] {
-            let at = |c: [f32; 4]| (1.0 - t).powi(3) * c[0] + 3.0 * (1.0 - t).powi(2) * t * c[1] + 3.0 * (1.0 - t) * t * t * c[2] + t.powi(3) * c[3];
-            let (x, y) = (at(p), at(q));
-            let away = arch.windows(2).map(|w| {
-                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
-                let along = (((x - w[0][0]) * dx + (y - w[0][1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                (x - w[0][0] - along * dx).hypot(y - w[0][1] - along * dy)
-            });
-            assert!(away.fold(f32::MAX, f32::min) < 0.06, "at {t}: {arch:?}");
+    fn a_stroke_is_picked_along_the_curve_drawn() {
+        let strokes: [&[[f32; 2]]; 6] = [
+            &[[30.0, 30.0], [100.0, 110.0], [170.0, 30.0]],
+            // Wide bends, a stroke that runs past its end and back, and a point close beside another.
+            &[[0.0, 0.0], [1000.0, 2000.0], [2000.0, 0.0]],
+            &[[0.0, 0.0], [100.0, 0.0], [101.0, 0.0], [102.0, 0.0]],
+            &[[100.0, 100.0], [110.0, 100.0], [1000.0, 100.0]],
+            &[[100.0, 100.0], [100.02, 100.0], [1000.0, 100.0]],
+            &[[5.0, 5.0], [5.0, 5.0], [40.0, 60.0], [40.0, 60.0], [90.0, 5.0]],
+        ];
+        for points in strokes {
+            assert!(stray(points) < 0.15, "{points:?} strays {}", stray(points));
         }
         assert_eq!(picked(&some(&[0.0, 0.0, 90.0, 0.0])).len(), 2, "two points are a line");
         assert_eq!(picked(&some(&[0.0, 0.0, 30.0, 0.0, 60.0, 0.0])).len(), 3, "a straight stroke needs no more");
-        // Drawn back along itself past its ends: a long step beside short ones.
-        let past = picked(&some(&[0.0, 0.0, 100.0, 0.0, 101.0, 0.0, 102.0, 0.0]));
-        assert!(past.iter().any(|p| p[0] > 107.0), "{past:?}");
     }
 
     #[test]
@@ -173,11 +191,11 @@ mod tests {
         assert_eq!(budget.stroke(2, [Some(1.0), Some(2.0)]), None);
         // One stroke whose curve would take far more points than it has is given up before they are made.
         let zigzag: Vec<_> = (0..1 << 20).flat_map(|i| [f64::from(i % 2) * 1000.0, f64::from(i / 2 % 2) * 1000.0]).map(Some).collect();
-        assert_eq!(super::curve(super::thinned(zigzag.iter().copied()), 1 << 20), None);
         assert_eq!(PickBudget::default().stroke(zigzag.len(), zigzag), None);
         // One-point strokes keep little each, but not nothing.
         let mut budget = PickBudget::default();
         let read = (0..10_000_000).take_while(|_| budget.stroke(2, [Some(1.0), Some(2.0)]).is_some()).count();
         assert!(read < 1_000_000, "{read}");
+        assert_eq!(budget.stroke(0, []), None, "spent for a stroke with no point too");
     }
 }
