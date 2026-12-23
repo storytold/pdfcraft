@@ -744,6 +744,54 @@ fn backing_out_of_preferences_does_not_make_the_default_the_readers_choice() {
     assert!(!h.state().view_defaults_explicit, "Escape confirms nothing");
 }
 
+/// #5985: editing an unrelated Preferences row applies it live, but backing out with
+/// Escape still confirms nothing about the Default page display, so the default stays
+/// unchosen and documents keep their own layout.
+#[test]
+fn editing_an_unrelated_preferences_row_then_escape_does_not_affirm_the_default() {
+    let mut h = harness(&[]);
+    let shadows = h.state().show_page_edge_shadows;
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.get_by_label("Show Page Edge Shadows").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Show Page Edge Shadows").click();
+    h.run_steps(2);
+    assert_ne!(h.state().show_page_edge_shadows, shadows, "the unrelated edit applied live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().view_defaults_explicit, "Escape confirms nothing, edited row or not");
+}
+
+/// #5985: changing the Default page display in Preferences while a document is open
+/// shows that document the new default without recording it as a choice made in the
+/// document, so a later default change still applies when the document is reopened.
+#[test]
+fn a_preferences_default_change_is_not_a_choice_made_in_the_open_document() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-view-default-change-choice-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let mut h = harness(&[("default-continuous", "off")]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path.clone()), PAGES.to_vec()).expect("opens");
+    assert!(!h.state().views[1].continuous());
+    // The display this document shows was chosen in the document itself.
+    h.state_mut().views[1].display_chosen = true;
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Continuous scrolling");
+    assert!(h.state().view_defaults.continuous, "the default changed");
+    assert!(h.state().view_defaults_explicit, "OK affirmed the default");
+    assert!(h.state().views[1].continuous(), "the open document follows the new default");
+    assert!(!h.state().views[1].display_chosen, "a default change is not a choice made in the document");
+    h.state_mut().close_tab(1);
+    assert_eq!(h.state().last_views.len(), 1);
+    assert!(!h.state().last_views[0].display_chosen, "the remembered display is the default's, not the document's");
+    // A later default change, made with the document closed, applies on reopen.
+    h.state_mut().view_defaults.continuous = false;
+    h.state_mut().open_bytes(&ctx, "chosen.pdf", Some(path), PAGES.to_vec()).expect("reopens");
+    let v = h.state().views.last().expect("the reopened document");
+    assert!(!v.continuous(), "the later default applies over the unchosen remembered display");
+}
+
 /// Preferences names its Appearance card once: the theme settings in it have no second
 /// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
 #[test]

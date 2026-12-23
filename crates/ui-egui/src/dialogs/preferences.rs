@@ -994,14 +994,10 @@ impl PreferencesDraft for Prefs<'_> {
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
         };
-        // Saving Preferences affirms the Default page display as shown, changed or not:
-        // a reader whose saved default already matches the factory one (continuous
-        // scrolling) has still chosen it, and the choice stands over documents' own
-        // layouts and unchosen remembered displays until he changes it (#5985). An
-        // install that never saves Preferences keeps the document's layout. Closing
-        // the window with nothing changed affirms it too (`show_preferences`), since
-        // Live mode applies rows as they change and an unchanged save applies nothing.
-        self.app.view_defaults_explicit = true;
+        // Applying a row does not affirm the Default page display: in Live mode this
+        // runs as each row changes, so an unrelated edit followed by Escape would mark
+        // the default deliberate although the reader confirmed nothing. Only OK
+        // affirms it, changed or not (`show_preferences`, #5985).
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1258,8 +1254,10 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         }
     }
     if changes.layout || changes.continuous {
-        // The display now in place, or the one saved for when full screen ends, is the
-        // reader's deliberate Preferences choice, on either path above.
-        view.display_chosen = true;
+        // The display now in place, or the one saved for when full screen ends, came
+        // from the Preferences default, not from a choice made in this document, so
+        // it is not remembered as this document's own choice: a later default change
+        // still applies to it on reopen (#5985).
+        view.display_chosen = false;
     }
 }
