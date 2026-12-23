@@ -517,8 +517,11 @@ fn info_millis(value: &str) -> Option<i64> {
                 _ => return None,
             };
             let h = zone.get(1..3)?;
-            let m = zone.get(4..)?;
-            if zone.get(3..4)? != "'" || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+            let m = match zone.get(3..)? {
+                "" => "00",
+                suffix => suffix.strip_prefix('\'')?,
+            };
+            if m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let hours = h.parse::<i32>().ok()?;

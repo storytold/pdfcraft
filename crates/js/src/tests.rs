@@ -28,6 +28,34 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn document_info_dates_accept_hour_only_offsets() {
+    let mut d = doc();
+    for (zone, expected) in [
+        ("+05'00'", "2024-02-28T20:00:00.000Z"),
+        ("+05", "2024-02-28T20:00:00.000Z"),
+        ("+05'", "2024-02-28T20:00:00.000Z"),
+        ("-05", "2024-02-29T06:00:00.000Z"),
+    ] {
+        d.info = vec![("creationdate".into(), format!("D:20240229010000{zone}"))];
+        let o = run("this.info.creationdate.toISOString()", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(expected), "{zone}");
+    }
+}
+
+#[test]
+fn document_info_dates_keep_malformed_offsets_as_text() {
+    let mut d = doc();
+    for zone in ["+5", "+05'3", "+05x", "+05''", "+24", "-05'60'", "+0é", "+05'٣"] {
+        let raw = format!("D:20240229010000{zone}");
+        d.info = vec![("moddate".into(), raw.clone())];
+        let o = run("this.info.moddate", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(raw.as_str()), "{zone}");
+    }
+}
+
+#[test]
 fn document_info_dates_honor_pdf_offsets() {
     let mut d = doc();
     d.info = vec![
