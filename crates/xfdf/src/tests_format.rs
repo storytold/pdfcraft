@@ -517,6 +517,31 @@ fn b64(s: &str) -> String {
 }
 
 #[test]
+fn pasted_note_bounds_match_the_kept_or_regenerated_appearance() {
+    let inner = b64(
+        r#"<DICT KEY="AP"><STREAM KEY="N"><ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="100"/><INT VAL="50"/></ARRAY><DATA ENCODING="ASCII">0 0 100 50 re S</DATA></STREAM></DICT>"#,
+    );
+    for (xml, expected) in [
+        (appearance_xfdf(&inner, "text"), [10.0, 10.0, 110.0, 60.0]),
+        (appearance_xfdf("invalid base64!", "text"), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf("", "text").replace("<appearance></appearance>", ""), [10.0, 40.0, 30.0, 60.0]),
+    ] {
+        let rects = comment_rects(&xml);
+        assert_eq!(rects, vec![(expected, false)]);
+        let outlines = comment_outlines(&xml);
+        assert!(matches!(outlines.as_slice(), [Outline::Rect { rect, .. }] if *rect == expected));
+        let (bounds, _) = rects[0];
+        let offset = [300.0 - (bounds[0] + bounds[2]) / 2.0, 300.0 - (bounds[1] + bounds[3]) / 2.0];
+        let mut dst = pages(1);
+        import_comments(&mut dst, &xml, Some(0), Some("copy"), Some(offset)).unwrap();
+        let d = named(&dst, "copy-1");
+        let rect = f64s(&dst, d.get(b"Rect"));
+        assert_eq!([(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0], [300.0, 300.0]);
+        assert_eq!([rect[2] - rect[0], rect[3] - rect[1]], [expected[2] - expected[0], expected[3] - expected[1]]);
+    }
+}
+
+#[test]
 fn unreadable_appearances_are_skipped_recorded_and_drawn_again() {
     let deep = format!(
         r#"<DICT KEY="AP"><STREAM KEY="N">{}<INT KEY="X" VAL="1"/>{}<DATA MODE="RAW" ENCODING="HEX">00</DATA></STREAM></DICT>"#,

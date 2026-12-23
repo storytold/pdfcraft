@@ -577,7 +577,9 @@ fn comment_nodes(text: &str) -> Vec<(String, Option<String>, Vec<f64>)> {
 /// left out): what a paste shows hanging on the pointer.
 pub fn comment_outlines(text: &str) -> Vec<Outline> {
     let mut out = Vec::new();
+    let mut appearance_budget = super::appearance::MAX_IMPORT_APPEARANCE_BYTES;
     with_comment_nodes(text, |node| {
+        let keep_appearance = keeps_paste_appearance(node, &mut appearance_budget);
         if node.attr("inreplyto").is_some() {
             return;
         }
@@ -589,7 +591,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
             .map(csv)
             .filter(|r| r.len() == 4 && r.iter().all(|v| v.is_finite()))
             .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
-        let rect = rect.map(|r| displayed_source_rect(&tag, r));
+        let rect = rect.map(|r| displayed_source_rect(&tag, r, keep_appearance));
         let parent_rect = rect;
         match tag.as_str() {
             "line" => {
@@ -728,13 +730,15 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
 }
 
 /// Each comment's displayed source rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
-/// with a sticky note's fixed icon box substituted before rotation,
+/// with a sticky note's fixed icon box substituted before rotation when its appearance is regenerated,
 /// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
 /// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
 /// rect (#7684).
 pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
     let mut out = Vec::new();
+    let mut appearance_budget = super::appearance::MAX_IMPORT_APPEARANCE_BYTES;
     with_comment_nodes(text, |node| {
+        let keep_appearance = keeps_paste_appearance(node, &mut appearance_budget);
         if node.attr("inreplyto").is_some() {
             return;
         }
@@ -743,15 +747,32 @@ pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
         {
             let no_rotate = has_no_rotate(node.attr("flags"));
             let rect = [x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)];
-            out.push((displayed_source_rect(node.local(), rect), no_rotate));
+            out.push((displayed_source_rect(node.local(), rect, keep_appearance), no_rotate));
         }
     });
     out
 }
 
+/// Point placement imports every supported comment with a rect onto the destination page.
+/// Spend the same appearance budget, in the same order, even for replies and non-notes.
+fn keeps_paste_appearance(node: &craft_xml::El, budget: &mut usize) -> bool {
+    if node.attr("rect").is_none_or(|rect| csv(rect).len() != 4) {
+        return false;
+    }
+    read_comment_appearance(node, budget).is_some_and(|appearance| appearance.is_ok())
+}
+
+/// A redaction mark is always redrawn, so its appearance does not spend the shared budget.
+fn read_comment_appearance(node: &craft_xml::El, budget: &mut usize) -> Option<Result<super::appearance::Node, String>> {
+    node.child(craft_xml::Local("appearance"))
+        .filter(|_| !node.local().eq_ignore_ascii_case("redact"))
+        .map(|ap| super::appearance::decode(&el_text(ap), budget))
+}
+
 /// Match the fixed note appearance generated on paste, before any NoRotate transform.
-fn displayed_source_rect(tag: &str, rect: [f64; 4]) -> [f64; 4] {
-    if tag.eq_ignore_ascii_case("text") {
+/// A kept appearance instead draws into its original rect.
+fn displayed_source_rect(tag: &str, rect: [f64; 4], keep_appearance: bool) -> [f64; 4] {
+    if tag.eq_ignore_ascii_case("text") && !keep_appearance {
         let size = pdfcraft_annot::NOTE_SIZE;
         [rect[0], rect[3] - size, rect[0] + size, rect[3]]
     } else {
@@ -1337,9 +1358,8 @@ pub(crate) fn import_xfdf_with(
             let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
             // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
-            if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
-                let text = el_text(ap);
-                match super::appearance::decode(&text, &mut appearance_budget) {
+            if let Some(appearance) = read_comment_appearance(node, &mut appearance_budget) {
+                match appearance {
                     Ok(tree) => {
                         let ap = super::appearance::materialize(doc, tree);
                         d.set(b"AP".to_vec(), ap);
