@@ -1173,6 +1173,63 @@ fn document_properties_edit_is_one_undoable_step() {
 }
 
 #[test]
+fn document_properties_description_keeps_long_values_editable() {
+    let mut h = harness(1, |app| {
+        let id = app.views[0].id;
+        app.session.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Existing title".into() }).unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "properties").unwrap();
+    });
+    let title = h.get_by_role_and_label(Role::TextInput, "Title");
+    assert!(!title.is_focused(), "opening Document Properties must not preselect Title");
+    let single_line = title.rect().height();
+    for label in ["Subject", "Keywords"] {
+        let field = h.get_by_role_and_label(Role::MultilineTextInput, label);
+        assert!(field.rect().height() > single_line, "{label} has room to wrap");
+        assert!(!field.is_focused());
+    }
+
+    // The dialog starts without a field selected, but normal keyboard navigation reaches its fields.
+    let mut reached = false;
+    for _ in 0..24 {
+        h.key_press(Key::Tab);
+        h.run_steps(1);
+        if h.get_by_role_and_label(Role::MultilineTextInput, "Subject").is_focused() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Subject from the open dialog");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Subject").type_text("A long document description for the annual report");
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    let subject = h.get_by_role_and_label(Role::MultilineTextInput, "Subject");
+    assert!(subject.is_focused(), "Enter inserts a line break without closing the dialog");
+    subject.type_text("Second line");
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Keywords").focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Keywords")
+        .type_text("financial reporting, annual results, planning, forecasts, reconciliation");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!(doc.info_value("Title").as_deref(), Some("Existing title"));
+    assert_eq!(doc.info_value("Subject").as_deref(), Some("A long document description for the annual report\nSecond line"));
+    assert_eq!(doc.info_value("Keywords").as_deref(), Some("financial reporting, annual results, planning, forecasts, reconciliation"));
+    assert_eq!(doc.can_undo(), Some("Change document properties"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!(doc.info_value("Title").as_deref(), Some("Existing title"));
+    assert_eq!(doc.info_value("Subject"), None);
+    assert_eq!(doc.info_value("Keywords"), None);
+}
+
+#[test]
 fn cancelling_properties_discards_the_draft() {
     let mut h = harness(1, |app| app.set_option(&egui::Context::default(), "dialog", "properties").unwrap());
     let title = h.get_by_role_and_label(Role::TextInput, "Title");
@@ -2244,6 +2301,48 @@ fn image_dropped_on_an_open_page_is_added_before_a_mixed_pdf_opens() {
     let other = app.session.get(app.views[1].id).unwrap();
     assert_eq!(other.name, "other.pdf");
     assert!(other.added().is_empty(), "the PDF never receives the image edit");
+}
+
+/// Dropping an image on an imported image page is an edit; undo restores the clean import.
+#[test]
+fn dropping_onto_an_imported_image_prompts_to_save_until_undone() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = scripted_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app
+    });
+    h.run_steps(3);
+    // The imported page must have room for the editor’s one-point minimum placement.
+    let png = |color| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 24, image::Rgb(color)).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    drop_files(&mut h, vec![Dropped("photo.png", png([40, 140, 220]))]);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 1);
+    let id = h.state().views[0].id;
+    let clean_title = h.state().window_title.clone();
+    assert!(!clean_title.contains('•'), "the pristine dropped image is not marked as unsaved");
+
+    drop_files(&mut h, vec![Dropped("another.png", png([220, 100, 40]))]);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 1, "an image dropped onto the page is not opened in a new tab");
+    assert_eq!(h.state().session.get(id).unwrap().added().len(), 1, "the image was inserted on the open page");
+    assert_ne!(h.state().window_title, clean_title, "the title marks the edited import as unsaved");
+    let ctx = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), "the edited import prompts to save");
+    h.state_mut().dialogs.cancel::<craft::ui::dialog::HostedUnsavedChangesDialog>(&ctx);
+    h.run_steps(3);
+
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    assert_eq!(h.state().window_title, clean_title, "undo restores the clean title");
+    assert!(h.state().session.get(id).unwrap().added().is_empty(), "undo removes the second image");
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().views.is_empty(), "the restored import closes without asking to save");
 }
 
 #[test]
@@ -8773,6 +8872,73 @@ fn a_drag_first_seen_on_the_next_page_lets_the_picked_picture_go() {
     assert!(h.state().views[0].session.picked_image.is_none(), "the drag lets it go");
 }
 
+/// Delete stays with the visible Pages panel even when another rail panel is also in front.
+#[test]
+fn delete_over_visible_pages_beside_comments_stays_with_pages() {
+    use craft::behavior::Axis;
+    use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelState, SplitSize, Workspace};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let mut h = picture_pages(false);
+    h.set_option("quick", "measure-perimeter").unwrap();
+    let column = |panel| Column::new(vec![Group::new(vec![panel], 0)]).with_width(175.0);
+    let root = Node::split(
+        Axis::X,
+        SplitSize::Ratio(0.7),
+        Node::tabs(vec![PanelId::Document], 0),
+        Node::dock(DockEdge::End, vec![column(PanelId::Comments), column(PanelId::Pages)]),
+    );
+    h.state_mut().dock = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    h.run_steps(4);
+    for panel in [PanelId::Comments, PanelId::Pages] {
+        assert_eq!(h.state().dock.layout().panel_state(&panel), PanelState::Front);
+    }
+
+    let on_page = page_at(&h, 0, 60.0, 250.0);
+    slipping_click(&mut h, on_page, on_page);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "a point is placed");
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel was painted");
+    h.hover_at(panel.center());
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the measurement stays");
+    assert!(crate::support::dialog_open(&h), "Pages asks before deleting the page");
+}
+
+/// A floating Pages panel collapsed to its icon shows in a flyout, which the layout does not count as showing: Delete
+/// over it is the panel's too.
+#[test]
+fn delete_over_pages_in_a_flyout_stays_with_pages() {
+    use craft::behavior::dock::{Column, Floating, Group, Layout, Node, PanelState, Workspace};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let mut h = picture_pages(false);
+    h.set_option("quick", "measure-perimeter").unwrap();
+    let rect = egui::Rect::from_min_size(egui::pos2(900.0, 150.0), egui::vec2(300.0, 500.0));
+    let mut floating = Floating::single(1, vec![PanelId::Pages], 0, rect);
+    floating.column = Column::new(vec![Group::new(vec![PanelId::Pages], 0)]).with_iconic(true);
+    h.state_mut().dock = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![PanelId::Document], 0)), vec![floating])));
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Page thumbnails").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Pages), PanelState::Open, "collapsed, by the layout");
+
+    // The click on the page gives it the keys; the flyout stays open.
+    let on_page = page_at(&h, 0, 60.0, 250.0);
+    slipping_click(&mut h, on_page, on_page);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "a point is placed");
+    let panel = h.state().views[0].pages_panel.expect("the flyout shows the pages");
+    h.hover_at(panel.center());
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the measurement stays");
+    assert!(crate::support::dialog_open(&h), "Pages asks before deleting the page");
+}
+
 /// With the pointer on the Pages panel, Delete is the panel's: a page goes, though a picture is
 /// selected on the pages.
 #[test]
@@ -8794,6 +8960,44 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     h.get_by_label("Delete").click();
     h.run_steps(4);
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "a page goes");
+
+    // Every tool leaves the key to the panel, not only Edit text: here a Measure point is there to take back.
+    let mut h = picture_pages(false);
+    h.set_option("quick", "measure-perimeter").unwrap();
+    h.set_option("panel", "pages").unwrap();
+    h.run_steps(4);
+    let on_page = page_at(&h, 0, 60.0, 250.0);
+    slipping_click(&mut h, on_page, on_page);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "a point is placed");
+    let viewport = h.state().views[0].viewport_rect();
+    let on_panel = egui::pos2(viewport.right() + 60.0, viewport.center().y);
+    h.hover_at(on_panel);
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the point stays");
+    assert!(crate::support::dialog_open(&h), "the panel asks to delete the page");
+
+    // Where a closed panel was, or one hidden with the rest of the interface, Delete is the page's again.
+    for hidden in [false, true] {
+        let mut h = picture_pages(false);
+        h.set_option("panel", "pages").unwrap();
+        h.run_steps(4);
+        let id = h.state().views[0].id;
+        let pictures = h.state().session.get(id).unwrap().page_images(0).len();
+        if hidden {
+            h.key_press(egui::Key::F8);
+            h.run_steps(2);
+            assert!(h.state().hidden_interface().window_ui, "the interface is hidden");
+        } else {
+            h.set_option("panel", "none").unwrap();
+        }
+        h.hover_at(on_panel);
+        h.run_steps(4);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(4);
+        assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), pictures - 1, "the picture goes, hidden: {hidden}");
+    }
 }
 
 /// An edit that runs between the Pages panel capturing the pages and the ask being processed
