@@ -2,15 +2,18 @@
 //!
 //! Measures what a press looks at and changes nothing: effective image resolution where each
 //! image is drawn, the page boxes (media, crop, trim, bleed), the output intent, fonts that
-//! aren't embedded, and the existing PDF/A-2b result. There is no fixup and no generated colour
-//! profile. A screen profile such as sRGB is reported as a screen profile, not accepted as a
-//! press condition.
+//! aren't embedded, the existing PDF/A-2b result, and whether anything drawn turns overprint on.
+//! There is no fixup and no generated colour profile. A screen profile such as sRGB is reported
+//! as a screen profile, not accepted as a press condition.
 
 use pdfcraft_cos::Document;
 use pdfcraft_edit::PageImage;
 use pdfcraft_preflight::{Issue, Level};
 
-use crate::Document as OpenDocument;
+use crate::{Document as OpenDocument, EditError};
+
+mod overprint;
+pub use overprint::Overprint;
 
 /// Below this, ordinary sheet printing cannot hold the picture. Large-format work sometimes can.
 const FAIL_PPI: f64 = 150.0;
@@ -62,6 +65,8 @@ pub struct PrintReadiness {
     /// Image placements whose resolution couldn't be measured (a degenerate or non-finite
     /// placement matrix). They are neither passed nor failed.
     pub resolution_unknown: usize,
+    /// Whether anything drawn turns overprint on, and where first; or why that isn't proven.
+    pub overprint: Overprint,
 }
 
 impl PrintReadiness {
@@ -106,6 +111,7 @@ impl PrintReadiness {
         } else {
             out.push_str(&format!("Fonts not embedded: {}\n", self.fonts_not_embedded.join(", ")));
         }
+        out.push_str(&overprint_line(&self.overprint));
         let level = Level::A2b.label();
         if self.pdfa_issues.is_empty() {
             out.push_str(&format!("{level}: no problems found by the structural check\n"));
@@ -126,31 +132,40 @@ impl PrintReadiness {
                 out.push_str(&format!("- [{}] {}\n", finding.severity, finding.message));
             }
         }
-        out.push_str("Not checked: PDF/X, overprint, total area coverage, spot colours, transparency flattening.\n");
+        if self.overprint.proven() {
+            out.push_str("Not checked: PDF/X, total area coverage, spot colours, transparency flattening.\n");
+        } else {
+            out.push_str("Not checked: PDF/X, overprint, total area coverage, spot colours, transparency flattening.\n");
+        }
         out
     }
 }
 
 impl OpenDocument {
     /// A print-readiness report. Reads the file and does not edit it.
-    pub fn print_readiness(&self) -> PrintReadiness {
-        match &self.editor {
-            Some(editor) => inspect(&editor.cos),
-            None => PrintReadiness {
-                pages: Vec::new(),
-                images: Vec::new(),
-                output_intents: Vec::new(),
-                fonts_not_embedded: Vec::new(),
-                pdfa_issues: Vec::new(),
-                resolution_unknown: 0,
-                findings: vec![Finding {
-                    id: "document",
-                    severity: "info",
-                    message: "The document has no object graph to measure.".into(),
-                    page: None,
-                }],
-            },
-        }
+    ///
+    /// Every part of the report reads the object graph. A document whose objects could not be
+    /// read (opened read-only) was not checked, so it is an error rather than an empty report:
+    /// "every referenced font is embedded" and "no problems found" must not be said of a file
+    /// nobody looked at.
+    pub fn print_readiness(&self) -> Result<PrintReadiness, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| {
+            let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
+            EditError::Invalid(format!(
+                "the document's objects could not be read ({why}), so its page boxes, images, output intents, fonts and {} were not checked",
+                Level::A2b.label()
+            ))
+        })?;
+        Ok(inspect(&editor.cos))
+    }
+}
+
+impl OpenDocument {
+    /// The inks the document names and the pages whose resources name each. `None` when there
+    /// is no object graph to read. Reads the file and does not edit it.
+    pub fn inks(&self) -> Option<pdfcraft_preflight::InkList> {
+        let doc = &self.editor.as_ref()?.cos;
+        Some(pdfcraft_preflight::inks(doc, &pdfcraft_model::pages(doc)))
     }
 }
 
@@ -165,7 +180,8 @@ fn inspect(doc: &Document) -> PrintReadiness {
     let model_pages = pdfcraft_model::pages(doc);
     let pages = page_reports(doc, &model_pages);
     let (images, resolution_unknown) = image_reports(doc, &model_pages);
-    let mut findings = Vec::new();
+    let overprint = overprint::overprint_use(doc, &model_pages);
+    let mut findings: Vec<Finding> = overprint_finding(&overprint).into_iter().collect();
     // Without a TrimBox the trim, the bleed and the crop are the same box, so there is no bleed to
     // measure. That is a property of the document, not a fault on every page: report it once.
     let untrimmed = pages.iter().filter(|page| !page.trim_set).count();
@@ -244,7 +260,62 @@ fn inspect(doc: &Document) -> PrintReadiness {
         });
     }
     findings.sort_by(|a, b| a.page.cmp(&b.page).then(a.id.cmp(b.id)).then(a.message.cmp(&b.message)));
-    PrintReadiness { pages, images, output_intents: declared.output_intents, fonts_not_embedded, pdfa_issues, findings, resolution_unknown }
+    PrintReadiness {
+        pages,
+        images,
+        output_intents: declared.output_intents,
+        fonts_not_embedded,
+        pdfa_issues,
+        findings,
+        resolution_unknown,
+        overprint,
+    }
+}
+
+/// The report line for [`Overprint`]. The page is called the first only when nothing before it
+/// went unread.
+fn overprint_line(overprint: &Overprint) -> String {
+    let Some(page) = overprint.page else {
+        return match overprint.proven() {
+            true => "Overprint: nothing drawn turns it on\n".to_string(),
+            false => format!("Overprint: not proven ({})\n", overprint.unwalked.join("; ")),
+        };
+    };
+    let place = overprint.object.as_ref().map(|o| format!(", in {o}")).unwrap_or_default();
+    match overprint.unwalked.is_empty() {
+        true => format!("Overprint: turned on first on page {page}{place}\n"),
+        false => format!("Overprint: found on page {page}{place}{}\n", earlier_unread(overprint)),
+    }
+}
+
+/// What a found page's report adds when content before it went unread.
+fn earlier_unread(overprint: &Overprint) -> String {
+    match overprint.unwalked.is_empty() {
+        true => String::new(),
+        false => format!("; what wasn't read before it may turn it on too ({})", overprint.unwalked.join("; ")),
+    }
+}
+
+/// A finding when something drawn turns overprint on, or when the walk couldn't say.
+fn overprint_finding(overprint: &Overprint) -> Option<Finding> {
+    if let Some(page) = overprint.page {
+        let place = overprint.object.as_ref().map(|o| format!(", in {o}")).unwrap_or_default();
+        return Some(Finding {
+            id: "overprint",
+            severity: "info",
+            message: format!(
+                "Page {page} turns overprint on{place}: where it applies, ink prints over what is beneath instead of knocking it out. Check that it is meant{}.",
+                earlier_unread(overprint)
+            ),
+            page: Some(page),
+        });
+    }
+    (!overprint.proven()).then(|| Finding {
+        id: "overprint",
+        severity: "info",
+        message: format!("Whether the document asks for overprint isn't proven: {}.", overprint.unwalked.join("; ")),
+        page: None,
+    })
 }
 
 fn page_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> Vec<PageBoxes> {
@@ -281,9 +352,12 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
     for (i, page) in pages.iter().enumerate() {
         let page_no = (i + 1) as u32;
         if let Ok(placed) = pdfcraft_edit::page_images(doc, i) {
+            // Placements are in user units, `/UserUnit` points each (as for the forms below).
+            // Both resolution and dimensions are measured in physical page units.
+            let u = page.user_unit(doc);
             for mut image in placed {
-                // Both resolution and dimensions are measured in physical page units.
-                image.matrix = image.matrix.map(|v| v * page.user_unit(doc));
+                image.matrix = image.matrix.map(|v| v * u);
+                image.rect = image.rect.map(|v| v * u);
                 if let Some(ppi) = placed_ppi(&image) {
                     if !ppi.is_finite() {
                         unknown = unknown.saturating_add(1);
@@ -662,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn box_sizes_and_bleed_follow_the_pages_user_unit() {
+    fn box_sizes_bleed_and_images_follow_the_pages_user_unit() {
         let mut doc = Document::new_empty();
         let img = image(&mut doc, 600, 600);
         let p = page(&mut doc, "Im", img, "q 72 0 0 72 36 36 cm /Im Do Q");
@@ -671,7 +745,12 @@ mod tests {
             d.set(b"TrimBox".to_vec(), Object::Array(vec![1.into(), 1.into(), 611.into(), 791.into()]));
         })
         .unwrap();
-        let page = &inspect(&doc).pages[0];
+        let report = inspect(&doc);
+        // 600 px across 72 units of 2 pt (2 in) is 300 ppi, on a picture 50.8 mm wide.
+        let im = report.images.iter().find(|i| i.name == "Im").unwrap();
+        assert!((im.ppi - 300.0).abs() < 0.01, "{}", im.ppi);
+        assert!((im.size_mm[0] - 50.8).abs() < 0.01, "{:?}", im.size_mm);
+        let page = &report.pages[0];
         // 612 x 792 user units of 2 points each.
         assert!((page.media_mm[0] - 612.0 * 2.0 * 25.4 / 72.0).abs() < 1e-9, "{:?}", page.media_mm);
         assert!((page.bleed_margin_mm[0] - 2.0 * 25.4 / 72.0).abs() < 1e-9, "{:?}", page.bleed_margin_mm);
