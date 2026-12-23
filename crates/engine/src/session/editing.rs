@@ -1079,10 +1079,12 @@ fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_co
     let (before, after) = (pdfcraft_forms::fields(prev), pdfcraft_forms::fields(next));
     let mut lost: Vec<String> = Vec::new();
     for (name, given) in names {
-        let Some(old) = before.iter().find(|f| f.name == name && f.kind == FieldKind::Text) else { continue };
-        let Some(new) = after.iter().find(|f| f.name == name && f.kind == FieldKind::Text) else { continue };
-        if (given || field_rich_value(prev, old).is_some()) && field_rich_value(next, new).is_none() && !lost.iter().any(|n| n == name) {
-            lost.push(name.to_owned());
+        // Every text field of the name: a twin can hold the rich value the first one lacks.
+        for old in before.iter().filter(|f| f.name == name && f.kind == FieldKind::Text) {
+            let Some(new) = after.iter().find(|f| f.obj == old.obj && f.kind == FieldKind::Text) else { continue };
+            if (given || field_rich_value(prev, old).is_some()) && field_rich_value(next, new).is_none() && !lost.iter().any(|n| n == name) {
+                lost.push(name.to_owned());
+            }
         }
     }
     lost
