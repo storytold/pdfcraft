@@ -258,6 +258,22 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// A form can catch an unsupported database call without exposing its connection details.
+pub(crate) fn install_adbc(ctx: &mut Context) -> JsResult<()> {
+    fn unavailable(method: &'static str) -> NativeFunction {
+        NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let e = super::JsNativeError::error().with_message(format!("PdfCraft does not support ADBC.{method}")).into_opaque(ctx);
+            e.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(e.into()))
+        })
+    }
+    let adbc = ObjectInitializer::new(ctx)
+        .function(unavailable("getDataSourceList"), js_string!("getDataSourceList"), 0)
+        .function(unavailable("newConnection"), js_string!("newConnection"), 1)
+        .build();
+    ctx.register_global_property(js_string!("ADBC"), adbc, Attribute::WRITABLE | Attribute::CONFIGURABLE)
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -633,6 +649,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .property(js_string!("language"), s("ENU"), Attribute::READONLY)
         .build();
     ctx.register_global_property(js_string!("app"), app, rw)?;
+    install_adbc(ctx)?;
     let util = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(printf), js_string!("printf"), 1)
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
