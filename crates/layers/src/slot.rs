@@ -50,7 +50,8 @@ impl Shared {
     }
 
     /// The objects named more than once by `ocp` (the catalog's `/OCProperties`) and `config`
-    /// (its default configuration).
+    /// (its default configuration), or by any of the alternate configurations in `/Configs`.
+    /// When `/Order` is too large or too deep to read whole, everything counts as shared.
     pub(crate) fn of(doc: &Document, ocp: &Dict, config: &Dict) -> Self {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
@@ -62,23 +63,19 @@ impl Shared {
                 shared.insert(at);
             }
         };
+        let mut whole = true;
         note(ocp.get(b"OCGs"));
-        for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS"] {
-            note(config.get(key));
-        }
-        // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
-        for nested in order_arrays(doc, config.get(b"Order")) {
-            note(Some(&nested));
-        }
-        let applications = config.get(b"AS").map(|a| doc.resolve(a));
-        for application in applications.as_deref().and_then(Object::as_array).into_iter().flatten() {
-            note(Some(application));
-            if let Some(application) = doc.resolve(application).as_dict() {
-                note(application.get(b"OCGs"));
-                note(application.get(b"Category"));
+        whole &= note_config(doc, config, &mut note);
+        // The alternate configurations name lists the default one may name too.
+        let alternates = ocp.get(b"Configs").map(|c| doc.resolve(c));
+        let alternates = alternates.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
+        whole &= alternates.len() <= MAX_CONFIGS;
+        for alternate in alternates.iter().take(MAX_CONFIGS) {
+            if let Some(alternate) = doc.resolve(alternate).as_dict() {
+                whole &= note_config(doc, alternate, &mut note);
             }
         }
-        Self { all: false, objects: shared }
+        Self { all: !whole, objects: shared }
     }
 
     fn holds(&self, object: ObjRef) -> bool {
@@ -86,18 +83,44 @@ impl Shared {
     }
 }
 
+/// Notes the objects one configuration's entries, the arrays nested in its `/Order` and its usage
+/// applications' groups and categories name. Whether all of `/Order` was read.
+fn note_config(doc: &Document, config: &Dict, note: &mut impl FnMut(Option<&Object>)) -> bool {
+    for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS"] {
+        note(config.get(key));
+    }
+    // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
+    let (nested, whole) = order_arrays(doc, config.get(b"Order"));
+    for nested in nested {
+        note(Some(&nested));
+    }
+    let applications = config.get(b"AS").map(|a| doc.resolve(a));
+    for application in applications.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        note(Some(application));
+        if let Some(application) = doc.resolve(application).as_dict() {
+            note(application.get(b"OCGs"));
+            note(application.get(b"Category"));
+        }
+    }
+    whole
+}
+
 /// Most entries read from `/Order`, and how deep its arrays nest.
 const MAX_ORDER_ENTRIES: usize = 65_536;
 const MAX_ORDER_DEPTH: usize = 32;
+/// Most alternate configurations looked at.
+const MAX_CONFIGS: usize = 1024;
 
-/// The references to arrays that `order` (the `/Order` entry) holds at any depth of nesting.
-fn order_arrays(doc: &Document, order: Option<&Object>) -> Vec<Object> {
+/// The references to arrays that `order` (the `/Order` entry) holds at any depth of nesting, and
+/// whether all of `/Order` was read (not stopped by the entry or depth limit).
+fn order_arrays(doc: &Document, order: Option<&Object>) -> (Vec<Object>, bool) {
+    let mut whole = true;
     let mut found = Vec::new();
     let mut budget = MAX_ORDER_ENTRIES;
     let mut pending: Vec<(Arc<Object>, usize)> = order.map(|o| (doc.resolve(o), 0)).into_iter().collect();
     while let Some((array, depth)) = pending.pop() {
         for item in array.as_array().into_iter().flatten() {
-            let Some(rest) = budget.checked_sub(1) else { return found };
+            let Some(rest) = budget.checked_sub(1) else { return (found, false) };
             budget = rest;
             let inner = doc.resolve(item);
             if inner.as_array().is_none() {
@@ -108,10 +131,12 @@ fn order_arrays(doc: &Document, order: Option<&Object>) -> Vec<Object> {
             }
             if depth < MAX_ORDER_DEPTH {
                 pending.push((inner, depth + 1));
+            } else {
+                whole = false;
             }
         }
     }
-    found
+    (found, whole)
 }
 
 /// Where an indirect entry's value lives: `head` is the reference the entry holds, `at` the

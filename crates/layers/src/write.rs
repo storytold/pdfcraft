@@ -24,6 +24,7 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit)?;
         within_reach(&trial, layer, edit)?;
+        keeps_others(doc, &trial, layer)?;
     }
     apply(doc, layer, edit)
 }
@@ -36,6 +37,20 @@ fn within_reach(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), L
         let listed = state.is_some_and(|s| s.state_name().is_some());
         let read = config.as_ref().is_some_and(|c| auto::applies(doc, c, event.as_bytes(), event.as_bytes(), layer, &auto::OUTPUT));
         if listed && !read {
+            return Err(LayerError::OutputBeyondReaders(event));
+        }
+    }
+    Ok(())
+}
+
+/// Whether every other layer whose print or export state readers read in `before` is still read
+/// in `after`: listing `layer` can push another's usage application past the budget.
+fn keeps_others(before: &Document, after: &Document, layer: ObjRef) -> Result<(), LayerError> {
+    let (Some(old), Some(new)) = (default_config(before), default_config(after)) else { return Ok(()) };
+    for event in ["Print", "Export"] {
+        let was = auto::applied_groups(before, &old, event.as_bytes(), event.as_bytes(), &auto::OUTPUT);
+        let now = auto::applied_groups(after, &new, event.as_bytes(), event.as_bytes(), &auto::OUTPUT);
+        if was.iter().any(|g| *g != layer && !now.contains(g)) {
             return Err(LayerError::OutputBeyondReaders(event));
         }
     }
@@ -82,10 +97,13 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let mut group = Dict::new();
     group.set("Type", Object::name("OCG"));
     group.set("Name", Object::String(PdfString::text(name)));
-    let layer = doc.add(Object::Dict(group));
-    register(doc, root, layer)?;
+    // Built on a copy and kept only when the whole addition succeeds.
+    let mut staged = doc.clone();
+    let layer = staged.add(Object::Dict(group));
+    register(&mut staged, root, layer)?;
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
-    set_properties(doc, layer, &rest)?;
+    set_properties(&mut staged, layer, &rest)?;
+    *doc = staged;
     Ok(layer)
 }
 

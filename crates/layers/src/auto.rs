@@ -1,6 +1,8 @@
 //! Usage applications (`/AS`) of the default configuration (ISO 32000-2 §8.11.4.4), read within
 //! the limits of the code that applies them.
 
+use std::collections::HashSet;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 /// How much of `/AS` a reader looks at: applications, categories in each, and items (groups,
@@ -48,7 +50,13 @@ pub(crate) fn event_of(doc: &Document, application: &Dict) -> Option<Vec<u8>> {
 /// Whether an application in `config`'s `/AS` for `event` with `category` among its categories
 /// lists `layer`, so the group's usage for that category applies to it.
 pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u8], layer: ObjRef, caps: &Caps) -> bool {
-    let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return false };
+    applied_groups(doc, config, event, category, caps).contains(&layer)
+}
+
+/// The groups [`applies`] is true for.
+pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], category: &[u8], caps: &Caps) -> HashSet<ObjRef> {
+    let mut found = HashSet::new();
+    let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return found };
     let mut left = caps.items;
     for application in list.as_array().into_iter().flatten().take(caps.applications) {
         let application = doc.resolve(application);
@@ -66,12 +74,12 @@ pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u
         }
         let groups = doc.resolve(application.get(b"OCGs").unwrap_or(&Object::Null));
         for group in groups.as_array().into_iter().flatten() {
-            let Some(rest) = left.checked_sub(1) else { return false };
+            let Some(rest) = left.checked_sub(1) else { return found };
             left = rest;
-            if requested && group.as_ref() == Some(layer) {
-                return true;
+            if let (true, Some(group)) = (requested, group.as_ref()) {
+                found.insert(group);
             }
         }
     }
-    false
+    found
 }

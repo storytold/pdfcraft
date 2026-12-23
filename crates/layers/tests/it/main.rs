@@ -604,3 +604,134 @@ fn an_indirect_list_nested_in_the_order_is_copied_before_it_changes() {
     assert!(properties(&doc, l[0]).unwrap().visible);
     assert!(lists(&doc.get(inner), l[0]), "the list the order names is untouched");
 }
+
+#[test]
+fn an_order_too_large_to_read_makes_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    let mut order: Vec<Object> = vec![Object::Ref(l[0]); 65_536];
+    order.push(Object::Array(vec![Object::Ref(inner)]));
+    set_config(&mut doc, "Order", Object::Array(order));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(inner), l[0]), "a list the order may name is copied, not written through");
+}
+
+#[test]
+fn an_order_nested_too_deep_makes_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let inner = doc.add(refs(&l));
+    let mut nested = Object::Array(vec![Object::Ref(inner)]);
+    for _ in 0..40 {
+        // deeper than the 32 levels read
+        nested = Object::Array(vec![nested]);
+    }
+    set_config(&mut doc, "Order", Object::Array(vec![nested]));
+    set_config(&mut doc, "OFF", Object::Ref(inner));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(inner), l[0]));
+}
+
+#[test]
+fn a_list_an_alternate_configuration_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let mut alternate = Dict::new();
+    alternate.set("OFF", Object::Ref(off));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert!(lists(&doc.get(off), l[0]), "the alternate configuration still hides the layer");
+}
+
+#[test]
+fn a_refused_new_layer_leaves_the_document_as_it_was() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let views: Vec<Object> = (0..1024).map(|_| usage_application("View", "View", l[0])).collect();
+    set_config(&mut doc, "AS", Object::Array(views));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = add_layer(&mut doc, "Doors", &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn an_edit_that_pushes_another_layers_print_state_past_the_budget_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    let mut first = usage_application("Print", "Print", l[2]);
+    if let Object::Dict(d) = &mut first {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[2]); 65_533]));
+    }
+    let mut second = usage_application("Print", "Print", l[1]);
+    if let Object::Dict(d) = &mut second {
+        d.set("OCGs", Object::Array(vec![Object::Ref(l[1])]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![first, second]));
+    assert_eq!(auto_state_groups_for(&doc, l[1]), 1, "Doors is read before the edit");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+fn auto_state_groups_for(doc: &Document, layer: ObjRef) -> usize {
+    print_applications(doc).iter().flat_map(|(_, groups)| groups).filter(|g| **g == layer).count()
+}
+
+#[test]
+fn lists_an_alternate_configurations_order_and_applications_name_are_copied_too() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    let nested = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    set_config(&mut doc, "ON", Object::Ref(nested));
+    let mut alternate = Dict::new();
+    alternate.set("Order", Object::Array(vec![Object::Ref(off)]));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(off), l[0]), "the alternate's order names the list");
+
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let groups = doc.add(refs(&l));
+    let mut app = usage_application("Print", "Print", l[0]);
+    if let Object::Dict(d) = &mut app {
+        d.set("OCGs", Object::Ref(groups));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![app.clone()]));
+    let mut alternate = Dict::new();
+    alternate.set("AS", Object::Array(vec![app]));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate)]));
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    assert!(lists(&doc.get(groups), l[0]), "the alternate's application still lists the layer");
+}
+
+#[test]
+fn more_alternate_configurations_than_are_read_make_every_list_count_as_shared() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let mut alternate = Dict::new();
+    alternate.set("OFF", Object::Ref(off));
+    let mut configs = vec![Object::Null; 1024];
+    configs.push(Object::Dict(alternate));
+    set_ocp(&mut doc, "Configs", Object::Array(configs));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(off), l[0]));
+}
+
+#[test]
+fn an_export_state_that_pushes_other_layers_past_the_budget_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Windows", "Filler"], Dict::new(), true);
+    let mut first = usage_application("Export", "Export", l[3]);
+    let mut second = usage_application("Export", "Export", l[1]);
+    if let (Object::Dict(a), Object::Dict(b)) = (&mut first, &mut second) {
+        a.set("OCGs", Object::Array(vec![Object::Ref(l[3]); 65_533]));
+        b.set("OCGs", Object::Array(vec![Object::Ref(l[1]), Object::Ref(l[2])]));
+    }
+    set_config(&mut doc, "AS", Object::Array(vec![first, second]));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::Always), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Export")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
