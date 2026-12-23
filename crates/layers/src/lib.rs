@@ -87,6 +87,8 @@ pub enum LayerError {
     EmptyName,
     #[error("the document's usage applications are past what readers read, so the {0} state would not apply")]
     OutputBeyondReaders(&'static str),
+    #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
+    ViewBeyondReaders,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }

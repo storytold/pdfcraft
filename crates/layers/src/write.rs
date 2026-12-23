@@ -9,7 +9,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 use crate::auto;
 use crate::outputs::set_applied;
 use crate::slot::{DictSlot, Shared, Slot};
-use crate::{LayerEdit, LayerError, OutputState, default_config, require_layer};
+use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, require_layer};
 
 /// Change `layer`'s properties. Refused when `layer` is not listed in the catalog's
 /// `/OCProperties /OCGs`, a new name is empty, or a print or export state would land past the
@@ -57,6 +57,18 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef) -> Result<()
                 return Err(LayerError::OutputBeyondReaders(event));
             }
         }
+    }
+    let view = |doc: &Document, config: &Dict| auto::applied_groups(doc, config, b"View", b"View", &auto::VIEW);
+    let (was, now) = (view(before, &old), view(after, &new));
+    // Dropping an emptied application moves the ones after it up, into or out of the few View reads.
+    let changed = |g: &&ObjRef| **g != layer && was.contains(*g) != now.contains(*g);
+    let shows_by_state = |g: &ObjRef| {
+        let group = before.get(*g);
+        let usage = group.as_dict().map(|d| before.resolve(d.get(b"Usage").unwrap_or(&Object::Null)));
+        output_state(before, usage.as_ref().and_then(|u| u.as_dict()), b"View", b"ViewState") != OutputState::WhenVisible
+    };
+    if was.iter().chain(now.iter()).filter(changed).any(shows_by_state) {
+        return Err(LayerError::ViewBeyondReaders);
     }
     Ok(())
 }

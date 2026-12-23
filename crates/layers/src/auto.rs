@@ -22,12 +22,6 @@ pub(crate) const VIEW: Caps = Caps { applications: 256, categories: 16, items: 4
 /// share one budget, and a lone category name stands for an array of one.
 pub(crate) const OUTPUT: Caps = Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true };
 
-impl Caps {
-    pub(crate) const fn applications(&self) -> usize {
-        self.applications
-    }
-}
-
 /// The category names of `application`, within `caps` and the `left` items of its budget.
 pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: &mut usize) -> Vec<Vec<u8>> {
     let value = doc.resolve(application.get(b"Category").unwrap_or(&Object::Null));
@@ -63,8 +57,17 @@ pub(crate) fn applies(doc: &Document, config: &Dict, event: &[u8], category: &[u
 pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], category: &[u8], caps: &Caps) -> HashSet<ObjRef> {
     let mut found = HashSet::new();
     let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return found };
+    walk_applied(doc, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, group| {
+        found.insert(group);
+    });
+    found
+}
+
+/// Calls `visit` with each application and group of `list` that [`applies`] is true for, as many
+/// as a reader reads within `caps`.
+pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], category: &[u8], caps: &Caps, visit: &mut dyn FnMut(&Dict, ObjRef)) {
     let mut left = caps.items;
-    for application in list.as_array().into_iter().flatten().take(caps.applications) {
+    for application in list.iter().take(caps.applications) {
         let application = doc.resolve(application);
         let Some(application) = application.as_dict() else { continue };
         if event_of(doc, application).as_deref() != Some(event) {
@@ -80,12 +83,11 @@ pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], catego
         }
         let groups = doc.resolve(application.get(b"OCGs").unwrap_or(&Object::Null));
         for group in groups.as_array().into_iter().flatten() {
-            let Some(rest) = left.checked_sub(1) else { return found };
+            let Some(rest) = left.checked_sub(1) else { return };
             left = rest;
             if let (true, Some(group)) = (requested, group.as_ref()) {
-                found.insert(group);
+                visit(application, group);
             }
         }
     }
-    found
 }

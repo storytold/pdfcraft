@@ -850,3 +850,45 @@ fn the_entries_read_for_all_the_alternates_share_one_budget() {
     set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
     assert!(lists(&doc.get(off), l[0]), "70,000 entries are more than are read, so every list counts as shared");
 }
+
+#[test]
+fn a_layer_listed_only_past_the_budget_does_not_stop_the_readable_application_taking_it() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    // 1 + 65,533 + 1 = 65,535 items read of the second, so Walls (the 65,536th item's group) is past it.
+    let first = print_application("Print", vec![l[1]]);
+    let mut groups = vec![l[1]; 65_533];
+    groups.push(l[0]);
+    let second = print_application("Print", groups);
+    set_config(&mut doc, "AS", Object::Array(vec![first, second]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "second is out of reach");
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert!(print_applications(&doc)[0].1.contains(&l[0]), "the readable application gains it");
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+}
+
+#[test]
+fn an_edit_that_moves_a_view_state_into_the_few_applications_readers_read_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    view_state_off(&mut doc, l[1]);
+    // Walls' own Print application is application 0; Doors' view one is the 257th, out of the 256 read.
+    let mut apps = vec![print_application("Print", vec![l[0]])];
+    apps.extend((0..255).map(|_| Object::Null));
+    apps.push(usage_application("View", "View", l[1]));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    assert!(properties(&doc, l[1]).unwrap().visible, "Doors' view state is out of reach");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::ViewBeyondReaders));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn a_shift_in_the_view_applications_is_allowed_for_a_layer_with_no_view_state() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut apps = vec![print_application("Print", vec![l[0]])];
+    apps.extend((0..255).map(|_| Object::Null));
+    apps.push(usage_application("View", "View", l[1]));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Ok(()), "Doors has no view state for the shift to change");
+}
