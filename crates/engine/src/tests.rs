@@ -11594,6 +11594,31 @@ fn shown(s: &Session, id: DocId, page: usize) -> pdfcraft_render::RenderedPage {
     }
 }
 
+/// Strokes are read up to a budget. A dictionary that opening passes over takes its share as it does after an edit, so
+/// the drawings after it keep, or go without, their strokes alike.
+#[test]
+fn an_entry_that_is_no_annotation_spends_the_ink_budget_alike() {
+    let long = "0 ".repeat(1 << 20);
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >> endobj
+4 0 obj << /Type /Font /Subtype /Ink /Rect [0 0 9 9] /InkList [{}] >> endobj
+5 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [[30 30 100 110]] >> endobj
+6 0 obj [{long}] endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        "6 0 R ".repeat(20)
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("ink.pdf", None, Arc::new(pdf.into_bytes()), None).expect("opens");
+    let strokes = |s: &Session| s.get(id).unwrap().info.annotations.iter().find(|a| a.index == 1).map(|a| a.strokes.clone()).unwrap();
+    let opened = strokes(&s);
+    s.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "seen".into() }).expect("applies");
+    assert_eq!(strokes(&s), opened);
+}
+
 /// An ink drawing is picked by its strokes and line width: the list read when the file opens and the one read after a
 /// comment edit give the same ones.
 #[test]

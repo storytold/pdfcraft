@@ -226,6 +226,12 @@ impl<'a> Inspector<'a> {
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
             let Some(d) = self.dict(a) else { continue };
+            // Read before anything is passed over: after an edit `pdfcraft_annot::summaries` spends the budget on every
+            // drawing, so both run out at the same one.
+            let strokes = match d.get(b"InkList").map(|o| self.resolve(o)) {
+                Ok(Object::Array(list)) if self.name(d, b"Subtype").as_deref() == Some("Ink") => self.pick_strokes(list, &mut ink),
+                _ => Vec::new(),
+            };
             // An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166):
             // a font or other dictionary a page lists among its annotations isn't one, and neither is
             // one whose `/Type` isn't a name at all. A null or dangling `/Type` counts as absent
@@ -322,11 +328,6 @@ impl<'a> Inspector<'a> {
             let (points, text_box) = match self.callout(d, rect) {
                 Some((lead, text_box)) if subtype == "FreeText" => (lead, Some(text_box)),
                 _ => (points, None),
-            };
-            // Keep in step with `pdfcraft_annot::summaries`.
-            let strokes = match d.get(b"InkList").map(|o| self.resolve(o)) {
-                Ok(Object::Array(list)) if subtype == "Ink" => self.pick_strokes(list, &mut ink),
-                _ => Vec::new(),
             };
             let line_width = self.border_width(d);
             // Only the comment's own pop-up: a pop-up annotation whose /Parent, if any, is a

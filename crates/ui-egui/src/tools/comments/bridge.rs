@@ -317,8 +317,10 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
         strokes,
         color: a.color.map_or([255, 240, 0], rgb8),
         opacity: 1.0,
-        // As drawn: in the page's user space, which `/UserUnit` scales.
-        stroke_width: (map.to_doc(a.page, [1.0, 0.0]) - map.to_doc(a.page, [0.0, 0.0])).hypot() * f64::from(a.line_width),
+        // As drawn: in the page's user space, which `/UserUnit` scales. No wider than its box, so a file's huge width
+        // doesn't take every press on the page.
+        stroke_width: ((map.to_doc(a.page, [1.0, 0.0]) - map.to_doc(a.page, [0.0, 0.0])).hypot() * f64::from(a.line_width))
+            .min(rect.width().hypot(rect.height())),
         text: a.contents.clone().unwrap_or_default(),
         locked: a.locked || !allowed,
         aspect: drawn_signature.then(|| rect.width() / rect.height()),
@@ -356,13 +358,15 @@ pub(crate) fn annotations(info: &DocInfo, map: &PageMap<'_>, tool: QuickTool, al
     shown.into_iter().filter_map(|(i, a)| marked(map, a, members.get(&i).map_or(&[][..], Vec::as_slice), allowed)).collect()
 }
 
-fn marker_boxes(map: &PageMap<'_>, anns: &[Marked], icon_side: f64) -> Vec<(AnnotationId, Rect)> {
+/// The markers of the commented text markup among `anns`, in document units, an `icon_side` square.
+pub(crate) fn markers(map: &PageMap<'_>, anns: &[Marked], icon_side: f64) -> Vec<(AnnotationId, Rect)> {
     anns.iter().filter_map(|a| marker_rect(a, map.page_rect(a.page)?, icon_side).map(|r| (a.id, r))).collect()
 }
 
-/// The markers of commented text markup, in document units, an `icon_side` square.
-pub(crate) fn markers(info: &DocInfo, map: &PageMap<'_>, icon_side: f64) -> Vec<(AnnotationId, Rect)> {
-    marker_boxes(map, &annotations(info, map, QuickTool::Select, true), icon_side)
+/// Whether `tool` reaches the comment `id`, as [`annotations`] lists it.
+pub(super) fn reaches(info: &DocInfo, tool: QuickTool, id: AnnotationId) -> bool {
+    let (page, index) = key_of(id);
+    reach(tool).is_some_and(|takes| engine(info, page, index).is_some_and(takes))
 }
 
 /// Whether `tool` shows tips at all: not with Fill & Sign, whose placement stays clear, and not while drawing
@@ -399,9 +403,11 @@ pub(crate) fn tips(info: &DocInfo, prefs: &CommentPrefs, tool: QuickTool) -> Vec
 
 /// How far from a comment a press still takes it, in screen points: first what lies right under the pointer, a handle
 /// at its drawn size, then the nearest within the theme's reach. So a thin line is picked beside it, and what the
-/// pointer is on always goes before what is only near.
+/// pointer is on always goes before what is only near. A text markup is picked within `slop` alone: beside it the text
+/// goes first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Reach {
+    pub slop: f32,
     pub on: f32,
     pub near: f32,
 }
@@ -409,43 +415,49 @@ pub(crate) struct Reach {
 impl Reach {
     /// The reach `env`'s theme gives.
     pub(crate) fn of(env: &Env) -> Self {
-        let on = env.tokens.size.hit.slop.max(env.tokens.size.handle.md / 2.0);
-        Self { on, near: env.hit_reach().max(on) }
+        let slop = env.tokens.size.hit.slop;
+        let on = slop.max(env.tokens.size.handle.md / 2.0);
+        Self { slop, on, near: env.hit_reach().max(on) }
     }
 
     /// The reach, in screen points, at which a press at `at` takes one of `anns` (a handle of the last of `selected`,
-    /// or a body): `on`, else the least up to `near` that finds one, so of two near ones the nearer is taken. Hover,
-    /// cursor and press all ask here, so they agree.
+    /// or a body): `on`, else the least up to `near` that finds one, so of two near ones the nearer is taken. `slop`
+    /// for a text markup, or where there is none. Hover, cursor and press all ask here, so they agree.
     pub(crate) fn at(self, map: &PageMap<'_>, anns: &[Marked], selected: &[AnnotationId], at: Point, icon_side: f64) -> f32 {
         let primary = selected.last().map_or(&[][..], std::slice::from_ref);
-        let finds = |reach: f32| hit(anns, primary, at, map.doc_len(reach), icon_side).is_some();
-        if finds(self.on) {
-            return self.on;
+        // A long drawing is measured once here, and again below only when it is near.
+        let far = map.doc_len(self.near);
+        let close: Vec<Marked> = anns.iter().filter(|a| hit(std::slice::from_ref(*a), primary, at, far, icon_side).is_some()).cloned().collect();
+        if close.is_empty() {
+            return self.slop;
         }
-        if !finds(self.near) {
-            return self.near;
+        let finds = |reach: f32| hit(&close, primary, at, map.doc_len(reach), icon_side);
+        let mut found = self.on;
+        if finds(self.on).is_none() {
+            let mut misses = self.on;
+            found = self.near;
+            while found - misses > 0.02 {
+                let between = (misses + found) / 2.0;
+                if finds(between).is_some() { found = between } else { misses = between }
+            }
         }
-        let (mut misses, mut found) = (self.on, self.near);
-        while found - misses > 0.02 {
-            let between = (misses + found) / 2.0;
-            if finds(between) { found = between } else { misses = between }
+        match finds(found) {
+            Some(AnnotationHit::Body(id)) if close.iter().any(|a| a.id == id && a.kind.is_markup()) => self.slop,
+            _ => found,
         }
-        found
     }
 }
 
-/// The comment a press at `at` takes, with `selected` selected: the one whose handle it takes, else the one the pointer
-/// is on, else the nearest.
+/// The comment a press at `at` takes, with `selected` selected and the tolerance [`Reach::at`] gives there, in page
+/// units: the one whose handle it takes, else the one the pointer is on, else the nearest.
 pub(super) fn pick(
-    map: &PageMap<'_>,
     anns: &[Marked],
     selected: &[AnnotationId],
     at: Point,
-    reach: Reach,
+    tolerance: f64,
     icon_side: f64,
     markers: &[(AnnotationId, Rect)],
 ) -> Option<AnnotationId> {
-    let tolerance = map.doc_len(reach.at(map, anns, selected, at, icon_side));
     let primary = selected.last().map_or(&[][..], std::slice::from_ref);
     match hit(anns, primary, at, tolerance, icon_side) {
         Some(AnnotationHit::Handle(id, _)) => Some(id),
@@ -474,8 +486,9 @@ pub(crate) fn parts(
     let Some(page) = map.page_at(screen) else { return Vec::new() };
     let Some(at) = map.to_page(page, screen) else { return Vec::new() };
     let anns: Vec<Marked> = annotations(info, map, QuickTool::Select, true).into_iter().filter(|a| a.page == page).collect();
-    let markers = marker_boxes(map, &anns, icon_side);
-    let Some(id) = pick(map, &anns, &annotate.selected, at, reach, icon_side, &markers) else { return Vec::new() };
+    let markers = markers(map, &anns, icon_side);
+    let tolerance = map.doc_len(reach.at(map, &anns, &annotate.selected, at, icon_side));
+    let Some(id) = pick(&anns, &annotate.selected, at, tolerance, icon_side, &markers) else { return Vec::new() };
     let Some(found) = anns.iter().find(|a| a.id == id) else { return Vec::new() };
     // A markup's lines, or its box when it has none (a highlight with no /QuadPoints is picked by its box too).
     let lines: Vec<Rect> = if found.kind.is_markup() { found.points.chunks(4).filter_map(bounds).collect() } else { Vec::new() };
@@ -496,7 +509,6 @@ pub(crate) fn parts(
         .iter()
         .filter_map(|r| Some(egui::Rect::from_two_pos(map.to_screen(page, Point::new(r.x0, r.y0))?, map.to_screen(page, Point::new(r.x1, r.y1))?)))
         .collect();
-    let tolerance = map.doc_len(reach.at(map, &anns, &annotate.selected, at, icon_side));
     let icon = match annotate.cursor_at(at, tolerance, icon_side) {
         Cursor::System(icon) => icon,
         _ => CursorIcon::Default,

@@ -44,9 +44,8 @@ pub(crate) fn show(
     hover: Hover,
 ) {
     let map = PageMap::new(info, body.pages, rotation, body.view);
-    let all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);
-    let reached = bridge::annotations(info, &map, tool, hover.allowed);
-    let markers = bridge::markers(info, &map, hover.pick.1);
+    let mut all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);
+    let markers = bridge::markers(&map, &all, hover.pick.1);
     let in_flight = session.comments.tool.in_flight();
     let selected: Vec<AnnotationId> = session
         .comments
@@ -61,7 +60,8 @@ pub(crate) fn show(
         .collect();
     let idle = in_flight.is_none() && session.comments.tool.drawing().is_empty() && !body.pass.is_some_and(|p| p.press.phase.is_press());
     for page in body.pages {
-        let mut on_page: Vec<Marked> = all.iter().filter(|a| a.page == page.page).cloned().collect();
+        let (mut on_page, rest): (Vec<Marked>, Vec<Marked>) = std::mem::take(&mut all).into_iter().partition(|a| a.page == page.page);
+        all = rest;
         // The settling strokes are drawn by the overlay until their page is drawn again; their ids sit at the top of
         // the id space, which `id_of(page, index)` never reaches.
         let mut settling_ids = Vec::new();
@@ -80,7 +80,8 @@ pub(crate) fn show(
         let Some(at) = hover.pointer.filter(|p| idle && page.rect.contains(*p)) else { continue };
         let at = body.view.to_doc(at);
         let (reach, icon_side) = hover.pick;
-        let under = bridge::pick(&map, &on_page, &selected, at, reach, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
+        let tolerance = map.doc_len(reach.at(&map, &on_page, &selected, at, icon_side));
+        let under = bridge::pick(&on_page, &selected, at, tolerance, icon_side, &markers).and_then(|id| on_page.iter().find(|a| a.id == id));
         if let Some(a) = under
             && let (page_of, index) = bridge::key_of(a.id)
             && info.annotations.iter().any(|e| e.page == page_of && e.index == index && e.subtype == "Redact")
@@ -88,7 +89,7 @@ pub(crate) fn show(
             RedactionHover::new(redact_areas(&map, info, page_of, index), redaction_fill(hover.redact)).show_at(ui, body.rect);
         }
         let shape = under
-            .filter(|a| !selected.contains(&a.id) && matches!(tool, QuickTool::Select | QuickTool::Fill(_)) && reached.iter().any(|r| r.id == a.id))
+            .filter(|a| !selected.contains(&a.id) && matches!(tool, QuickTool::Select | QuickTool::Fill(_)) && bridge::reaches(info, tool, a.id))
             .map(|a| hover_shape(a, &markers, icon_side));
         HoverOutline::new(tl!("Comment under the pointer"), shape).show(ui);
     }
