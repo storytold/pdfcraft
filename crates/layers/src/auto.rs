@@ -22,6 +22,12 @@ pub(crate) const VIEW: Caps = Caps { applications: 256, categories: 16, items: 4
 /// share one budget, and a lone category name stands for an array of one.
 pub(crate) const OUTPUT: Caps = Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true };
 
+impl Caps {
+    pub(crate) const fn applications(&self) -> usize {
+        self.applications
+    }
+}
+
 /// The category names of `application`, within `caps` and the `left` items of its budget.
 pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: &mut usize) -> Vec<Vec<u8>> {
     let value = doc.resolve(application.get(b"Category").unwrap_or(&Object::Null));

@@ -20,7 +20,7 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
         return Err(LayerError::EmptyName);
     }
     require_layer(doc, layer)?;
-    if edit.lists_outputs() {
+    if edit.sets_outputs() {
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit)?;
         within_reach(&trial, layer, edit)?;
@@ -43,15 +43,19 @@ fn within_reach(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), L
     Ok(())
 }
 
-/// Whether every other layer whose print or export state readers read in `before` is still read
-/// in `after`: listing `layer` can push another's usage application past the budget.
+/// Whether every other layer keeps the recommendations readers read for it: listing or unlisting
+/// `layer` can push another's usage application past the budget, or free budget for one that was
+/// out of reach. Print reads the Print, View and Export categories of a Print application.
 fn keeps_others(before: &Document, after: &Document, layer: ObjRef) -> Result<(), LayerError> {
     let (Some(old), Some(new)) = (default_config(before), default_config(after)) else { return Ok(()) };
-    for event in ["Print", "Export"] {
-        let was = auto::applied_groups(before, &old, event.as_bytes(), event.as_bytes(), &auto::OUTPUT);
-        let now = auto::applied_groups(after, &new, event.as_bytes(), event.as_bytes(), &auto::OUTPUT);
-        if was.iter().any(|g| *g != layer && !now.contains(g)) {
-            return Err(LayerError::OutputBeyondReaders(event));
+    let reads: [(&'static str, &[&[u8]]); 2] = [("Print", &[b"Print", b"View", b"Export"]), ("Export", &[b"Export"])];
+    for (event, categories) in reads {
+        for category in categories {
+            let was = auto::applied_groups(before, &old, event.as_bytes(), category, &auto::OUTPUT);
+            let now = auto::applied_groups(after, &new, event.as_bytes(), category, &auto::OUTPUT);
+            if was.iter().any(|g| *g != layer && !now.contains(g)) || now.iter().any(|g| *g != layer && !was.contains(g)) {
+                return Err(LayerError::OutputBeyondReaders(event));
+            }
         }
     }
     Ok(())
@@ -67,8 +71,8 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), Laye
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict, &config.dict);
+    let shared = Shared::of(doc, &ocp.dict);
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
         return Ok(());
@@ -113,8 +117,8 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef) -> Result<(), Layer
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict, &config.dict);
+    let shared = Shared::of(doc, &ocp.dict);
+    let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared);
     let earlier = earlier_layers(&ocgs.value);
     push(&mut ocgs.value, me.clone());

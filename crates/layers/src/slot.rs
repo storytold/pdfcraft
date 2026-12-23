@@ -49,10 +49,12 @@ impl Shared {
         Self { all: true, objects: HashSet::new() }
     }
 
-    /// The objects named more than once by `ocp` (the catalog's `/OCProperties`) and `config`
-    /// (its default configuration), or by any of the alternate configurations in `/Configs`.
-    /// When `/Order` is too large or too deep to read whole, everything counts as shared.
-    pub(crate) fn of(doc: &Document, ocp: &Dict, config: &Dict) -> Self {
+    /// The objects named more than once by `ocp` (the catalog's `/OCProperties`), its default
+    /// configuration `/D` and its alternate configurations in `/Configs`, the configurations
+    /// themselves included. When `/Order` is too large or too deep to read whole, or the
+    /// entries to read run past one budget for all the configurations, everything counts as
+    /// shared.
+    pub(crate) fn of(doc: &Document, ocp: &Dict) -> Self {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
         let mut note = |entry: Option<&Object>| {
@@ -64,15 +66,22 @@ impl Shared {
             }
         };
         let mut whole = true;
+        let mut budget = MAX_ORDER_ENTRIES;
         note(ocp.get(b"OCGs"));
-        whole &= note_config(doc, config, &mut note);
+        note(ocp.get(b"D"));
+        if let Some(config) = ocp.get(b"D").map(|d| doc.resolve(d))
+            && let Some(config) = config.as_dict()
+        {
+            whole &= note_config(doc, config, &mut note, &mut budget);
+        }
         // The alternate configurations name lists the default one may name too.
         let alternates = ocp.get(b"Configs").map(|c| doc.resolve(c));
         let alternates = alternates.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
         whole &= alternates.len() <= MAX_CONFIGS;
         for alternate in alternates.iter().take(MAX_CONFIGS) {
+            note(Some(alternate));
             if let Some(alternate) = doc.resolve(alternate).as_dict() {
-                whole &= note_config(doc, alternate, &mut note);
+                whole &= note_config(doc, alternate, &mut note, &mut budget);
             }
         }
         Self { all: !whole, objects: shared }
@@ -83,23 +92,30 @@ impl Shared {
     }
 }
 
-/// Notes the objects one configuration's entries, the arrays nested in its `/Order` and its usage
-/// applications' groups and categories name. Whether all of `/Order` was read.
-fn note_config(doc: &Document, config: &Dict, note: &mut impl FnMut(Option<&Object>)) -> bool {
-    for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS"] {
+/// Notes the objects one configuration's entries, the arrays nested in its `/Order`, its radio
+/// button groups and its usage applications' groups and categories name, spending `budget` on the
+/// entries it reads. Whether all of it was read.
+fn note_config(doc: &Document, config: &Dict, note: &mut impl FnMut(Option<&Object>), budget: &mut usize) -> bool {
+    for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS", b"RBGroups"] {
         note(config.get(key));
     }
     // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
-    let (nested, whole) = order_arrays(doc, config.get(b"Order"));
+    let (nested, whole) = order_arrays(doc, config.get(b"Order"), budget);
     for nested in nested {
         note(Some(&nested));
     }
-    let applications = config.get(b"AS").map(|a| doc.resolve(a));
-    for application in applications.as_deref().and_then(Object::as_array).into_iter().flatten() {
-        note(Some(application));
-        if let Some(application) = doc.resolve(application).as_dict() {
-            note(application.get(b"OCGs"));
-            note(application.get(b"Category"));
+    for key in [&b"RBGroups"[..], b"AS"] {
+        let entries = config.get(key).map(|a| doc.resolve(a));
+        for entry in entries.as_deref().and_then(Object::as_array).into_iter().flatten() {
+            let Some(rest) = budget.checked_sub(1) else { return false };
+            *budget = rest;
+            note(Some(entry));
+            if key == b"AS"
+                && let Some(application) = doc.resolve(entry).as_dict()
+            {
+                note(application.get(b"OCGs"));
+                note(application.get(b"Category"));
+            }
         }
     }
     whole
@@ -113,15 +129,14 @@ const MAX_CONFIGS: usize = 1024;
 
 /// The references to arrays that `order` (the `/Order` entry) holds at any depth of nesting, and
 /// whether all of `/Order` was read (not stopped by the entry or depth limit).
-fn order_arrays(doc: &Document, order: Option<&Object>) -> (Vec<Object>, bool) {
+fn order_arrays(doc: &Document, order: Option<&Object>, budget: &mut usize) -> (Vec<Object>, bool) {
     let mut whole = true;
     let mut found = Vec::new();
-    let mut budget = MAX_ORDER_ENTRIES;
     let mut pending: Vec<(Arc<Object>, usize)> = order.map(|o| (doc.resolve(o), 0)).into_iter().collect();
     while let Some((array, depth)) = pending.pop() {
         for item in array.as_array().into_iter().flatten() {
             let Some(rest) = budget.checked_sub(1) else { return (found, false) };
-            budget = rest;
+            *budget = rest;
             let inner = doc.resolve(item);
             if inner.as_array().is_none() {
                 continue;
