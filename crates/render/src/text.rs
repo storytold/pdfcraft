@@ -817,11 +817,13 @@ impl PageText {
         // A strip narrower than a line is high is a gutter between lines: the layout joins no line across
         // the gutter of two columns. With as many lines' words on both sides of it as lines end before it
         // or start after it, it is a word gap, which two lines of a justified paragraph may leave in the
-        // same place.
+        // same place. One that ends at `x1`, where the pointer is, is the white beside a line: the pointer is
+        // in it, not past it.
         let wide_enough = |g0: f32, g1: f32| {
             let count = |side: &dyn Fn(f32, f32) -> bool| inks.iter().filter(|&&(l, r)| side(l, r)).count();
             let (across, before, after) = (count(&|l, r| l < g0 && r > g1), count(&|_, r| r <= g0), count(&|l, _| l >= g1));
-            g1 - g0 >= width || (g1 - g0 >= narrowest && across < before.min(after))
+            let passed = if x1 > x0 { g1 < hi } else { g0 > lo };
+            g1 - g0 >= width || (g1 - g0 >= narrowest && passed && across < before.min(after))
         };
         let mut covered = lo;
         for (s0, s1) in spans {

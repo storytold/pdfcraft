@@ -2313,19 +2313,24 @@ fn column(v: &mut Vec<TextGlyph>, lines: &[&str], x: f32, y: f32) {
 }
 
 /// Two columns of running text whose paragraphs start level (#3682): the second paragraph of the left column
-/// reads before the right column, and is no row with the paragraph beside it.
+/// reads before the right column, and is no row with the paragraph beside it. Neither are three paragraphs level with
+/// three, nor two of which one starts level though the text above it ends a line higher.
 #[test]
 fn paragraphs_level_across_a_gutter_are_no_rows() {
     let a = ["The first paragraph of the", "left column takes up three", "lines of running text and"];
     let b = ["the second one starts level", "with a paragraph beside it", "across the columns' gutter"];
     let c = ["The right column has a first", "paragraph too, and it reads", "after the whole left column"];
     let d = ["and so does its second, which", "starts where the left one's", "second paragraph starts too."];
-    let mut v = Vec::new();
-    column(&mut v, &a, 10.0, 10.0);
-    column(&mut v, &b, 10.0, 58.0);
-    column(&mut v, &c, 200.0, 10.0);
-    column(&mut v, &d, 200.0, 58.0);
-    assert_eq!(layout(v).plain_text(), [a, b, c, d].concat().join("\n"));
+    let pages: [[Vec<&[&str]>; 2]; 3] = [[vec![&a, &b], vec![&c, &d]], [vec![&a, &b, &a], vec![&c, &d, &c]], [vec![&a, &b], vec![&c[..2], &d]]];
+    for page in pages {
+        let mut v = Vec::new();
+        for (paragraphs, x) in page.iter().zip([10.0, 200.0]) {
+            for (row, lines) in paragraphs.iter().enumerate() {
+                column(&mut v, lines, x, 10.0 + 48.0 * row as f32);
+            }
+        }
+        assert_eq!(layout(v).plain_text(), page.concat().concat().join("\n"));
+    }
 }
 
 /// A figure in the left column leaves a gap of five lines above its caption, and the right column's second
@@ -2754,6 +2759,27 @@ fn the_white_beside_a_line_is_its_columns_until_the_gutter_is_crossed() {
     assert!(!t.beside_column(pear, 60.0, 43.0), "between two cells");
 }
 
+/// A column of text whose left edge is at `text`, and at `formula` one with a paragraph's last line and a formula, in
+/// pieces at several heights, its number alone at the column's right edge: no running text there tells the gutter from
+/// the space between cells.
+fn column_beside_a_formula(text: f32, formula: f32) -> PageText {
+    let mut v = Vec::new();
+    column(&mut v, &NARROW_COLUMNS.1, text, 10.0);
+    for (s, x, y) in [("ends like this:", 0.0, 10.0), ("a =", 28.0, 39.0), ("x + y", 64.0, 32.0), ("2", 76.0, 46.0), ("(7)", 132.0, 39.0)] {
+        word(&mut v, s, formula + x, y, 6.0);
+    }
+    layout(v)
+}
+
+/// The white between a line and the pointer is no gutter that the pointer has passed: a drag let go in the gutter
+/// beside a formula of the next column takes none of it.
+#[test]
+fn a_drag_let_go_in_the_gutter_beside_a_formula_stays_in_its_column() {
+    let t = column_beside_a_formula(10.0, 172.0);
+    let (from, to) = (t.nearest(41.0, 27.0).expect("a glyph"), t.nearest(159.0, 51.0).expect("a glyph"));
+    assert_eq!(t.visual_between(from, to, Some(167.0)), None);
+}
+
 /// The glyphs of two formulas as a typesetter draws them, each as its left edge, top, width and height in tenths
 /// of a point: one in the left column, a row of three fractions with its number "(5)" at the column's edge, and
 /// one in the right column, with its number at that column's edge. Numerators stand above the baseline,
@@ -2930,9 +2956,8 @@ const LOCALITY_TABLE: [(f32, f32, f32, &str); 44] = [
     (428.0, 451.0, 722.0, "xxxxxxx"),
 ];
 
-/// The cells of a table's rows several lines long, with a gutter between its columns: the next row goes on beside
-/// the cell just read, so the cell level with it is the next cell of its row, though it is right of a gutter and
-/// the cell just read is short.
+/// A table whose cells are several lines long, with a gutter between its columns: its rows start level in every
+/// column, one after the other, and each is read before the next, as it was before gutters were looked for.
 #[test]
 fn table_cells_several_lines_long_read_by_rows() {
     let mut v = Vec::new();
@@ -2943,9 +2968,14 @@ fn table_cells_several_lines_long_read_by_rows() {
         }
     }
     let t = layout(v);
-    // Where each line starts reading.
-    let at = |x0: f32, y: f32| t.glyphs.iter().position(|g| g.rect[0] == x0 && g.rect[1] == y).unwrap_or_else(|| panic!("a line at {x0}, {y}"));
-    assert!(at(428.0, 542.0) < at(219.0, 578.0), "the collector of a row is read before the age in the next row");
+    // The row and column of each cell, in the order they are read. A cell starts where a line of the first column does
+    // that has no other right above it.
+    let rows = [506.0, 542.0, 578.0, 605.0, 632.0, 659.0, 686.0, 713.0];
+    let cell = |g: &TextGlyph| (rows.iter().rposition(|&y| y <= g.rect[1]), [46.0, 219.0, 428.0].iter().rposition(|&x| x <= g.rect[0]));
+    let mut read: Vec<_> = t.glyphs.iter().map(cell).collect();
+    read.dedup();
+    let want: Vec<_> = (0..rows.len()).flat_map(|row| (0..3).map(move |column| (Some(row), Some(column)))).collect();
+    assert_eq!(read, want);
 }
 
 /// Empty paragraphs drawn as runs of spaces, level with each other across the gutter, are no table rows: the left
