@@ -479,6 +479,8 @@ fn js_number(v: f64) -> String {
 
 /// Mirror the native forms range rule in a mixed Validate script. Only a failure
 /// changes rc, so a previous rejection cannot accidentally be cleared.
+/// As in the native forms parser (`parse_validate`), an enabled bound that fails to convert
+/// to a finite number deliberately raises an error instead of counting as missing.
 fn af_range_validate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let bound = |flag, position, ctx: &mut Context| -> JsResult<Option<f64>> {
         if !arg(args, flag).to_boolean() {
