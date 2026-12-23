@@ -460,10 +460,10 @@ fn console_visibility_requests_report_the_missing_action() {
     for (error, result, lines) in [(acro.error, acro.result, acro.console), (xfa.error, xfa.result, xfa.console)] {
         assert_eq!(error, None);
         assert_eq!(result.as_deref(), Some("42"));
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        assert!(lines[0].contains("console.show"));
-        assert_eq!(lines[1], "running");
-        assert!(lines[2].contains("console.hide"));
+        assert_eq!(
+            lines,
+            ["console.show cannot change the console window in PdfCraft", "running", "console.hide cannot change the console window in PdfCraft",]
+        );
     }
 }
 
