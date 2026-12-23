@@ -1329,6 +1329,45 @@ fn a_reply_follows_the_comment_of_that_name_on_its_own_page() {
     assert_eq!(answered(&noted), own, "FDF without the notes");
 }
 
+/// A reply may bear its parent's name on another page (a file that gets the page wrong, or a
+/// paste onto one page): it answers the other comment, never itself, and a record that is not
+/// placed is nobody's parent.
+#[test]
+fn a_reply_bearing_its_parents_name_answers_the_parent() {
+    let note = r#"<text page="0" name="a" rect="10,10,30,30"><contents>note</contents></text>"#;
+    let reply = r#"<text page="1" name="a" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    let file = |annots: &[&str]| format!("<xfdf><annots>{}</annots></xfdf>", annots.concat());
+    let check = |doc: &Document, case: &str| {
+        let notes = summaries(doc);
+        let find = |text: &str| notes.iter().find(|s| s.contents.as_deref() == Some(text)).unwrap();
+        assert_eq!(find("reply").parent, Some((find("note").page, find("note").index)), "{case}");
+    };
+    for annots in [[note, reply], [reply, note]] {
+        let mut doc = blank();
+        import(&mut doc, file(&annots).as_bytes()).unwrap();
+        check(&doc, "XFDF");
+        let mut pasted = blank();
+        import_comments(&mut pasted, &file(&annots), Some(0), Some("copy"), None).unwrap();
+        check(&pasted, "copies");
+    }
+
+    // A record of an unknown kind takes a position in the file but is not copied.
+    let skipped = r#"<unknown page="0" name="a"/>"#;
+    let answer = r#"<text page="0" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    let mut pasted = blank();
+    import_comments(&mut pasted, &file(&[skipped, note, answer]), Some(0), Some("copy"), None).unwrap();
+    check(&pasted, "after a skipped record");
+
+    let mut noted = blank();
+    import(&mut noted, file(&[note]).as_bytes()).unwrap();
+    let fdf = fdf_with(
+        "/Annots [2 0 R]",
+        &["<< /Subtype /Text /Rect [10 10 30 30] /NM (a) /Contents (reply) /Page 1 /IRT 3 0 R >>".into(), "<< /Subtype /Text /NM (a) >>".into()],
+    );
+    import(&mut noted, &fdf).unwrap();
+    check(&noted, "FDF, the note in the document");
+}
+
 #[test]
 fn indirectly_named_protected_comments_and_popups_are_not_replaced() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="n1" rect="0,0,1,1" flags="invisible,hidden,noview,print"><contents>Updated</contents></redact></annots></xfdf>"#;

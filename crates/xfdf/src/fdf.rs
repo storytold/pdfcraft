@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_by_name, find_on_page, place};
+use super::xfdf::{add_popup, apply_values, find_on_page, find_other, place};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -605,8 +605,9 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     }
     for (r, (page, parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name: on
-        // the reply's page first, as names repeat across pages.
-        let named = |nm: String| find_on_page(doc, page, &nm).or_else(|| find_by_name(doc, &nm));
+        // the reply's page first, as names repeat across pages. The reply may bear that name
+        // too, and is passed over.
+        let named = |nm: String| find_on_page(doc, page, &nm, Some(r)).or_else(|| find_other(doc, &nm, Some(r)));
         let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(named));
         if let Some(parent) = parent.filter(|p| *p != r) {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
