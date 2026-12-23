@@ -3325,13 +3325,12 @@ fn import_data_follows_the_permission_to_fill_in_fields() {
     assert!(!enabled(&s, id, "form.import_data") && !enabled(&s, id, "comment.import"));
 }
 
-/// Importing data into a laid-out XFA form lays it out again, which replaces its pages'
-/// annotations with the ones it generates. On a file that allows filling in fields but not
-/// comments (ISO 32000-2 Table 22, bit 9 without 4 or 6), an import that would take a comment
-/// with it is refused, and the comment and the values stay; with the permission to comment the
-/// import goes ahead.
+/// Importing data into a laid-out XFA form lays it out again while preserving existing comment
+/// annotations on surviving pages. On a file that allows filling in fields but not comments
+/// (ISO 32000-2 Table 22, bit 9 without 4 or 6), the import succeeds, the comment survives, and
+/// the imported field values take effect; the same holds when comments are also permitted.
 #[test]
-fn an_xfa_import_that_would_remove_a_comment_needs_the_permission_to_comment() {
+fn an_xfa_import_preserves_comments_across_relayout() {
     let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
     let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template())), None).unwrap();
     let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
@@ -3360,25 +3359,23 @@ fn an_xfa_import_that_would_remove_a_comment_needs_the_permission_to_comment() {
     let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
     let p = s.get(fill).unwrap().permissions().unwrap();
     assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
-    assert_eq!(notes(&s, fill), 1, "the comment is there to lose");
-    let before = qty(&s, fill);
-    match import(&mut s, fill) {
-        Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{what}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!((notes(&s, fill), qty(&s, fill)), (1, before), "the refused import changed nothing");
+    assert_eq!(notes(&s, fill), 1, "the comment is present before import");
+    import(&mut s, fill).expect("relayout preserves comments so fill-only import succeeds");
+    assert_eq!(notes(&s, fill), 1, "the comment survives relayout");
+    assert_eq!(qty(&s, fill), vec!["3".to_string()]);
 
     let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
     import(&mut s, comment).expect("the permission to comment allows it");
+    assert_eq!(notes(&s, comment), 1, "the comment survives relayout");
     assert_eq!(qty(&s, comment), vec!["3".to_string()]);
 }
 
 /// A form without scripts is laid out again after the edit has run, when a changed field grows
-/// with its text. An import of XFDF or XFA data into such a form on a file that allows filling in
-/// fields but not comments is refused when that layout would take a comment with it, and the
-/// comment and the value stay; with the permission to comment it goes ahead.
+/// with its text. Importing XFDF or XFA data into such a form preserves existing comment
+/// annotations across the text-growth relayout, so even a fill-only file succeeds without losing
+/// the comment.
 #[test]
-fn an_import_into_a_form_without_scripts_cannot_lose_a_comment_to_the_layout() {
+fn an_import_into_a_form_without_scripts_preserves_comments_across_relayout() {
     let template = pdfcraft_xfa::fixtures::growable_text_template(false).replace(r#"minH="207.017mm""#, r#"minH="20pt""#);
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
@@ -3413,16 +3410,14 @@ fn an_import_into_a_form_without_scripts_cannot_lose_a_comment_to_the_layout() {
         let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
         let p = s.get(fill).unwrap().permissions().unwrap();
         assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
-        assert_eq!(notes(&s, fill), 1, "{name}: the comment is there to lose");
-        let before = value(&s, fill);
-        match import(&mut s, fill) {
-            Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{name}: {what}"),
-            other => panic!("{name}: {other:?}"),
-        }
-        assert_eq!((notes(&s, fill), value(&s, fill)), (1, before), "{name}: the refused import changed nothing");
+        assert_eq!(notes(&s, fill), 1, "{name}: the comment is present before import");
+        import(&mut s, fill).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(notes(&s, fill), 1, "{name}: the comment survives text-growth relayout");
+        assert_ne!(value(&s, fill), vec!["Short".to_string()], "{name}");
 
         let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
         import(&mut s, comment).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(notes(&s, comment), 1, "{name}: the comment survives text-growth relayout");
         assert_ne!(value(&s, comment), vec!["Short".to_string()], "{name}");
     }
 }
@@ -14922,7 +14917,7 @@ fn reset_form_after_import_data_in_batch_relays_out() {
 /// permission), both standalone and batched `Edit::ResetForm` preserve existing comment
 /// annotations across the reset-triggered relayout while restoring drawn fields.
 #[test]
-fn reset_form_refuses_to_drop_protected_comments() {
+fn reset_form_preserves_protected_comments() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
 <xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -15013,7 +15008,8 @@ fn reset_form_expands_ancestor_target_to_widgets_and_drawn_fields() {
 }
 
 /// An exact AcroForm widget name (e.g. `E`) must reset only that widget and not expand via SOM
-/// to another widget sharing the same template name (`E_2`).
+/// to another widget sharing the same template name (`E_2`) or an unshown drawn field whose
+/// trailing step is also `E` (`form.c.E`).
 #[test]
 fn reset_form_exact_widget_name_stays_scoped_to_that_widget() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -15027,9 +15023,12 @@ fn reset_form_exact_widget_name_stays_scoped_to_that_widget() {
  <subform name="b" layout="tb">
   <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEF</text></value></field>
  </subform>
+ <subform name="c" layout="tb">
+  <field name="E" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFDRAWN</text></value></field>
+ </subform>
 </subform>
 </template>
-<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><a><E>OLD1</E></a><b><E>OLD2</E></b></form></xfa:data></xfa:datasets>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><a><E>OLD1</E></a><b><E>OLD2</E></b><c><E>OLDDRAWN</E></c></form></xfa:data></xfa:datasets>
 </xdp:xdp>
 "##;
     let mut s = Session::new();
@@ -15039,6 +15038,47 @@ fn reset_form_exact_widget_name_stays_scoped_to_that_widget() {
     let val = |name: &str| fields.iter().find(|f| f.name == name).and_then(|f| f.value.first()).map(String::as_str);
     assert_eq!(val("E"), Some("DEF"), "requested widget E should reset");
     assert_eq!(val("E_2"), Some("OLD2"), "sibling widget E_2 must not be reset");
+    let text = page_texts(&s, id).join("\n");
+    assert!(text.contains("OLDDRAWN") && !text.contains("DEFDRAWN"), "drawn field c.E must not be reset: {text}");
+
+    s.apply(id, Edit::ResetForm { names: Some(vec!["c.E".into()]) }).expect("targeted drawn reset succeeds");
+    let after = page_texts(&s, id).join("\n");
+    assert!(after.contains("DEFDRAWN") && !after.contains("OLDDRAWN"), "drawn field c.E should reset when targeted: {after}");
+}
+
+/// Comments on a page survive a script-driven XFA relayout (e.g. a button click script updating
+/// a non-interactive drawn field).
+#[test]
+fn xfa_script_relayout_preserves_comments() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>BEFORE</text></value></field>
+ <field name="btn" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">
+   T.rawValue = "AFTER";
+  </script></event>
+ </field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("script-comment.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let shape = Shape::Note { at: [20.0, 20.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "Keep me".into(), author: "Reviewer".into() }))
+        .expect("adds comment");
+    let before = page_texts(&s, id).join("\n");
+    assert!(before.contains("BEFORE"), "initial drawn text present: {before}");
+
+    s.apply(id, Edit::XfaEvent { som: "form[0].btn[0]".into(), activity: "click".into() }).expect("click script runs");
+    let after = page_texts(&s, id).join("\n");
+    assert!(after.contains("AFTER") && !after.contains("BEFORE"), "script relayout updated drawn field: {after}");
+    let notes = s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count();
+    assert_eq!(notes, 1, "comment survives script-driven relayout");
 }
 
 /// When `reset_unshown` refuses to write datasets (e.g. a non-stream datasets entry), it logs

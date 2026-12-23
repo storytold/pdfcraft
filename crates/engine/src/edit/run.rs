@@ -682,11 +682,12 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &mut EditCtx) -> Result<(), EditError> {
     let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
     let parsed_tpl;
-    let (widget_names, tpl) = if xfa_laid_out && let Some(requested) = names {
+    let (widget_names, unshown_names, tpl) = if xfa_laid_out && let Some(requested) = names {
         let fields: std::collections::HashSet<String> = pdfcraft_forms::fields(doc).into_iter().map(|f| f.name).collect();
         let mut widgets = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut other = Vec::new();
+        let mut selectors = Vec::new();
         for name in requested {
             if fields.contains(name) {
                 if seen.insert(name.clone()) {
@@ -694,6 +695,7 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
                 }
                 continue;
             }
+            selectors.push(name.clone());
             let mut matched_widget = false;
             for expanded in xfa::matching_widget_names(doc, std::slice::from_ref(name)) {
                 if fields.contains(&expanded) {
@@ -722,9 +724,9 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
         } else {
             cx.xfa.as_deref()
         };
-        (Some(widgets), tpl)
+        (Some(widgets), Some(selectors), tpl)
     } else {
-        (None, cx.xfa.as_deref())
+        (None, None, cx.xfa.as_deref())
     };
     let skip_widgets = widget_names.as_ref().is_some_and(Vec::is_empty);
     if !skip_widgets {
@@ -743,8 +745,9 @@ fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &m
         }
     }
     if xfa_laid_out {
-        cx.xfa_needs_relayout |=
-            xfa::reset_unshown(doc, tpl, names, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors).map_err(EditError::Write)?;
+        let unshown_target = unshown_names.as_deref().or(names);
+        cx.xfa_needs_relayout |= xfa::reset_unshown(doc, tpl, unshown_target, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors)
+            .map_err(EditError::Write)?;
     }
     Ok(())
 }
