@@ -2252,11 +2252,15 @@ fn format_text_size_field_keeps_room_for_its_value() {
 #[test]
 fn one_control_escape_closes_a_focused_find_query() {
     let (mut h, c) = harness();
+    h.set_option("quick", "crop").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop);
     h.state_mut().views[0].open_find();
     h.run_steps(3);
     ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
     h.run_steps(3);
     assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    assert!(h.ctx.text_edit_focused(), "Find owns keyboard focus");
     ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
     h.run_steps(4);
     assert!(
@@ -2264,6 +2268,8 @@ fn one_control_escape_closes_a_focused_find_query() {
         "one delivered Escape closes Find; query left: {:?}",
         h.state().views[0].find.as_ref().map(|f| &f.query)
     );
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop, "closing Find must not also leave the active tool for Select");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_none());
 }
 
 /// Clearing Find by editing is not the Escape that closes it.
