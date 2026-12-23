@@ -1358,6 +1358,19 @@ fn a_reply_bearing_its_parents_name_answers_the_parent() {
     import_comments(&mut pasted, &file(&[skipped, note, answer]), Some(0), Some("copy"), None).unwrap();
     check(&pasted, "after a skipped record");
 
+    // The parent on the reply's page was not copied, and another page has a comment of that
+    // name: the reply stands alone, whichever is listed first.
+    let elsewhere = r#"<text page="1" name="a" rect="10,10,30,30"><contents>note</contents></text>"#;
+    let lost = r#"<text page="0" name="a" rect="1,2"/>"#;
+    let answer = r#"<text page="0" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    for annots in [[skipped, elsewhere, answer], [lost, elsewhere, answer], [skipped, answer, elsewhere]] {
+        let mut pasted = blank();
+        import_comments(&mut pasted, &file(&annots), None, Some("copy"), None).unwrap();
+        let notes = summaries(&pasted);
+        assert_eq!(notes.len(), 2, "{annots:?}");
+        assert!(notes.iter().all(|s| s.parent.is_none()), "{annots:?}: the reply stands alone");
+    }
+
     let mut noted = blank();
     import(&mut noted, file(&[note]).as_bytes()).unwrap();
     let fdf = fdf_with(

@@ -1271,10 +1271,25 @@ pub(crate) fn import_xfdf_with(
         annot_ns.extend(annots.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
         for (n, node) in annots.elements().enumerate() {
             let tag = node.local().to_ascii_lowercase();
-            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else { continue };
             let own_page = page_attr(node);
-            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
-            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
+            // A record that is not placed still holds its name on its page (see `Named::skip`).
+            let skip = |by_name: &mut Named| {
+                if let Some(name) = node.attr("name") {
+                    by_name.skip(own_page, name);
+                }
+            };
+            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else {
+                skip(&mut by_name);
+                continue;
+            };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
             // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
             if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
@@ -1327,8 +1342,10 @@ pub(crate) fn import_xfdf_with(
         let parent = if fresh.is_some() {
             // A copy answers a copy: the first of that name on its page, else elsewhere. With
             // none it stands alone rather than attaching to a comment the document happens to
-            // have.
-            here.iter().chain(anywhere).find(other).copied()
+            // have, and so it does when its page's parent of that name was not copied: a
+            // comment of that name on another page is not its parent.
+            let first = here.iter().find(other).copied();
+            if first.is_none() && by_name.skipped(own_page, &irt) { None } else { first.or_else(|| anywhere.iter().find(other).copied()) }
         } else {
             // The comment of that name on the reply's page, from this file (its last record) or
             // already there, before one on another page: names repeat across pages.
@@ -1364,9 +1381,20 @@ pub(crate) fn import_xfdf_with(
 struct Named {
     on_page: HashMap<(Option<usize>, String), Vec<ObjRef>>,
     anywhere: HashMap<String, Vec<ObjRef>>,
+    /// The names of records that were not placed, by page: a parent the import left out.
+    skipped: HashSet<(Option<usize>, String)>,
 }
 
 impl Named {
+    /// A record of this name on this page was not placed, so a reply to it has no parent there.
+    fn skip(&mut self, page: Option<usize>, name: &str) {
+        self.skipped.insert((page, name.to_string()));
+    }
+
+    fn skipped(&self, page: Option<usize>, name: &str) -> bool {
+        self.skipped.contains(&(page, name.to_string()))
+    }
+
     fn add(&mut self, page: Option<usize>, name: &str, r: ObjRef) {
         self.on_page.entry((page, name.to_string())).or_default().push(r);
         self.anywhere.entry(name.to_string()).or_default().push(r);
