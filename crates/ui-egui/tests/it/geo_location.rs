@@ -203,3 +203,31 @@ fn a_distance_on_a_map_is_read_on_the_ground_and_not_saved() {
     assert!(h.query_by_label_contains("can't be saved yet").is_some());
     assert_eq!(h.state().session.get(doc).unwrap().edit_generation(), generation);
 }
+
+#[test]
+fn enter_keeps_the_reading_of_the_points_clicked_not_of_the_pointer() {
+    let mut h = harness();
+    run(&mut h, "measure.perimeter");
+    h.run_steps(3);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |y: f32| page.min + egui::vec2(page.width() * 0.5, page.height() * y);
+    let metres =
+        |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.geodesic.clone().expect("a reading").expect("on the map").metres;
+    click(&mut h, at(0.2));
+    click(&mut h, at(0.3));
+    let clicked = metres(&h);
+    // The live reading runs on to the pointer; the finished one stops at the last point.
+    h.hover_at(at(0.9));
+    h.run_steps(3);
+    assert!(metres(&h) > clicked * 2.0);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    assert!(h.state().views[0].session.measure.points.is_empty(), "Enter finished it");
+    assert!((metres(&h) - clicked).abs() < 1.0, "{} vs {clicked}", metres(&h));
+}

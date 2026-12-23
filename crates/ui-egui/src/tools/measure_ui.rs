@@ -629,7 +629,7 @@ impl CanvasTool for MeasureTool<'_> {
             // Escape drops the measurement in progress (or the reading it left); with none, it goes on to the
             // window, whose Escape arm leaves the tool for Select.
             ToolKey::Cancel => {
-                let busy = !self.view.points.is_empty() || self.view.page.is_some() || self.view.reading.is_some();
+                let busy = !self.view.points.is_empty() || self.view.page.is_some() || self.view.reading.is_some() || self.view.geodesic.is_some();
                 self.view.cancel();
                 self.view.hover = None;
                 busy
@@ -720,8 +720,10 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
         return;
     }
     // On a map there is no drawing scale to save with: the reading on the Earth stays in the panel,
-    // and saying so beats saving nothing silently.
+    // and saying so beats saving nothing silently. It is of the points placed: the live one runs on
+    // to the pointer.
     if state.scale.is_none() && state.geodesic.is_some() {
+        state.geodesic = geo_of(&mut state.geo, doc, page).as_ref().ok().and_then(|geo| geo.measure(tool.kind(), &state.points));
         state.error = Some(tl!("Measurements on a map can't be saved yet. The reading stays in the panel.").into());
         state.points.clear();
         state.page = None;

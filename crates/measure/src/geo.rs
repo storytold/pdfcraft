@@ -898,7 +898,7 @@ impl Registration {
             return Err(invalid("its unit-square points are out of range"));
         }
         let to_user = |u: &Point| [x0 + u[0] * (x1 - x0), y0 + u[1] * (y1 - y0)];
-        let (crs, projection, prime_meridian, ellipsoid, note) = crs(doc, d, budget)?;
+        let System { crs, projection, prime_meridian, ellipsoid, note } = crs(doc, d, budget)?;
         let units = Units::read(doc, d);
         let method = match (&projection, crs.projected) {
             (Some(_), _) => Method::Projected,
@@ -977,10 +977,20 @@ impl Registration {
     }
 }
 
-/// The coordinate system of a geospatial measure dictionary, its projection when PdfCraft
-/// implements it, the meridian its longitudes count from (degrees from Greenwich), its ellipsoid, and
-/// a note when it is approximated.
-fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Projection>, f64, Ellipsoid, Option<String>)> {
+/// What a geospatial measure dictionary's `/GCS` says.
+struct System {
+    crs: Crs,
+    /// Its projection, when PdfCraft implements it.
+    projection: Option<Projection>,
+    /// Degrees from Greenwich to the meridian its longitudes count from.
+    prime_meridian: f64,
+    ellipsoid: Ellipsoid,
+    /// Why it is approximated, when it is.
+    note: Option<String>,
+}
+
+/// The coordinate system of a geospatial measure dictionary.
+fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<System> {
     let g = d.get(b"GCS").map(|o| doc.resolve(o)).ok_or_else(|| invalid("it has no /GCS (coordinate system)"))?;
     let g = g.as_dict().ok_or_else(|| invalid("its /GCS is not a dictionary"))?;
     let kind = g.get(b"Type").map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
@@ -1013,12 +1023,34 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
     let named = |k: &Known| if k.name.is_empty() { code.map_or_else(|| "Unnamed".into(), |c| format!("EPSG:{c}")) } else { k.name.clone() };
     Ok(match (from_text, known) {
         // The WKT's projection, else the EPSG code's when the WKT's isn't implemented.
-        (Some((k, Ok(()))), _) => (Crs { name: named(&k), epsg: code, projected: k.projected }, k.projection, k.prime_meridian, k.ellipsoid, None),
-        (Some((k, Err(_))), Some(e)) if e.projected && e.projection.is_some() => {
-            (Crs { name: named(&k), epsg: code, projected: true }, e.projection, e.prime_meridian, k.ellipsoid, None)
-        }
-        (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, k.prime_meridian, k.ellipsoid, Some(why)),
-        (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, k.prime_meridian, k.ellipsoid, None),
+        (Some((k, Ok(()))), _) => System {
+            crs: Crs { name: named(&k), epsg: code, projected: k.projected },
+            projection: k.projection,
+            prime_meridian: k.prime_meridian,
+            ellipsoid: k.ellipsoid,
+            note: None,
+        },
+        (Some((k, Err(_))), Some(e)) if e.projected && e.projection.is_some() => System {
+            crs: Crs { name: named(&k), epsg: code, projected: true },
+            projection: e.projection,
+            prime_meridian: e.prime_meridian,
+            ellipsoid: k.ellipsoid,
+            note: None,
+        },
+        (Some((k, Err(why))), _) => System {
+            crs: Crs { name: named(&k), epsg: code, projected: true },
+            projection: None,
+            prime_meridian: k.prime_meridian,
+            ellipsoid: k.ellipsoid,
+            note: Some(why),
+        },
+        (None, Some(k)) => System {
+            crs: Crs { name: k.name.clone(), epsg: code, projected: k.projected },
+            projection: k.projection,
+            prime_meridian: k.prime_meridian,
+            ellipsoid: k.ellipsoid,
+            note: None,
+        },
         // Neither an EPSG code nor WKT: the coordinate system isn't defined.
         (None, None) => {
             let c = code.ok_or_else(|| invalid("its /GCS names no coordinate system (an EPSG code or WKT)"))?;
@@ -1028,7 +1060,13 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
                 _ => (4000..5000).contains(&c),
             };
             let note = (!geographic).then(|| "the projection of this coordinate system is not supported yet".to_string());
-            (Crs { name: format!("EPSG:{c}"), epsg: code, projected: !geographic }, None, 0.0, WGS84, note)
+            System {
+                crs: Crs { name: format!("EPSG:{c}"), epsg: code, projected: !geographic },
+                projection: None,
+                prime_meridian: 0.0,
+                ellipsoid: WGS84,
+                note,
+            }
         }
     })
 }

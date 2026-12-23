@@ -101,14 +101,14 @@ fn q(e: f64, sin: f64) -> f64 {
 }
 
 /// The area in square metres of a polygon given by its vertices (not repeating the first), as
-/// (latitude, longitude). Its edges must not cross a pole.
+/// (latitude, longitude). Of the two parts of the Earth it separates, the smaller.
 pub(super) fn area(e: Ellipsoid, vertices: &[(f64, f64)]) -> f64 {
     if vertices.len() < 3 {
         return 0.0;
     }
     let sphere = Authalic::new(e);
-    // Each edge's excess with the pole: 2·atan(tan(Δλ/2)·(t1 + t2) / (1 + t1·t2)), t = tan(β/2).
-    let excess: f64 = vertices
+    // Each edge's excess with the equator: 2·atan(tan(Δλ/2)·(t1 + t2) / (1 + t1·t2)), t = tan(β/2).
+    let (excess, turn) = vertices
         .iter()
         .zip(vertices.iter().cycle().skip(1))
         .take(vertices.len())
@@ -116,9 +116,12 @@ pub(super) fn area(e: Ellipsoid, vertices: &[(f64, f64)]) -> f64 {
             let t1 = (sphere.latitude(*lat1) / 2.0).tan();
             let t2 = (sphere.latitude(*lat2) / 2.0).tan();
             let dlon = signed(lon2 - lon1);
-            2.0 * ((dlon / 2.0).tan() * (t1 + t2)).atan2(1.0 + t1 * t2)
+            (2.0 * ((dlon / 2.0).tan() * (t1 + t2)).atan2(1.0 + t1 * t2), dlon)
         })
-        .sum();
+        .fold((0.0, 0.0), |(excess, turn), (e, d)| (excess + e, turn + d));
+    // A ring that goes all the way around encloses a pole: the edges' excess is then of the band
+    // between it and the equator, and the pole's side is the rest of the hemisphere.
+    let excess: f64 = if turn.abs() > PI { 2.0 * PI - excess.abs() } else { excess };
     let total = 4.0 * PI * sphere.radius * sphere.radius;
     // A polygon taken the other way round would be the rest of the Earth; take the smaller.
     let a = (excess.abs() * sphere.radius * sphere.radius).min(total);
@@ -167,5 +170,27 @@ mod tests {
             area(WGS84, &[(0.0, 179.5f64.to_radians()), (one, 179.5f64.to_radians()), (one, -179.5f64.to_radians()), (0.0, -179.5f64.to_radians())]);
         let here = area(WGS84, &[(0.0, 0.0), (one, 0.0), (one, one), (0.0, one)]);
         assert!(((across - here) / here).abs() < 1e-9, "{across} vs {here}");
+    }
+
+    #[test]
+    fn an_area_around_a_pole_is_the_cap_inside_it() {
+        // The cap beyond a parallel is 2π·a²·(q(90°) − q(φ)) / 2; a ring of close points nearly
+        // follows the parallel.
+        let e = WGS84.e();
+        for lat in [85f64, 60.0, -85.0] {
+            let cap = PI * WGS84.a * WGS84.a * (q(e, 1.0) - q(e, lat.to_radians().sin().abs()));
+            let mut ring: Vec<_> = (0..720).map(|i| (lat.to_radians(), (f64::from(i) / 2.0 - 180.0).to_radians())).collect();
+            for _ in 0..2 {
+                let around = area(WGS84, &ring);
+                assert!(((around - cap) / cap).abs() < 1e-3, "{lat}: {around} vs {cap}");
+                ring.reverse();
+            }
+        }
+        // An edge that crosses the pole, with the third point on either side of it.
+        let at = |lat: f64, lon: f64| (lat.to_radians(), lon.to_radians());
+        let (east, west) =
+            (area(WGS84, &[at(80.0, 0.0), at(80.0, 180.0), at(80.0, 90.0)]), area(WGS84, &[at(80.0, 0.0), at(80.0, 180.0), at(80.0, -90.0)]));
+        let half = PI * WGS84.a * WGS84.a * (q(e, 1.0) - q(e, 80f64.to_radians().sin())) / 2.0;
+        assert!(((east - west) / east).abs() < 1e-9 && east < half, "{east} vs {west}, half the cap is {half}");
     }
 }
