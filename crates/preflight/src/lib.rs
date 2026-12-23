@@ -17,9 +17,11 @@
 //! - images: no `Interpolate`, no `Alternates`, no OPI; no PostScript XObjects;
 //! - embedded files: PDF/A-2 only allows embedded PDF/A files; PDF/A-3 needs `AFRelationship`.
 //!
-//! [`convert`] fixes what can be fixed without changing how pages look (XMP, the sRGB output
+//! [`convert`] fixes what can be fixed without changing how pages look (the sRGB output
 //! intent, forbidden actions, annotation flags, Interpolate, NeedAppearances, encryption) and
-//! returns what remains. Fonts that aren't embedded can't be fixed here.
+//! returns what remains. It identifies the file as PDF/A in its XMP only when nothing remains;
+//! otherwise the catalog keeps the metadata it had. Fonts that aren't embedded can't be fixed
+//! here.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -1500,7 +1502,9 @@ fn convert_direct_page_annots(
     Ok(())
 }
 
-/// Make `doc` conform to `level` as far as possible, then re-check it.
+/// Make `doc` conform to `level` as far as possible, then re-check it. The XMP identification
+/// is kept only when that check finds nothing; otherwise the earlier metadata is put back and
+/// the problems returned are those of the document as left.
 pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos::CosError> {
     let mut fixed = Vec::new();
     if doc.trailer().get(b"Encrypt").is_some() {
@@ -1560,6 +1564,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         cat.set(b"OutputIntents".to_vec(), Object::Array(list));
         fixed.push("Added an sRGB output intent".into());
     }
+    // The catalog's metadata as it was, put back if problems remain: the claim is written only
+    // for a file that then passes the checks (#6845).
+    let earlier_metadata = cat.get(b"Metadata").cloned();
     let x = xmp::packet(doc, level);
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
@@ -1653,7 +1660,25 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             fixed.push(format!("{n}: {what}"));
         }
     }
-    let remaining = verify(doc, level);
+    // Checked with the identification in place, to learn whether the file can carry it.
+    let mut remaining = verify(doc, level);
+    if !remaining.is_empty() {
+        // Archives trust the identification, so a file that doesn't conform must not carry one
+        // this run wrote (#6845): the catalog keeps the metadata it had before.
+        doc.update_dict(root, |c| match earlier_metadata {
+            Some(earlier) => c.set(b"Metadata".to_vec(), earlier),
+            None => {
+                c.remove(b"Metadata");
+            }
+        })?;
+        doc.free(m);
+        let claim = format!("Identified the file as {} in its XMP metadata", level.label());
+        fixed.retain(|f| *f != claim);
+        // The list is taken from the document as it now is, without the identification a failed
+        // conversion takes back, so it names every problem the saved file has. When nothing
+        // remained the document is unchanged and the first check stands.
+        remaining = verify(doc, level);
+    }
     Ok(Report { fixed, remaining })
 }
 
