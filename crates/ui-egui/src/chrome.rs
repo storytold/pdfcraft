@@ -12,6 +12,7 @@ use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::windows::{WindowHit, WindowHost};
 use craft::ui::runtime::{cursor, pointer};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
+use craft::ui::style::SurfaceKind;
 
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
@@ -59,12 +60,12 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
             |_| None,
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
         .end(
             Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End),
             |_| None,
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
@@ -124,7 +125,10 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // The button names the choice it shows; a click steps to the next one.
     let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
     let embedded = app.embedded;
+    // The title bar sits a step darker than the menu and tool bars, so the shown tab, on the panel surface,
+    // stands out from the rest and joins the bars under it (#9111, #10264).
     let out = TitleBar::new()
+        .surface(SurfaceKind::Background)
         .trailing(|ui, _| {
             // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).
             if !embedded {

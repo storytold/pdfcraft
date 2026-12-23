@@ -10,7 +10,7 @@ use craft::ui::{
     buttons::Button,
     canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer},
     choice::{Checkbox, Segmented},
-    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _},
+    contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing},
     form::{Field, SliderField},
     list::{List, ListRow},
     notices::Notice,
@@ -101,6 +101,8 @@ pub struct MeasureView {
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
     hover: Option<(usize, Point, Option<measure::snap::SnapKind>)>,
+    /// Where on screen the pointer was at that hover or press.
+    hover_at: Option<egui::Pos2>,
 }
 impl Default for MeasureView {
     fn default() -> Self {
@@ -131,6 +133,7 @@ impl Default for MeasureView {
             pending_read: None,
             listing: None,
             hover: None,
+            hover_at: None,
         }
     }
 }
@@ -315,6 +318,8 @@ pub(crate) struct MeasureTool<'a> {
     units: crate::units::Unit,
     author: String,
     edit: Option<Edit>,
+    /// The window's pointer this pass, on the canvas or not. A key's own context never has a pointer.
+    pointer_at: Option<egui::Pos2>,
 }
 
 impl<'a> MeasureTool<'a> {
@@ -338,7 +343,7 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None, pointer_at: None }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -392,12 +397,12 @@ impl<'a> MeasureTool<'a> {
         points
     }
 
-    /// The live reading of the vertices with the pointer's point as the next one.
-    fn refresh_reading(&mut self) {
+    /// The live reading of the vertices, with the pointer's point as the next one when `with_hover`.
+    fn refresh_reading(&mut self, with_hover: bool) {
         if self.view.page.is_none() || self.view.points.is_empty() {
             return;
         }
-        let points = self.vertices(true);
+        let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
             match measure::reading(self.tool.kind(), &points, scale) {
                 Ok(reading) => self.view.reading = Some(reading),
@@ -412,12 +417,17 @@ impl<'a> MeasureTool<'a> {
 }
 
 impl CanvasTool for MeasureTool<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.pointer_at = cx.pointer.map(|pointer| pointer.pos);
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
         }
         let Some((page, point, snap)) = self.locate(pointer.pos, cx) else { return ToolAction::Done };
         self.view.hover = Some((page, point, snap));
+        self.view.hover_at = Some(pointer.pos);
         if !takes_clicks(self.view) {
             return ToolAction::Done;
         }
@@ -454,7 +464,7 @@ impl CanvasTool for MeasureTool<'_> {
         if finishes || pointer.clicks == 2 && matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() {
             self.finish(page);
         }
-        self.refresh_reading();
+        self.refresh_reading(true);
         ToolAction::Done
     }
 
@@ -464,7 +474,8 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.view.hover = self.locate(pointer.pos, cx);
-        self.refresh_reading();
+        self.view.hover_at = Some(pointer.pos);
+        self.refresh_reading(true);
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
@@ -488,13 +499,19 @@ impl CanvasTool for MeasureTool<'_> {
             },
             ToolKey::Delete { forward: false, .. } => {
                 let popped = self.view.points.pop().is_some();
-                self.refresh_reading();
+                // The hover outlives the pointer's leaving the canvas (`MeasureView::hover`): measured to only while the
+                // pointer is there, as `paint` draws it. Every move over the canvas hovers, before the keys of its pass,
+                // so a pointer anywhere but at the last hover is off the canvas or on something over it.
+                self.refresh_reading(self.pointer_at.is_some() && self.pointer_at == self.view.hover_at);
                 popped
             }
+            // Escape drops the measurement in progress (or the reading it left); with none, it goes on to the
+            // window, whose Escape arm leaves the tool for Select.
             ToolKey::Cancel => {
+                let busy = !self.view.points.is_empty() || self.view.page.is_some() || self.view.reading.is_some();
                 self.view.cancel();
                 self.view.hover = None;
-                true
+                busy
             }
             _ => false,
         }
@@ -760,8 +777,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
+                // Let the list take its rows' height so the containing panel can scroll all the controls.
                 let out = List::new(tl!("Saved measurements"))
                     .select(SelectMode::Single)
+                    .sizing(Sizing::Content)
                     .natural_height(true)
                     .selection(Bind::bound(&mut selection))
                     .show_items(ui, &source, &mut |&at, icx| {
@@ -879,18 +898,11 @@ fn export_csv(app: &mut PdfCraftApp) {
             let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
             app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
                 let Some(path) = picked.first_path() else { return };
-                // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
-                let written = match picked {
-                    Picked::Saved { .. } => {
-                        craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| tl!("Saved measurements.")).map_err(|e| e.to_string())
-                    }
-                    _ => app
-                        .host
-                        .files()
-                        .write(&path, csv.as_bytes(), WriteIntent::SaveAs)
-                        .map(|_| tl!("Downloaded measurements."))
-                        .map_err(|e| e.to_string()),
-                };
+                // Through the files service whatever the answer: it holds an agent's export to the agent folders, also when
+                // the picker settled the name to another than the one checked. A browser answers with a name, not a path
+                // to write: there the service hands the bytes over as a download.
+                let done = if matches!(picked, Picked::Saved { .. }) { tl!("Saved measurements.") } else { tl!("Downloaded measurements.") };
+                let written = app.host.files().write(&path, csv.as_bytes(), WriteIntent::SaveAs).map(|_| done).map_err(|e| e.to_string());
                 match written {
                     Ok(done) => app.notify(done),
                     Err(e) => app.notify(e),
@@ -905,6 +917,26 @@ mod tests {
     use super::*;
     use craft::host::{Jobs, ManualJobs};
     use std::sync::Arc;
+
+    /// The picker can settle an agent's answer to another name than the one checked when it was given, so the export's
+    /// write is checked too.
+    #[test]
+    fn an_agents_export_is_held_to_its_folders_when_it_writes() {
+        use crate::agent_scope;
+        let out = std::env::temp_dir().join(format!("pdfcraft-measure-export-{}.csv", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let files = craft::host::ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]);
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(Host::builder(crate::APP_INFO).files(Arc::new(files)).build()));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "plan.pdf", None, lined_pdf(1)).expect("the fixture opens");
+        export_csv(&mut app);
+        agent_scope::confine(Some(&agent_scope::deny_all()), || app.process_picks(&ctx));
+        assert!(!app.picks_pending(), "the export took the answer");
+        let written = out.exists() || app.host.files().exists(&out);
+        let _ = std::fs::remove_file(&out);
+        assert!(!written, "nothing is written outside the agent folders");
+    }
 
     /// A snapping read queue that runs a job only when the test says so.
     fn manual_reads() -> JobQueue<(), PathsRead> {
