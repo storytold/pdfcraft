@@ -14,7 +14,7 @@
 //! orders. Brackets drawn in a right-to-left run are mirrored, as UAX #9 L4 mirrors them on
 //! display.
 
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
@@ -99,6 +99,11 @@ impl Cluster {
         let mut text: String = chars.next().map(mirrored).into_iter().collect();
         text.extend(chars);
         Cluster { text, class: self.class }
+    }
+
+    /// The Unicode bidirectional class of the base character.
+    fn bidi(&self) -> BidiClass {
+        self.text.chars().next().map_or(BidiClass::ON, bidi_class)
     }
 }
 
@@ -215,6 +220,89 @@ fn neutral_between_word_and_number(cl: &[Cluster], j: usize) -> bool {
     matches!((strong(j, -1), strong(j, 1)), (Some(Class::Ltr), Some(Class::Number)) | (Some(Class::Number), Some(Class::Ltr)))
 }
 
+/// A reading of a right-to-left line that keeps apart numbers [`reading`] joins: a size
+/// (`900 × 2100`) is two numbers, and joined into one run its width and height change places.
+/// `rule` says, for the line in reading order, which clusters hold a left-to-right run together.
+fn reading_numbers_apart(visual: &[Cluster], rule: fn(&[Cluster]) -> Vec<bool>) -> String {
+    let mut cl = visual.to_vec();
+    reverse_mirrored(&mut cl);
+    let ltr = |c: &Cluster| matches!(c.class, Class::Ltr | Class::Number);
+    let bridges = rule(&cl);
+    for r in runs(&cl, ltr, |_, j| bridges.get(j) == Some(&true)) {
+        if let Some(run) = cl.get_mut(r) {
+            reverse_mirrored(run);
+        }
+    }
+    cl.iter().map(|c| c.text.as_str()).collect()
+}
+
+/// Each pair of neighbouring clusters that aren't neutral, as their two indices.
+fn neighbours(cl: &[Cluster]) -> impl Iterator<Item = (usize, usize)> {
+    let solid = cl.iter().enumerate().filter(|(_, c)| c.class != Class::Neutral).map(|(i, _)| i);
+    solid.clone().zip(solid.skip(1))
+}
+
+/// For a line with left-to-right letters: the runs [`reading`] makes at its widest, cut between
+/// two numbers wherever something other than common separators (bidi class CS: `,` `.` `:` `/`, a
+/// no-break space) lies between them: the `×` of a size, and equally the spaces of a list or the
+/// hyphen of a range. Not beside a left-to-right letter, before, after or between the two: whether
+/// `M10 × 50` was typed before or after its neighbours can't be told from where it is drawn, so
+/// such numbers stay as [`reading`] has them, as does the rest of the line.
+fn bridges_outside_sizes(cl: &[Cluster]) -> Vec<bool> {
+    let mut bridges: Vec<bool> = cl.iter().map(|c| c.class == Class::Neutral).collect();
+    let number = |k: usize| cl.get(k).is_some_and(|c| c.class == Class::Number);
+    let letter_before = nearest_letter(cl.iter());
+    let mut letter_after = nearest_letter(cl.iter().rev());
+    letter_after.reverse();
+    let ltr = |nearest: &[Option<BidiClass>], k: usize| nearest.get(k).copied().flatten() == Some(BidiClass::L);
+    for (p, q) in neighbours(cl) {
+        // The letter after `p` is the one after `q`, or one between them (a unit sign such as `㎜`).
+        let by_ltr_letter = ltr(&letter_before, p) || ltr(&letter_after, p);
+        let apart = number(p) && number(q) && !by_ltr_letter && cl.get(p + 1..q).is_some_and(|gap| !gap.iter().all(|c| c.bidi() == BidiClass::CS));
+        if apart && let Some(between) = bridges.get_mut(p + 1..q) {
+            between.fill(false);
+        }
+    }
+    bridges
+}
+
+/// For a line without left-to-right letters: an estimate of the runs UAX #9 makes of its numbers.
+/// It works from the drawn order, not the typing order the standard starts from. What lies
+/// between two numbers holds them together only as a separator or sign inside a number (W4, W5):
+/// one common separator (`1,250.50`, `12:30`, a no-break space) between numbers of one kind, and
+/// one plus or hyphen (`5-6`) or any terminators (`900±2`) between European numbers. After an
+/// Arabic letter, European digits are Arabic numbers (W2) and `5-6` is drawn `6-5`. Everything
+/// else reads in the line's direction (N1, N2).
+fn bridges_inside_numbers(cl: &[Cluster]) -> Vec<bool> {
+    let letter_before = nearest_letter(cl.iter());
+    let number = |k: usize| cl.get(k).is_some_and(|c| c.class == Class::Number);
+    let european = |k: usize| cl.get(k).is_some_and(|c| c.bidi() == BidiClass::EN) && letter_before.get(k) != Some(&Some(BidiClass::AL));
+
+    let mut bridges = vec![false; cl.len()];
+    for (p, q) in neighbours(cl) {
+        let Some(gap) = cl.get(p + 1..q).filter(|_| number(p) && number(q)) else { continue };
+        let all = |class: BidiClass| gap.iter().all(|c| c.bidi() == class);
+        let kinds = (european(p), european(q));
+        let joined = (kinds.0 == kinds.1 && gap.len() == 1 && all(BidiClass::CS))
+            || (kinds == (true, true) && (all(BidiClass::ET) || (gap.len() == 1 && all(BidiClass::ES))));
+        if joined && let Some(between) = bridges.get_mut(p + 1..q) {
+            between.fill(true);
+        }
+    }
+    bridges
+}
+
+/// For each cluster, the bidirectional class of the nearest letter walked before it.
+fn nearest_letter<'a>(walk: impl Iterator<Item = &'a Cluster>) -> Vec<Option<BidiClass>> {
+    let mut seen = None;
+    walk.map(|c| {
+        let before = seen;
+        seen = Some(c.bidi()).filter(|class| matches!(class, BidiClass::L | BidiClass::R | BidiClass::AL)).or(seen);
+        before
+    })
+    .collect()
+}
+
 /// A line read from a content stream (drawn left to right), in logical order.
 pub fn to_logical(visual: &str) -> String {
     if !visual.chars().any(is_rtl) {
@@ -224,9 +312,19 @@ pub fn to_logical(visual: &str) -> String {
     let rtl = rtl_base(visual);
     let readings = [reading(&cl, rtl, true), reading(&cl, rtl, false)];
     // Readings that draw back exactly as the page did; of those, one whose brackets pair up
-    // (`12 (PDF)`, not `PDF) 12)`), else the first.
+    // (`12 (PDF)`, not `PDF) 12)`), else the first. When neither does, on a right-to-left line,
+    // one that keeps its numbers apart may. Its brackets must pair up, or it would take lines
+    // from the mapping handled below. Drawing back doesn't prove a reading is what was typed,
+    // only that it can be.
     let exact: Vec<&String> = readings.iter().filter(|r| to_visual(r) == visual).collect();
-    let chosen = exact.iter().find(|r| balanced(r)).or(exact.first()).map_or_else(|| readings[0].clone(), |r| (*r).clone());
+    let numbers_apart = || {
+        let rule = if cl.iter().any(|c| c.bidi() == BidiClass::L) { bridges_outside_sizes } else { bridges_inside_numbers };
+        rtl.then(|| reading_numbers_apart(&cl, rule)).filter(|r| balanced(r) && to_visual(r) == visual)
+    };
+    let chosen = match exact.iter().find(|r| balanced(r)).or(exact.first()) {
+        Some(r) => (*r).clone(),
+        None => numbers_apart().unwrap_or_else(|| readings[0].clone()),
+    };
     // Some producers (LibreOffice) map a bracket drawn in a right-to-left run to the character it
     // stands for, not the shape drawn, so mirroring it again turns it inside out: `)טיוטה(`.
     let swapped: String = chosen.chars().map(mirrored).collect();
@@ -314,6 +412,50 @@ mod tests {
             assert_ne!(visual, logical, "{logical:?} should be reordered");
             assert_eq!(to_visual(&to_logical(&visual)), visual, "{logical:?} drawn as {visual:?}");
             assert_eq!(to_logical(&visual), logical, "{logical:?} drawn as {visual:?}");
+        }
+    }
+
+    #[test]
+    fn numbers_on_a_right_to_left_line_keep_their_typed_order() {
+        for logical in [
+            // A door's size: read back as "2100 × 900", its width and height change places.
+            "مقاس 900 × 2100 مم",
+            "بند (3) 900 × 2100 مم",
+            // After an Arabic letter a hyphen doesn't join two numbers.
+            "من 1.5-2.5 متر",
+            // After a Hebrew one a range, a tolerance and a thousands separator each stay one
+            // number, and a size stays two. (The Arabic-Indic range is what the reading in use
+            // before gets wrong on these lines.)
+            "מידות ١٢-٣٤ או 5-6 מ״מ",
+            "מידות ١٢-٣٤ או 900±2 מ״מ",
+            "מידות ١٢-٣٤ או 1,200 מ״מ",
+            "מידות ١٢-٣٤ או 900 × 2100 מ״מ",
+            "מידות 12,١٢ מ״מ",
+            // On a line with Latin words too, where drawing references and fasteners stay as they are.
+            "تفصيل ٣/101A وقطاع ٤/102B مقاس 900×2100 مم",
+            "مسامير M10 × 50 و M8 × 40 مقاس 900 × 2100 مم",
+            "الباب D-01 مقاس 1,200 × 2,100 مم",
+            "باب D01 من 5-6 قطع بسماكة 20±1 مم",
+        ] {
+            let visual = drawn(logical);
+            assert_ne!(visual, logical, "{logical:?} should be reordered");
+            assert_eq!(to_logical(&visual), logical, "{logical:?} drawn as {visual:?}");
+        }
+    }
+
+    #[test]
+    fn numbers_beside_a_left_to_right_letter_are_left_as_they_were_read() {
+        // Whether the word or the number was typed first can't be told from the page. When one
+        // of these lines comes to read as typed, it belongs in the test above.
+        for logical in [
+            "الطابق 2 - W-01 - (3 نوافذ)",
+            "الباب D-01، 900 × 2100 مم",
+            "مقاس الباب ㎜: 900 × 2100",
+            "مقاس 10\u{A0}㎜ × 20 (10 قطع)",
+            "باب 900 × 2100/60min (45 مم)",
+        ] {
+            let visual = drawn(logical);
+            assert_eq!(to_logical(&visual), reading(&clusters(&visual), true, true), "{logical:?} drawn as {visual:?}");
         }
     }
 
