@@ -1,6 +1,6 @@
 use super::{DocId, LinkOrigin, PdfCraftApp, PendingLink};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{OpenRequest, PendingDestination, PendingRemoteLink, open_worker};
+use super::{OpenRequest, PendingDestination, PendingRemoteLink, files::same_file, open_worker};
 
 impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
@@ -35,6 +35,14 @@ impl PdfCraftApp {
     fn open_resolved_remote_link(&mut self, path: std::path::PathBuf, destination: pdfcraft_render::RemoteDestination) {
         let path = path.to_string_lossy().into_owned();
         if self.join_open_file(&path, Some(destination.clone()), None, None, None).is_some() {
+            // An open left in the background (a restored session) now comes to the front: the
+            // user asked for this document.
+            if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, &path))) {
+                pending.activate = true;
+            }
+            if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.as_deref().is_some_and(|p| same_file(p, &path))) {
+                prompt.activate = true;
+            }
             return;
         }
         let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
