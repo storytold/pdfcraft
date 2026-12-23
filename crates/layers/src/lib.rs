@@ -13,10 +13,23 @@
 //!   which apply only to groups listed in a matching `/AS` usage application of the default
 //!   configuration (§8.11.4.4), so both are written together.
 
-/// Most `/AS` usage applications, and categories in each, read for the view auto state; the
-/// renderer reads the same number.
-const MAX_AUTO_STATE_APPLICATIONS: usize = 256;
-const MAX_AUTO_STATE_CATEGORIES: usize = 16;
+/// What the consumers of an `/AS` usage application read, so the dialog reports what they apply:
+/// the renderer's view auto state, and the print path's (`pdfcraft-engine`'s `layers.rs`).
+pub(crate) struct Reads {
+    /// Most applications read.
+    applications: usize,
+    /// Most `/Category` names read in each.
+    categories: usize,
+    /// Most `/OCGs` entries read in all the matching applications together.
+    groups: usize,
+    /// Whether a `/Category` that is one name rather than an array is read.
+    single_category: bool,
+}
+
+const VIEW_READS: Reads = Reads { applications: 256, categories: 16, groups: 4096, single_category: false };
+/// The most `/AS` applications a print reads; a usage application past it is never applied.
+pub(crate) const MAX_PRINT_APPLICATIONS: usize = 1024;
+pub(crate) const PRINT_READS: Reads = Reads { applications: MAX_PRINT_APPLICATIONS, categories: 16, groups: 65_536, single_category: true };
 mod write;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -81,6 +94,8 @@ pub enum LayerError {
     NotALayer(u32, u16),
     #[error("a layer's name can't be empty")]
     EmptyName,
+    #[error("the document has too many usage applications to add another that print and export read")]
+    TooManyApplications,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }
@@ -97,15 +112,14 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
     let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));
     let usage = doc.resolve(group.get(b"Usage").unwrap_or(&Object::Null));
     let usage = usage.as_dict();
-    let by_lists = if base_off { listed(b"ON") } else { !listed(b"OFF") };
+    // `/OFF` outranks `/ON`; a layer in neither follows `/BaseState`.
+    let by_lists = !listed(b"OFF") && (listed(b"ON") || !base_off);
     let visible = config.as_ref().and_then(|d| view_auto_state(doc, d, usage, layer)).unwrap_or(by_lists);
-    Ok(LayerProperties {
-        name,
-        visible,
-        locked: listed(b"Locked"),
-        print: output_state(doc, usage, b"Print", b"PrintState"),
-        export: output_state(doc, usage, b"Export", b"ExportState"),
-    })
+    let output = |event: &str, key: &[u8]| match config.as_ref() {
+        Some(d) if applies(doc, d, event, layer, &PRINT_READS) => output_state(doc, usage, event.as_bytes(), key),
+        _ => OutputState::WhenVisible,
+    };
+    Ok(LayerProperties { name, visible, locked: listed(b"Locked"), print: output("Print", b"PrintState"), export: output("Export", b"ExportState") })
 }
 
 /// The state the view auto state gives `layer` as the file opens, overriding `/BaseState`, `/ON`
@@ -118,18 +132,45 @@ fn view_auto_state(doc: &Document, config: &Dict, usage: Option<&Dict>, layer: O
         OutputState::Never => false,
         OutputState::WhenVisible => return None,
     };
-    let applications = doc.resolve(config.get(b"AS")?);
-    let applies = applications.as_array()?.iter().take(MAX_AUTO_STATE_APPLICATIONS).any(|application| {
+    applies(doc, config, "View", layer, &VIEW_READS).then_some(state)
+}
+
+/// Whether a usage application in `/AS` with `/Event` `event` and `event` in its `/Category` lists
+/// `layer` in `/OCGs`, within what `reads` allows.
+fn applies(doc: &Document, config: &Dict, event: &str, layer: ObjRef, reads: &Reads) -> bool {
+    let Some(applications) = config.get(b"AS").map(|a| doc.resolve(a)) else { return false };
+    let Some(applications) = applications.as_array() else { return false };
+    let mut groups_left = reads.groups;
+    for application in applications.iter().take(reads.applications) {
         let application = doc.resolve(application);
-        let Some(application) = application.as_dict() else { return false };
-        let named = |key: &[u8]| doc.resolve(application.get(key).unwrap_or(&Object::Null)).as_name() == Some(b"View");
-        let views = doc
-            .resolve(application.get(b"Category").unwrap_or(&Object::Null))
-            .as_array()
-            .is_some_and(|c| c.iter().take(MAX_AUTO_STATE_CATEGORIES).any(|n| doc.resolve(n).as_name() == Some(b"View")));
-        named(b"Event") && views && lists(doc, application.get(b"OCGs"), layer)
-    });
-    applies.then_some(state)
+        let Some(application) = application.as_dict() else { continue };
+        if !has_category(doc, application, event, reads) {
+            continue;
+        }
+        let Some(groups) = application.get(b"OCGs").map(|g| doc.resolve(g)) else { continue };
+        for group in groups.as_array().into_iter().flatten() {
+            let Some(left) = groups_left.checked_sub(1) else { return false };
+            groups_left = left;
+            if group.as_ref() == Some(layer) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `application` is for `event` and names `event` among its categories.
+pub(crate) fn has_category(doc: &Document, application: &Dict, event: &str, reads: &Reads) -> bool {
+    let name = |o: &Object| doc.resolve(o).as_name().is_some_and(|n| n == event.as_bytes());
+    if !name(application.get(b"Event").unwrap_or(&Object::Null)) {
+        return false;
+    }
+    let categories = doc.resolve(application.get(b"Category").unwrap_or(&Object::Null));
+    match &*categories {
+        Object::Array(names) => names.iter().take(reads.categories).any(name),
+        single @ Object::Name(_) => reads.single_category && name(single),
+        _ => false,
+    }
 }
 
 /// The catalog's `/OCProperties` dictionary, if the file has one.
@@ -139,14 +180,14 @@ fn oc_properties(doc: &Document) -> Option<Dict> {
     ocp.as_dict().cloned()
 }
 
-fn default_config(doc: &Document) -> Option<Dict> {
+pub(crate) fn default_config(doc: &Document) -> Option<Dict> {
     let ocp = oc_properties(doc)?;
     let d = doc.resolve(ocp.get(b"D")?);
     d.as_dict().cloned()
 }
 
 /// Whether the array in `slot` (direct or referenced) holds a reference to `layer`.
-fn lists(doc: &Document, slot: Option<&Object>, layer: ObjRef) -> bool {
+pub(crate) fn lists(doc: &Document, slot: Option<&Object>, layer: ObjRef) -> bool {
     slot.is_some_and(|s| doc.resolve(s).as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer))))
 }
 

@@ -926,9 +926,18 @@ impl Session {
             }
         } else {
             for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
                     l.visible = old.visible;
                 }
+            }
+            // The renderer is told the shown states too, or the page would follow the file and the
+            // eye not.
+            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
             }
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);

@@ -77,7 +77,7 @@ impl ItemSource<usize> for Order<'_> {
 /// Show the Layers panel for the active document. A layer's eye, or a click on its row, turns it on
 /// or off unless it is locked; its lock column locks and unlocks it in the file; Enter, a double click
 /// or the row's menu opens its properties. A label of `/Order` heads the rows under it and does nothing.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) -> PanelResult {
+pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((_, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };
@@ -121,9 +121,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
                 }
             }
         });
-    // The row the open context menu belongs to lives in the panel body's memory, not in egui's temp data.
-    let menu_slot = cx.id.with("layer-menu-row");
     let mut opened = false;
+    // A right or middle press picks the row it lands on, on the press frame, and its release can pick again on a
+    // later one: the pick selects the row for its menu but is not a click, so it must not flip the layer.
+    let other_button = ui.input(|i| {
+        [egui::PointerButton::Secondary, egui::PointerButton::Middle].into_iter().any(|b| i.pointer.button_pressed(b) || i.pointer.button_released(b))
+    });
     for event in &out.events {
         match event {
             CollectionEvent::Activate(key) => {
@@ -131,9 +134,6 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
                     result.layer_properties = Some(layer);
                     opened = true;
                 }
-            }
-            CollectionEvent::ContextMenu(request) => {
-                *cx.memory.shown::<Option<usize>>(menu_slot) = Some(request.key);
             }
             CollectionEvent::LeadMoved { key, .. } => {
                 if let Some(layer) = order.layer(*key) {
@@ -144,7 +144,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
         }
     }
     // The eye reports a toggle, the lock column a lock. A click on the row's own area is a selection: it
-    // flips what the eye shows. A locked layer is never flipped here, and a double click only opens it.
+    // flips what the eye shows. A locked layer is never flipped here. The first click of a double click
+    // picks the row like any click, so it flips; the second opens the properties.
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
@@ -164,15 +165,15 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     }
     if !toggled
         && !opened
-        && let Some((layer, key, flip)) = selected_layer(&out.events, &order)
+        && let Some((layer, key)) = selected_layer(&out.events, &order)
     {
         result.layer_lead = Some(layer);
-        if flip && !order.locked(key) {
+        if !other_button && !order.locked(key) {
             result.layer = Some((layer, !order.visible(key)));
         }
     }
-    let row: Option<usize> = *cx.memory.shown::<Option<usize>>(menu_slot);
-    if let Some(layer) = row {
+    // The menu belongs to the row it was asked on, a layer (a label of `/Order` has none).
+    if let Some(layer) = out.menu.as_ref().and_then(|request| order.layer(request.key)) {
         let entries = [Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()), Entry::new(MENU_NEW, tl!("New Layer…").to_string())];
         match Menu::context(tl!("Layer").to_string(), &out.response).pick(ui, &entries).picked {
             Some(MENU_PROPERTIES) => result.layer_properties = Some(layer),
@@ -183,14 +184,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     result
 }
 
-/// The layer a selection event picked, as (layer, row key, whether the pick flips its visibility). A pick made
-/// together with a request for the row's context menu selects the row and leaves its visibility alone.
-fn selected_layer<E>(events: &[CollectionEvent<usize, E>], order: &Order<'_>) -> Option<(usize, usize, bool)> {
-    let menu = events.iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_)));
+/// The layer a selection event picked, as (layer, row key).
+fn selected_layer<E>(events: &[CollectionEvent<usize, E>], order: &Order<'_>) -> Option<(usize, usize)> {
     events.iter().rev().find_map(|event| {
         let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event else { return None };
         let key = *keys.last()?;
-        Some((order.layer(key)?, key, !menu))
+        Some((order.layer(key)?, key))
     })
 }
 
@@ -207,7 +206,6 @@ pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
 
 #[cfg(test)]
 mod tests {
-    use craft::ui::contract::ContextMenuRequest;
     use pdfcraft_render::{Layer, LayerRow};
 
     use super::*;
@@ -228,15 +226,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_pick_flips_the_layer() {
+    fn a_pick_names_its_layer_and_row() {
         let info = info();
-        assert_eq!(selected_layer(&[selection()], &Order(&info)), Some((0, 0, true)));
-    }
-
-    #[test]
-    fn a_secondary_click_selects_without_flipping() {
-        let info = info();
-        let menu = CollectionEvent::ContextMenu(ContextMenuRequest::new(0, egui::Pos2::ZERO));
-        assert_eq!(selected_layer(&[selection(), menu], &Order(&info)), Some((0, 0, false)));
+        assert_eq!(selected_layer(&[selection()], &Order(&info)), Some((0, 0)));
     }
 }

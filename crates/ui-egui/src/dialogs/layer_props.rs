@@ -121,7 +121,7 @@ fn edit_from(result: &ParamResult) -> (String, LayerEdit) {
 /// `edit` with every property that already is as `original` has it dropped.
 fn changes(original: &LayerProperties, edit: LayerEdit) -> LayerEdit {
     LayerEdit {
-        name: edit.name.filter(|n| *n != original.name),
+        name: edit.name.filter(|n| n.as_str() != original.name.trim()),
         visible: edit.visible.filter(|v| *v != original.visible),
         locked: edit.locked.filter(|l| *l != original.locked),
         print: edit.print.filter(|p| *p != original.print),
@@ -132,7 +132,7 @@ fn changes(original: &LayerProperties, edit: LayerEdit) -> LayerEdit {
 impl PdfCraftApp {
     fn other_layer_names(&self, doc: DocId, except: Option<(u32, u16)>) -> Vec<String> {
         let Some(doc) = self.session.get(doc) else { return Vec::new() };
-        doc.info.layers.iter().filter(|l| Some(l.id) != except).map(|l| l.name.clone()).collect()
+        doc.info.layers.iter().filter(|l| Some(l.id) != except).map(|l| l.name.trim().to_owned()).collect()
     }
 
     /// Opens the properties of the layer the Layers panel last had the lead on, if it is still in the active document.
@@ -232,7 +232,11 @@ impl PdfCraftApp {
             self.notify_tr("The document changed while the dialog was open, so nothing was changed. Open Layer Properties again.");
             return;
         }
-        let (_, edit) = edit_from(result);
+        let (name, edit) = edit_from(result);
+        if let Some(problem) = name_problem(&name) {
+            self.notify(problem);
+            return;
+        }
         let edit = changes(&open.original, edit);
         if edit != LayerEdit::default() {
             self.apply_edit(ctx, Edit::SetLayerProperties { layers: vec![open.layer], edit });
@@ -245,6 +249,10 @@ impl PdfCraftApp {
             return;
         }
         let (name, shown) = edit_from(result);
+        if let Some(problem) = name_problem(&name) {
+            self.notify(problem);
+            return;
+        }
         // Only what departs from a plain new layer is written.
         let edit = LayerEdit {
             name: None,

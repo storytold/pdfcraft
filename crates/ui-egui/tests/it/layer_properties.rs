@@ -217,6 +217,7 @@ fn the_view_auto_state_that_overrides_the_lists_is_what_the_dialog_shows_and_cha
     checkbox.click();
     ok(&mut h);
     assert!(props(&h, 5).visible, "the setting now wins over the view auto state");
+    assert!(h.state().session.get(doc_id(&h)).unwrap().info.layers[0].visible, "and the eye agrees with it");
     let id = doc_id(&h);
     let bytes = h.state().session.save_bytes(id).unwrap().to_vec();
     h.state_mut().open_bytes(&egui::Context::default(), "again.pdf", None, bytes).unwrap();
@@ -283,4 +284,60 @@ fn a_change_to_the_document_while_the_dialog_is_open_discards_it() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "the dialog closed itself");
     assert_eq!(names(&h), ["Red", "Elsewhere"]);
+}
+
+fn row_centre(h: &Harness<'static, PdfCraftApp>, name: &str) -> egui::Pos2 {
+    h.get_by_role_and_label(Role::TreeItem, name).rect().center()
+}
+
+/// Presses `button` on the row named `name`, runs `held` frames with it down, then releases it.
+fn press_and_release(h: &mut Harness<'static, PdfCraftApp>, name: &str, button: egui::PointerButton, held: usize) {
+    let pos = row_centre(h, name);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    let modifiers = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerButton { pos, button, pressed: true, modifiers });
+    h.run_steps(held);
+    h.event(egui::Event::PointerButton { pos, button, pressed: false, modifiers });
+    h.run_steps(3);
+}
+
+fn shown(h: &Harness<'static, PdfCraftApp>) -> Vec<bool> {
+    h.state().session.get(doc_id(h)).unwrap().info.layers.iter().map(|l| l.visible).collect()
+}
+
+#[test]
+fn a_slow_right_click_or_middle_click_on_a_row_never_flips_its_layer() {
+    for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        for row in ["Red", "Green"] {
+            let mut h = harness();
+            assert_eq!(shown(&h), [true, false]);
+            // The press and the release arrive in frames of their own, as with a real mouse.
+            press_and_release(&mut h, row, button, 3);
+            assert_eq!(shown(&h), [true, false], "{button:?} on {row} changed visibility");
+            assert_eq!(undo_label(&h).as_deref(), None);
+        }
+    }
+}
+
+#[test]
+fn a_slow_right_click_opens_the_menu_of_the_row_it_landed_on() {
+    let mut h = harness();
+    press_and_release(&mut h, "Green", egui::PointerButton::Secondary, 3);
+    h.get_by_role(Role::Menu).get_by_label("Layer Properties…").click();
+    h.run_steps(3);
+    type_name(&mut h, "Emerald");
+    ok(&mut h);
+    assert_eq!(names(&h), ["Red", "Emerald"]);
+    assert_eq!(shown(&h), [true, false]);
+}
+
+#[test]
+fn ok_on_a_name_with_stray_spaces_leaves_it_as_it_was() {
+    let mut objs = objects(ORDER);
+    objs[4] = "<< /Type /OCG /Name (Red ) >>".into();
+    let mut h = harness_with(build(&objs), panel);
+    open_properties(&mut h, "Red");
+    ok(&mut h);
+    assert_eq!(undo_label(&h).as_deref(), None, "an untouched name is not rewritten");
 }

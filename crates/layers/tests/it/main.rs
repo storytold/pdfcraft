@@ -295,3 +295,112 @@ fn a_dangling_or_wrong_kind_reference_is_replaced_not_written_through() {
     assert!(properties(&doc, l[0]).unwrap().locked);
     assert_eq!(*doc.get(number), Object::Int(7), "the object the entry pointed at is left alone");
 }
+
+fn usage_with(category: &str, key: &str, state: &str) -> Object {
+    let mut sub = Dict::new();
+    sub.set(key, Object::name(state));
+    let mut usage = Dict::new();
+    usage.set(category, Object::Dict(sub));
+    Object::Dict(usage)
+}
+
+fn refs(layers: &[ObjRef]) -> Object {
+    Object::Array(layers.iter().map(|l| Object::Ref(*l)).collect())
+}
+
+#[test]
+fn off_outranks_on_when_a_layer_is_in_both_lists() {
+    let mut config = Dict::new();
+    config.set("BaseState", Object::name("OFF"));
+    let (mut doc, l) = layered(&["Walls", "Doors"], config, true);
+    set_config(&mut doc, "ON", refs(&l));
+    set_config(&mut doc, "OFF", refs(&l[..1]));
+    assert!(!properties(&doc, l[0]).unwrap().visible, "listed off wins, as the layer panel reads it");
+    assert!(properties(&doc, l[1]).unwrap().visible);
+}
+
+#[test]
+fn a_print_or_export_state_counts_only_where_an_application_applies_it() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let mut usage = usage_with("Print", "PrintState", "OFF");
+    if let Object::Dict(u) = &mut usage {
+        u.set("Export", usage_with("Export", "ExportState", "ON").as_dict().and_then(|d| d.get(b"Export")).cloned().unwrap());
+    }
+    set_usage(&mut doc, l[0], usage);
+    let p = properties(&doc, l[0]).unwrap();
+    assert_eq!((p.print, p.export), (OutputState::WhenVisible, OutputState::WhenVisible), "no application applies them");
+    // An application for the right event but another category does not apply it either.
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "View", l[0])]));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0]), usage_application("Export", "Export", l[0])]));
+    let p = properties(&doc, l[0]).unwrap();
+    assert_eq!((p.print, p.export), (OutputState::Never, OutputState::Always));
+}
+
+#[test]
+fn a_print_state_is_applied_through_an_application_of_its_own_category() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "View", l[0])]));
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never, "it is read back as the file applies it");
+    let apps = config_entry(&doc, b"AS");
+    assert_eq!(apps.as_array().unwrap().len(), 2, "the View-category application is kept and a Print one added");
+    // Back to as it shows: the Print application lets go of the layer, the other stays.
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+    assert_eq!(config_entry(&doc, b"AS").as_array().unwrap().len(), 1);
+    assert!(auto_state_groups(&doc, b"Print").contains(&l[0]));
+}
+
+#[test]
+fn the_view_auto_state_reads_no_more_groups_than_the_renderer_does() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    set_usage(&mut doc, l[0], usage_with("View", "ViewState", "OFF"));
+    let filler = doc.add(Object::Dict(Dict::new()));
+    let mut groups: Vec<ObjRef> = vec![filler; 4096];
+    groups.push(l[0]);
+    let mut app = Dict::new();
+    app.set("Event", Object::name("View"));
+    app.set("Category", Object::Array(vec![Object::name("View")]));
+    app.set("OCGs", refs(&groups));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app)]));
+    assert!(properties(&doc, l[0]).unwrap().visible, "listed past the cap: the list state stands");
+}
+
+#[test]
+fn a_usage_dictionary_two_layers_share_is_not_written_through() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let shared = doc.add(usage_with("Print", "PrintState", "ON"));
+    set_usage(&mut doc, l[0], Object::Ref(shared));
+    set_usage(&mut doc, l[1], Object::Ref(shared));
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Print", l[0])]));
+    set_config(
+        &mut doc,
+        "AS",
+        Object::Array(vec![Object::Dict({
+            let mut app = Dict::new();
+            app.set("Event", Object::name("Print"));
+            app.set("Category", Object::Array(vec![Object::name("Print")]));
+            app.set("OCGs", refs(&l));
+            app
+        })]),
+    );
+    assert_eq!((properties(&doc, l[0]).unwrap().print, properties(&doc, l[1]).unwrap().print), (OutputState::Always, OutputState::Always));
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() }).unwrap();
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::Never);
+    assert_eq!(properties(&doc, l[1]).unwrap().print, OutputState::Always, "the other layer keeps what it had");
+    assert!(doc.get(shared).as_dict().is_some_and(|u| u.get(b"Print").is_some()), "the shared object is as it was");
+}
+
+#[test]
+fn a_print_state_is_refused_when_its_application_would_pass_the_limit_the_print_path_reads() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let views = vec![usage_application("View", "View", l[0]); 1024];
+    set_config(&mut doc, "AS", Object::Array(views));
+    let before = doc.get(l[0]);
+    let refused = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), locked: Some(true), ..edit() });
+    assert_eq!(refused, Err(LayerError::TooManyApplications));
+    assert_eq!(doc.get(l[0]), before, "nothing was written");
+    assert!(!properties(&doc, l[0]).unwrap().locked);
+    // Print as it shows needs no application, so it is still allowed.
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }).unwrap();
+}

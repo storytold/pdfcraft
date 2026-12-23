@@ -90,6 +90,7 @@ fn layer_properties_are_saved_and_the_reopened_layer_list_agrees() {
     assert_ne!(after["visible"], walls["visible"]);
     assert_ne!(after["locked"], walls["locked"]);
     assert_ne!(after["print"], walls["print"]);
+    assert_eq!(after["print"], json!("never"), "the saved file keeps the state that was asked for");
     assert_eq!(read(&mut b, saved, "Doors"), doors, "the other layer is unchanged");
     let info = ok(&mut b, "doc_info", json!({ "doc": saved }));
     let listed = info["layers"].as_array().unwrap().iter().find(|l| l["name"] == "Outer walls").cloned().unwrap();
