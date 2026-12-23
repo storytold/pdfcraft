@@ -5,6 +5,8 @@ use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
 use craft::text::find::{FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
 use craft::ui::canvas_controls::TaskBar;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _};
 
 use std::ops::Range;
 
@@ -46,6 +48,8 @@ pub struct Find {
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
+    /// Let the paragraph editor substitute a font to draw the replacement.
+    pub allow_fallback: bool,
     /// The selection the search was last taken from (⌘F with text selected), so pressing it again
     /// does not take it over what was typed since.
     pub taken: Option<TextSelection>,
@@ -280,12 +284,23 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     let shown = ui
         .push_id(("find-bar", key), |ui| {
             TaskBar::at_edge(tl!("Find"), Align::End).show(ui, area.shrink2(egui::vec2(6.0, 12.0)), |ui, _cx| {
-                let Find { query, options, matches, bar, replacement, replacing, .. } = &mut *find;
-                let mut find_bar = FindBar::new(query, options, matches).state(bar).progress(searched, pages);
+                let Find { query, options, matches, bar, replacement, replacing, allow_fallback, .. } = &mut *find;
+                let find_bar = FindBar::new(query, options, matches).state(bar).progress(searched, pages);
                 if editing {
-                    find_bar = find_bar.replace(replacement, replacing);
+                    ui.vertical(|ui| {
+                        let out = find_bar.replace(replacement, replacing).show(ui);
+                        if *replacing {
+                            Checkbox::new(Bind::bound(allow_fallback))
+                                .label(tl!("Allow fallback fonts"))
+                                .tooltip(tl!("Use another font when the original cannot draw the replacement."))
+                                .show(ui);
+                        }
+                        out
+                    })
+                    .inner
+                } else {
+                    find_bar.show(ui)
                 }
-                find_bar.show(ui)
             })
         })
         .inner;

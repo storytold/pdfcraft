@@ -198,6 +198,39 @@ fn a_replacement_outside_the_fonts_encoding_is_reported_and_changes_nothing() {
     }
 }
 
+#[test]
+fn opted_in_fallback_replaces_supported_text_and_refuses_missing_glyphs() {
+    let (mut s, id) = open(pdf("BT /F1 14 Tf 72 700 Td (Simple English text) Tj ET"));
+    let q = query("English", "Český předmět (Dvořák)");
+    let strict = replace_all(&mut s, id, &q);
+    assert_eq!(strict.skipped, BTreeMap::from([(Skip::MissingGlyphs, 1)]));
+    let plan = replace_all(&mut s, id, &Replace { allow_fallback: true, ..q });
+    assert_eq!((plan.replaced, plan.skipped_total(), plan.fallback_paragraphs), (1, 0, 1));
+    let text = page_text(&s, id, 0);
+    assert_eq!(text.text_of(0..text.glyphs.len()).trim(), "Simple Český předmět (Dvořák) text");
+    let doc = s.get(id).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), pdfcraft_render::RenderConfig::default());
+    let raster = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() });
+    assert!(raster.error.is_none(), "{:?}", raster.error);
+    for glyph in text.glyphs.iter().filter(|glyph| !glyph.text.is_ascii()) {
+        let [x0, y0, x1, y1] = glyph.rect.map(|p| (p * 2.0).round() as usize);
+        let ink = (y0..y1.min(raster.height as usize))
+            .any(|y| (x0..x1.min(raster.width as usize)).any(|x| raster.rgba[(y * raster.width as usize + x) * 4] < 128));
+        assert!(ink, "the rendered fallback glyph {} has ink in its box", glyph.text);
+    }
+
+    let missing = replace_all(&mut s, id, &Replace { allow_fallback: true, ..query("text", "\u{10ffff}") });
+    assert_eq!((missing.replaced, missing.skipped_total(), missing.fallback_paragraphs), (0, 1, 0));
+    assert!(missing.edit.is_none());
+    assert_eq!(texts(&s, id, 0), ["Simple Český předmět (Dvořák) text"]);
+    s.undo(id).unwrap();
+    assert_eq!(texts(&s, id, 0), ["Simple English text"]);
+
+    let ordinary = replace_all(&mut s, id, &Replace { allow_fallback: true, ..query("English", "French") });
+    assert_eq!((ordinary.replaced, ordinary.fallback_paragraphs), (1, 0));
+    assert!(s.get(id).unwrap().text_lines(0).iter().all(|line| line.base_font == "Helvetica"));
+}
+
 /// The rects of the page's text lines holding `word`.
 fn line_rects(s: &Session, id: DocId, word: &str) -> Vec<[f64; 4]> {
     s.get(id).unwrap().text_lines(0).into_iter().filter(|l| l.text.contains(word)).map(|l| l.rect).collect()

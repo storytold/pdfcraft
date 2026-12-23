@@ -1,8 +1,8 @@
 //! Find and replace in the page text (Edit text ▸ Replace, the `text_replace` tool).
 //!
 //! Each match is rewritten inside its own paragraph ([`crate::Document::text_blocks`]) through
-//! [`Edit::EditTextBlock`], so the paragraph keeps its fonts, sizes and colours and rewraps in its
-//! box. The paragraph's `editor_text` is matched with the find bar's own rules
+//! [`Edit::EditTextBlock`], so the paragraph normally keeps its fonts, sizes and colours and rewraps
+//! in its box. The paragraph's `editor_text` is matched with the find bar's own rules
 //! ([`pdfcraft_render::text::find_in_text`]) and the replacement takes the style of the run it
 //! lands in ([`pdfcraft_edit::TextBlock::replaced`]); every other run keeps its own.
 //!
@@ -14,9 +14,9 @@
 //! without being reported. A word wider than the width stays whole, past the box.
 //!
 //! A match is left alone, and counted, when it runs from one paragraph into the next, lies in
-//! invisible text over a scan, would need another font (the paragraph's own can't draw the new
-//! text, see [`pdfcraft_edit::LineEdit::substituted`]) or is not page text the paragraphs hold
-//! (a form field, a comment, text drawn inside a form XObject). Each paragraph is rewritten on a
+//! invisible text over a scan, would need another font without `allow_fallback` (the paragraph's
+//! own can't draw the new text, see [`pdfcraft_edit::LineEdit::substituted`]) or is not page text
+//! the paragraphs hold (a form field, a comment, text drawn inside a form XObject). Each paragraph is rewritten on a
 //! copy first, so the edit returned is exactly what will apply: [`Edit::Batch`] for Replace all,
 //! one undo step.
 
@@ -34,6 +34,8 @@ pub struct Replace {
     pub with: String,
     pub case_sensitive: bool,
     pub whole_words: bool,
+    /// Permit the paragraph editor's validated font substitution for missing glyphs.
+    pub allow_fallback: bool,
 }
 
 /// Which matches to replace.
@@ -122,6 +124,8 @@ pub struct Replacement {
     pub edit: Option<Edit>,
     /// Matches replaced.
     pub replaced: usize,
+    /// Rewritten paragraphs in which the editor substituted a font.
+    pub fallback_paragraphs: usize,
     /// The pages (0-based, ascending) where something was replaced.
     pub pages: Vec<usize>,
     /// Matches left alone, by reason.
@@ -250,16 +254,19 @@ impl Document {
                 let style = pdfcraft_edit::BlockStyle { sources, ..Default::default() };
                 let mut trial = work.clone();
                 match guard(|| pdfcraft_edit::rewrite_block(&mut trial, page, k, Some(&text), &style)) {
-                    Ok(Ok(pdfcraft_edit::LineEdit { substituted: None })) => {
+                    Ok(Ok(result)) if query.allow_fallback || result.substituted.is_none() => {
                         work = trial;
                         rewrote = true;
                         edits.push(Edit::EditTextBlock { page, block: k, text, style });
                         out.replaced = out.replaced.saturating_add(count);
+                        if result.substituted.is_some() {
+                            out.fallback_paragraphs = out.fallback_paragraphs.saturating_add(1);
+                        }
                         if !out.pages.contains(&page) {
                             out.pages.push(page);
                         }
                     }
-                    Ok(Ok(pdfcraft_edit::LineEdit { substituted: Some(_) })) => out.skip(Skip::MissingGlyphs, count),
+                    Ok(Ok(_)) => out.skip(Skip::MissingGlyphs, count),
                     Ok(Err(e)) => refused(&mut out, count, page, e.to_string()),
                     Err(panic) => refused(&mut out, count, page, panic),
                 }

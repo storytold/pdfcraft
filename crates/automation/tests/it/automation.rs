@@ -5453,6 +5453,24 @@ fn replacing_text_through_tools() {
 }
 
 #[test]
+fn replacing_text_with_opt_in_fallback_reports_its_paragraphs() {
+    let dir = workdir("replace-with-fallback");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Simple English text" }))["doc"].as_u64().unwrap();
+    let query = json!({ "doc": doc, "find": "English", "replace": "Český předmět (Dvořák)" });
+    let r = ok(&mut a, "text_replace", query.clone());
+    assert_eq!(r["skipped_by"]["missing_glyphs"], 1);
+    assert_eq!(r["fallback_paragraphs"], 0);
+    let mut query = query;
+    query["allow_fallback"] = json!(true);
+    let r = ok(&mut a, "text_replace", query);
+    assert_eq!(r["replaced"], 1);
+    assert_eq!(r["skipped"], 0);
+    assert_eq!(r["fallback_paragraphs"], 1);
+    assert_eq!(page_text(&mut a, doc), ["Simple Český předmět (Dvořák) text"]);
+}
+
+#[test]
 fn emptying_a_text_line_does_not_report_its_neighbour() {
     let dir = workdir("empty-text-line");
     let mut source = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(1))).unwrap();
