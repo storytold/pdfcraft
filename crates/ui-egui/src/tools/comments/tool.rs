@@ -139,10 +139,11 @@ impl<'a> CommentsTool<'a> {
     /// The Callout tool's press let go at `at`: a click points the arrow, or with the arrow pointed places the box and
     /// opens its text. A drag draws the whole callout in the annotation tool.
     fn callout_click(&mut self, at: Pos2) {
-        let page = self.page_under(at);
+        let Some(from) = self.callout.as_mut().and_then(|(clicks, _)| clicks.press.take()) else { return };
+        // The page pressed on, as the annotation tool reads a drag: the release may slip off it.
+        let page = self.page_under(from);
         let map = &self.map;
         let Some((clicks, composer)) = self.callout.as_mut() else { return };
-        let Some(from) = clicks.press.take() else { return };
         let doc = |page: usize, p: Pos2| map.to_page(page, Point::new(f64::from(p.x), f64::from(p.y)));
         let far = |a: Option<Point>, b: Option<Point>| a.zip(b).is_some_and(|(a, b)| (a - b).hypot() >= CALLOUT_CLICK);
         let tip = clicks.tip.take();
@@ -150,7 +151,7 @@ impl<'a> CommentsTool<'a> {
         if far(doc(page, from), doc(page, at)) {
             return;
         }
-        let Some(point) = doc(page, at) else { return };
+        let Some(point) = doc(page, from) else { return };
         let user = map.to_user(page, point);
         match tip {
             Some((tip_page, tip)) if tip_page == page && far(Some(map.to_doc(page, tip)), Some(point)) => {

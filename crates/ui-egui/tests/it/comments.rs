@@ -5932,6 +5932,14 @@ fn a_callout_points_with_one_click_and_places_its_box_with_another() {
         assert_eq!(state(&h), (false, false), "{other} drops it");
     }
 
+    // A click at the page's edge that slips off the page still points there.
+    h.set_option("quick", "callout").unwrap();
+    drag_pt(&mut h, (60.0, 2.0), (60.0, -3.0));
+    let tip = h.state().views[0].session.comments.callout.tip.map(|(_, tip)| tip).expect("points where it was pressed");
+    assert!((tip[1] - 2.0).abs() < 0.5, "{tip:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
     h.set_option("quick", "callout").unwrap();
     click_pt(&mut h, (60.0, 60.0));
     click_pt(&mut h, (180.0, 120.0));
