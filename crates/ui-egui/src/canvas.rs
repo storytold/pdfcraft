@@ -1852,6 +1852,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         let _ = Text::new(tl!("This document has no pages.")).show(ui);
         return None;
     }
+    // A callout's pointed arrow is dropped with the tool, in every view, also one that shows no pages now.
+    if app.quick_tool != QuickTool::Comment(comments::CommentTool::Callout) {
+        for view in &mut app.views {
+            view.session.comments.callout = comments::CalloutClicks::default();
+        }
+    }
     // No dialog, close prompt or palette over the page: only then does page input count.
     let unobstructed = !app.modal_open() && !app.palette_open;
     if app.views[index].organize {

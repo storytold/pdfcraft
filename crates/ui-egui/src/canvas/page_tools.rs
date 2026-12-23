@@ -298,10 +298,6 @@ pub(crate) fn page_tool<'a>(
     press: &'a PressState,
 ) -> PageTool<'a> {
     let tool = seen_tool(session, chosen);
-    // A callout's pointed arrow is dropped with the tool.
-    if chosen != QuickTool::Comment(comments::CommentTool::Callout) || !cx.allowed {
-        session.comments.callout = comments::CalloutClicks::default();
-    }
     let ToolBench { texts: texts_slot, xforms, map: map_slot } = bench;
     let sizes = cx.sizes;
     let size = move |page: usize| sizes.get(page).copied().unwrap_or_default();

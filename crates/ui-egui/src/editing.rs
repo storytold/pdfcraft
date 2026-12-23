@@ -92,6 +92,9 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
         view.session.comments.composer = None;
     }
+    if view.session.comments.callout.tip.is_some_and(|(page, _)| page >= shifted_from) {
+        view.session.comments.callout = crate::comments::CalloutClicks::default();
+    }
 }
 
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`

@@ -5960,3 +5960,35 @@ fn a_callout_points_with_one_click_and_places_its_box_with_another() {
     drag_pt(&mut h, (40.0, 150.0), (100.0, 180.0));
     assert_eq!(state(&h), (false, true), "a drag draws the whole callout, wherever an arrow was pointed");
 }
+
+/// A callout waiting for its box says so to assistive technology, waits for another comment's typed text rather than
+/// dropping it, and is dropped when its page moves or the tool changes while the pages are being organized.
+#[test]
+fn a_pointed_callout_keeps_a_typed_comment_and_goes_with_its_page_and_tool() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    let tip = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.comments.callout.tip.is_some();
+    click_pt(&mut h, (200.0, 160.0));
+    h.get_by_label("Add a comment").type_text("Keep me");
+    h.run_steps(2);
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    assert!(h.query_by(|n| n.label().as_deref() == Some("Callout") && n.data().description().is_some()).is_some(), "says it waits");
+    click_pt(&mut h, (120.0, 60.0));
+    let composer = h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.clone());
+    assert_eq!((composer.as_deref(), tip(&h)), (Some("Keep me"), true), "the typed note stays and the arrow waits");
+
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
+    assert!(!tip(&h), "its page moved");
+
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    h.state_mut().views[0].organize = true;
+    for tool in ["select", "callout"] {
+        h.set_option("quick", tool).unwrap();
+        h.run_steps(2);
+    }
+    assert!(!tip(&h), "the tool changed while organizing");
+}

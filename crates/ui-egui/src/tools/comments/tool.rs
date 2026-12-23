@@ -1,7 +1,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, PointerButton, PressPhase};
 use craft::keymap::Mods;
-use craft::review::annotate::{AnnotationHit, hit};
+use craft::review::annotate::{AnnotationHandle, AnnotationHit, hit};
 use craft::review::ui::annotate::{
     AnnotateTool, AnnotateWords, DrawOptions, EmptyPress, EraseMode, FarNudge, HandlesWhileDrawing, InkStrokes, MarkupPress, OpenOn, SelectOptions,
     ToggleMods,
@@ -155,6 +155,14 @@ impl<'a> CommentsTool<'a> {
         let user = map.to_user(page, point);
         match tip {
             Some((tip_page, tip)) if tip_page == page && far(Some(map.to_doc(page, tip)), Some(point)) => {
+                // Text typed for another comment isn't lost to this one: the arrow waits until it is posted or cancelled.
+                if composer.as_ref().is_some_and(|c| !c.text.trim().is_empty()) {
+                    clicks.tip = Some((tip_page, tip));
+                    if let Some(notice) = self.notice.as_deref_mut() {
+                        *notice = Some(tl!("Post or cancel the comment you are typing first."));
+                    }
+                    return;
+                }
                 **composer = Some(Composer { page, at: user, kind: ComposerKind::Callout { point: tip }, text: String::new(), focus: true });
                 self.annotate.selected.clear();
             }
@@ -174,11 +182,11 @@ impl<'a> CommentsTool<'a> {
         self.map.page_at(Point::new(f64::from(at.x), f64::from(at.y)))
     }
 
-    /// Whether `at` is on a handle of the selected comment, which a drawing tool's press takes first.
+    /// Whether `at` is on a box handle of the selected comment, which a drawing tool's press takes first.
     fn on_handle(&self, at: Pos2, cx: &ToolContext<'_>) -> bool {
         let Some(at) = self.map.to_page(self.annotate.page, Point::new(f64::from(at.x), f64::from(at.y))) else { return false };
         let (slop, icon) = (self.map.doc_len(cx.slop), self.map.doc_len(cx.icon_side()));
-        matches!(hit(&self.annotate.annotations, &self.annotate.selected, at, slop, icon), Some(AnnotationHit::Handle(..)))
+        matches!(hit(&self.annotate.annotations, &self.annotate.selected, at, slop, icon), Some(AnnotationHit::Handle(_, AnnotationHandle::Box(..))))
     }
 
     /// A pointed arrow waiting for its box: its point, and a line to the pointer.
@@ -457,6 +465,9 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        if self.callout.as_ref().is_some_and(|(clicks, _)| clicks.tip.is_some()) {
+            return Some(ToolAccess::new(tl!("Callout")).description(tl!("Click where its text box goes.")));
+        }
         self.annotate.access(cx)
     }
 
