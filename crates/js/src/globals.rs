@@ -647,10 +647,11 @@ pub(crate) fn platform() -> &'static str {
 /// selects the prefix and suffix independently, so a reversed range can repeat text.
 fn af_merge_change(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let event = arg(args, 0).as_object().ok_or_else(|| error("AFMergeChange requires an event"))?;
-    let value = event.get(js_string!("value"), ctx)?.to_string(ctx)?;
+    let value = event.get(js_string!("value"), ctx)?;
     if event.get(js_string!("willCommit"), ctx)?.to_boolean() {
-        return Ok(value.into());
+        return Ok(value);
     }
+    let value = value.to_string(ctx)?;
     let len = value.len();
     let start = event.get(js_string!("selStart"), ctx)?.to_number(ctx)?;
     let end = event.get(js_string!("selEnd"), ctx)?.to_number(ctx)?;

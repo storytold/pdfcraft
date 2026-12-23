@@ -186,6 +186,24 @@ fn validate_scripts_reject_with_rc_and_alert() {
 }
 
 #[test]
+fn af_merge_change_preserves_commit_value_types() {
+    let mut e = Event::field("Keystroke", "qty", "");
+    e.will_commit = true;
+    let number = go("event.value = 5; var v = AFMergeChange(event); [typeof v, v + 1].join('|')", &e);
+    assert_eq!(number.error, None);
+    assert_eq!(number.result.as_deref(), Some("number|6"));
+    let text = go("event.value = '005'; AFMergeChange(event) === '005'", &e);
+    assert_eq!(text.error, None);
+    assert_eq!(text.result.as_deref(), Some("true"));
+
+    e.will_commit = false;
+    e.change = "X".into();
+    let preview = go("event.value = 5; AFMergeChange(event) === 'X5'", &e);
+    assert_eq!(preview.error, None);
+    assert_eq!(preview.result.as_deref(), Some("true"));
+}
+
+#[test]
 fn af_merge_change_uses_utf16_selection_and_commit_state() {
     let mut e = Event::field("Keystroke", "qty", "a𐐀bc");
     e.change = "X".into();
