@@ -389,6 +389,34 @@ fn reset_form_and_field_setters_take_arrays_up_to_the_limit() {
 }
 
 #[test]
+fn af_make_array_preserves_proxy_identity() {
+    let o = go(
+        r#"var p = new Proxy(["x,y"], {}); Array.isArray = function(){return false;};
+        var a = AFMakeArrayFromList(p); a === p && a.length === 1 && a[0] === "x,y";"#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn af_make_array_revoked_proxy_is_catchable() {
+    let o = go(
+        "var p=Proxy.revocable([],{}); p.revoke(); try { AFMakeArrayFromList(p.proxy); false; } catch(e) { e instanceof TypeError; }",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn af_make_array_converts_null_and_undefined() {
+    let o = go("JSON.stringify([AFMakeArrayFromList(null),AFMakeArrayFromList(undefined)])", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some(r#"[["null"],["undefined"]]"#));
+}
+
+#[test]
 fn af_make_array_from_list_handles_names_and_arrays() {
     let o = go(
         r#"var a = ["x,y"]; var names = AFMakeArrayFromList(" a.b, , café ,c, ");

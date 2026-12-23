@@ -378,13 +378,17 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     result.and(restored)
 }
 
-/// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
+/// `AFMakeArrayFromList` preserves arrays and stringifies other inputs.
 /// Match the comma-separated field lists accepted by the native Simple calculation parser.
 /// An existing array already has its field boundaries, including any commas inside names.
-fn af_make_array_from_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let value = arg(args, 0);
-    if value.as_object().is_some_and(|o| o.is_array()) {
+fn af_make_array_from_list(_: &JsValue, args: &[JsValue], is_array: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+    let mut value = arg(args, 0);
+    if value.is_object() && is_array.call(&JsValue::undefined(), std::slice::from_ref(&value), ctx)?.to_boolean() {
         return Ok(value);
+    }
+    // The shared field-text helper treats nullish values as empty. This API uses ToString.
+    if value.is_null() || value.is_undefined() {
+        value = value.to_string(ctx)?.into();
     }
     let list = super::host::text_with_budget(&value, ctx, super::xfa::MAX_PAYLOAD, "field list byte limit exceeded")?;
     let names = list.split(',').map(str::trim).filter(|name| !name.is_empty());
@@ -394,6 +398,7 @@ fn af_make_array_from_list(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     Ok(JsArray::from_iter(names.map(s), ctx).into())
 }
 
+/// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
 /// `AFSimple_Calculate(op, names)`, with the semantics of the native Simple calculation
 /// (`pdfcraft_forms::af::calculate`), so a total read right after `calculateNow()` is the one the
 /// commit path writes: a name also stands for every field under it (`b` sums `b.c` and `b.d`),
@@ -530,6 +535,16 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
+    // Capture the original proxy-aware check before document scripts can replace it.
+    let is_array = ctx
+        .intrinsics()
+        .constructors()
+        .array()
+        .constructor()
+        .get(js_string!("isArray"), ctx)?
+        .as_callable()
+        .ok_or_else(|| error("Array.isArray unavailable"))?
+        .clone();
     let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
@@ -539,7 +554,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
-        ("AFMakeArrayFromList", 1, NativeFunction::from_fn_ptr(af_make_array_from_list)),
+        ("AFMakeArrayFromList", 1, NativeFunction::from_copy_closure_with_captures(af_make_array_from_list, is_array)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
