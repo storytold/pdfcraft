@@ -876,11 +876,11 @@ fn scale_edit(doc: &Document, state: &MeasureView, page: usize, info: &pdfcraft_
 pub(crate) fn calibrate(
     doc: &Document,
     state: &mut MeasureView,
+    info: &pdfcraft_render::PageInfo,
     line: CalibratedLine,
     (real, unit): (f64, &str),
     units: crate::units::Unit,
 ) -> Result<Edit, String> {
-    let info = doc.info.pages.get(line.page).ok_or_else(|| tl!("The page is gone.").to_string())?;
     state.unit = unit.into();
     state.drawing_points = line.points / page_unit_of(state.page_unit, &state.unit, units).points();
     state.real_distance = real;

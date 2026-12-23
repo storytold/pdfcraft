@@ -110,15 +110,16 @@ impl PdfCraftApp {
             self.notify_tr("The document changed while the dialog was open, so nothing was changed. Calibrate again.");
             return;
         }
+        let Some(info) = doc.info.pages.get(line.page) else { return };
         let session = &mut self.views[index].session;
         let Ok((real, unit)) = real_length(fields, &session.measure.unit) else { return };
-        match measure_ui::calibrate(doc, &mut session.measure, line, (real, &unit), units) {
+        match measure_ui::calibrate(doc, &mut session.measure, info, line, (real, &unit), units) {
             Ok(edit) => {
                 session.measure.error = None;
                 session.pending_edit = Some(edit);
                 self.quick_tool = QuickTool::Measure(Tool::Distance);
             }
-            Err(e) => session.measure.error = Some(e),
+            Err(e) => self.notify_error(e),
         }
     }
 }
