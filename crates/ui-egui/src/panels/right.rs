@@ -101,7 +101,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
         }
     }
     if load_profile {
-        app.load_simulation_profile(id);
+        app.load_simulation_profile(app.views[index].view_key());
     }
     if let Some(selection) = adopt {
         // The edit clears an object selection that is not pending; the single picture stays selected as a picture.

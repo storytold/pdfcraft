@@ -35,6 +35,7 @@ pub use raster::{
 pub use reading::{ReadingColors, ReadingParams};
 pub use separations::{
     Above, Coverage, InkInfo, InkStats, MAX_PLATE_PIXELS, MAX_PROFILE_BYTES, MAX_SPOT_INKS, Separations, Simulation, Stats, check_simulation_profile,
+    check_simulation_profile_size,
 };
 pub use text::{PageText, TextGlyph};
 

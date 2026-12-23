@@ -2,10 +2,11 @@
 //! lists the page's inks and reads their coverage under the pointer, with and without overprint simulation, and names
 //! what the process plates simulate.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::support::{self, AppHarness as _};
-use craft::host::{Picked, ScriptedFiles};
+use craft::host::{FileError, Files, Host, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
 use egui::Pos2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -111,6 +112,40 @@ fn the_command_opens_the_panel_on_the_page_and_leaves_organize_pages() {
 }
 
 #[test]
+fn opening_the_panel_from_the_menu_or_control_leaves_organize_pages_too() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("page.organize"));
+    h.run_steps(4);
+    assert!(h.state().views[0].organize);
+    h.state_mut().set_option(&egui::Context::default(), "panel", "output-preview").unwrap();
+    h.run_steps(3);
+    assert!(!h.state().views[0].organize, "the panel reads the page, whichever way it opens");
+}
+
+#[test]
+fn a_separation_does_not_keep_the_view_busy_behind_organize_pages() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    // One frame: the page separation starts on a worker; the grid then replaces the page before it is taken.
+    h.run_steps(1);
+    h.state_mut().views[0].organize = true;
+    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
+    assert!(idle, "Organize pages shows no page: nothing waits on its separation");
+}
+
+#[test]
+fn a_separation_does_not_keep_a_background_tab_busy() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    // One frame: the first tab's page separation starts on a worker; another tab then comes to the front.
+    h.run_steps(1);
+    h.state_mut().open_bytes(&egui::Context::default(), "second.pdf", None, fixture()).unwrap();
+    assert_eq!(h.state().active, Some(1), "the second document is in front");
+    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
+    assert!(idle, "the tab in the background shows no page: nothing waits on its separation");
+}
+
+#[test]
 fn output_preview_lists_inks_and_reads_coverage_under_the_pointer() {
     let mut h = harness_with(fixture());
     assert!(h.execute("prepress.output_preview"));
@@ -130,12 +165,12 @@ fn output_preview_lists_inks_and_reads_coverage_under_the_pointer() {
 
     // Without overprint simulation the spot colour knocks the black out: Gold 50% is the total.
     h.get_by_label("Simulate overprinting").click();
-    wait(&mut h, Some(p), "the knocked-out square", |h| count(h, "Page maximum: 100%") == 1);
+    wait(&mut h, Some(p), "the knocked-out square", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Total under the pointer: 50%") == 1);
     assert_eq!(count(&h, "Total under the pointer: 150%"), 0);
 
     // Switching an ink off leaves it out of the total.
     h.get_by_label("Gold").click();
-    wait(&mut h, Some(p), "Gold left out", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Gold: 50%") == 0);
+    wait(&mut h, Some(p), "Gold left out", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Total under the pointer: 0%") == 1);
 }
 
 #[test]
@@ -173,6 +208,75 @@ fn a_loaded_profile_says_the_output_intent_still_separates() {
     h.get_by_label("Load simulation profile…").click();
     wait(&mut h, None, "the note", |h| count(h, OVER_INTENT) == 1);
     assert_eq!(count(&h, "Simulation: PdfCraft synthetic press"), 1);
+}
+
+#[test]
+fn a_profile_loaded_from_a_duplicate_tab_shows_on_that_tab() {
+    let mut h = harness_picking(fixture(), vec![("press.icc", synthetic_icc::cmyk_profile("PdfCraft synthetic press", true))]);
+    h.state_mut().duplicate_tab(0);
+    assert_eq!(h.state().active_ids().map(|(i, _)| i), Some(1));
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the plates", |h| count(h, "Simulation: device formulas") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the profile", |h| count(h, "Profile file: press.icc") == 1);
+}
+
+/// Picks a path, says the file there is too large, and fails any read of it.
+struct Oversized(ScriptedFiles);
+
+impl Files for Oversized {
+    fn pick(&self, request: PickRequest) -> PickId {
+        self.0.pick(request)
+    }
+    fn take_answer(&self, id: PickId) -> Option<Picked> {
+        self.0.take_answer(id)
+    }
+    fn forget(&self, id: PickId) {
+        self.0.forget(id);
+    }
+    fn pending_pick(&self) -> Option<PendingPick> {
+        self.0.pending_pick()
+    }
+    fn read_metadata(&self, _: &Path) -> Result<(bool, u64), FileError> {
+        Ok((true, pdfcraft_render::MAX_PROFILE_BYTES as u64 + 1))
+    }
+    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
+        Err(FileError::NotFound(path.to_owned()))
+    }
+    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
+        self.0.write(path, bytes, intent)
+    }
+    fn last_folder(&self, purpose: &str) -> Option<PathBuf> {
+        self.0.last_folder(purpose)
+    }
+    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        self.0.save(request, bytes)
+    }
+    fn can_pick(&self) -> bool {
+        self.0.can_pick()
+    }
+    fn browser_saves(&self) -> bool {
+        self.0.browser_saves()
+    }
+}
+
+#[test]
+fn output_preview_refuses_an_oversized_profile_without_reading_it() {
+    let files = Arc::new(Oversized(ScriptedFiles::answering(vec![Picked::Paths(vec![PathBuf::from("/picked/huge.icc")])])));
+    let document = fixture();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::app_on(Host::builder(crate::control::info()).files(files).build());
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "inks.pdf", None, document.clone()).unwrap();
+        app
+    });
+    h.run_steps(6);
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains("larger than 16 MB").next().is_some());
 }
 
 #[test]

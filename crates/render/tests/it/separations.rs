@@ -207,6 +207,13 @@ fn a_loaded_profile_shows_the_plates_in_place_of_the_output_intents() {
 }
 
 #[test]
+fn a_loaded_profile_shows_plates_from_an_output_intent_that_cannot_be_shown() {
+    let doc = pressed("0.5 0.5 0.5 rg 0 0 40 40 re f", stream("/N 4", &synthetic_icc::cmyk_profile_print_only(PRESS)));
+    let s = loaded(&doc, synthetic_icc::cmyk_profile_faint("Faint press"));
+    assert!(matches!(s.simulation, Simulation::OutputIntent { .. }), "{:?}", s.simulation);
+}
+
+#[test]
 fn without_an_output_intent_colour_separates_through_the_loaded_profile() {
     let s = loaded(&page("0.5 0.5 0.5 rg 0 0 40 40 re f", ""), synthetic_icc::cmyk_profile(PRESS, true));
     assert_eq!(s.simulation, Simulation::Profile { profile: PRESS.into() });

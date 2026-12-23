@@ -90,10 +90,16 @@ pub const MAX_PROFILE_BYTES: usize = 16 << 20;
 /// Whether `icc` can be a simulation profile: a CMYK ICC profile that separates colour and
 /// shows its inks on screen.
 pub fn check_simulation_profile(icc: &[u8]) -> Result<(), String> {
-    if icc.len() > MAX_PROFILE_BYTES {
+    check_simulation_profile_size(icc.len() as u64)?;
+    simulation_press(icc).map(drop)
+}
+
+/// The size half of [`check_simulation_profile`], for a file's length before it is read.
+pub fn check_simulation_profile_size(len: u64) -> Result<(), String> {
+    if len > MAX_PROFILE_BYTES as u64 {
         return Err("the profile is larger than 16 MB".into());
     }
-    simulation_press(icc).map(drop)
+    Ok(())
 }
 
 fn simulation_press(icc: &[u8]) -> Result<CmsConversion, String> {
@@ -153,8 +159,11 @@ impl Separations {
             Conversion::OutputIntent { profile, condition } => {
                 let press = craft_prepress::press_profile(bytes, page, &opts).ok().flatten().and_then(|p| CmsConversion::from_profile(p).ok());
                 // The plates are in this profile's inks; the swatches and composite need it to
-                // show them, so a profile that cannot is refused, not shown another way.
-                if let Some(press) = &press {
+                // show them, so a profile that cannot is refused, not shown another way. A loaded
+                // profile shows them instead, so then the intent's needn't.
+                if loaded.is_none()
+                    && let Some(press) = &press
+                {
                     press.to_srgb8(&[0; 4], &mut [0; 3]).ok_or("the output intent's CMYK profile cannot convert ink values to screen colour")?;
                 }
                 let press = press.map(Arc::new);

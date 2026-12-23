@@ -1804,6 +1804,17 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
 pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mut egui::Ui) -> Option<PageViewOutput> {
     // The seam returns `None` for a tab that closes, has no pages or shows the Organize grid: no page view runs there,
     // and `PageViewOutput` cannot be built outside its crate.
+    // Output preview work is held only by a view whose page shows with the panel open: the other tabs (those no frame
+    // prepares any more), and this one behind the Organize pages grid, let it go (a finished job would otherwise keep
+    // `render_pending` true).
+    let output_open = app.right() == Some(crate::RightPanel::OutputPreview);
+    for (i, v) in app.views.iter_mut().enumerate() {
+        if !output_open || (i == index && v.organize) {
+            v.session.output_preview.release_idle();
+        } else if i != index {
+            v.session.output_preview.release_unseen(ui.ctx().cumulative_frame_nr());
+        }
+    }
     // The Search panel closed: its search moves to the find bar.
     let search_open = app.right() == Some(crate::RightPanel::Search);
     if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut())
@@ -1886,7 +1897,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
-    let output_open = app.right() == Some(RightPanel::OutputPreview);
     let view = &mut app.views[index];
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.

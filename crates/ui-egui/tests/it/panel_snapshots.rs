@@ -88,6 +88,11 @@ fn harness(panel: &'static str) -> Harness<'static, PdfCraftApp> {
         }
     });
     h.run_steps(6);
+    if panel == "output-preview" {
+        // The page is separated on a worker: the snapshot is of the finished panel, not of its loading line.
+        let ready = crate::support::step_until(&mut h, |h| h.query_by_label_contains("Page maximum").is_some());
+        assert!(ready, "timed out waiting for the Output preview inks");
+    }
     h
 }
 
