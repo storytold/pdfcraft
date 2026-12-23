@@ -502,6 +502,11 @@ pub struct PdfCraftApp {
     /// integrated title bar). Called once per frame, before the frame's input is read.
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Brings the window forward for files from another launch, or flashes its taskbar button,
+    /// and says whether it found the window. If unavailable, request attention instead of
+    /// `ViewportCommand::Focus`, which presses Left Alt system-wide (#10340). Called on the UI thread.
+    #[cfg(target_os = "windows")]
+    pub raise_window: Option<Box<dyn FnMut() -> bool>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -764,6 +769,9 @@ pub struct PdfCraftApp {
     /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
     /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
+    /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
+    /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
+    pub(crate) attachment_tabs: std::collections::HashSet<DocId>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
