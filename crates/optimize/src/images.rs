@@ -51,6 +51,12 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
     Some(Pieces::join(&pieces).data().to_vec())
 }
 
+/// Integer entry `key` of `d`, written in place or as a reference to it (an image's `/Width` and
+/// `/Height` can be either).
+pub(crate) fn int_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<i64> {
+    d.get(key).and_then(|v| doc.resolve(v).as_int())
+}
+
 /// Forms nested deeper than this aren't followed.
 const MAX_FORM_DEPTH: usize = 12;
 /// Walks of a form already walked once (other scale or caller) before the measurement gives up.
@@ -148,17 +154,15 @@ impl Walk<'_> {
                     let Object::Stream(s) = &*obj else { continue };
                     match s.dict.name(b"Subtype") {
                         Some(b"Image") => {
-                            let (w, h) = (s.dict.int(b"Width").unwrap_or(0) as f64, s.dict.int(b"Height").unwrap_or(0) as f64);
+                            let [width, height] = [&b"Width"[..], b"Height"].map(|key| int_of(doc, &s.dict, key).unwrap_or(0));
+                            let (w, h) = (width as f64, height as f64);
                             let [a, b, c, d, ..] = top.0;
                             let (sx, sy) = (a.hypot(b), c.hypot(d));
                             let measurable = w > 0.0 && h > 0.0 && sx > 1e-6 && sy > 1e-6;
                             let ppi = (w / (sx / 72.0)).min(h / (sy / 72.0));
                             let measurement = ImageMeasurement {
                                 ppi,
-                                pixels: [
-                                    s.dict.int(b"Width").and_then(|n| n.try_into().ok()).unwrap_or(0),
-                                    s.dict.int(b"Height").and_then(|n| n.try_into().ok()).unwrap_or(0),
-                                ],
+                                pixels: [width.try_into().unwrap_or(0), height.try_into().unwrap_or(0)],
                                 size_pt: [sx, sy],
                                 in_form: !self.path.is_empty(),
                                 unmeasurable: 0,
@@ -548,7 +552,7 @@ fn count_decoded(_n: u64) {
 /// readers may disagree about ([`ycc_encoded`]), and for data that decodes past what the samples
 /// can need ([`allowance`]).
 pub(crate) fn pixels(doc: &Document, s: &Stream, n: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
-    let (w, h) = (u32::try_from(s.dict.int(b"Width")?).ok()?, u32::try_from(s.dict.int(b"Height")?).ok()?);
+    let (w, h) = (u32::try_from(int_of(doc, &s.dict, b"Width")?).ok()?, u32::try_from(int_of(doc, &s.dict, b"Height")?).ok()?);
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None;
     }
@@ -842,7 +846,7 @@ fn process(
         Compression::Flate => was_dct || predictor != FlatePredictor::Off,
         Compression::Retain => false,
     };
-    let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
+    let (w, h) = (u32::try_from(int_of(doc, d, b"Width")?).ok()?, u32::try_from(int_of(doc, d, b"Height")?).ok()?);
     if w == 0 || h == 0 || (w as u64) * (h as u64) > MAX_PIXELS {
         return None;
     }
@@ -904,7 +908,7 @@ fn resampled_mask(
     if m.dict.int(b"BitsPerComponent") != Some(8) || m.dict.contains(b"Matte") || m.dict.contains(b"Decode") {
         return None;
     }
-    let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
+    let (mw, mh) = (u32::try_from(int_of(doc, &m.dict, b"Width")?).ok()?, u32::try_from(int_of(doc, &m.dict, b"Height")?).ok()?);
     let mpx = pixels(doc, m, 1, budget)?;
     Some(Some((mr, m.dict.clone(), resample(&mpx, 1, mw, mh, nw, nh)?)))
 }
@@ -983,7 +987,7 @@ type Pixel = fn(&[u8]) -> Option<bool>;
 fn one_bit(doc: &Document, s: &Stream, pack: bool, defaults: bool, budget: &mut ImageBudget) -> Option<(Vec<u8>, u32, u32, Option<Dict>)> {
     let d = &s.dict;
     // Through u32 first, as everywhere here, so the product can't overflow.
-    let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
+    let (w, h) = (u32::try_from(int_of(doc, d, b"Width")?).ok()?, u32::try_from(int_of(doc, d, b"Height")?).ok()?);
     // An image already of one bit a pixel is taken while its rows hold no more than `MAX_PIXELS`
     // bytes (`one_bit_bytes`), one packed from more bits (2, 4 or 8) up to `MAX_PIXELS` pixels, as
     // before: its samples are decoded as stored first, eight-bit RGB at three bytes a pixel.
@@ -1301,7 +1305,7 @@ fn mono(
     let only_to_resample = retain || (alone_to_g4 && (jbig2 || fax.is_some_and(|p| p.k < 0)));
     // What can't be averaged, whatever it holds, comes to the same `None` below, after a decode that
     // would spend the run's allowance on it.
-    let too_wide = d.int(b"Width").is_some_and(|w| w > i64::from(pdfcraft_filters::MAX_CCITT_COLUMNS));
+    let too_wide = int_of(doc, d, b"Width").is_some_and(|w| w > i64::from(pdfcraft_filters::MAX_CCITT_COLUMNS));
     if only_to_resample && (!downsample || defaults || too_wide || settings.target_ppi >= ppi || (jbig2 && dark_is_one(doc, d).is_none())) {
         return None;
     }
@@ -1741,7 +1745,7 @@ fn batch_len(doc: &Document, rest: &[(ObjRef, f64)], smask_uses: &HashMap<u32, u
 fn held_samples(doc: &Document, r: ObjRef) -> usize {
     let object = doc.get(r);
     let Object::Stream(s) = &*object else { return 0 };
-    let side = |key: &[u8]| s.dict.int(key).and_then(|v| u64::try_from(v).ok());
+    let side = |key: &[u8]| int_of(doc, &s.dict, key).and_then(|v| u64::try_from(v).ok());
     let Some((w, h)) = side(b"Width").zip(side(b"Height")) else { return 0 };
     if w.saturating_mul(h) > SHARED_PIXELS {
         return 0;
@@ -1769,7 +1773,7 @@ const PICTURE_BYTES_PER_PIXEL: u64 = 8;
 fn picture_pixels(doc: &Document, r: ObjRef) -> Option<u64> {
     let object = doc.get(r);
     let Object::Stream(s) = &*object else { return None };
-    let (w, h) = (u64::try_from(s.dict.int(b"Width")?).ok()?, u64::try_from(s.dict.int(b"Height")?).ok()?);
+    let (w, h) = (u64::try_from(int_of(doc, &s.dict, b"Width")?).ok()?, u64::try_from(int_of(doc, &s.dict, b"Height")?).ok()?);
     if one_bit_as_stored(doc, &s.dict) {
         let bytes = one_bit_bytes(w, h);
         return (bytes <= MAX_PIXELS).then(|| bytes.saturating_add(h));
@@ -1889,7 +1893,7 @@ fn decide(
         // Read to be packed and again to be resampled, it is still one image, and it stayed.
         return Decision::Stays { refused: budget.refused() > refused };
     };
-    let resampled = new.dict.int(b"Width") != s.dict.int(b"Width") || new.dict.int(b"Height") != s.dict.int(b"Height");
+    let resampled = [&b"Width"[..], b"Height"].iter().any(|key| new.dict.int(key) != int_of(doc, &s.dict, key));
     Decision::Replace { image: r, before: s.raw.len(), new, resampled, smask, bits: None }
 }
 
@@ -1940,7 +1944,7 @@ pub fn recolour_image(doc: &Document, s: &Stream, target: ImageTarget) -> Option
     if n == want {
         return None;
     }
-    let (w, h) = (d.int(b"Width")? as u32, d.int(b"Height")? as u32);
+    let (w, h) = (int_of(doc, d, b"Width")? as u32, int_of(doc, d, b"Height")? as u32);
     // One picture a call: `pixels` itself refuses one past MAX_PIXELS, so no shared allowance is kept here.
     let px = pixels(doc, s, n, &mut ImageBudget::with_work(u64::MAX))?;
     let was_dct = is_dct(s)?;
