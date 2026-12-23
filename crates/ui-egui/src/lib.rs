@@ -246,6 +246,8 @@ pub struct PdfCraftApp {
     file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The settings store the preferences are read from and written to.
     pub(crate) settings: Option<settings::Store>,
+    /// When changed preferences go to `settings`, and what last went.
+    settings_save: persist::settings_save::SettingsSave,
     /// The dialogs, prompts and notices the app has open, and their results.
     pub dialogs: craft::ui::dialog::DialogHost,
     /// The questions an open asks (password, unlock, links, full screen) on the dialog host.

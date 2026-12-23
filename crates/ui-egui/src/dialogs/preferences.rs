@@ -447,6 +447,8 @@ impl PdfCraftApp {
         }
         if output.closed.is_none() {
             self.preferences = Some(session);
+        } else {
+            self.save_settings();
         }
     }
 }

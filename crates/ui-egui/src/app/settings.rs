@@ -277,6 +277,31 @@ impl Settings for PdfCraftSettings {
     const PORTABLE_DIR: &'static str = "PdfCraftData";
 }
 
+/// `into` with every value that differs between `before` and `after` set to `after`'s; its other values stay.
+pub(crate) fn carry_changes(before: &PdfCraftSettings, after: &PdfCraftSettings, into: &PdfCraftSettings) -> PdfCraftSettings {
+    use serde_json::{Value, to_value};
+    fn carry(before: &Value, after: &Value, into: &mut Value, tables: usize) {
+        match (before, after, into) {
+            (Value::Object(before), Value::Object(after), Value::Object(into)) if tables > 0 => {
+                for (key, value) in after {
+                    if let (Some(old), Some(slot)) = (before.get(key), into.get_mut(key)) {
+                        carry(old, value, slot, tables - 1);
+                    }
+                }
+            }
+            (before, after, into) if before != after => *into = after.clone(),
+            _ => {}
+        }
+    }
+    let carried = || -> serde_json::Result<PdfCraftSettings> {
+        let mut result = to_value(into)?;
+        // The sections, then each section's values.
+        carry(&to_value(before)?, &to_value(after)?, &mut result, 2);
+        serde_json::from_value(result)
+    };
+    carried().unwrap_or_else(|_| after.clone())
+}
+
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 

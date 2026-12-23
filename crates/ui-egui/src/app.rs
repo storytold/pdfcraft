@@ -282,6 +282,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             settings: None,
+            settings_save: Default::default(),
             dialogs: craft::ui::dialog::DialogHost::new(),
             prompts: Default::default(),
             preferences: None,
@@ -946,6 +947,10 @@ impl PdfCraftApp {
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
         self.sync_titles(ctx);
+        // A hidden window draws nothing: this is the end of its pass.
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.settings_tick(ctx, web_time::Instant::now());
+        }
     }
 
     fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
@@ -1007,6 +1012,9 @@ impl PdfCraftApp {
         // Addresses `open_url` queued: the runtime opens them in the browser.
         for url in self.pending_urls.drain(..) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        if !ctx.will_discard() {
+            self.settings_tick(&ctx, web_time::Instant::now());
         }
     }
 
