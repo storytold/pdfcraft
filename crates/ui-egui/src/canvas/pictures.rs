@@ -818,7 +818,8 @@ mod tests {
             draw(&dead);
         }
         let plain = live.revision(&0usize, &request);
-        assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), None, "the quick retries are spent");
+        let waiting = reports.retry_due(Instant::now() + RETRY_AFTER * 2);
+        assert!(waiting.is_some_and(|wait| wait > RETRY_AFTER), "the quick retries are spent: the next one waits {waiting:?}");
         assert_eq!(reports.retry_due(Instant::now() + SLOW_RETRY_AFTER * 2), Some(Duration::ZERO), "the slow retry comes");
         assert_ne!(live.revision(&0usize, &request), plain, "the page is a new picture to draw");
         assert!(separated(draw(&live)), "the freed slot draws the separated look in place of the plain one");
