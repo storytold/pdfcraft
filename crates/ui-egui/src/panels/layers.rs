@@ -75,8 +75,9 @@ impl ItemSource<usize> for Order<'_> {
 }
 
 /// Show the Layers panel for the active document. A layer's eye, or a click on its row, turns it on
-/// or off unless it is locked; its lock column locks and unlocks it in the file; Enter, a double click
-/// or the row's menu opens its properties. A label of `/Order` heads the rows under it and does nothing.
+/// or off unless it is locked; its lock column locks and unlocks it in the file; Enter, a double click or the row's
+/// menu opens its properties, and a double click puts back what its first click flipped. A label of `/Order` heads
+/// the rows under it and does nothing.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((_, id)) = app.active_ids() else { return result };
@@ -121,7 +122,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
                 }
             }
         });
-    let mut opened = false;
+    let mut opened = None;
     // A right or middle press picks the row it lands on, on the press frame, and its release can pick again on a
     // later one: the pick selects the row for its menu but is not a click, so it must not flip the layer.
     let other_button = ui.input(|i| {
@@ -132,7 +133,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
             CollectionEvent::Activate(key) => {
                 if let Some(layer) = order.layer(*key) {
                     result.layer_properties = Some(layer);
-                    opened = true;
+                    opened = Some(layer);
                 }
             }
             CollectionEvent::LeadMoved { key, .. } => {
@@ -145,7 +146,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     }
     // The eye reports a toggle, the lock column a lock. A click on the row's own area is a selection: it
     // flips what the eye shows. A locked layer is never flipped here. The first click of a double click
-    // picks the row like any click, so it flips; the second opens the properties.
+    // picks the row like any click, so it flips; the second opens the properties and puts the layer back.
+    let now = ui.input(|i| i.time);
+    let flip_id = ui.id().with("layer-first-click-flip");
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
@@ -160,17 +163,25 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
                 });
             } else if !order.locked(cell.key) {
                 result.layer = Some((layer, cell.on));
+                ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: !cell.on, at: now }));
             }
         }
     }
     if !toggled
-        && !opened
+        && opened.is_none()
         && let Some((layer, key)) = selected_layer(&out.events, &order)
     {
         result.layer_lead = Some(layer);
         if !other_button && !order.locked(key) {
             result.layer = Some((layer, !order.visible(key)));
+            ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: order.visible(key), at: now }));
         }
+    }
+    if let Some(layer) = opened
+        && let Some(was) = restore_after_open(ui.data(|d| d.get_temp::<Flip>(flip_id)), layer, now)
+    {
+        result.layer = Some((layer, was));
+        ui.data_mut(|d| d.remove::<Flip>(flip_id));
     }
     // The menu belongs to the row it was asked on, a layer (a label of `/Order` has none).
     if let Some(layer) = out.menu.as_ref().and_then(|request| order.layer(request.key)) {
@@ -182,6 +193,25 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
         }
     }
     result
+}
+
+/// A layer a row click just flipped, and whether it showed before.
+#[derive(Clone, Copy)]
+struct Flip {
+    layer: usize,
+    was: bool,
+    at: f64,
+}
+
+/// Seconds after a row click within which opening the same layer's properties counts as the second click of a
+/// double click, whose first click only picked the row.
+const DOUBLE_CLICK_WINDOW: f64 = 1.0;
+
+/// The visibility to put back when `layer`'s properties open at `now`: what it showed before the click that flipped
+/// it, if that click was recent. Opening a layer's properties leaves the plan as it was.
+fn restore_after_open(flip: Option<Flip>, layer: usize, now: f64) -> Option<bool> {
+    let flip = flip.filter(|f| f.layer == layer && (0.0..=DOUBLE_CLICK_WINDOW).contains(&(now - f.at)))?;
+    Some(flip.was)
 }
 
 /// The layer a selection event picked, as (layer, row key).
@@ -223,6 +253,21 @@ mod tests {
             by: craft::ui::contract::LeadSource::Pointer,
             mods: craft::keymap::Mods::NONE,
         }
+    }
+
+    #[test]
+    fn opening_a_layer_right_after_its_row_click_puts_its_visibility_back() {
+        let flip = Some(Flip { layer: 2, was: true, at: 10.0 });
+        assert_eq!(restore_after_open(flip, 2, 10.2), Some(true));
+        assert_eq!(restore_after_open(Some(Flip { layer: 2, was: false, at: 10.0 }), 2, 10.2), Some(false));
+    }
+
+    #[test]
+    fn a_late_or_other_layer_open_changes_nothing() {
+        let flip = Some(Flip { layer: 2, was: true, at: 10.0 });
+        assert_eq!(restore_after_open(flip, 3, 10.2), None);
+        assert_eq!(restore_after_open(flip, 2, 12.0), None);
+        assert_eq!(restore_after_open(None, 2, 10.2), None);
     }
 
     #[test]
