@@ -178,3 +178,30 @@ fn an_empty_paragraph_keeps_its_style_through_writing() {
     assert_eq!(runs.len(), 1);
     assert_eq!(parse(&to_xhtml(&runs), None).unwrap(), runs);
 }
+
+/// The empty last paragraph is a run like any other: it counts against the run limit.
+#[test]
+fn an_empty_last_paragraph_counts_against_the_run_limit() {
+    let runs = |n: usize| body(&format!("<p>{}</p><p></p>", "<b>x</b>".repeat(n)));
+    assert_eq!(parse(&runs(MAX_RICH_RUNS - 1), None).map(|r| r.len()), Ok(MAX_RICH_RUNS));
+    assert_eq!(parse(&runs(MAX_RICH_RUNS), None), Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS }));
+}
+
+/// ...and its inherited font names count against the style budget.
+#[test]
+fn an_empty_last_paragraph_counts_against_the_style_budget() {
+    // 16 names of 64 bytes: 1 KiB a run, so 1024 runs spend the whole budget.
+    let family = (0..16).map(|i| format!("{i:X}{}", "F".repeat(63))).collect::<Vec<_>>().join(",");
+    let rv = |n: usize| format!("<body style=\"font-family:{family}\"><p>{}</p><p></p></body>", "<b>x</b>".repeat(n));
+    assert!(parse(&rv(MAX_RICH_STYLE_BYTES / 1024 - 1), None).is_ok());
+    assert_eq!(parse(&rv(MAX_RICH_STYLE_BYTES / 1024), None), Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES }));
+}
+
+/// A value being filled in is read whole: a second root is an error, where a file's is not read.
+#[test]
+fn a_fill_with_a_second_root_is_refused() {
+    let two = "<body><p>first</p></body><body><p>second</p></body>";
+    assert_eq!(texts(&parse(two, None).unwrap()), ["first"]);
+    assert!(matches!(parse_filled(two, None), Err(RichTextError::MalformedXml(_))));
+    assert!(parse_filled("<body><p>first</p></body>", None).is_ok());
+}

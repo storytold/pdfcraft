@@ -143,10 +143,16 @@ pub(crate) fn rv_after(doc: &Document, f: &Field, given: Option<&str>, text: &st
         return if is_given { RvWrite::Set(rv) } else { RvWrite::Keep };
     }
     match restyle(&runs, text).map(|runs| to_xhtml(&runs)) {
-        // A value the reader would refuse is no rich value.
-        Some(xhtml) if xhtml.len() <= MAX_RICH_BYTES => RvWrite::Set(xhtml),
+        // A value the reader would refuse, or that it reads as other text than `/V` (the writer
+        // caps the blank paragraphs it writes), is no rich value.
+        Some(xhtml) if xhtml.len() <= MAX_RICH_BYTES && says(&xhtml, text) => RvWrite::Set(xhtml),
         _ => RvWrite::Remove,
     }
+}
+
+/// Whether rich value `rv` reads back as `text`.
+fn says(rv: &str, text: &str) -> bool {
+    parse(rv, None).is_ok_and(|runs| normalise_breaks(&flat_text(&runs, FlatText::ParagraphLines)) == normalise_breaks(text))
 }
 
 /// A character XML 1.0 does not allow, even as a character reference.

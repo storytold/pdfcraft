@@ -18088,3 +18088,75 @@ fn form_fields_do_not_report_radios_as_rich_text() {
     let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
     assert!(f.get("rich_text").is_none_or(|v| v != &json!(true)), "{f}");
 }
+
+const RICH_NS: &str = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+
+/// Opens a form with the widgets `fields` (objects 6.., all in the AcroForm) and returns its handle.
+fn rich_form_doc(a: &mut Automation, dir: &std::path::Path, fields: &[String]) -> u64 {
+    let refs: Vec<String> = (0..fields.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", refs.join(" ")),
+        format!("<< /Fields [{}] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>", refs.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    objs.extend(fields.iter().cloned());
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    std::fs::write(dir.join("form.pdf"), pdf_of(&refs)).unwrap();
+    ok(a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap()
+}
+
+/// A rich value takes only `rich`: a misspelt property fails loudly.
+#[test]
+fn form_fill_rejects_unknown_properties_in_a_rich_value() {
+    let dir = workdir("form-rich-unknown");
+    let mut a = auto(&dir);
+    let doc = rich_form_doc(&mut a, &dir, &["<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>".into()]);
+    let rich = format!("<body {RICH_NS}><p>x</p></body>");
+    let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": rich, "font_szie": 20 } } }));
+    assert!(matches!(bad, Err(ToolError::InvalidArgs(_))), "{bad:?}");
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+}
+
+/// Each row of `form_fields` shows the rich value of its own field, though two share a name.
+#[test]
+fn form_fields_read_each_rich_value_from_its_own_field() {
+    let dir = workdir("form-rich-dup");
+    let mut a = auto(&dir);
+    let one = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (a) /RV (<body {RICH_NS}><p><b>a</b></p></body>) /Rect [10 250 110 268] /P 3 0 R >>"
+    );
+    let two = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (b) /RV (<body {RICH_NS}><p><i>b</i></p></body>) /Rect [10 200 110 218] /P 3 0 R >>"
+    );
+    let doc = rich_form_doc(&mut a, &dir, &[one, two]);
+    let out = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let rows: Vec<(String, String)> = out["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["value"].as_str().unwrap_or_default().to_owned(), f["rich_value"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{out}");
+    for (value, rv) in &rows {
+        let tag = if value == "a" { "<b>" } else { "<i>" };
+        assert!(rv.contains(tag), "{value:?} shows {rv}");
+    }
+}
+
+/// A plain fill that cannot keep a field's formatting says so.
+#[test]
+fn form_fill_reports_formatting_it_could_not_keep() {
+    let dir = workdir("form-rich-lost");
+    let mut a = auto(&dir);
+    let field = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (note) /V (abc) /RV (<body {RICH_NS}><p><b>abc</b></p></body>) /Rect [10 250 310 268] /P 3 0 R >>"
+    );
+    let doc = rich_form_doc(&mut a, &dir, &[field]);
+    let kept = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": "abd" } }));
+    assert!(!kept.to_string().contains("rich text formatting"), "{kept}");
+    let many = format!("{}x", "\n".repeat(75_000));
+    let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": many } }));
+    assert!(out.to_string().contains("rich text formatting could not be kept"), "{out}");
+}

@@ -861,9 +861,15 @@ impl Document {
 
     /// Text field `name`'s rich value (`/RV`) and default style (`/DS`), when it has one.
     pub fn field_rich_value(&self, name: &str) -> Option<pdfcraft_forms::richtext::FieldRichValue> {
-        let e = self.editor.as_ref()?;
         let f = self.form.iter().find(|f| f.name == name)?;
-        pdfcraft_forms::richtext::field_rich_value(&e.cos, f)
+        self.rich_value_of(f)
+    }
+
+    /// The rich value (`/RV`) and default style (`/DS`) of `field` itself, one of [`Self::form`]:
+    /// a field that shares its name with another is read on its own object.
+    pub fn rich_value_of(&self, field: &pdfcraft_forms::Field) -> Option<pdfcraft_forms::richtext::FieldRichValue> {
+        let e = self.editor.as_ref()?;
+        pdfcraft_forms::richtext::field_rich_value(&e.cos, field)
     }
 
     /// Whether text field `name`'s value is cut off by its box at the field's font size (#4018):

@@ -109,8 +109,13 @@ impl RichLayout {
         self.runs.iter().map(|r| self.fallback.span(r)).collect()
     }
 
+    /// The wrapped lines, and whether the layout limits left some of the text out.
+    fn lines_cut(&self, spans: &[Span]) -> (Vec<Line>, bool) {
+        if self.multiline { wrap(spans, self.inner_w()) } else { (one_line(spans), false) }
+    }
+
     fn lines(&self, spans: &[Span]) -> Vec<Line> {
-        if self.multiline { wrap(spans, self.inner_w()) } else { one_line(spans) }
+        self.lines_cut(spans).0
     }
 
     /// The automatic size: the runs that take it are measured as they are drawn, in their own
@@ -130,8 +135,8 @@ impl RichLayout {
 
     fn draw(&self) -> Option<Drawn> {
         let spans = self.spans()?;
-        let lines = self.lines(&spans);
-        Some(emit(&spans, &lines, &self.area, self.inner_w(), self.multiline))
+        let (lines, cut) = self.lines_cut(&spans);
+        Some(emit(&spans, &lines, cut, &self.area, self.inner_w(), self.multiline))
     }
 
     /// Whether `text`, its characters styled as the runs' (see [`restyle`](super::restyle)), is
@@ -421,12 +426,13 @@ fn tokens(spans: &[Span], from: usize, to: usize) -> Vec<Token<'_>> {
 }
 
 /// The spans wrapped at word boundaries to `width`, a paragraph starting a line and a skipped
-/// paragraph a blank line.
-fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
+/// paragraph a blank line; with whether the line limits left text out.
+fn wrap(spans: &[Span], width: f64) -> (Vec<Line>, bool) {
     let mut lines: Vec<Line> = Vec::new();
     let mut blanks_left = MAX_BLANK_LINES;
     let mut next_paragraph = 0usize;
     let mut offset = 0usize;
+    let mut cut = false;
     for group in spans.chunk_by(|a, b| a.paragraph == b.paragraph) {
         let from = offset;
         offset = offset.saturating_add(group.len());
@@ -434,7 +440,9 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
         if lines.len() >= MAX_LINES {
             break;
         }
-        let blanks = head.paragraph.saturating_sub(next_paragraph).min(blanks_left);
+        let wanted = head.paragraph.saturating_sub(next_paragraph);
+        let blanks = wanted.min(blanks_left);
+        cut |= blanks < wanted;
         blanks_left = blanks_left.saturating_sub(blanks);
         for k in 0..blanks {
             lines.push(Line { paragraph: next_paragraph.saturating_add(k), blank_size: head.size, ..Line::default() });
@@ -450,7 +458,8 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
         l.trim_end(spans);
         lines.push(l);
     }
-    lines
+    let cut = cut || spans.len() > offset || lines.len() >= MAX_LINES;
+    (lines, cut)
 }
 
 /// Put `token` on line `l`, starting a new line first when it does not fit.
@@ -513,7 +522,7 @@ fn words(text: &str) -> Vec<&str> {
 }
 
 /// The operators for `lines` in `area`, top to bottom; the overflow as plain fields report it.
-fn emit(spans: &[Span], lines: &[Line], area: &Area, inner_w: f64, multiline: bool) -> Drawn {
+fn emit(spans: &[Span], lines: &[Line], cut: bool, area: &Area, inner_w: f64, multiline: bool) -> Drawn {
     let mut body = b"BT\n".to_vec();
     let mut marks = String::new();
     let mut fonts = Dict::new();
@@ -543,7 +552,7 @@ fn emit(spans: &[Span], lines: &[Line], area: &Area, inner_w: f64, multiline: bo
             break;
         }
         let (top, bottom) = line.extent(spans);
-        if y + bottom >= area.border - 0.01 && (!multiline || y + top <= area.height + 0.01) {
+        if y + bottom >= area.border - 0.01 && (!multiline || y + top <= area.height - area.border + 0.01) {
             room = room.saturating_add(1);
         }
         let lw = line.width;
@@ -578,9 +587,11 @@ fn emit(spans: &[Span], lines: &[Line], area: &Area, inner_w: f64, multiline: bo
     }
     body.extend_from_slice(b"ET\n");
     body.extend(marks.into_bytes());
-    if multiline && room < lines.len() {
+    if multiline && (room < lines.len() || (cut && overflow.is_none())) {
         let size = lines.iter().map(|l| l.size(spans)).fold(0.0, f64::max);
-        overflow = Some(Overflow::Tall { lines: lines.len(), room, size });
+        // Text left out by the layout limits is at least one more line.
+        let total = lines.len().saturating_add(usize::from(cut && room >= lines.len()));
+        overflow = Some(Overflow::Tall { lines: total, room, size });
     }
     Drawn { body, fonts, overflow }
 }

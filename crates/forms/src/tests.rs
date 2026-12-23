@@ -9325,3 +9325,60 @@ fn a_do_not_scroll_rich_field_is_measured_in_its_runs_sizes() {
     assert!(tb.fits("abcdefghij"), "4pt text fits 30pt wide");
     assert!(!tb.fits(&"abcdefghij".repeat(4)), "but forty characters do not");
 }
+
+/// An edit the rich drawing cannot show is drawn plain, so it is measured plain: it is not
+/// refused for a box the plain drawing fills, and not let through one the plain drawing overflows.
+#[test]
+fn an_edit_drawn_plain_is_measured_plain() {
+    let rv = format!("/RV (<body {XHTML}><p><span style=\"font-size:4pt\">aaaa</span></p></body>)");
+    let tb_in = |rect: &str| {
+        let doc = rich_form(&[rect, "/DA (/Helv 20 Tf 0 g) /V (aaaa)", &rv]);
+        let all = fields(&doc);
+        let f = field(&all, "r");
+        let tb = appearance::text_box(&doc, f, &f.widgets[0]);
+        (tb.fits("aaaa"), tb.fits("aaaa\u{416}"))
+    };
+    // Roomy: the plain drawing at 20 pt holds it.
+    assert_eq!(tb_in("/Rect [0 0 400 40]"), (true, true));
+    // 30 pt wide: four a's at 4 pt fit, but the plain drawing at 20 pt does not hold five characters.
+    assert_eq!(tb_in("/Rect [0 0 30 40]"), (true, false));
+}
+
+/// A line raised into the border of a multi-line field is outside what the appearance clips to.
+#[test]
+fn raised_text_in_the_border_of_a_multiline_field_overflows() {
+    let rv = |rise: &str| format!("/RV (<body {XHTML}><p><span style=\"vertical-align:{rise}\">x</span></p></body>)");
+    let boxed = "/Rect [0 0 400 30] /Ff 4096 /MK << /BC [0] >> /BS << /W 2 >> /V (x)";
+    let overflow = |rise: &str| {
+        let doc = rich_form(&[boxed, &rv(rise)]);
+        let all = fields(&doc);
+        let f = field(&all, "r");
+        appearance::value_overflow(&doc, f, &f.widgets[0]).is_some()
+    };
+    assert!(!overflow("0pt"));
+    assert!(overflow("4pt"), "the glyph top is past the clip");
+}
+
+/// Lines the layout limits leave out are reported as an overflow, not silently dropped.
+#[test]
+fn text_left_out_by_the_line_limit_overflows() {
+    let word = "W".repeat(40_000);
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:1pt\">{word}</p></body>)");
+    let v = format!("/V ({word})");
+    let doc = rich_form(&["/Rect [0 0 4 100000] /Ff 4096", &v, &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(matches!(appearance::value_overflow(&doc, f, &f.widgets[0]), Some(appearance::Overflow::Tall { .. })));
+}
+
+/// A plain edit that adds more blank paragraphs than a rich value is written with drops the rich
+/// value, so `/RV` never says fewer paragraphs than `/V`.
+#[test]
+fn a_plain_edit_with_more_blank_paragraphs_than_a_rich_value_holds_drops_it() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 4096 /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text(format!("{}x", "\n".repeat(75_000)))).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+    assert_eq!(field(&all, "r").value[0].len(), 75_001);
+}

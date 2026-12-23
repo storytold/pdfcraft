@@ -144,7 +144,8 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        if let Some(rich) = &self.rich {
+        // Text the rich drawing can't show is drawn plain, so it is measured plain.
+        if let Some(rich) = self.rich.as_ref().filter(|_| pdfcraft_fonts::first_undrawable(text).is_none()) {
             return rich.fits(text);
         }
         let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };

@@ -146,20 +146,21 @@ pub fn parse(rv: &str, ds: Option<&str>) -> Result<Vec<Run>, RichTextError> {
 /// text is one empty run (`<p>a</p><p></p>` is two lines). Whitespace-only text directly inside
 /// `<body>` (indentation between paragraphs) is not content.
 pub fn parse_noting(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextError> {
-    parse_with(rv, ds, craft_xml::UnknownEntity::Literal)
+    parse_with(rv, ds, craft_xml::UnknownEntity::Literal, false)
 }
 
 /// [`parse_noting`] for a value being filled in: an entity XML does not define (`&nbsp;`) is an
-/// error naming it, where reading a file keeps it as literal text.
+/// error naming it, and a second root element or text after the root is refused, where reading a
+/// file keeps the entity as literal text and stops at the first root.
 pub fn parse_filled(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextError> {
-    parse_with(rv, ds, craft_xml::UnknownEntity::Error)
+    parse_with(rv, ds, craft_xml::UnknownEntity::Error, true)
 }
 
-fn parse_with(rv: &str, ds: Option<&str>, unknown: craft_xml::UnknownEntity) -> Result<RichText, RichTextError> {
+fn parse_with(rv: &str, ds: Option<&str>, unknown: craft_xml::UnknownEntity, whole: bool) -> Result<RichText, RichTextError> {
     if rv.len() > MAX_RICH_BYTES {
         return Err(RichTextError::TooLarge { len: rv.len(), limit: MAX_RICH_BYTES });
     }
-    let mut options = craft_xml::Options { strict_end_tags: true, unknown_entity: unknown, ..craft_xml::Options::local() };
+    let mut options = craft_xml::Options { strict_end_tags: true, strict: whole, unknown_entity: unknown, ..craft_xml::Options::local() };
     // One above ours, so a too-deep value is reported as such rather than as malformed XML.
     options.limits.max_depth = MAX_RICH_DEPTH.saturating_add(2);
     options.limits.max_input = MAX_RICH_BYTES;
@@ -182,7 +183,9 @@ fn parse_with(rv: &str, ds: Option<&str>, unknown: craft_xml::UnknownEntity) -> 
     let trailing_blank = w.started && last_text.is_none_or(|r| r.paragraph < w.paragraph);
     w.runs.retain(|r| !r.text.is_empty());
     if trailing_blank {
-        w.runs.push(Run { text: String::new(), style: w.last_p_style, paragraph: w.paragraph });
+        let style = w.last_p_style.clone();
+        w.charge(&style)?;
+        w.runs.push(Run { text: String::new(), style, paragraph: w.paragraph });
     }
     Ok(RichText { runs: w.runs, ignored: w.ignored })
 }
@@ -240,7 +243,8 @@ impl Walk {
         Ok(())
     }
 
-    fn push_run(&mut self, text: &str, style: &Style) -> Result<(), RichTextError> {
+    /// Count one more run in `style` against the run and style-size limits.
+    fn charge(&mut self, style: &Style) -> Result<(), RichTextError> {
         if self.runs.len() >= MAX_RICH_RUNS {
             return Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS });
         }
@@ -249,6 +253,11 @@ impl Walk {
         if self.style_bytes > MAX_RICH_STYLE_BYTES {
             return Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES });
         }
+        Ok(())
+    }
+
+    fn push_run(&mut self, text: &str, style: &Style) -> Result<(), RichTextError> {
+        self.charge(style)?;
         self.runs.push(Run { text: text.to_owned(), style: style.clone(), paragraph: self.paragraph });
         Ok(())
     }
