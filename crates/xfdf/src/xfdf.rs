@@ -1263,17 +1263,19 @@ pub(crate) fn import_xfdf_with(
         return Err(DataError::Malformed(format!("page {} is not in the document", p + 1)));
     }
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
-    let mut by_name: HashMap<String, ObjRef> = HashMap::new();
-    let mut later: HashMap<ObjRef, String> = HashMap::new();
-    // Fresh names: every copy gets one from its own position, and `name` → the first copy's,
-    // so replies find their copied parent (a name two source comments share, as other tools
-    // write, still gives two copies).
-    let mut renamed: HashMap<String, String> = HashMap::new();
+    let mut by_name: Named<ObjRef> = Named::default();
+    let mut later: HashMap<ObjRef, (ObjRef, Option<usize>, String)> = HashMap::new();
+    // Fresh names: every copy gets one from its own position, and `name` → the first copy's on
+    // each page, so replies find their copied parent (a name two source comments share, as other
+    // tools write, still gives two copies).
+    let mut renamed: Named<String> = Named::default();
     let root_ns: Vec<(String, String)> = root.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())).collect();
     if let (Some(prefix), Some(annots)) = (fresh, root.child(craft_xml::Local("annots"))) {
         for (n, node) in annots.elements().enumerate() {
             if let Some(nm) = node.attr("name") {
-                renamed.entry(nm.to_string()).or_insert_with(|| format!("{prefix}-{}", n + 1));
+                let copy = format!("{prefix}-{}", n + 1);
+                renamed.on_page.entry((page_attr(node), nm.to_string())).or_insert_with(|| copy.clone());
+                renamed.anywhere.entry(nm.to_string()).or_insert(copy);
             }
         }
     }
@@ -1283,7 +1285,7 @@ pub(crate) fn import_xfdf_with(
         for (n, node) in annots.elements().enumerate() {
             let tag = node.local().to_ascii_lowercase();
             let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else { continue };
-            let own_page = node.attr("page").and_then(|p| p.parse::<usize>().ok());
+            let own_page = page_attr(node);
             let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
             let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
@@ -1310,16 +1312,17 @@ pub(crate) fn import_xfdf_with(
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
             if let Some(name) = assigned.clone().or_else(|| node.attr("name").map(str::to_owned)) {
-                by_name.insert(name, r);
+                by_name.on_page.insert((own_page, name.clone()), r);
+                by_name.anywhere.insert(name, r);
             }
             if let Some(irt) = node.attr("inreplyto") {
-                match (fresh, renamed.get(irt)) {
+                match (fresh, renamed.on_page(own_page, irt).or_else(|| renamed.anywhere.get(irt))) {
                     // The parent is among the copies: the reply follows it.
-                    (Some(_), Some(parent)) => later.insert(r, parent.clone()),
+                    (Some(_), Some(parent)) => later.insert(r, (page, own_page, parent.clone())),
                     // A copy's parent was not copied: the reply stands alone rather than
                     // attaching to a same-named comment the document happens to have.
                     (Some(_), None) => None,
-                    (None, _) => later.insert(r, irt.to_string()),
+                    (None, _) => later.insert(r, (page, own_page, irt.to_string())),
                 };
             }
             // A pop-up window.
@@ -1336,8 +1339,16 @@ pub(crate) fn import_xfdf_with(
             report.comments += 1;
         }
     }
-    for (r, irt) in later {
-        if let Some(parent) = by_name.get(&irt).copied().or_else(|| find_by_name(doc, &irt)) {
+    for (r, (page, own_page, irt)) in later {
+        // The comment of that name on the reply's page, from this file or already there, before
+        // one on another page: names repeat across pages.
+        let parent = by_name
+            .on_page(own_page, &irt)
+            .copied()
+            .or_else(|| find_on_page(doc, page, &irt))
+            .or_else(|| by_name.anywhere.get(&irt).copied())
+            .or_else(|| find_by_name(doc, &irt));
+        if let Some(parent) = parent {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
@@ -1354,15 +1365,40 @@ pub(crate) fn import_xfdf_with(
     Ok(report)
 }
 
-pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
-    for p in pdfcraft_model::pages(doc) {
-        for a in p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
-            if let Some(r) = a.as_ref()
-                && doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm)
-            {
-                return Some(r);
-            }
-        }
+/// Values by comment name. A name is unique only among the annotations of its page (`/NM`, ISO
+/// 32000-2 Table 166), and some tools number them from the start on every page, so each is kept
+/// by its page as the file gives it, and by the name alone for a file that leaves pages out.
+struct Named<T> {
+    on_page: HashMap<(Option<usize>, String), T>,
+    anywhere: HashMap<String, T>,
+}
+
+// Not derived: that would ask for a default `T`, which an `ObjRef` has not.
+impl<T> Default for Named<T> {
+    fn default() -> Self {
+        Self { on_page: HashMap::new(), anywhere: HashMap::new() }
     }
-    None
+}
+
+impl<T> Named<T> {
+    fn on_page(&self, page: Option<usize>, name: &str) -> Option<&T> {
+        self.on_page.get(&(page, name.to_string()))
+    }
+}
+
+/// The 0-based page a comment's element names.
+fn page_attr(node: &craft_xml::El) -> Option<usize> {
+    node.attr("page").and_then(|p| p.parse().ok())
+}
+
+/// The first comment named `nm` in the document, whatever its page.
+pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
+    pdfcraft_model::pages(doc).iter().find_map(|p| find_on_page(doc, p.obj, nm))
+}
+
+/// The first comment named `nm` on `page`.
+pub(crate) fn find_on_page(doc: &Document, page: ObjRef, nm: &str) -> Option<ObjRef> {
+    let page = doc.get(page);
+    let annots = doc.resolve(page.as_dict()?.get(b"Annots")?);
+    annots.as_array()?.iter().filter_map(Object::as_ref).find(|r| doc.get(*r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm))
 }

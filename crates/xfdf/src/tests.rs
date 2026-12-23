@@ -1283,6 +1283,52 @@ fn the_last_same_named_record_controls_its_reply_parent() {
     }
 }
 
+/// A comment's name is unique only on its page (`/NM`, ISO 32000-2 Table 166), and some tools
+/// number them from the start on every page. A reply is on its parent's page (Table 172), so it
+/// follows the comment of that name there, whether that one is in the file or already in the
+/// document, and a pasted copy follows the copy of it.
+#[test]
+fn a_reply_follows_the_comment_of_that_name_on_its_own_page() {
+    let note = |page: usize| format!(r#"<text page="{page}" name="a" rect="10,10,30,30"><contents>note {page}</contents></text>"#);
+    let reply = |page: usize| format!(r#"<text page="{page}" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply {page}</contents></text>"#);
+    let file = |annots: &[String]| format!("<xfdf><annots>{}</annots></xfdf>", annots.concat());
+    // What each reply answers.
+    let answered = |doc: &Document| {
+        let text = |d: &Dict| d.get(b"Contents").and_then(|c| c.as_string().map(|s| s.to_text())).unwrap_or_default();
+        let mut out = Vec::new();
+        for p in pdfcraft_model::pages(doc) {
+            for a in p.dict.get(b"Annots").and_then(Object::as_array).into_iter().flatten() {
+                let a = doc.resolve(a);
+                let d = a.as_dict().unwrap();
+                if let Some(parent) = d.reference(b"IRT") {
+                    out.push((text(d), text(doc.get(parent).as_dict().unwrap())));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let own = [("reply 0".to_string(), "note 0".to_string()), ("reply 1".to_string(), "note 1".to_string())];
+    let whole = file(&[note(0), reply(0), note(1), reply(1)]);
+    let mut doc = blank();
+    import(&mut doc, whole.as_bytes()).unwrap();
+    assert_eq!(answered(&doc), own, "XFDF");
+    let mut pasted = blank();
+    import_comments(&mut pasted, &whole, Some(0), Some("copy"), None).unwrap();
+    assert_eq!(answered(&pasted), own, "copies placed on one page");
+
+    // Only the replies are in the file; the notes are in the document.
+    let mut noted = blank();
+    import(&mut noted, file(&[note(0), note(1)]).as_bytes()).unwrap();
+    let mut replied = noted.clone();
+    import(&mut replied, file(&[reply(0), reply(1)]).as_bytes()).unwrap();
+    assert_eq!(answered(&replied), own, "XFDF without the notes");
+    let answer = |page: usize| format!("<< /Subtype /Text /Rect [10 10 30 30] /NM (r) /Contents (reply {page}) /Page {page} /IRT 4 0 R >>");
+    let fdf = fdf_with("/Annots [2 0 R 3 0 R]", &[answer(0), answer(1), "<< /Subtype /Text /NM (a) >>".into()]);
+    import(&mut noted, &fdf).unwrap();
+    assert_eq!(answered(&noted), own, "FDF without the notes");
+}
+
 #[test]
 fn indirectly_named_protected_comments_and_popups_are_not_replaced() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="n1" rect="0,0,1,1" flags="invisible,hidden,noview,print"><contents>Updated</contents></redact></annots></xfdf>"#;
