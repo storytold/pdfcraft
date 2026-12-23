@@ -2105,6 +2105,33 @@ fn a_shape_takes_a_pen_weight_and_a_line_type() {
     }
 }
 
+/// Another program's dash shows as Dashed; picking Dashed for it gives it our pattern, once.
+#[test]
+fn a_line_type_picked_replaces_another_programs_dash() {
+    let square =
+        b"/MediaBox [0 0 300 200] /Annots [<< /Type /Annot /Subtype /Square /Rect [40 40 140 100] /C [1 0 0] /BS << /W 2 /S /D /D [1 1.5] >> >>]";
+    let pdf = String::from_utf8(TEXT_FIXTURE.to_vec()).unwrap().replacen("/MediaBox [0 0 300 200]", std::str::from_utf8(square).unwrap(), 1);
+    let mut h = harness_with_bytes(pdf.into_bytes(), |app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    let look = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let p = doc.comment_props(0, 0).unwrap();
+        (p.line, p.foreign_dash, doc.can_undo().is_some())
+    };
+    let dashed = Some(pdfcraft_engine::LineType::Dashed);
+    assert_eq!(look(&h), (dashed, true, false));
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    h.get_by_label("Line thickness").click();
+    h.run_steps(3);
+    h.get_by_label("Dashed").click();
+    h.run_steps(3);
+    assert_eq!(look(&h), (dashed, false, true));
+    undo(&mut h);
+    h.run_steps(2);
+    assert_eq!(look(&h), (dashed, true, false), "one step");
+}
+
 /// Fill & Sign's typed text has no line type in Properties, so one given to a shape selected with it leaves it alone.
 #[test]
 fn a_line_type_for_a_shape_leaves_typed_text_selected_with_it_solid() {

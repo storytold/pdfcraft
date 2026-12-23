@@ -305,6 +305,8 @@ pub struct Props {
     pub width: Option<f64>,
     /// The line's pattern, for the same.
     pub line: Option<LineType>,
+    /// The line is dashed by another program, in its own pattern: `line` says Dashed, and a line type picked replaces it.
+    pub foreign_dash: bool,
     /// Notes only.
     pub icon: Option<NoteIcon>,
     /// `/M`, as written.
@@ -370,6 +372,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         opacity: appearance::part_opacity(d).line,
         width,
         line: has_line(&subtype).then(|| LineType::of(d)),
+        foreign_dash: has_line(&subtype) && LineType::is_foreign(d),
         icon: (subtype == "Text").then(|| d.name(b"Name").and_then(|n| NoteIcon::from_name(&String::from_utf8_lossy(n))).unwrap_or(NoteIcon::Note)),
         modified: text_value(doc, d, b"M"),
         restylable: crate::draw::can_draw(doc, raw),

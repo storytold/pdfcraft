@@ -473,7 +473,7 @@ impl PdfCraftApp {
         self.restyle_selection(
             ctx,
             only,
-            |c| c.line.is_some() && (width.is_some_and(|w| c.width != Some(w)) || line.is_some_and(|l| c.line != Some(l))),
+            |c| c.line.is_some() && (width.is_some_and(|w| c.width != Some(w)) || line.is_some_and(|l| c.line != Some(l) || c.foreign_dash)),
             |page, index| Edit::StyleAnnotation { page, index, color: None, opacity: None, width, endings: None, line },
         );
     }

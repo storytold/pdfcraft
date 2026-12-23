@@ -694,6 +694,11 @@ impl LineType {
     pub(crate) fn of(d: &Dict) -> Self {
         appearance::dash_lengths(d).map_or(Self::Solid, |dash| Self::marked(d, &dash, appearance::border_width(d)).unwrap_or(Self::Dashed))
     }
+
+    /// Whether the comment `d` has a dash of another program's.
+    pub(crate) fn is_foreign(d: &Dict) -> bool {
+        appearance::dash_lengths(d).is_some_and(|dash| Self::marked(d, &dash, appearance::border_width(d)).is_none())
+    }
 }
 
 /// The style properties changed by one annotation edit. `None` leaves a property unchanged.
