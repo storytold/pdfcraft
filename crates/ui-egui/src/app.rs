@@ -876,9 +876,6 @@ impl PdfCraftApp {
         {
             self.poll_pending_opens(ctx);
             self.poll_pending_destinations();
-            // A destination that was held back for the launch zoom has just been shown: the zoom follows it in this
-            // frame, before the page pass takes the destination's position at the zoom it would have replaced.
-            self.settle_launch_layout();
         }
         self.check_restored_recent();
         // Showing a document hides the Combine files tab.

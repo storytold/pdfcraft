@@ -223,6 +223,8 @@ struct PendingOpen {
 struct PendingDestination {
     doc: DocId,
     name: String,
+    /// A launch with a zoom asked for it: the place is shown at the view's zoom, not the destination's own.
+    keep_zoom: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -544,9 +546,9 @@ pub struct PdfCraftApp {
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
     #[cfg(not(target_arch = "wasm32"))]
     launch_layout: Option<(craft::pages::PageDisplay, bool)>,
-    /// The last successful launch open and its one-shot zoom, consumed once all launch files settle.
+    /// The last successful launch open, which an explicit layout goes to once all launch files settle.
     #[cfg(not(target_arch = "wasm32"))]
-    launch_display_target: Option<(DocId, Option<f32>)>,
+    launch_display_target: Option<DocId>,
     /// The file picks asked of the host's file service and not answered yet.
     pub(crate) picks: app::picks::Picks,
     /// Where a save that asks first (Save As, a replace question) stands. The web saves through the

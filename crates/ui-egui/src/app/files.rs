@@ -309,11 +309,8 @@ impl PdfCraftApp {
                             (Some(destination), _) => self.apply_remote_destination(destination),
                             (None, _) => {}
                         }
-                        if let Some(launch) = pending.display_override
-                            && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
-                        {
-                            view.apply_launch_view(launch.display, None);
-                            self.launch_display_target = Some((id, launch.zoom));
+                        if let Some(launch) = pending.display_override {
+                            self.apply_launch(id, launch);
                         }
                         if let Some(meta) = &pending.recovered {
                             self.finish_recovery(meta);
@@ -1004,14 +1001,13 @@ impl PdfCraftApp {
         if let Some(i) = self.tab_showing(path) {
             self.startup_superseded = true;
             self.active = Some(i);
-            if let Some(launch) = display_override
-                && let Some(view) = self.views.get_mut(i)
-            {
-                view.apply_launch_view(launch.display, None);
-                self.launch_display_target = Some((view.id, launch.zoom));
-            }
             if let Some(destination) = after_open {
                 self.apply_destination_at(i, destination);
+            }
+            if let Some(launch) = display_override
+                && let Some(id) = self.views.get(i).map(|view| view.id)
+            {
+                self.apply_launch(id, launch);
             }
             self.attach_tab_to_target_group(i, target_group);
             return OpenOutcome::Focused;
@@ -1099,28 +1095,35 @@ impl PdfCraftApp {
         Ok(())
     }
 
+    /// Gives launch document `id` its own display and zoom, once, over the zoom of the place it opens at. A zoom chosen
+    /// afterwards stays, whatever the launch's other files do.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn settle_launch_layout(&mut self) {
+    fn apply_launch(&mut self, id: DocId, launch: LaunchView) {
+        let Some(view) = self.views.iter_mut().find(|view| view.id == id) else { return };
+        view.apply_launch_view(launch.display, launch.zoom);
+        if launch.zoom.is_some()
+            && let Some(pending) = self.pending_destinations.iter_mut().find(|pending| pending.doc == id)
+        {
+            pending.keep_zoom = true;
+        }
+        self.launch_display_target = Some(id);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settle_launch_layout(&mut self) {
         if self.pending_opens.iter().any(|open| open.display_override.is_some())
             || self.password_prompt.as_ref().is_some_and(|prompt| prompt.display_override.is_some())
         {
             return;
         }
         // Follow the existing completion/activation order, not a guessed tab index or path.
-        // Failed or cancelled opens cannot cause either override to land on a restored document.
-        // A named destination still being looked up can carry its own zoom: the launch zoom is written after it.
-        if let Some((id, _)) = &self.launch_display_target
-            && self.pending_destinations.iter().any(|pending| pending.doc == *id)
-        {
-            return;
-        }
+        // Failed or cancelled opens cannot cause the layout to land on a restored document.
         let layout = self.launch_layout.take();
-        let Some((id, zoom)) = &mut self.launch_display_target else { return };
-        let zoom = zoom.take();
-        if (layout.is_some() || zoom.is_some())
-            && let Some(view) = self.views.iter_mut().find(|view| view.id == *id)
+        let Some(id) = self.launch_display_target else { return };
+        if layout.is_some()
+            && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
         {
-            view.apply_launch_view(layout, zoom);
+            view.apply_launch_view(layout, None);
         }
     }
 

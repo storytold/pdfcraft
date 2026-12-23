@@ -112,16 +112,28 @@ impl DocView {
             (self.view.display, self.view.continuous) = (display, continuous && !fills);
         }
         if let Some(zoom) = zoom.map(f64::from) {
-            // A pending /FitR would refit on the next page pass. Keep its page and centre, not its zoom.
-            if let Some(GoTo::Rect { page, rect, .. }) = self.view.go_to {
-                self.view.go_to_point(page, rect.center(), (0.5, 0.5));
-            }
+            self.center_pending_rect();
             if let Some(saved) = &mut self.presentation {
                 (saved.zoom, saved.fit) = (zoom, Fit::None);
             }
             if !fills {
                 (self.view.zoom, self.view.fit) = (zoom, Fit::None);
             }
+        }
+    }
+
+    /// Shows the place just gone to at `fit` and `zoom`, the view's from before it, rather than the destination's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keep_zoom_at_destination(&mut self, fit: Fit, zoom: f64) {
+        self.center_pending_rect();
+        (self.view.fit, self.view.zoom) = (fit, zoom);
+    }
+
+    /// A pending /FitR would refit on the next page pass. Keeps its page and centre, not its zoom.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn center_pending_rect(&mut self) {
+        if let Some(GoTo::Rect { page, rect, .. }) = self.view.go_to {
+            self.view.go_to_point(page, rect.center(), (0.5, 0.5));
         }
     }
 

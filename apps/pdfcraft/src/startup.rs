@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_zoom_only_changes_the_active_launch_file() {
+    fn launch_zoom_changes_every_launch_file_and_no_restored_one() {
         let path = std::env::temp_dir().join(format!("pdfcraft-multi-zoom-{}.pdf", std::process::id()));
         let second = path.with_extension("second.pdf");
         let bytes = include_bytes!("../../../crates/ui-egui/tests/data/form.pdf");
@@ -446,7 +446,7 @@ mod tests {
         h.run_steps(2);
         let app = h.state();
         assert_eq!(app.views[0].zoom(), 0.75);
-        assert_ne!(app.views[1].zoom(), 1.25);
+        assert_eq!(app.views[1].zoom(), 1.25);
         assert_eq!(app.views[2].view.display, PageDisplay::TwoUp);
         assert_eq!(app.views[2].zoom(), 1.25);
         std::fs::remove_file(path).unwrap();
