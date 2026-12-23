@@ -34,13 +34,16 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   the caller's (`TimestampAuthority` — this crate never opens a socket). Validation verifies
   embedded tokens; when the TSA chains to the trust store it reports the trusted time in
   `SignatureInfo::timestamp_time`, which then anchors certificate-validity and revocation
-  checks. An untrusted TSA's time is reported as an unverified timestamp and never used as the
-  validation time (the signer's claimed time is). `timestamp::respond` is the TSA-side signer behind the
-  deterministic test authority.
+  checks. The TSA certificate's own revocation is read from the document's `/DSS`, at the time
+  it stamped, so a revoked TSA gives no trusted time for a signature's embedded timestamp (a
+  document timestamp from one is not Valid but still reports the token's time). An untrusted
+  TSA's time is reported as an
+  unverified timestamp and never used as the validation time (the signer's claimed time is).
+  `timestamp::respond` is the TSA-side signer behind the deterministic test authority.
 - **Document timestamps and LTV:** `timestamp_document` appends a standalone RFC 3161
   document timestamp (`/ETSI.RFC3161`) covering the whole file; validation discovers and
   verifies these dictionaries (imprint over the signed bytes, token signature, TSA cert
-  validity). `dss::embed` merges revocation evidence into the catalog's `/DSS` with `/VRI`
+  validity and its revocation from the `/DSS`). `dss::embed` merges revocation evidence into the catalog's `/DSS` with `/VRI`
   entries keyed per signature (uppercase-hex SHA-1 of `/Contents`), deduplicating
   byte-identical blobs — sign → DSS → timestamp makes a B-LTA file, and the change classifier
   treats the store as a permitted change: only objects reached through `/Certs`, `/CRLs`,

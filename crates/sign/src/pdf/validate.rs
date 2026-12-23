@@ -265,13 +265,24 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
                     let mut pool = crate::timestamp::token_certs(raw);
                     pool.extend(trust.certs.iter().cloned());
                     let tsa = t.signer_certificate();
-                    let trusted_tsa = tsa
-                        .as_ref()
-                        .is_some_and(|c| c.valid_at(t.gen_time) && build_chain(c, &pool, Some(t.gen_time)).iter().any(|x| trust.trusts(x)));
+                    let chain = tsa.as_ref().map(|c| build_chain(c, &pool, Some(t.gen_time))).unwrap_or_default();
+                    let trusted_tsa = tsa.as_ref().is_some_and(|c| c.valid_at(t.gen_time) && chain.iter().any(|x| trust.trusts(x)));
                     if !trusted_tsa {
                         unverified_time = Some(t.gen_time);
-                    } else if tsa.as_ref().is_some_and(Certificate::may_timestamp) {
-                        info.timestamp_time = Some(t.gen_time);
+                    } else if let Some(cert) = tsa.as_ref().filter(|c| c.may_timestamp()) {
+                        // Judged at the time it stamped: the signer's judging time is what this
+                        // decides, so it would be circular, and /M is the signer's to choose.
+                        let read = dss_revocation(doc, cert, chain.get(1).copied().unwrap_or(cert), t.gen_time);
+                        if let Some(at) = read.at {
+                            info.details.push(Detail::of(
+                                "The timestamp authority's certificate has been revoked ({}).",
+                                Fill::Value(format!("{}, {at}", read.sources.join(", "))),
+                            ));
+                        } else if read.incomplete {
+                            info.details.push(Detail::plain("The timestamp authority's certificate revocation could not be fully checked."));
+                        } else {
+                            info.timestamp_time = Some(t.gen_time);
+                        }
                     } else {
                         info.details.push(Detail::plain("The timestamp authority's certificate is not issued for time stamping."));
                     }
@@ -653,83 +664,96 @@ enum DssRevocation {
     NotRevoked,
 }
 
-/// Check the revocation evidence in the catalog's `/DSS` against the signer's chain at `at`.
-/// Only evidence whose signature verifies against the issuer counts; returns whether the
-/// certificate is revoked (which invalidates the signature), or whether a cap kept the check from
-/// reading all of the evidence.
-fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Option<Time>, info: &mut SignatureInfo) -> DssRevocation {
+/// A reading of the catalog's `/DSS` against one certificate.
+#[derive(Default)]
+struct DssReading {
+    /// The date a verified revocation gives, when one was found.
+    at: Option<Time>,
+    /// The kinds of evidence that were read (`CRL`, `OCSP`), for the detail sentence.
+    sources: Vec<&'static str>,
+    /// A cap stopped the evidence being read in full.
+    incomplete: bool,
+    /// Some evidence covered the certificate without revoking it.
+    covered: bool,
+}
+
+/// Check the revocation evidence in the catalog's `/DSS` against `cert`, issued by `issuer`, at
+/// `at`. Only evidence whose signature verifies against the issuer counts.
+fn dss_revocation(doc: &Document, cert: &Certificate, issuer: &Certificate, at: Time) -> DssReading {
     use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
-    let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
-    let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
+    let Some(root) = doc.root() else { return DssReading::default() };
     let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
-        return DssRevocation::NotRevoked;
+        return DssReading::default();
     };
-    let issuer = info.chain.get(1).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
     // contradicts a revocation.
-    let mut revoked = None;
-    let mut covered = false;
-    let mut sources = Vec::new();
+    let mut read = DssReading::default();
     // The revoked serials of the issuer's CRLs, so that a delegated OCSP responder can be checked
     // against them; each list is dropped before the next one is decoded.
     let mut responder_crls = ResponderCrls::none();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
     for r in crls.by_ref() {
         let Ok(list) = CertificateList::parse(&r) else { continue };
-        sources.push("CRL");
-        match list.check(signer, issuer, at) {
+        read.sources.push("CRL");
+        match list.check(cert, issuer, at) {
             RevocationStatus::Revoked { at } => {
-                revoked = Some(at);
-                break;
+                read.at = Some(at);
+                return read;
             }
-            RevocationStatus::Good => covered = true,
+            RevocationStatus::Good => read.covered = true,
             RevocationStatus::Unknown => {}
         }
         responder_crls.add(&list, issuer);
     }
-    let mut cut = crls.cut;
-    if revoked.is_none() {
-        // A cap on the CRLs, or a CRL too large to read, leaves a delegate unproven.
-        if crls.cut || crls.skipped {
-            responder_crls.mark_incomplete();
-        }
-        let mut ocsps = DssEvidence::new(doc, &dss, b"OCSPs");
-        for r in ocsps.by_ref() {
-            let Ok(resp) = OcspResponse::parse(&r) else { continue };
-            sources.push("OCSP");
-            match resp.check_with_crls(signer, issuer, at, &responder_crls) {
-                RevocationStatus::Revoked { at } => {
-                    revoked = Some(at);
-                    break;
-                }
-                RevocationStatus::Good => covered = true,
-                RevocationStatus::Unknown => {}
-            }
-        }
-        cut |= ocsps.cut;
+    read.incomplete = crls.cut;
+    // A cap on the CRLs, or a CRL too large to read, leaves a delegate unproven.
+    if crls.cut || crls.skipped {
+        responder_crls.mark_incomplete();
     }
-    match revoked {
-        Some(at) => {
-            info.status = Status::Invalid;
-            // The evidence and the date go in together: one hole, so a reader can put the
-            // sentence's parts in whatever order its language wants.
-            info.details.push(Detail::of("The signer's certificate has been revoked ({}).", Fill::Value(format!("{}, {at}", sources.join(", ")))));
-            DssRevocation::Revoked
+    let mut ocsps = DssEvidence::new(doc, &dss, b"OCSPs");
+    for r in ocsps.by_ref() {
+        let Ok(resp) = OcspResponse::parse(&r) else { continue };
+        read.sources.push("OCSP");
+        match resp.check_with_crls(cert, issuer, at, &responder_crls) {
+            RevocationStatus::Revoked { at } => {
+                read.at = Some(at);
+                return read;
+            }
+            RevocationStatus::Good => read.covered = true,
+            RevocationStatus::Unknown => {}
         }
+    }
+    read.incomplete |= ocsps.cut;
+    read
+}
+
+/// Check the revocation evidence in the catalog's `/DSS` against the signer's chain at `at`:
+/// whether the certificate is revoked (which invalidates the signature), or whether a cap kept
+/// the check from reading all of the evidence.
+fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Option<Time>, info: &mut SignatureInfo) -> DssRevocation {
+    let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
+    let issuer = info.chain.get(1).unwrap_or(signer);
+    let read = dss_revocation(doc, signer, issuer, at);
+    if let Some(revoked) = read.at {
+        info.status = Status::Invalid;
+        // The evidence and the date go in together: one hole, so a reader can put the
+        // sentence's parts in whatever order its language wants.
+        info.details
+            .push(Detail::of("The signer's certificate has been revoked ({}).", Fill::Value(format!("{}, {revoked}", read.sources.join(", ")))));
+        DssRevocation::Revoked
+    } else if read.incomplete {
         // Evidence past a cap may revoke the certificate, so a partial check proves nothing.
-        None if cut => {
-            info.details.push(Detail::of(
-                "The signature could not be checked ({}).",
-                Fill::Reason("the /DSS holds more revocation evidence than PdfCraft reads".into()),
-            ));
-            DssRevocation::Incomplete
-        }
-        None if covered => {
+        info.details.push(Detail::of(
+            "The signature could not be checked ({}).",
+            Fill::Reason("the /DSS holds more revocation evidence than PdfCraft reads".into()),
+        ));
+        DssRevocation::Incomplete
+    } else {
+        if read.covered {
             info.details
                 .push(Detail::plain("The document's embedded revocation information shows that the signer's certificate has not been revoked."));
-            DssRevocation::NotRevoked
         }
-        None => DssRevocation::NotRevoked,
+        DssRevocation::NotRevoked
     }
 }
 
@@ -828,15 +852,27 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         // A trusted authority whose certificate was not valid at the time it stamped proves
         // nothing either (its detail is already recorded above): never upgrade that to Valid.
         // Nor does one whose certificate is not issued for time stamping.
-        let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
-        if trusted_tsa && may_stamp {
-            info.status = Status::Valid;
-            info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));
-        } else if trusted_tsa {
-            info.status = Status::Unknown;
-        } else {
-            info.status = Status::Unknown;
+        let cert = token.signer_certificate();
+        let chain = cert.as_ref().map(|c| build_chain(c, &pool, Some(token.gen_time))).unwrap_or_default();
+        let may_stamp = cert.as_ref().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
+        let trusted_tsa = chain.iter().any(|x| trust.trusts(x));
+        // What the document's own evidence says about the authority, read only when it is
+        // trusted enough for its time to count.
+        let read = trusted_tsa.then(|| cert.as_ref().map(|c| dss_revocation(doc, c, chain.get(1).copied().unwrap_or(c), token.gen_time))).flatten();
+        info.status = Status::Unknown;
+        if let Some(read) = read {
+            if let Some(at) = read.at {
+                info.details.push(Detail::of(
+                    "The timestamp authority's certificate has been revoked ({}).",
+                    Fill::Value(format!("{}, {at}", read.sources.join(", "))),
+                ));
+            } else if read.incomplete {
+                info.details.push(Detail::plain("The timestamp authority's certificate revocation could not be fully checked."));
+            } else if may_stamp {
+                info.status = Status::Valid;
+                info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));
+            }
+        } else if !trusted_tsa {
             info.details
                 .push(Detail::plain("The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates."));
         }

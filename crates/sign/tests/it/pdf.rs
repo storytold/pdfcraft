@@ -2666,6 +2666,104 @@ fn an_untrusted_timestamp_does_not_set_the_validation_time() {
     assert_eq!(s.status, Status::Valid, "{:?}", s.details);
 }
 
+/// #9798: a revoked timestamp authority is no trusted time, so the signature is judged at its
+/// own claimed time again.
+#[test]
+fn a_revoked_timestamp_authority_gives_no_trusted_time() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    // The TSA time is inside the TSA certificate's validity (it starts in October 2026) and
+    // inside the signer's; /M is late, so dropping the trusted time changes the verdict.
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0 } };
+    let late = SignOptions { date: "D:20400101120000Z".into(), ..opts() };
+    let signed = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &late, &tsa).unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor, tsa.id.certificate.clone()], ..TrustStore::default() };
+    let listed = |file: &[u8]| signatures(&open(file), file, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    // The clean case first: the assertions below mean something only if it holds.
+    let clean = listed(&signed);
+    assert_eq!(clean.timestamp_time, Some(tsa.time), "{:?}", clean.details);
+    assert_eq!(clean.status, Status::Valid, "{:?}", clean.details);
+    // A CRL that revokes the TSA, in the DSS.
+    use pdfcraft_sign::dss::{self, Evidence};
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let crl = self_crl(&tsa.id, t(2026), t(2028), t(2026));
+    let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+    let s = listed(&ltv);
+    assert_eq!(s.timestamp_time, None, "a revoked TSA is no trusted time: {:?}", s.details);
+    // Judged at /M (2040), after the signer expired, so not Valid either.
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("timestamp authority") && d.message.contains("revoked")), "{:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("not in your list of trusted certificates")), "the TSA is trusted: {:?}", s.details);
+    // A CRL that revokes the TSA only after it stamped leaves the trusted time: the authority
+    // is judged at the time it stamped, not at the signature's later judging time.
+    let later =
+        dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![self_crl(&tsa.id, t(2030), t(2045), t(2035))] })
+            .unwrap();
+    let s = listed(&later);
+    assert_eq!(s.timestamp_time, Some(tsa.time), "{:?}", s.details);
+}
+
+/// #9798: a document timestamp whose authority is revoked is not Valid, and says why.
+#[test]
+fn a_document_timestamp_from_a_revoked_authority_is_not_valid() {
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0 } };
+    let stamped = pdfcraft_sign::timestamp_document(&open(&fixture()), &tsa, "D:20270101000000Z").unwrap();
+    let trust = TrustStore { certs: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    let listed = |file: &[u8]| signatures(&open(file), file, &trust).into_iter().find(|s| s.doc_timestamp).unwrap();
+    let clean = listed(&stamped);
+    assert_eq!(clean.status, Status::Valid, "{:?}", clean.details);
+    use pdfcraft_sign::dss::{self, Evidence};
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let crl = self_crl(&tsa.id, t(2026), t(2028), t(2026));
+    let ltv = dss::embed(&open(&stamped), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+    let s = listed(&ltv);
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("timestamp authority") && d.message.contains("revoked")), "{:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("The timestamp token is valid and its authority is trusted")), "{:?}", s.details);
+    // The token's own time is still reported; only its use as trusted time is withheld.
+    assert_eq!(s.timestamp_time, Some(tsa.time), "{:?}", s.details);
+    // Past the entry cap the check is partial, so it is not Valid either.
+    let capped = edit_after(&stamped, |doc| {
+        let crls: Vec<Object> = (0..1100).map(|k| Object::Ref(doc.add(stream_of(format!("benign {k}").as_bytes())))).collect();
+        set_dss(doc, Object::Dict(dict_of(vec![("Type", Object::name("DSS")), ("CRLs", Object::Array(crls))])));
+    });
+    let s = listed(&capped);
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert!(
+        s.details.iter().any(|d| d.message.contains("timestamp authority") && d.message.contains("could not be fully checked")),
+        "{:?}",
+        s.details
+    );
+    assert!(!s.details.iter().any(|d| d.message.contains("The timestamp token is valid and its authority is trusted")), "{:?}", s.details);
+}
+
+/// #9798: evidence past a cap may revoke the authority, so a timestamp is not trusted on a
+/// partial read.
+#[test]
+fn a_capped_dss_leaves_a_timestamp_unverified() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0 } };
+    let signed = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &opts(), &tsa).unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor, tsa.id.certificate.clone()], ..TrustStore::default() };
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let crl = self_crl(&tsa.id, t(2026), t(2028), t(2026));
+    // More CRLs than the reader takes: the revoking one is past the cap.
+    let ltv = edit_after(&signed, |doc| {
+        let mut crls: Vec<Object> = (0..1100).map(|k| Object::Ref(doc.add(stream_of(format!("benign {k}").as_bytes())))).collect();
+        crls.push(Object::Ref(doc.add(stream_of(&crl))));
+        set_dss(doc, Object::Dict(dict_of(vec![("Type", Object::name("DSS")), ("CRLs", Object::Array(crls))])));
+    });
+    let s = signatures(&open(&ltv), &ltv, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    assert_eq!(s.timestamp_time, None, "{:?}", s.details);
+    assert!(
+        s.details.iter().any(|d| d.message.contains("timestamp authority") && d.message.contains("could not be fully checked")),
+        "{:?}",
+        s.details
+    );
+    assert!(!s.details.iter().any(|d| d.message.contains("not in your list of trusted certificates")), "{:?}", s.details);
+}
+
 #[test]
 fn a_timestamp_token_may_sign_with_a_different_digest_than_its_imprint() {
     let tsa = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
