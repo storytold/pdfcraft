@@ -15046,6 +15046,72 @@ fn reset_form_exact_widget_name_stays_scoped_to_that_widget() {
     assert!(after.contains("DEFDRAWN") && !after.contains("OLDDRAWN"), "drawn field c.E should reset when targeted: {after}");
 }
 
+/// Native `Edit::ResetForm` respects explicit SOM indexes on repeated sibling subforms:
+/// an absent index returns `NoSuchField` without mutating data, an indexed selector resets
+/// only that row (both drawn and widget fields), and an unindexed selector still expands to all rows.
+#[test]
+fn reset_form_indexed_som_target_respects_row_index_and_rejects_missing() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="row" layout="tb">
+  <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFA</text></value></field>
+  <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEFW0</text></value></field>
+ </subform>
+ <subform name="row" layout="tb">
+  <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFB</text></value></field>
+  <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEFW1</text></value></field>
+ </subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <xfa:data><form><row><T>OLDA</T><E>OLDW0</E></row><row><T>OLDB</T><E>OLDW1</E></row></form></xfa:data>
+</xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("rows-indexed.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let before = page_texts(&s, id).join("\n");
+    assert!(before.contains("OLDA") && before.contains("OLDB"), "initial drawn values present: {before}");
+
+    // Out-of-range indexed target must return NoSuchField and leave data untouched.
+    let err = s.apply(id, Edit::ResetForm { names: Some(vec!["form.row[7].T".into()]) }).unwrap_err();
+    assert!(
+        matches!(err, EditError::Form(pdfcraft_forms::FormError::NoSuchField(ref n)) if n == "form.row[7].T"),
+        "expected NoSuchField, got {err:?}"
+    );
+    let unchanged = page_texts(&s, id).join("\n");
+    assert!(
+        unchanged.contains("OLDA") && unchanged.contains("OLDB") && !unchanged.contains("DEFA") && !unchanged.contains("DEFB"),
+        "failed indexed reset must not mutate page: {unchanged}"
+    );
+
+    // Indexed drawn target resets only row 1, leaving row 0 untouched.
+    s.apply(id, Edit::ResetForm { names: Some(vec!["form[0].row[1].T[0]".into()]) }).expect("row[1].T reset succeeds");
+    let after_row1 = page_texts(&s, id).join("\n");
+    assert!(
+        after_row1.contains("OLDA") && after_row1.contains("DEFB") && !after_row1.contains("DEFA") && !after_row1.contains("OLDB"),
+        "expected only row 1 drawn field reset: {after_row1}"
+    );
+
+    // Indexed widget target resets only row 1's widget, leaving row 0's widget untouched.
+    s.apply(id, Edit::ResetForm { names: Some(vec!["form[0].row[1].E[0]".into()]) }).expect("row[1].E reset succeeds");
+    let fields = &s.get(id).unwrap().form;
+    let val = |name: &str| fields.iter().find(|f| f.name == name).and_then(|f| f.value.first()).map(String::as_str);
+    assert_eq!(val("E"), Some("OLDW0"), "row 0 widget must remain untouched");
+    assert_eq!(val("E_2"), Some("DEFW1"), "row 1 widget should reset");
+
+    // Unindexed selector still expands to all matching rows.
+    s.apply(id, Edit::ResetForm { names: Some(vec!["row.T".into()]) }).expect("unindexed row.T reset succeeds");
+    let after_all = page_texts(&s, id).join("\n");
+    assert!(
+        after_all.contains("DEFA") && after_all.contains("DEFB") && !after_all.contains("OLDA"),
+        "unindexed reset should restore row 0 too: {after_all}"
+    );
+}
+
 /// Comments on a page survive a script-driven XFA relayout (e.g. a button click script updating
 /// a non-interactive drawn field).
 #[test]

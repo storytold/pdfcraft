@@ -477,47 +477,114 @@ fn plain_som(som: &str) -> String {
     out
 }
 
-/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a
-/// container such as `table`), indexed, so matching an object against them costs the same
-/// however many names there are.
+/// Parse one SOM step (`row[1]` -> `("row", Some("1"))`, `row` -> `("row", None)`,
+/// `row[*]` -> `("row", None)`). Unmatched brackets stay in the name so malformed selectors
+/// never match a valid field.
+fn parse_som_step(step: &str) -> (&str, Option<&str>) {
+    if let Some(open) = step.find('[')
+        && let Some(rest) = step[open + 1..].strip_suffix(']')
+        && !rest.contains('[')
+        && !rest.contains(']')
+    {
+        let idx = rest.trim();
+        let idx = (idx != "*").then_some(idx);
+        return (&step[..open], idx);
+    }
+    (step, None)
+}
+
+/// The names passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a container
+/// such as `table`), indexed so matching an object against them depends on the SOM's depth
+/// rather than how many names there are.
 struct ResetTargets {
-    /// Each name's steps without indexes, joined by `.`.
-    wants: HashSet<String>,
+    /// Keyed by plain dot-joined step names (`form.row.T`). When `preserve_indexes` is false,
+    /// the vec is empty (any index matches). When `preserve_indexes` is true, each entry holds
+    /// per-step index constraints (`None` = any index, `Some("1")` = must match `[1]`).
+    wants: HashMap<String, Vec<Vec<Option<String>>>>,
+    /// Whether explicit SOM indexes in `names` must match the target SOM.
+    preserve_indexes: bool,
     /// The most steps of a name.
     longest: usize,
 }
 
 impl ResetTargets {
     fn new(names: &[String]) -> Self {
-        let mut wants = HashSet::new();
+        Self::build(names, false)
+    }
+
+    fn new_indexed(names: &[String]) -> Self {
+        Self::build(names, true)
+    }
+
+    fn build(names: &[String], preserve_indexes: bool) -> Self {
+        let mut wants: HashMap<String, Vec<Vec<Option<String>>>> = HashMap::new();
         let mut longest = 0;
         for name in names {
-            let n = plain_som(name.trim());
-            let n = n.strip_prefix("xfa.form.").or_else(|| n.strip_prefix("$form.")).unwrap_or(&n);
-            let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
+            let trimmed = name.trim();
+            if !preserve_indexes {
+                let plain = plain_som(trimmed);
+                let n = plain.strip_prefix("xfa.form.").or_else(|| plain.strip_prefix("$form.")).unwrap_or(&plain);
+                let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
+                if !steps.is_empty() {
+                    longest = longest.max(steps.len());
+                    wants.entry(steps.join(".")).or_default();
+                }
+                continue;
+            }
+            let raw_steps: Vec<(&str, Option<&str>)> = trimmed.split('.').filter(|s| !s.is_empty()).map(parse_som_step).collect();
+            let steps = if raw_steps.len() >= 2 && raw_steps[0].0 == "xfa" && raw_steps[1].0 == "form" {
+                &raw_steps[2..]
+            } else if !raw_steps.is_empty() && raw_steps[0].0 == "$form" {
+                &raw_steps[1..]
+            } else {
+                &raw_steps[..]
+            };
             if !steps.is_empty() {
                 longest = longest.max(steps.len());
-                wants.insert(steps.join("."));
+                let key = steps.iter().map(|(s, _)| *s).collect::<Vec<_>>().join(".");
+                let pattern: Vec<Option<String>> = steps.iter().map(|(_, idx)| idx.map(str::to_owned)).collect();
+                let entry = wants.entry(key).or_default();
+                if !entry.contains(&pattern) {
+                    entry.push(pattern);
+                }
             }
         }
-        ResetTargets { wants, longest }
+        ResetTargets { wants, preserve_indexes, longest }
     }
 
     /// Does a name name this SOM or one of its ancestors: is it a run of the SOM's steps? The
     /// runs are looked up, at most [`Self::longest`] steps each, so the work depends on the
     /// SOM's depth and not on how many names there are.
     fn matches(&self, som: &str) -> bool {
-        let plain = plain_som(som);
-        let have: Vec<&str> = plain.split('.').filter(|s| !s.is_empty()).collect();
+        self.matches_impl(som, self.preserve_indexes)
+    }
+
+    /// Like [`Self::matches`], ignoring explicit SOM indexes (used as a pre-filter for
+    /// template-level embedded fields before matching each concrete data path).
+    fn matches_plain(&self, som: &str) -> bool {
+        self.matches_impl(som, false)
+    }
+
+    fn matches_impl(&self, som: &str, check_indexes: bool) -> bool {
+        if self.longest == 0 {
+            return false;
+        }
+        let have: Vec<(&str, Option<&str>)> = som.split('.').filter(|s| !s.is_empty()).map(parse_som_step).collect();
         for start in 0..have.len() {
             let mut run = String::new();
-            for (k, step) in have.iter().skip(start).take(self.longest).enumerate() {
+            for (k, (step, _)) in have.iter().skip(start).take(self.longest).enumerate() {
                 if k > 0 {
                     run.push('.');
                 }
                 run.push_str(step);
-                if self.wants.contains(&run) {
-                    return true;
+                if let Some(patterns) = self.wants.get(&run) {
+                    if !check_indexes {
+                        return true;
+                    }
+                    let slice = &have[start..=start + k];
+                    if patterns.iter().any(|pat| pat.iter().zip(slice).all(|(want, (_, got))| want.is_none() || want.as_deref() == *got)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -1381,14 +1448,14 @@ fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Op
 }
 
 /// Widget field names in `doc` whose XFA SOM path matches `names` (including descendants of an
-/// ancestor target such as `form`).
+/// ancestor target such as `form`), respecting explicit SOM indexes.
 pub(crate) fn matching_widget_names(doc: &pdfcraft_cos::Document, names: &[String]) -> Vec<String> {
-    let targets = ResetTargets::new(names);
+    let targets = ResetTargets::new_indexed(names);
     pdfcraft_xfa::fields_by_som(doc).into_iter().filter(|(som, _)| targets.matches(som)).map(|(_, name)| name).collect()
 }
 
 /// Returns the first name in `names` that matches neither any unshown field or exclusion group
-/// in the live form nor any embedded field in `tpl`.
+/// in the live form nor any embedded field in `tpl`, respecting explicit SOM indexes.
 pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template, names: &[String]) -> Option<String> {
     let by_som = pdfcraft_xfa::fields_by_som(doc);
     let data = pdfcraft_xfa::data_of(doc);
@@ -1400,7 +1467,7 @@ pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template
     names
         .iter()
         .find(|name| {
-            let target = ResetTargets::new(std::slice::from_ref(*name));
+            let target = ResetTargets::new_indexed(std::slice::from_ref(*name));
             !unshown.iter().any(|som| target.matches(som)) && !embedded.iter().any(|som| target.matches(som))
         })
         .cloned()
@@ -1430,7 +1497,7 @@ pub(crate) fn reset_unshown(
     let ov = pdfcraft_xfa::overrides(doc);
     let uses = pdfcraft_xfa::page_area_uses(doc, &tpl);
     let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &ov, &uses);
-    let targets = names.map(ResetTargets::new);
+    let targets = names.map(ResetTargets::new_indexed);
     let mut ops = Vec::new();
     let mut needs_relayout = false;
 
@@ -1447,12 +1514,19 @@ pub(crate) fn reset_unshown(
     }
 
     for (som, default) in pdfcraft_xfa::embedded_fields(&tpl) {
-        if by_som.contains_key(&som) || !targets.as_ref().is_none_or(|t| t.matches(&som)) {
+        if by_som.contains_key(&som) || !targets.as_ref().is_none_or(|t| t.matches_plain(&som)) {
             continue;
         }
         let step_names: Vec<String> = pdfcraft_xfa::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
         let paths = data.as_ref().map(|d| d.paths_named(&step_names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
         for path in paths {
+            if let Some(t) = targets.as_ref() {
+                let path_som = path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".");
+                let all_zero = path.iter().all(|(_, i)| *i == 0);
+                if !(t.matches(&path_som) || (all_zero && t.matches(&som))) {
+                    continue;
+                }
+            }
             if data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                 needs_relayout = true;
                 ops.push(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
@@ -2071,6 +2145,23 @@ mod tests {
             split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "row".into(), 2))
         );
+    }
+
+    #[test]
+    fn indexed_reset_targets_respect_explicit_som_indexes() {
+        let som_matches = |som: &str, name: &str| ResetTargets::new_indexed(&[name.to_string()]).matches(som);
+        assert!(som_matches("form[0].row[1].T[0]", "form[0].row[1].T[0]"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form[0].row[1].T[0]"));
+        assert!(som_matches("form[0].row[1].T[0]", "form.row[1].T"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[7].T"));
+        assert!(!som_matches("form[0].row[1].T[0]", "form.row[7].T"));
+        assert!(som_matches("form[0].row[0].T[0]", "form"));
+        assert!(som_matches("form[0].row[1].T[0]", "row.T"));
+        assert!(som_matches("form[0].row[1].T[0]", "row[*].T"));
+        assert!(som_matches("form[0].row[1].T[0]", "xfa.form.form[0].row[1].T[0]"));
+        assert!(som_matches("form[0].row[1].T[0]", "$form.form[0].row[1]"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[bad].T"));
+        assert!(!som_matches("form[0].row[0].T[0]", "form.row[1.T"));
     }
 
     /// The scripts' snapshot shares the template's property trees: the next script's, and the
