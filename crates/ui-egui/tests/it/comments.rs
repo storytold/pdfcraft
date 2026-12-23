@@ -5941,3 +5941,23 @@ fn an_open_comments_panel_lays_the_window_out_once_a_frame() {
         assert!(resizing.windows(2).all(|pair| pair[0].max.x <= pair[1].min.x), "{resizing:?} at {width}");
     }
 }
+
+/// A pointer moving over a page, beside a comment and onto it, costs one layout a frame.
+#[test]
+fn moving_the_pointer_over_a_page_lays_the_window_out_once_a_frame() {
+    let mut h = selected_red_rectangle();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.state_mut().views[0].session.comments.clear_selection();
+    h.hover_at(at(&h, 250.0, 180.0));
+    h.run_steps(6);
+    for (what, y) in [("beside the comment", 180.0), ("over the comment", 70.0)] {
+        let passes: Vec<usize> = (0..8)
+            .map(|step| {
+                let to = at(&h, 90.0 + step as f32, y);
+                support::input::one_frame(&mut h, [egui::Event::PointerMoved(to)]);
+                support::passes(&h)
+            })
+            .collect();
+        assert!(passes.iter().all(|&n| n == 1), "layouts per frame {what}: {passes:?}");
+    }
+}

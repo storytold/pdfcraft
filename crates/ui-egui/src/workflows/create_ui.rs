@@ -753,9 +753,10 @@ mod tests {
         assert!(h.state().optimize_run.is_some(), "the first run is waiting for its job");
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
-        // The live region announces the notice only in the frame that first shows it.
+        // The live region announces the notice only in the frame that first shows it, after what it still holds of the
+        // run's own card.
         h.step();
-        h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
+        h.get(egui_kittest::kittest::By::new().role(egui::accesskit::Role::Status).label_contains("Optimization is already running"));
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");
         assert_eq!(files.requests().len(), 1, "no second question");

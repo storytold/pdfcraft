@@ -20,7 +20,7 @@ use craft::text::ui::editor::{
 use craft::theme::variant::Tone;
 use craft::ui::buttons::IconButton;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
-use craft::ui::canvas_controls::{HoverOutline, HoverShape, TaskBar};
+use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
@@ -721,30 +721,21 @@ pub(crate) fn after_refresh(session: &mut PageSession, added: &[Added]) {
 }
 
 /// The page's added content as controls over the pages: the selected text's frame (resized by its
-/// corners), the outline of the text under the pointer, and the open box's `TextEditor` session
-/// with Done and Discard hung below it. Returns the edit a resize or the end of the session makes.
+/// corners), and the open box's `TextEditor` session with Done and Discard hung below it. Returns
+/// the edit a resize or the end of the session makes.
 /// The box's paper and text are painted by [`ContentView::paint_draft`].
 ///
 /// A pass applies only what its own pass receives: the frame's and the editor's events come from the
-/// pass that shows them, and the preview they leave is held fact, never replayed. `hovered` is the
-/// (page, item) of the added-text part under the pointer, as the page body reads it from the parts.
+/// pass that shows them, and the preview they leave is held fact, never replayed.
 /// `view_key` is the view's ([`DocView::view_key`](crate::canvas::DocView::view_key)), which keys the editor.
-pub(crate) fn content_controls(
-    ui: &mut egui::Ui,
-    body: &PageBody<'_>,
-    session: &mut PageSession,
-    doc: &Document,
-    hovered: Option<(usize, usize)>,
-    view_key: u64,
-) -> Option<Edit> {
+pub(crate) fn content_controls(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, doc: &Document, view_key: u64) -> Option<Edit> {
     if session.content.draft.is_none() {
         session.content.drawn = None;
     }
     let mut edit = None;
     for placed in body.pages {
         let Some(frame) = PageFrame::of(placed, &doc.info) else { continue };
-        let hover = hovered.filter(|(page, _)| *page == placed.page).map(|(_, index)| index);
-        let resized = item_controls(ui, body, session, doc, &frame, hover);
+        let resized = item_controls(ui, body, session, doc, &frame);
         let typed = draft_session(ui, body, session, doc, placed, &frame, view_key);
         edit = edit.or(resized).or(typed);
     }
@@ -764,26 +755,13 @@ fn display_rect(view: &craft::behavior::CanvasView, frame: &PageFrame, state: &B
     [fold(f64::min, 0, f64::INFINITY), fold(f64::min, 1, f64::INFINITY), fold(f64::max, 0, f64::NEG_INFINITY), fold(f64::max, 1, f64::NEG_INFINITY)]
 }
 
-/// The selected text's frame and the hover outline on one page.
-fn item_controls(
-    ui: &mut egui::Ui,
-    body: &PageBody<'_>,
-    session: &mut PageSession,
-    doc: &Document,
-    frame: &PageFrame,
-    hovered: Option<usize>,
-) -> Option<Edit> {
+/// The selected text's frame on one page.
+fn item_controls(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, doc: &Document, frame: &PageFrame) -> Option<Edit> {
     let page = frame.page;
     let items = on_page(doc.added(), page);
     let draft = session.content.draft.as_ref().filter(|d| d.page == page).and_then(|d| d.index);
     let text_at = |index: usize| items.iter().find(|(i, a)| *i == index && matches!(a.content, AddedContent::Text(_))).map(|(_, a)| *a);
     let selected = session.content.selected.filter(|s| s.0 == page && draft != Some(s.1)).and_then(|(_, i)| text_at(i).map(|a| (i, a)));
-    if let Some(i) = hovered.filter(|i| draft != Some(*i) && selected.map(|s| s.0) != Some(*i))
-        && let Some(a) = text_at(i)
-    {
-        let outline = HoverShape::Rect(doc_rect(&body.view, frame, a.content.rect()));
-        let _ = HoverOutline::new(tl!("Added text"), Some(outline)).show(ui);
-    }
     let (index, item) = selected?;
     let applied = item.content.rect();
     let shown = session.content.preview.filter(|p| (p.page, p.index) == (page, index)).map_or(applied, |p| p.rect);

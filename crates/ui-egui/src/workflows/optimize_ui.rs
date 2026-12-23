@@ -1123,7 +1123,8 @@ mod tests {
         h.get_by_label_contains("Optimizing… image 4 of 10");
 
         h.get_by_label("Cancel").click();
-        h.run_steps(2);
+        // A card's new text follows its last one after a moment.
+        h.run_steps(4);
         assert!(progress.cancelled(), "the worker was asked to stop");
         assert!(h.query_all_by_label("Optimizing, Cancelling…").next().is_some());
         assert!(h.query_by_label("Cancel").is_none(), "Cancel is not offered twice");

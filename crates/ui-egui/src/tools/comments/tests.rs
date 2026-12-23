@@ -567,15 +567,14 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     let markers = bridge::markers(&info, &map, side);
     let at = map.to_page(0, over).expect("the page is placed");
     assert_eq!(pick_at(&annotations, at, tolerance, side, &markers), Some(bridge::id_of(0, 0)), "the highlight a press there selects");
-    // PLAN: the outline shape itself is the overlay's `HoverOutline` (pdf-comments-w8); a request to w8 for an `overlay` helper
-    // the test can compare against the part's annotation. The part registered at the pointer is asserted here.
+    // The part registered at the pointer.
     let parts =
         |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, tolerance, side, false);
     assert_eq!(parts(&view, Some(over)).len(), 1, "one part for the comment under the pointer");
     assert!(parts(&view, None).is_empty(), "no pointer, no part");
     assert!(parts(&view, Some(Point::new(5.0, 5.0))).is_empty(), "nor where nothing would take the press");
-    // A selected comment keeps its part, so its tip shows as production's did; the overlay draws no outline round it
-    // (the handles are what is there), and a drag on it still passes to the tool.
+    // A selected comment keeps its part, so its tip shows as production's did, and a drag on it still passes to the
+    // tool.
     view.session.comments.select_only((0, 0));
     assert_eq!(parts(&view, Some(over)).len(), 1, "the selected comment is still pressed and tipped where it is");
 }

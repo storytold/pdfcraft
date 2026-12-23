@@ -296,6 +296,9 @@ fn xfa_enter_and_exit_scripts_run_whenever_the_focus_moves() {
     assert_eq!(counts(&h), ("4".into(), "4".into()));
     // Leaving `quiet` shows its message.
     assert_eq!(focus(&h).as_deref(), Some("quiet"));
+    // The cards of the visits before run out first, so the card found is this one's.
+    h.run_steps(60);
+    assert!(h.query_by_label_contains("left quiet").is_none(), "the earlier cards are gone");
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(h.query_by_label_contains("left quiet").is_some(), "console: {:?}", h.state().js_console.log);
 }
