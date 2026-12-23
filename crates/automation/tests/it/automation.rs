@@ -2818,6 +2818,30 @@ fn lines_and_measurements_take_a_line_type_through_the_tools() {
     }
 }
 
+/// comment_list tells another program's dash from the Dashed line type, which replaces it.
+#[test]
+fn comment_list_says_a_dash_is_another_programs() {
+    let dir = workdir("custom-dash");
+    let pdf = "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Square /Rect [20 20 120 80] /C [1 0 0] /BS << /W 1 /S /D /D [9 5] >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    std::fs::write(dir.join("dash.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "dash.pdf" }))["doc"].as_u64().unwrap();
+    let dash = |a: &mut Automation| {
+        let c = ok(a, "comment_list", json!({ "doc": doc, "page": 1 }))["comments"][0].clone();
+        (c["line_type"].clone(), c["custom_dash"].clone())
+    };
+    assert_eq!(dash(&mut a), (json!("dashed"), json!(true)));
+    let index = ok(&mut a, "comment_list", json!({ "doc": doc, "page": 1 }))["comments"][0]["index"].clone();
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "line_type": "dashed" }));
+    assert_eq!(dash(&mut a), (json!("dashed"), Value::Null));
+}
+
 /// Typed text and text boxes take an oval or a circle for their border through the tools;
 /// comment_list reports it (a rectangle is not reported). Only typed text, dates and text boxes
 /// have one, and only the three shapes.
