@@ -39,6 +39,7 @@ mod history;
 mod image_alpha;
 pub mod js;
 mod layers;
+pub mod link_trust;
 pub mod links;
 mod live_scripts;
 mod mark_picture;

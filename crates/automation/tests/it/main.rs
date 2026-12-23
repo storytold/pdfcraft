@@ -18,6 +18,7 @@ mod form_bulk;
 mod hostile_args;
 mod image_opacity;
 mod link_javascript;
+mod link_trust;
 mod list_selection;
 mod model_3d;
 mod model_render;

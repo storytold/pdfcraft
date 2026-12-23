@@ -288,6 +288,16 @@ changes `Q²2` to `Q²²`, then to `Q22`. A second toggle does not reconstruct t
 mixture. Each call is one undoable text edit: `edit_undo` restores the exact prior text,
 including its original mixture. Save/reopen preserves the resulting normalized characters.
 
+## Addresses from documents
+
+`link_trust {mode?, allow?, block?, forget?}` reads or changes what happens to a web or
+email address a document asks to open: `mode` is `ask` (default), `allow` or `block` for
+every address, and `allow`/`block`/`forget` are host lists (`example.org`, matched exactly).
+A site answer counts only while `mode` is `ask`. `link_check {url}` reports `open`, `ask` or
+`refuse` for an address without opening anything, and why when the address is refused outright
+(not http, https or mailto, hidden characters, too long). The settings last for the session. They are a policy that these two tools keep and answer;
+the viewer's link confirmation does not read them yet.
+
 ## Opening local GoToR links
 
 `link_open {doc, page, index, password?}` follows a local PDF link using `link_list`
