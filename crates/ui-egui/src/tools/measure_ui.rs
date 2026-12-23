@@ -61,6 +61,17 @@ impl Tool {
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
+/// A finished measurement, drawn from its points until its page's picture shows it (as a released pen stroke is).
+#[derive(Clone, Debug)]
+pub(crate) struct Finished {
+    page: usize,
+    tool: Tool,
+    points: Vec<Point>,
+    label: String,
+    /// It is in the document, so a picture of the page from now on shows it.
+    pub(crate) saved: bool,
+}
+
 pub struct MeasureView {
     pub points: Vec<Point>,
     pub page: Option<usize>,
@@ -95,6 +106,8 @@ pub struct MeasureView {
     reads: Option<JobQueue<(), PathsRead>>,
     /// The (page, edit generation) whose snapping geometry `reads` is reading.
     pending_read: Option<(usize, u64)>,
+    /// The finished measurements their pages' pictures don't show yet.
+    pub(crate) settling: Vec<Finished>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
@@ -131,6 +144,7 @@ impl Default for MeasureView {
             paths: None,
             reads: None,
             pending_read: None,
+            settling: Vec::new(),
             listing: None,
             hover: None,
             hover_at: None,
@@ -202,6 +216,29 @@ impl MeasureView {
         self.reading = None;
         self.scale = None;
     }
+
+    /// `edit` was applied, taking the document to generation `now`. With `before`, the generation it was applied to, it
+    /// touched only comments: the drawing is as it was read then, and needs no reading again.
+    pub(crate) fn edit_applied(&mut self, edit: &Edit, before: Option<u64>, now: u64) {
+        if let Some(before) = before {
+            let read = self.paths.as_mut().map(|(_, generation, _)| generation);
+            let reading = self.pending_read.as_mut().map(|(_, generation)| generation);
+            for generation in read.into_iter().chain(reading).filter(|g| **g == before) {
+                *generation = now;
+            }
+        }
+        if matches!(edit, Edit::AddMeasurement(_)) {
+            self.settling.iter_mut().for_each(|f| f.saved = true);
+        } else {
+            // Any other edit may move or remove it.
+            self.settling.clear();
+        }
+    }
+
+    /// A picture of `page` as it is now is on screen, and shows the measurements saved on it.
+    pub(crate) fn page_rendered(&mut self, page: usize) {
+        self.settling.retain(|f| f.page != page || !f.saved);
+    }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
 /// recording in `state` why it couldn't when the content is too complex or unreadable.
@@ -257,9 +294,10 @@ fn load_paths(state: &mut MeasureView, doc: &Document, page: usize) -> bool {
     }
     // One read at a time, each being a whole page: one of another page or edit is let finish, and
     // its answer dropped.
-    if state.pending_read.is_some() {
+    // (An edit that left the drawing as it was moved the read's generation on: `edit_applied`.)
+    if let Some((read_page, read_generation)) = state.pending_read {
         let Some(done) = state.reads.as_ref().and_then(|queue| queue.try_recv()) else { return false };
-        let (read_page, read_generation, answer) = done.result;
+        let (.., answer) = done.result;
         state.pending_read = None;
         if current(read_page, read_generation) {
             state.paths = Some((read_page, read_generation, answer));
@@ -413,6 +451,25 @@ impl<'a> MeasureTool<'a> {
 
     fn finish(&mut self, page: usize) {
         finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
+        if let Some(Edit::AddMeasurement(m)) = &self.edit {
+            let label = measure::reading(m.kind, &m.points, &m.scale).map(|r| r.label).unwrap_or_default();
+            self.view.settling.push(Finished { page, tool: self.tool, points: m.points.clone(), label, saved: false });
+        }
+    }
+
+    /// The screen points of `points` on `page`.
+    fn on_screen(&self, page: usize, points: &[Point]) -> Vec<egui::Pos2> {
+        points.iter().filter_map(|&p| self.pages.to_screen(page, self.pages.to_doc(page, p))).collect()
+    }
+}
+
+/// The lines of a measurement through `positions`, an area's closed.
+fn paint_lines(draw: &Draw<'_>, tool: Tool, positions: &[egui::Pos2], color: craft::ui::style::StyleColor) {
+    draw.stroke(&PaintShape::Path(positions.to_vec()), StrokeWidth::Medium, color);
+    if tool == Tool::Area
+        && let (Some(a), Some(b)) = (positions.first(), positions.last())
+    {
+        draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, color);
     }
 }
 
@@ -522,16 +579,22 @@ impl CanvasTool for MeasureTool<'_> {
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        let label = |text: String, at: egui::Pos2, color| {
+            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
+            draw.text(rect, &TextRun::new(text).color(color));
+        };
+        for f in &self.view.settling {
+            let positions = self.on_screen(f.page, &f.points);
+            paint_lines(draw, f.tool, &positions, accent);
+            if let Some(&last) = positions.last() {
+                label(f.label.clone(), last + egui::Vec2::splat(cx.slop), accent);
+            }
+        }
         if let Some(page) = self.view.page
             && !self.view.points.is_empty()
         {
-            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
-            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
-            if self.tool == Tool::Area
-                && let (Some(a), Some(b)) = (positions.first(), positions.last())
-            {
-                draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
-            }
+            let positions = self.on_screen(page, &self.vertices(cx.pointer.is_some()));
+            paint_lines(draw, self.tool, &positions, accent);
             let side = draw.width(StrokeWidth::Heavy);
             for &p in &positions {
                 draw.fill(&glyph::dot(p, side), accent);
@@ -540,10 +603,6 @@ impl CanvasTool for MeasureTool<'_> {
         // The hover outlives the pass that set it, but a pointer that has left the canvas shows none.
         let Some((hover_page, hover_point, snap)) = self.view.hover.filter(|_| cx.pointer.is_some()) else { return };
         let Some(at) = screen(hover_page, hover_point) else { return };
-        let label = |text: String, at: egui::Pos2, color| {
-            let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
-            draw.text(rect, &TextRun::new(text).color(color));
-        };
         // Where the next point lands, the first one included (#6116): it snaps before any is placed.
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
