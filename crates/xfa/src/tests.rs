@@ -377,6 +377,40 @@ fn embedded_text_shows_each_instances_data() {
 }
 
 #[test]
+fn named_page_stock_supplies_missing_media_dimensions() {
+    let form = |medium: &str| {
+        let xml = format!(
+            r#"<template><subform name="form" layout="tb"><pageSet><pageArea>{medium}</pageArea></pageSet>
+<field name="entry"><ui><textEdit/></ui></field></subform></template>"#
+        );
+        layout_xml(&xml).unwrap()
+    };
+    let portrait = form(r#"<medium stock="a4"/>"#);
+    let landscape = form(r#"<medium stock="A4" orientation="landscape" short="0in" long="0in"/>"#);
+    let explicit = form(r#"<medium short="210mm" long="297mm"/>"#);
+    let page = &portrait.pages[0];
+    let reference = &explicit.pages[0];
+    assert!((page.width - reference.width).abs() < 0.02 && (page.height - reference.height).abs() < 0.02, "A4 stock: {page:?}");
+    assert!((landscape.pages[0].width - page.height).abs() < 0.01 && (landscape.pages[0].height - page.width).abs() < 0.01);
+    assert!((widgets(page)[0].rect.w - widgets(reference)[0].rect.w).abs() < 0.02, "content uses the chosen page width");
+    let custom = form(r#"<medium stock="a4" short="400pt" long="700pt"/>"#);
+    let partial = form(r#"<medium stock="a4" short="400pt"/>"#);
+    assert_eq!((custom.pages[0].width, custom.pages[0].height), (400.0, 700.0));
+    assert_eq!(partial.pages[0].width, custom.pages[0].width);
+    assert!((partial.pages[0].height - page.height).abs() < 0.01);
+    let letter = form("");
+    let legal = form(r#"<medium stock="legal"/>"#);
+    assert_eq!(letter.pages[0].width, legal.pages[0].width);
+    assert!(legal.pages[0].height > letter.pages[0].height);
+    let unknown = form(r#"<medium stock="unknown-test-stock"/>"#);
+    assert_eq!((unknown.pages[0].width, unknown.pages[0].height), (letter.pages[0].width, letter.pages[0].height));
+    assert!(unknown.warnings.iter().any(|w| w.contains("paper stock")), "{:?}", unknown.warnings);
+    let explicit_unknown = form(r#"<medium stock="unknown-test-stock" short="400pt" long="700pt"/>"#);
+    assert_eq!((explicit_unknown.pages[0].width, explicit_unknown.pages[0].height), (custom.pages[0].width, custom.pages[0].height));
+    assert!(!explicit_unknown.warnings.iter().any(|w| w.contains("paper stock")));
+}
+
+#[test]
 fn the_template_parses_with_fonts_captions_and_rich_text() {
     let (tpl, warnings) = parse(&template(2)).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
