@@ -18016,3 +18016,21 @@ fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
     let undone = ok(&mut a, "page_scale_shared_measures", size);
     assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }
+
+/// #10612: `unknown` is not always "intact": a signature PdfCraft can't check is unknown before
+/// its bytes are compared. The tool's description says so, and names the cases after the check.
+#[test]
+fn sign_list_says_what_unknown_covers() {
+    let def = tools().into_iter().find(|t| t.name == "sign_list").unwrap();
+    let d = &def.description;
+    assert!(!d.contains("unknown = intact"), "{d}");
+    assert!(d.contains("can't check part of the signature yet") && d.contains("before the signed bytes are compared"), "{d}");
+    // An unsupported signer key leaves the signature value unchecked, and with it the bytes unless a
+    // digest of them was compared first: the signed attributes' one, or adbe.pkcs7.sha1's encapsulated one.
+    assert!(
+        d.contains("when it is the signer's key, the signature value is unchecked, and the bytes are known to match only when a digest of them was compared first (the signed attributes' message digest, or the digest an adbe.pkcs7.sha1 signature encapsulates)"),
+        "{d}"
+    );
+    assert!(d.contains("isn't trusted") && d.contains("isn't issued for signing or timestamping") && d.contains("critical extension"), "{d}");
+    assert!(d.contains("/DSS"), "{d}");
+}
