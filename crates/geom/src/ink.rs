@@ -196,6 +196,7 @@ mod tests {
         let mut budget = PickBudget::default();
         let read = (0..10_000_000).take_while(|_| budget.stroke(2, [Some(1.0), Some(2.0)]).is_some()).count();
         assert!(read < 1_000_000, "{read}");
-        assert_eq!(budget.stroke(0, []), None, "spent for a stroke with no point too");
+        // With reads left but no room for a stroke's own cost, one with no point is past it too.
+        assert_eq!(PickBudget { points: super::STROKE_COST - 1, ..PickBudget::default() }.stroke(0, []), None);
     }
 }
