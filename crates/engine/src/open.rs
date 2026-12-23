@@ -21,6 +21,7 @@ pub struct OpenContext {
     highlight: bool,
     captions: Arc<StatusCaptions>,
     xfa_time_scale: u32,
+    overprint: crate::OverprintDefault,
 }
 
 /// A fully prepared document that has not yet been registered in a session.
@@ -76,6 +77,7 @@ impl Session {
             highlight: self.field_highlight,
             captions: self.captions.clone(),
             xfa_time_scale: self.xfa_time_scale.unwrap_or(1),
+            overprint: self.overprint_default,
         }
     }
 
@@ -364,8 +366,10 @@ impl Session {
         }
         // The print preview draws the layers as they print.
         config.print_layers = print_preview_layers(editor.as_ref().map(|e| &e.cos), &info.layers);
+        let overprint_preview = crate::overprint::opens_with_preview(context.overprint, editor.as_ref().map(|e| &e.cos));
         let display = display_bytes(editor.as_mut(), &bytes, &mut signatures, &context.captions);
-        let renderer = RenderPool::new(display.clone(), render_threads(), display_config(&config));
+        let renderer =
+            RenderPool::new(display.clone(), render_threads(), pdfcraft_render::RenderConfig { overprint_preview, ..display_config(&config) });
         let (form, adopted) = editor
             .as_ref()
             .map(|e| {
@@ -410,6 +414,7 @@ impl Session {
             sig_cache,
             editor,
             config,
+            overprint_preview,
             js_output: Default::default(),
             js_runtime: Default::default(),
             js_zoom: 100.0,

@@ -167,6 +167,8 @@ const DISPLAY: &[&str] = &[
     SEP,
     "view.fit_width_scrolling",
     "view.fit_one_page",
+    SEP,
+    crate::panels::overprint::COMMAND,
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
 const SHOW_HIDE: &[&str] = &["view.rulers"];

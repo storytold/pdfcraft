@@ -124,10 +124,10 @@ fn object(w: &pdfcraft_forms::Widget) -> Option<(i32, i32)> {
     Some((i32::try_from(w.obj.num).ok()?, i32::from(w.obj.generation)))
 }
 
-/// The viewer's render configuration: the document's, with installed fonts, and the fields as
-/// page actions and timers show them. Exports and printing use `doc.config`, without them.
+/// The viewer's render configuration: the document's, with installed fonts, overprint preview
+/// as the document is shown, and the fields as page actions and timers show them. Exports and printing use `doc.config`, without them.
 pub(crate) fn screen_config(doc: &Document) -> pdfcraft_render::RenderConfig {
-    with_live_view(doc, crate::display_config(&doc.config))
+    with_live_view(doc, crate::view_config(doc))
 }
 
 /// `config` with the fields as page actions and timers show them.

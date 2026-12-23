@@ -34,6 +34,7 @@ mod model_render;
 mod ocr_engines;
 #[cfg(not(target_arch = "wasm32"))]
 mod ocr_models;
+mod overprint;
 mod print_colour;
 mod printing;
 mod reading;
