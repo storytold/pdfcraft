@@ -1672,6 +1672,20 @@ mod formcalc {
         o.result.unwrap_or_default()
     }
 
+    #[test]
+    fn formcalc_data_shortcut_uses_the_dataset_root() {
+        assert_eq!(calc("!data.form1.page1.qty + 1"), "5");
+        assert_eq!(calc("Sum(!data.form1.page1.table.row[*].amount)"), "15");
+        assert_eq!(
+            calc(r#"xfa.resolveNode("!data.form1.page1.qty").rawValue"#),
+            calc(r#"xfa.resolveNode("xfa.datasets.data.form1.page1.qty").rawValue"#)
+        );
+        assert_eq!(calc("not 0"), "1");
+        // Boundary check only. The current extension treats !database as negation.
+        // General XFA !name support should instead resolve xfa.datasets.database.
+        assert_eq!(calc("var database = 1\n!database"), "0");
+    }
+
     /// A negative value that rounds to zero under the picture prints without a minus sign.
     #[test]
     fn format_does_not_print_negative_zero() {

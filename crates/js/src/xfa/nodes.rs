@@ -104,8 +104,16 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let root = 0usize;
     let mut cur: Vec<usize> = vec![from];
     let mut rest = expr;
-    let starts =
-        [("$form", root), ("xfa.form", root), ("$record", root), ("xfa.datasets.data", root), ("xfa.record", root), ("$", from), ("this", from)];
+    let starts = [
+        ("$form", root),
+        ("xfa.form", root),
+        ("$record", root),
+        ("xfa.datasets.data", root),
+        ("!data", root),
+        ("xfa.record", root),
+        ("$", from),
+        ("this", from),
+    ];
     for (prefix, at) in starts {
         if let Some(r) = rest.strip_prefix(prefix)
             && (r.is_empty() || r.starts_with('.') || r.starts_with('['))
