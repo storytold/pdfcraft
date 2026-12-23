@@ -261,8 +261,10 @@ fn migrate_legacy_folders() {
         if !old.is_dir() || new.exists() {
             continue;
         }
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = new.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            log::warn!("could not create {}: {error}", parent.display());
         }
         match std::fs::rename(&old, &new) {
             Ok(()) => log::info!("moved {} to {}", old.display(), new.display()),
@@ -882,6 +884,13 @@ fn app_creator<'a>(
             app.reopen_last_files(&files);
             startup::open_files(&mut app, &files, two_paged);
         }
+        // An update that failed after the last session closed (#5546). Only the Windows update
+        // helper records one, and only Windows builds take craft-update. After the files open, so
+        // a file error shows with it instead of replacing it.
+        #[cfg(windows)]
+        if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
+            notify_failed_update(&mut app, &paths);
+        }
         for (k, v) in options {
             let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
             if let Err(e) = result {
@@ -904,6 +913,32 @@ fn app_creator<'a>(
 fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::DeviceType) {
     if device_type == eframe::wgpu::DeviceType::Cpu {
         app.notify_tr("PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
+    }
+}
+
+/// Tell the user why the last update didn't install. On Windows a helper installs it once the app
+/// has closed; when that fails, the helper starts the old copy again and leaves the reason for its
+/// next start. Read by nothing, it left the reporter of #5546 with the same update offered again
+/// and no reason.
+#[cfg(windows)]
+fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
+    // The helper writes one line, but the file sits in the user's folder: a longer one is cut,
+    // so a notice can't fill the window and the log line stays a line. Both ends are kept, since
+    // an update that couldn't put the previous files back ends by saying where they are.
+    const KEEP: usize = 300;
+    if let Some(error) = craft_update::self_update::take_failure(paths) {
+        let error = error.trim();
+        let count = error.chars().count();
+        let shown = if count > KEEP.saturating_mul(2) {
+            let head: String = error.chars().take(KEEP).collect();
+            let tail: String = error.chars().skip(count.saturating_sub(KEEP)).collect();
+            format!("{head} … {tail}")
+        } else {
+            error.to_owned()
+        };
+        log::warn!("the last update didn't install: {shown}");
+        // Queue the update failure without replacing any earlier startup notices.
+        app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
     }
 }
 
@@ -1127,7 +1162,15 @@ fn is_internal_panel(connector: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
-        let s = std::fs::read_to_string(p).ok()?;
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {error}", p.display());
+                }
+                return None;
+            }
+        };
         u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
     };
     let mut gpus: Vec<DisplayGpu> = Vec::new();

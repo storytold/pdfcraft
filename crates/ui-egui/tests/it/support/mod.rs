@@ -353,7 +353,7 @@ pub fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     use RightPanel::*;
     let state = pdfcraft_ui_egui::side_panels::state(app);
     let name = state["side_panel"].as_str()?;
-    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare]
+    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare, Properties]
         .into_iter()
         .find(|panel| format!("{panel:?}") == name)
 }
@@ -416,4 +416,18 @@ impl AppHarness for Harness<'_, PdfCraftApp> {
         let ctx = self.ctx.clone();
         self.state_mut().start_signing(&ctx, page, rect, field, certify);
     }
+}
+
+/// Deliberately pick a page-sized image before exercising Copy or Edit on it. Plain clicks are for reading.
+pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    let modifiers = egui::Modifiers::COMMAND;
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
 }
