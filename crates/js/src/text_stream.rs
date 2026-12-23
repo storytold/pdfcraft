@@ -17,7 +17,7 @@ pub(crate) fn converters(ctx: &mut Context) -> (NativeFunction, NativeFunction) 
 
 fn check_charset(args: &[JsValue], ctx: &mut Context) -> JsResult<()> {
     let charset = arg(args, 1);
-    if !charset.is_undefined() {
+    if !charset.is_undefined() && !charset.is_null() {
         let encoding = charset.to_string(ctx)?;
         if encoding.len() != 5 || !encoding.to_std_string_escaped().eq_ignore_ascii_case("utf-8") {
             return Err(error("PdfCraft text streams support only UTF-8"));

@@ -298,6 +298,16 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn text_streams_default_null_charsets_to_utf8() {
+    let script = r#"var stream = util.streamFromString('é', null);
+    var refused = false;
+    try { util.stringFromStream(stream, 'unsupported') } catch(e) { refused = true }
+    [refused, util.stringFromStream(stream, null)].join('|')"#;
+    let out = go(script, &Event::doc("Console"));
+    assert_eq!(out.result.as_deref(), Some("true|é"), "{:?}", out.error);
+}
+
+#[test]
 fn text_streams_convert_numeric_field_values() {
     let out = go("var x=getField('qty').value; typeof x + '|' + util.stringFromStream(util.streamFromString(x))", &Event::doc("Console"));
     assert_eq!(out.error, None);
