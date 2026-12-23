@@ -165,6 +165,8 @@ pub struct Signature {
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
+    /// The digital ID signing starts on. Absent until the person chooses one.
+    pub default_digital_id: Option<String>,
     /// PEM text of each trusted certificate.
     pub trusted: Option<Vec<String>>,
     /// JSON text: the custom stamps.
@@ -744,6 +746,8 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             signatures,
             sign_graphic,
             digital_ids: r.list("digital_ids"),
+            // The last release had no default digital ID.
+            default_digital_id: None,
             trusted: r.list("trusted"),
             custom_stamps: r.text("custom_stamps"),
             actions: r.text("actions"),

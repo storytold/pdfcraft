@@ -56,6 +56,11 @@ impl DigitalIdEntry {
     }
 }
 
+/// A stored reference only selects a usable entry, even if several rows have the same name.
+fn usable_id(ids: &[DigitalIdEntry], path: &str) -> Option<usize> {
+    ids.iter().position(|e| e.path == path && e.unusable.is_none())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignStep {
     /// Sign with a Digital ID: pick one.
@@ -150,6 +155,8 @@ pub struct SignDraft {
     pub error: Option<String>,
     /// Sign with a Digital ID ▸ Remove was clicked for this list entry: asking to confirm.
     pub confirm_remove: Option<usize>,
+    /// Sign ▸ Default digital ID… uses the picker without starting a signature.
+    pub(crate) choosing_default: bool,
 }
 
 impl SignDraft {
@@ -172,6 +179,7 @@ impl SignDraft {
             new_id: NewIdDraft::default(),
             error: None,
             confirm_remove: None,
+            choosing_default: false,
         }
     }
 }
@@ -318,6 +326,11 @@ impl PdfCraftApp {
         }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
+        // Even when the card was the only ID, show why nothing is selected.
+        if let Some(default) = &self.default_digital_id {
+            draft.step = SignStep::Choose;
+            draft.selected = usable_id(&self.digital_ids, default);
+        }
         draft.graphic = match &self.sign_graphic {
             SignGraphic::FillSign if self.signature.is_none() => SignGraphic::Name,
             g => g.clone(),
@@ -334,6 +347,16 @@ impl PdfCraftApp {
         {
             self.run_presign(ctx, doc, f);
         }
+    }
+
+    /// The chooser stays available without a document or a connected card.
+    pub(crate) fn choose_default_digital_id(&mut self) {
+        self.refresh_os_key_store_ids();
+        let mut draft = SignDraft::new(0, None, None, None, &self.digital_ids);
+        draft.choosing_default = true;
+        draft.step = SignStep::Choose;
+        draft.selected = self.default_digital_id.as_deref().and_then(|path| usable_id(&self.digital_ids, path));
+        self.sign_draft = Some(draft);
     }
 
     /// Run signature field `field`'s preSign scripts in document `doc` and keep the step pending.
@@ -434,15 +457,23 @@ impl PdfCraftApp {
         if self.digital_ids.get(index).is_none_or(|e| e.path.starts_with("keychain:") || e.path.starts_with("windows:")) {
             return false;
         }
-        self.digital_ids.remove(index);
+        let removed = self.digital_ids.remove(index);
+        // Only explicit removal forgets the preference. An unplugged card may come back.
+        if self.default_digital_id.as_deref() == Some(removed.path.as_str()) {
+            self.default_digital_id = None;
+        }
         if let Some(d) = self.sign_draft.as_mut() {
             d.confirm_remove = None;
             d.selected = match d.selected {
                 Some(s) if s > index => Some(s - 1),
-                Some(s) if s == index => self.digital_ids.iter().position(|e| e.unusable.is_none()),
+                Some(s) if s == index && d.choosing_default => None,
+                Some(s) if s == index => match self.default_digital_id.as_deref() {
+                    Some(path) => usable_id(&self.digital_ids, path),
+                    None => self.digital_ids.iter().position(|e| e.unusable.is_none()),
+                },
                 s => s,
             };
-            if self.digital_ids.is_empty() {
+            if self.digital_ids.is_empty() && !d.choosing_default && self.default_digital_id.is_none() {
                 d.step = SignStep::Configure;
             }
         }

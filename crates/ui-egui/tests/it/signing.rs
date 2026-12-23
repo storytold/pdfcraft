@@ -794,7 +794,8 @@ fn the_signature_labels_follow_the_interface_language() {
 fn os_store_identities_are_not_persisted() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
-    for path in ["windows:Store signer", "keychain:Store signer", "file-id.p12"] {
+    let reference = format!("keychain:{}", "ab".repeat(32));
+    for path in ["windows:Store signer", &reference, "file-id.p12"] {
         app.digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
             path: path.into(),
             name: "Signer".into(),
@@ -805,6 +806,8 @@ fn os_store_identities_are_not_persisted() {
             unusable: None,
         });
     }
+    // The preference keeps only a reference. The OS supplies the row again at the next signing.
+    app.default_digital_id = Some(reference.clone());
     let saved = app.settings_snapshot();
     let settings = serde_json::to_value(&saved).unwrap();
     // Digital IDs are kept in the settings' signature table.
@@ -813,9 +816,12 @@ fn os_store_identities_are_not_persisted() {
     assert_eq!(ids[0]["path"], "file-id.p12");
     let mut restored = crate::control::new_app();
     restored.set_option(&egui::Context::default(), "language", "en").unwrap();
-    restored.apply_settings(&saved);
+    restored.apply_settings(&toml::from_str(&toml::to_string(&saved).unwrap()).unwrap());
     assert_eq!(restored.digital_ids.len(), 1);
     assert_eq!(restored.digital_ids[0].path, "file-id.p12");
+    assert_eq!(restored.default_digital_id.as_ref(), Some(&reference));
+    restored.apply_settings(&Default::default());
+    assert_eq!(restored.default_digital_id, Some(reference), "an unrelated settings import preserves the preference");
 }
 
 #[test]
@@ -891,6 +897,203 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
     assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
 }
 
+/// A made-up picker entry: no key store or file is read for it.
+fn picker_entry(path: &str, name: &str) -> pdfcraft_ui_egui::DigitalIdEntry {
+    pdfcraft_ui_egui::DigitalIdEntry {
+        path: path.into(),
+        name: name.into(),
+        sign_name: name.into(),
+        issuer: "Test issuer".into(),
+        email: String::new(),
+        expires: "2030.01.01".into(),
+        unusable: None,
+    }
+}
+
+fn tab_to(h: &mut Harness<'static, PdfCraftApp>, role: egui::accesskit::Role, label: &str) {
+    for _ in 0..8 {
+        if h.get_by_role_and_label(role, label).is_focused() {
+            return;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_role_and_label(role, label).is_focused(), "Tab did not reach {label}");
+}
+
+/// Signing starts on the default digital ID, not on the first one. When the default is not
+/// listed (its smart card isn't connected) it starts on none, so Continue has nothing to go on
+/// with and no other ID is used in its place.
+#[test]
+fn signing_starts_on_the_default_digital_id_and_on_none_when_it_is_not_listed() {
+    let mut h = harness(dir());
+    let selected = |h: &Harness<'static, PdfCraftApp>| h.state().sign_draft.as_ref().and_then(|d| d.selected);
+    // Two certificates can have the same display name, and the store can return them in a different order.
+    h.state_mut().digital_ids.push(picker_entry("store-test:login", "Test User"));
+    h.state_mut().digital_ids.push(picker_entry("store-test:signing", "Test User"));
+    h.state_mut().default_digital_id = Some("store-test:signing".into());
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    assert_eq!(selected(&h), Some(1));
+    assert!(h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.is_selected() == Some(true)).is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().sign_draft.as_ref().unwrap().step, SignStep::SignAs);
+    assert_eq!(selected(&h), Some(1));
+
+    h.state_mut().digital_ids.swap(0, 1);
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    assert_eq!(selected(&h), Some(0));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    h.state_mut().digital_ids.remove(0);
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    assert_eq!(selected(&h), None);
+    let warning = h.get_by_label_contains("Your default digital ID is not available");
+    assert_eq!(warning.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::List, "Digital IDs").is_focused());
+    assert!(h.get_by_label("Continue").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(selected(&h), None);
+    h.get_by_label("Continue").click();
+    h.run_steps(3);
+    assert_eq!(h.state().sign_draft.as_ref().map(|d| d.step), Some(SignStep::Choose));
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(selected(&h), Some(0));
+    assert_eq!(h.state().default_digital_id.as_deref(), Some("store-test:signing"));
+}
+
+/// An unplugged card can leave the list empty. A store can also list a certificate with an
+/// unusable key. Neither case should send the person to create an ID just to clear the default.
+#[test]
+fn an_unavailable_default_can_be_cleared_even_without_any_usable_ids() {
+    for listed in [false, true] {
+        let mut h = harness(dir());
+        let mut entry = picker_entry("store-test:card", "Test signer");
+        h.state_mut().default_digital_id = Some(entry.path.clone());
+        if listed {
+            entry.unusable = Some("The key is unavailable".into());
+            h.state_mut().digital_ids.push(entry);
+        }
+        h.start_signing(0, None, None, None);
+        h.run_steps(3);
+        h.get_by_label_contains("Your default digital ID is not available");
+        assert!(h.get_by_label("Continue").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.execute("sign.default_id"));
+        h.run_steps(3);
+        h.get_by_label_contains("Your default digital ID is not available");
+        assert!(h.get_by_label("Set as Default").accesskit_node().is_disabled());
+        h.get_by_label("Configure New Digital ID").click();
+        h.run_steps(4);
+        h.get_by_label("Back").click();
+        h.run_steps(4);
+        h.get_by_label("No Default").click();
+        h.run_steps(3);
+        assert!(h.state().default_digital_id.is_none());
+        assert!(h.state().sign_draft.is_none());
+    }
+}
+
+/// A one-off choice in the signing dialog must not change the default unless the box is ticked.
+#[test]
+fn the_default_checkbox_follows_the_selected_id_and_saves_the_choice_independently_of_signing() {
+    use egui::accesskit::{Role, Toggled};
+    let mut h = harness(dir());
+    let label = "Use as my default digital ID";
+    h.state_mut().digital_ids.push(picker_entry("login.p12", "Login"));
+    h.state_mut().digital_ids.push(picker_entry("sign.p12", "Signing"));
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    h.get_by_label("Signing").click();
+    h.run_steps(3);
+    tab_to(&mut h, Role::CheckBox, label);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.get_by_label(label).accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_label("Login").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label(label).accesskit_node().toggled(), Some(Toggled::False));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.start_signing(0, None, None, None);
+    h.run_steps(3);
+    assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
+    // Removing a one-off choice should return to the saved ID, even when it is not first.
+    h.state_mut().digital_ids.push(picker_entry("temp.p12", "Temporary"));
+    h.run_steps(3);
+    h.get_by_label("Temporary").click();
+    h.run_steps(3);
+    assert!(h.state_mut().remove_digital_id(2));
+    h.run_steps(3);
+    assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    assert!(h.state().default_digital_id.is_none());
+}
+
+/// Default digital ID… from the keyboard: the list takes focus, the arrow keys move through it,
+/// Enter makes the row the default and closes the dialog, and No Default is reached with Tab.
+/// The dialog never goes on to sign.
+#[test]
+fn the_default_digital_id_is_chosen_and_cleared_from_the_keyboard_without_signing() {
+    use egui::accesskit::Role;
+    let mut h = harness(dir());
+    h.state_mut().close_tab(0);
+    h.run_steps(3);
+    assert!(h.state().views.is_empty());
+    h.state_mut().digital_ids.push(picker_entry("store-test:login", "Test User (login)"));
+    h.state_mut().digital_ids.push(picker_entry("store-test:signing", "Test User (document signing)"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    let opener = h.ctx.memory(|m| m.focused()).expect("a control on Home has focus");
+    assert!(h.execute("sign.default_id"));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Default Digital ID");
+    assert!(h.get_by_role_and_label(Role::List, "Digital IDs").is_focused());
+    assert!(h.get_by_label("Set as Default").accesskit_node().is_disabled());
+    assert!(h.get_by_label("No Default").accesskit_node().is_disabled());
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+    }
+    assert!(h.get_by_role_and_label(Role::ListItem, "Test User (document signing)").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().default_digital_id.as_deref(), Some("store-test:signing"));
+    assert!(h.state().sign_draft.is_none(), "the dialog closes; it does not go on to Sign as");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(opener));
+
+    // Escape returns to the opener and keeps the choice.
+    assert!(h.execute("sign.default_id"));
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(0));
+    assert!(h.get_by_role_and_label(Role::ListItem, "Test User (login)").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(opener));
+    assert_eq!(h.state().default_digital_id.as_deref(), Some("store-test:signing"));
+
+    // It opens on the default the next time, and Tab reaches No Default.
+    assert!(h.execute("sign.default_id"));
+    h.run_steps(3);
+    assert_eq!(h.state().sign_draft.as_ref().and_then(|d| d.selected), Some(1));
+    h.get_by(|n| n.role() == Role::ListItem && n.label().is_some_and(|s| s.starts_with("Test User (document signing)") && s.contains("Default")));
+    tab_to(&mut h, Role::Button, "No Default");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!((h.state().default_digital_id.clone(), h.state().sign_draft.is_some()), (None, false));
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(opener));
+}
+
 /// No usable cross-reference data, so the file is rebuilt from object headers, and its page draws
 /// both `4 0 obj` and a later `4 1 obj`: two generations of one object number.
 const REBUILT_TWO_GENERATIONS: &[u8] = b"%PDF-1.7
@@ -956,6 +1159,9 @@ fn an_imported_digital_id_can_be_removed() {
     h.run_steps(4);
     assert_eq!(h.state().digital_ids.len(), 1);
     assert_eq!(h.state().sign_draft.as_ref().map(|d| d.step), Some(SignStep::Choose));
+    h.get_by_label("Use as my default digital ID").click();
+    h.run_steps(3);
+    assert!(h.state().default_digital_id.is_some());
 
     // Remove asks first, and Cancel keeps the ID. The dialog changes size with the question;
     // egui centres it from the previous frame's size, so let it settle before each click.
@@ -967,6 +1173,7 @@ fn an_imported_digital_id_can_be_removed() {
     h.run_steps(4);
     assert!(h.query_by_label_contains("from this list?").is_none());
     assert_eq!(h.state().digital_ids.len(), 1);
+    assert!(h.state().default_digital_id.is_some());
 
     h.get_by_label("Remove").click();
     h.run_steps(4);
@@ -974,6 +1181,7 @@ fn an_imported_digital_id_can_be_removed() {
     h.get_all_by_label("Remove").next().unwrap().click();
     h.run_steps(3);
     assert!(h.state().digital_ids.is_empty());
+    assert!(h.state().default_digital_id.is_none());
     assert!(p12.exists(), "the file itself is not deleted");
     // With no IDs left the dialog offers to configure one.
     assert_eq!(h.state().sign_draft.as_ref().map(|d| d.step), Some(SignStep::Configure));

@@ -255,6 +255,7 @@ impl PdfCraftApp {
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
+            default_digital_id: self.default_digital_id.clone(),
             trusted: Some(trusted),
             custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
@@ -676,6 +677,9 @@ impl PdfCraftApp {
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
         if let Some(ids) = &s.digital_ids {
             self.digital_ids = ids.clone();
+        }
+        if let Some(path) = &s.default_digital_id {
+            self.default_digital_id = Some(path.clone());
         }
         if let Some(stamps) = parsed(&s.custom_stamps) {
             self.custom_stamps = stamps_ui::decode(&stamps);
