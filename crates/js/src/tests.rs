@@ -2177,6 +2177,18 @@ mod formcalc {
     }
 
     #[test]
+    fn isodate2num_keeps_the_date_for_leap_seconds() {
+        let day = calc(r#"Date2Num("2016-12-31", "YYYY-MM-DD")"#);
+        assert_ne!(day, "0");
+        for text in ["2016-12-31T23:59:60Z", "20161231T235960Z", "2016-12-31T23:59:60.5Z", "2016-12-31T20:29:60-03:30"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), day, "{text}");
+        }
+        for text in ["2016-12-31T23:59:61Z", "2016-12-31T23:60:60Z"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+    }
+
+    #[test]
     fn isodate2num_validates_the_entire_calendar_date() {
         for text in
             ["2024-02-29T", "20240229Tnoon", "2024-02-29T25:00", "20240229T12:30Zjunk", "2024-02-29extra", "2024-2-9", "202402291", "2023-02-29"]
