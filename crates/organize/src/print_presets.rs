@@ -12,8 +12,15 @@ pub use merge::{EffectivePrint, MAX_PRINT_COPIES, PresetNote, PrintRequest, Prin
 
 /// Most `/PrintPageRange` entries read; the rest are dropped and reported.
 const MAX_RANGE_ENTRIES: usize = 1024;
-/// Most unusable-entry notes kept.
+/// Most unusable-entry notes kept; the last slot says more were left out.
 const MAX_IGNORED: usize = 32;
+/// The `/NumCopies` values taken. ISO 32000-1 Table 150 says values outside "this range" are
+/// ignored and states no range (and ISO 32000-2 Table 147 drops the sentence), so these bounds
+/// are this reader's own choice: a small count a document may pre-fill, with 1 already the
+/// default.
+pub(crate) const MIN_PRESET_COPIES: u32 = 2;
+/// See [`MIN_PRESET_COPIES`].
+pub(crate) const MAX_PRESET_COPIES: u32 = 5;
 
 /// `/PrintScaling`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +87,8 @@ pub struct PrintPresets {
     /// `/PrintPageRange` as inclusive 1-based `(first, last)` pairs in document order. A pair with
     /// `first > last`, or a number below 1, is dropped and reported.
     pub page_ranges: Vec<(u32, u32)>,
-    /// `/NumCopies`; a value below 1 is ignored (the standard names no range).
+    /// `/NumCopies` from 2 to 5; any other value is
+    /// ignored and named in [`Self::ignored`].
     pub copies: Option<u32>,
     /// `/PrintArea` (deprecated in PDF 2.0).
     pub print_area: Option<PresetBoundary>,
@@ -103,8 +111,10 @@ impl PrintPresets {
     }
 
     fn ignore(&mut self, note: String) {
-        if self.ignored.len() < MAX_IGNORED {
+        if self.ignored.len() + 1 < MAX_IGNORED {
             self.ignored.push(note);
+        } else if self.ignored.len() + 1 == MAX_IGNORED {
+            self.ignored.push("more unusable entries were left out".into());
         }
     }
 }
@@ -112,11 +122,11 @@ impl PrintPresets {
 /// The print presets of `doc`'s catalog.
 pub fn print_presets(doc: &Document) -> PrintPresets {
     let mut out = PrintPresets::default();
-    let Some(vp) = doc
-        .root()
-        .map(|r| doc.get(r))
-        .and_then(|c| c.as_dict().and_then(|c| c.get(b"ViewerPreferences").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()))
-    else {
+    let Some(vp) = doc.root().map(|r| doc.get(r)).and_then(|c| c.as_dict().and_then(|c| c.get(b"ViewerPreferences").map(|o| doc.resolve(o)))) else {
+        return out;
+    };
+    let Some(vp) = vp.as_dict().cloned() else {
+        out.ignore("ViewerPreferences: not a dictionary".into());
         return out;
     };
     read_names(doc, &vp, &mut out);
@@ -128,15 +138,18 @@ pub fn print_presets(doc: &Document) -> PrintPresets {
     }
     if let Some(o) = vp.get(b"NumCopies").map(|o| doc.resolve(o)) {
         match o.as_int() {
-            Some(n) if n >= 1 => out.copies = Some(u32::try_from(n).unwrap_or(u32::MAX)),
-            Some(n) => out.ignore(format!("NumCopies: {n} is below 1")),
+            Some(n) if (i64::from(MIN_PRESET_COPIES)..=i64::from(MAX_PRESET_COPIES)).contains(&n) => {
+                out.copies = u32::try_from(n).ok();
+            }
+            Some(n) => out.ignore(format!("NumCopies: {n} is outside {MIN_PRESET_COPIES} to {MAX_PRESET_COPIES}")),
             None => out.ignore("NumCopies: not an integer".into()),
         }
     }
     if let Some(o) = vp.get(b"PrintPageRange").map(|o| doc.resolve(o)) {
         read_ranges(doc, &o, &mut out);
     }
-    out.scaling_enforced = out.scaling == Some(PresetScaling::None) && enforces_scaling(doc, &vp);
+    let enforced = enforces_scaling(doc, &vp, &mut out);
+    out.scaling_enforced = enforced && out.scaling == Some(PresetScaling::None);
     out
 }
 
@@ -209,11 +222,29 @@ fn read_ranges(doc: &Document, o: &Object, out: &mut PrintPresets) {
     }
 }
 
-fn enforces_scaling(doc: &Document, vp: &Dict) -> bool {
-    vp.get(b"Enforce")
-        .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_array().map(|names| names.iter().any(|n| doc.resolve(n).as_name() == Some(b"PrintScaling".as_slice()))))
-        .unwrap_or(false)
+/// Whether `/Enforce` names `PrintScaling`, whatever `/PrintScaling` is. A malformed `/Enforce` is
+/// named in `out.ignored`; a name the table does not list is a valid entry for another key.
+fn enforces_scaling(doc: &Document, vp: &Dict, out: &mut PrintPresets) -> bool {
+    let Some(o) = vp.get(b"Enforce").map(|o| doc.resolve(o)) else {
+        return false;
+    };
+    let Some(items) = o.as_array() else {
+        out.ignore("Enforce: not an array".into());
+        return false;
+    };
+    let mut found = false;
+    let mut bad = false;
+    for n in items {
+        match doc.resolve(n).as_name() {
+            Some(b"PrintScaling") => found = true,
+            Some(_) => {}
+            None => bad = true,
+        }
+    }
+    if bad {
+        out.ignore("Enforce: an entry is not a name".into());
+    }
+    found
 }
 
 #[cfg(test)]

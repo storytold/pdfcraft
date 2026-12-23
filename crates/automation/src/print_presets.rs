@@ -1,7 +1,7 @@
 //! `doc_print_presets`: the print entries of a document's `/ViewerPreferences` and what a print job
 //! uses once they are merged under the job's own options (ISO 32000-2 §12.2 Tables 147, 148).
 
-use pdfcraft_organize::{PresetBoundary, PresetDuplex, PresetNote, PrintPresets, PrintRequest, PrintScale, merge_print_presets};
+use pdfcraft_organize::{MAX_PRINT_COPIES, PresetBoundary, PresetDuplex, PresetNote, PrintPresets, PrintRequest, PrintScale, merge_print_presets};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError};
@@ -33,8 +33,10 @@ fn note_text(n: &PresetNote) -> String {
         PresetNote::ActualSize { enforced: true } => "actual size enforced by the document".into(),
         PresetNote::ActualSize { enforced: false } => "actual size set by the document".into(),
         PresetNote::Pages(s) => format!("pages {s} set by the document"),
-        PresetNote::RangePastEnd { first, last, page_count } => format!("pages {first}-{last} skipped: the document has {page_count}"),
-        PresetNote::CopiesClamped { asked } => format!("{asked} copies asked for; capped"),
+        PresetNote::RangesPastEnd { count: 1, first, last, page_count } => format!("pages {first}-{last} skipped: the document has {page_count}"),
+        PresetNote::RangesPastEnd { count, first, last, page_count } => {
+            format!("{count} page ranges skipped, the first {first}-{last}: the document has {page_count} pages")
+        }
         PresetNote::Copies(n) => format!("{n} copies set by the document"),
         PresetNote::Duplex(d) => format!("sides ({}) set by the document", duplex_name(*d)),
         PresetNote::PickTrayBySize => "paper tray chosen by page size, as the document asks".into(),
@@ -62,7 +64,7 @@ fn presets_json(p: &PrintPresets) -> Value {
 impl Automation {
     pub(crate) fn doc_print_presets(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
-        let presets = doc.print_presets();
+        let presets = doc.print_presets()?;
         let mut req = PrintRequest::default();
         if let Some(s) = a.opt_str("scale")? {
             req.scale = Some(match s {
@@ -77,7 +79,7 @@ impl Automation {
         }
         req.pages = a.opt_str("pages")?.map(str::to_owned);
         if let Some(c) = a.opt_int("copies")? {
-            req.copies = Some(u16::try_from(c).ok().filter(|c| *c >= 1).ok_or_else(|| bad("copies is 1 to 65535"))?);
+            req.copies = Some(u16::try_from(c).ok().filter(|c| (1..=MAX_PRINT_COPIES).contains(c)).ok_or_else(|| bad("copies is 1 to 999"))?);
         }
         if let Some(d) = a.opt_str("duplex")? {
             req.duplex = Some(match d {
@@ -87,7 +89,7 @@ impl Automation {
                 o => return Err(bad(format!("duplex is simplex, short_edge or long_edge, not {o:?}"))),
             });
         }
-        req.pick_tray = a.opt_bool("pick_tray")?.unwrap_or(false);
+        req.pick_tray = a.opt_bool("pick_tray")?;
         let ignore = a.opt_bool("ignore_presets")?.unwrap_or(false);
         let job = merge_print_presets(req, &presets, doc.info.pages.len(), ignore);
         Ok(json!({

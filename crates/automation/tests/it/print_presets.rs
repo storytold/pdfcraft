@@ -50,7 +50,7 @@ fn the_documents_presets_become_the_job() {
     assert_eq!(r["presets"]["actual_size"], true);
     assert_eq!(r["presets"]["page_ranges"], json!([[2, 9]]));
     let e = &r["effective"];
-    assert_eq!((e["scale"].as_str(), e["pages"].as_str(), e["copies"].as_u64()), (Some("actual"), Some("2-3"), Some(2)));
+    assert_eq!((e["scale"].as_str(), e["pages"].as_str(), e["copies"].as_u64()), (Some("actual"), Some("(2)-(3)"), Some(2)));
     assert_eq!((e["duplex"].as_str(), e["pick_tray"].as_bool()), (Some("long_edge"), Some(true)));
 }
 
@@ -78,9 +78,30 @@ fn a_document_without_presets_changes_nothing_and_bad_arguments_are_refused() {
     let (_d, mut a, doc) = open("<< /HideToolbar true >>");
     let r = tool(&mut a, "doc_print_presets", json!({ "doc": doc }));
     assert_eq!(
-        (r["effective"]["scale"].as_str(), r["effective"]["pages"].as_str(), r["effective"]["copies"].as_u64()),
-        (Some("fit"), Some("all"), Some(1))
+        (r["effective"]["scale"].as_str(), r["effective"]["pages"].is_null(), r["effective"]["copies"].as_u64()),
+        (Some("fit"), true, Some(1))
     );
     assert!(matches!(a.call("doc_print_presets", &json!({ "doc": doc, "duplex": "both" })), Err(ToolError::InvalidArgs(_))));
-    assert!(matches!(a.call("doc_print_presets", &json!({ "doc": doc, "copies": 0 })), Err(ToolError::InvalidArgs(_))));
+    for copies in [0, 1000, 5000] {
+        assert!(matches!(a.call("doc_print_presets", &json!({ "doc": doc, "copies": copies })), Err(ToolError::InvalidArgs(_))), "{copies}");
+    }
+    assert!(a.call("doc_print_presets", &json!({ "doc": doc, "copies": 999 })).is_ok());
+}
+
+#[test]
+fn an_explicit_no_pick_tray_is_kept_and_an_omitted_one_follows_the_document() {
+    let (_d, mut a, doc) = open("<< /PickTrayByPDFSize true >>");
+    let off = tool(&mut a, "doc_print_presets", json!({ "doc": doc, "pick_tray": false }));
+    assert_eq!(off["effective"]["pick_tray"], false);
+    assert_eq!(off["effective"]["notes"], json!([]));
+    let unset = tool(&mut a, "doc_print_presets", json!({ "doc": doc }));
+    assert_eq!(unset["effective"]["pick_tray"], true);
+}
+
+#[test]
+fn a_malformed_enforce_is_reported_to_the_caller() {
+    let (_d, mut a, doc) = open("<< /PrintScaling /None /Enforce 3 >>");
+    let r = tool(&mut a, "doc_print_presets", json!({ "doc": doc }));
+    assert_eq!(r["presets"]["enforced"], false);
+    assert_eq!(r["presets"]["ignored"], json!(["Enforce: not an array"]));
 }

@@ -18,10 +18,10 @@ pub enum PrintScale {
     Shrink,
 }
 
-/// Most copies taken from a document's `/NumCopies`.
+/// Most copies a print job may ask for (what `doc_print` accepts).
 pub const MAX_PRINT_COPIES: u16 = 999;
 
-/// The options a preset can fill, as the job gave them: `None` (or `false`) means "not chosen".
+/// The options a preset can fill, as the job gave them: `None` means "not chosen".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrintRequest {
     pub scale: Option<PrintScale>,
@@ -31,8 +31,8 @@ pub struct PrintRequest {
     pub pages: Option<String>,
     pub copies: Option<u16>,
     pub duplex: Option<PresetDuplex>,
-    /// Pick the paper tray by page size.
-    pub pick_tray: bool,
+    /// Pick the paper tray by page size; `Some(false)` is a choice a preset does not override.
+    pub pick_tray: Option<bool>,
 }
 
 /// What the job uses, and where each preset-filled value came from.
@@ -41,8 +41,9 @@ pub struct EffectivePrint {
     pub scale: PrintScale,
     /// A custom scale in percent, `None` when the scale mode applies alone.
     pub scale_percent: Option<u32>,
-    /// The page spec, `"all"` when neither side named one.
-    pub pages: String,
+    /// The page spec, `None` for every page. A preset's pages are written by position, `(2)-(3)`,
+    /// which the print page-range grammar reads as positions rather than page labels.
+    pub pages: Option<String>,
     /// At least 1.
     pub copies: u16,
     pub duplex: PresetDuplex,
@@ -64,16 +65,12 @@ pub enum PresetNote {
     },
     /// `/PrintPageRange` set the pages, as this spec.
     Pages(String),
-    /// A `/PrintPageRange` pair starts past the last page and was skipped.
-    RangePastEnd {
+    /// `/PrintPageRange` pairs start past the last page and were skipped: how many, and the first.
+    RangesPastEnd {
+        count: usize,
         first: u32,
         last: u32,
         page_count: u32,
-    },
-    /// `/NumCopies` asked for more than [`MAX_PRINT_COPIES`]; [`Self::Copies`] follows with the
-    /// clamped count.
-    CopiesClamped {
-        asked: u32,
     },
     Copies(u16),
     Duplex(PresetDuplex),
@@ -92,14 +89,14 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
     let mut eff = EffectivePrint {
         scale: req.scale.unwrap_or_default(),
         scale_percent: req.scale_percent,
-        pages: req.pages.clone().unwrap_or_else(|| "all".to_owned()),
+        pages: req.pages.clone(),
         copies: req.copies.unwrap_or(1).max(1),
         duplex: req.duplex.unwrap_or(PresetDuplex::Simplex),
-        pick_tray: req.pick_tray,
+        pick_tray: req.pick_tray.unwrap_or(false),
         notes: Vec::new(),
     };
     if ignore {
-        if !presets.is_empty() {
+        if !presets.is_empty() || !presets.ignored.is_empty() {
             eff.notes.push(PresetNote::AllIgnored);
         }
         if presets.scaling_enforced {
@@ -112,15 +109,12 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
         && let Some(spec) = ranges(&presets.page_ranges, page_count, &mut eff.notes)
     {
         eff.notes.push(PresetNote::Pages(spec.clone()));
-        eff.pages = spec;
+        eff.pages = Some(spec);
     }
     if req.copies.is_none()
         && let Some(asked) = presets.copies
     {
-        let n = u16::try_from(asked).unwrap_or(u16::MAX).min(MAX_PRINT_COPIES);
-        if u32::from(n) < asked {
-            eff.notes.push(PresetNote::CopiesClamped { asked });
-        }
+        let n = u16::try_from(asked).unwrap_or(1);
         eff.notes.push(PresetNote::Copies(n));
         eff.copies = n;
     }
@@ -130,7 +124,7 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
         eff.duplex = d;
         eff.notes.push(PresetNote::Duplex(d));
     }
-    if !req.pick_tray && presets.pick_tray_by_pdf_size == Some(true) {
+    if req.pick_tray.is_none() && presets.pick_tray_by_pdf_size == Some(true) {
         eff.pick_tray = true;
         eff.notes.push(PresetNote::PickTrayBySize);
     }
@@ -158,17 +152,21 @@ fn scaling(req: &PrintRequest, presets: &PrintPresets, eff: &mut EffectivePrint)
     }
 }
 
-/// `ranges` as a page spec clipped to the document's pages.
+/// `ranges` as a positional page spec clipped to the document's pages.
 fn ranges(ranges: &[(u32, u32)], page_count: usize, notes: &mut Vec<PresetNote>) -> Option<String> {
     let last = u32::try_from(page_count).unwrap_or(u32::MAX);
     let mut parts = Vec::new();
+    let mut past: Option<(usize, u32, u32)> = None;
     for &(a, b) in ranges {
         if a > last {
-            notes.push(PresetNote::RangePastEnd { first: a, last: b, page_count: last });
+            past = Some(past.map_or((1, a, b), |(n, f, l)| (n.saturating_add(1), f, l)));
             continue;
         }
         let b = b.min(last);
-        parts.push(if a == b { a.to_string() } else { format!("{a}-{b}") });
+        parts.push(if a == b { format!("({a})") } else { format!("({a})-({b})") });
+    }
+    if let Some((count, first, last_of_first)) = past {
+        notes.push(PresetNote::RangesPastEnd { count, first, last: last_of_first, page_count: last });
     }
     (!parts.is_empty()).then(|| parts.join(","))
 }

@@ -63,7 +63,7 @@ fn malformed_entries_read_as_absent_and_are_named() {
     let p = print_presets(&doc);
     assert!(p.is_empty());
     assert_eq!(p.ignored.len(), 8, "{:?}", p.ignored);
-    assert!(p.ignored.iter().any(|n| n.starts_with("NumCopies: 0")));
+    assert!(p.ignored.iter().any(|n| n.starts_with("NumCopies: 0 is outside 2 to 5")));
     assert!(p.ignored.iter().any(|n| n.contains("odd number")));
 }
 
@@ -76,12 +76,50 @@ fn a_huge_range_array_is_capped() {
 }
 
 #[test]
-fn a_huge_copy_count_does_not_overflow() {
-    let p = print_presets(&doc_with("<< /NumCopies 99999999999 >>"));
-    assert_eq!(p.copies, Some(u32::MAX));
-    let job = merge_print_presets(PrintRequest::default(), &p, 1, false);
-    assert_eq!(job.copies, MAX_PRINT_COPIES);
-    assert_eq!(job.notes, [PresetNote::CopiesClamped { asked: u32::MAX }, PresetNote::Copies(MAX_PRINT_COPIES)]);
+fn only_two_to_five_copies_are_taken() {
+    for n in ["99999999999", "500", "6", "1", "-3"] {
+        let p = print_presets(&doc_with(&format!("<< /NumCopies {n} >>")));
+        assert_eq!(p.copies, None, "{n}");
+        assert!(p.ignored.iter().any(|i| i.contains("outside 2 to 5")), "{n}: {:?}", p.ignored);
+        let job = merge_print_presets(PrintRequest::default(), &p, 1, false);
+        assert_eq!(job.copies, 1, "{n}");
+    }
+    for n in 2..=5u32 {
+        assert_eq!(print_presets(&doc_with(&format!("<< /NumCopies {n} >>"))).copies, Some(n));
+    }
+}
+
+#[test]
+fn a_malformed_enforce_is_named_even_without_actual_size() {
+    for (vp, why) in [
+        ("<< /PrintScaling /None /Enforce 3 >>", "Enforce: not an array"),
+        ("<< /Enforce /PrintScaling >>", "Enforce: not an array"),
+        ("<< /Enforce [3] >>", "Enforce: an entry is not a name"),
+        ("<< /PrintScaling /AppDefault /Enforce [/PrintScaling 4] >>", "Enforce: an entry is not a name"),
+    ] {
+        let p = presets(vp);
+        assert!(p.ignored.iter().any(|i| i == why), "{vp}: {:?}", p.ignored);
+        assert!(!p.scaling_enforced, "{vp}");
+    }
+    assert!(presets("<< /PrintScaling /None /Enforce [/Other /PrintScaling] >>").scaling_enforced);
+    assert!(presets("<< /PrintScaling /None /Enforce [/Other] >>").ignored.is_empty());
+}
+
+#[test]
+fn view_preferences_that_are_not_a_dictionary_are_named() {
+    let p = presets("[1 2]");
+    assert!(p.is_empty());
+    assert_eq!(p.ignored, ["ViewerPreferences: not a dictionary"]);
+}
+
+#[test]
+fn past_the_cap_the_notes_say_more_were_left_out() {
+    let mut p = presets("<< /Duplex /Sideways /PrintScaling 3 >>");
+    for i in 0..60 {
+        p.ignore(format!("extra {i}"));
+    }
+    assert_eq!(p.ignored.len(), MAX_IGNORED);
+    assert_eq!(p.ignored.last().map(String::as_str), Some("more unusable entries were left out"));
 }
 
 fn presets(doc: &str) -> PrintPresets {
@@ -92,12 +130,34 @@ fn presets(doc: &str) -> PrintPresets {
 fn presets_fill_only_what_the_job_left_unset() {
     let p = presets("<< /Duplex /DuplexFlipLongEdge /NumCopies 4 /PrintPageRange [2 3] /PickTrayByPDFSize true >>");
     let job = merge_print_presets(PrintRequest::default(), &p, 5, false);
-    assert_eq!((job.copies, job.duplex, job.pages.as_str(), job.pick_tray), (4, PresetDuplex::FlipLongEdge, "2-3", true));
-    let own =
-        PrintRequest { copies: Some(2), duplex: Some(PresetDuplex::Simplex), pages: Some("1".into()), pick_tray: true, ..PrintRequest::default() };
+    assert_eq!((job.copies, job.duplex, job.pages.as_deref(), job.pick_tray), (4, PresetDuplex::FlipLongEdge, Some("(2)-(3)"), true));
+    let own = PrintRequest {
+        copies: Some(2),
+        duplex: Some(PresetDuplex::Simplex),
+        pages: Some("1".into()),
+        pick_tray: Some(true),
+        ..PrintRequest::default()
+    };
     let job = merge_print_presets(own, &p, 5, false);
-    assert_eq!((job.copies, job.duplex, job.pages.as_str()), (2, PresetDuplex::Simplex, "1"));
+    assert_eq!((job.copies, job.duplex, job.pages.as_deref()), (2, PresetDuplex::Simplex, Some("1")));
     assert!(job.notes.is_empty());
+}
+
+#[test]
+fn an_explicit_no_pick_tray_stays_off() {
+    let p = presets("<< /PickTrayByPDFSize true >>");
+    let off = PrintRequest { pick_tray: Some(false), ..PrintRequest::default() };
+    let job = merge_print_presets(off, &p, 1, false);
+    assert!(!job.pick_tray);
+    assert!(job.notes.is_empty());
+    assert!(merge_print_presets(PrintRequest::default(), &p, 1, false).pick_tray);
+}
+
+#[test]
+fn ignoring_presets_names_an_unusable_only_document() {
+    let p = presets("<< /Duplex /Sideways >>");
+    let job = merge_print_presets(PrintRequest::default(), &p, 1, true);
+    assert_eq!(job.notes, [PresetNote::AllIgnored]);
 }
 
 #[test]
@@ -124,10 +184,18 @@ fn ignoring_the_presets_overrides_even_an_enforced_one() {
 fn ranges_are_clipped_to_the_document() {
     let p = presets("<< /PrintPageRange [1 2 4 9 7 8] >>");
     let job = merge_print_presets(PrintRequest::default(), &p, 5, false);
-    assert_eq!(job.pages, "1-2,4-5");
-    assert!(job.notes.contains(&PresetNote::RangePastEnd { first: 7, last: 8, page_count: 5 }));
+    assert_eq!(job.pages.as_deref(), Some("(1)-(2),(4)-(5)"));
+    assert!(job.notes.contains(&PresetNote::RangesPastEnd { count: 1, first: 7, last: 8, page_count: 5 }));
     let none = merge_print_presets(PrintRequest::default(), &presets("<< /PrintPageRange [9 9] >>"), 5, false);
-    assert_eq!(none.pages, "all");
+    assert_eq!(none.pages, None);
+}
+
+#[test]
+fn many_past_end_ranges_make_one_note() {
+    let many = "9 9 ".repeat(300);
+    let job = merge_print_presets(PrintRequest::default(), &presets(&format!("<< /PrintPageRange [{many}] >>")), 5, false);
+    assert_eq!(job.notes.len(), 1, "{:?}", job.notes);
+    assert!(matches!(job.notes[0], PresetNote::RangesPastEnd { count: 300, .. }));
 }
 
 #[test]
