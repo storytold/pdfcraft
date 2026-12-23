@@ -37,6 +37,7 @@ pub(crate) struct Host {
     pub(crate) layers_changed: BTreeSet<usize>,
     /// Whether the run has already tried to report that `getOCGs` ignores its page filter: kept
     /// apart from the console, which a script may clear or fill, so the notice is tried once.
+    /// The run that starts a realm carries it from the document scripts to its own script.
     pub(crate) ocg_filter_noticed: bool,
 }
 
