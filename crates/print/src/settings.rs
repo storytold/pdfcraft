@@ -191,7 +191,9 @@ pub struct Settings {
     pub label_pages: Vec<usize>,
     /// The wording of a poster tile label, with `{page}`, `{row}`, `{rows}`, `{column}` and
     /// `{columns}` where the numbers go (see [`poster_tile_label`](crate::poster_tile_label)); the
-    /// host passes its translation. Empty means [`POSTER_LABEL_ENGLISH`](crate::POSTER_LABEL_ENGLISH).
+    /// host passes its translation. The printed sheet draws WinAnsi only (ASCII, Latin-1, the common
+    /// typographic marks), so a translation with any other character prints as English, in the
+    /// preview too. Empty means [`POSTER_LABEL_ENGLISH`](crate::POSTER_LABEL_ENGLISH).
     pub label_template: String,
 }
 
