@@ -393,16 +393,8 @@ impl Automation {
                         .ok_or_else(|| ToolError::InvalidArgs(format!("unknown stamp {want:?} (see the tool description)")))?;
                     // A code the list doesn't have is an error, not English: a typo would place the wrong stamp silently.
                     let code = a.opt_str("lang")?.unwrap_or("en").trim().to_ascii_lowercase();
-                    let lang = StampLang::ALL
-                        .into_iter()
-                        .find(|l| l.code() == code)
+                    let lang = StampLang::from_code(&code)
                         .ok_or_else(|| ToolError::InvalidArgs(format!("unknown stamp language {code:?} (see the tool description)")))?;
-                    if !lang.drawable() {
-                        return Err(ToolError::InvalidArgs(format!(
-                            "stamps in {} need craft-fonts faces for its script, which this build doesn't have (built without CRAFT_FONTS_DIR)",
-                            lang.code()
-                        )));
-                    }
                     let (w, h) = stamp.size_in(lang);
                     let [x, y] = a.need::<2>("at", "a stamp (its centre)")?;
                     let rect = rect_to_user(&info, [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]);

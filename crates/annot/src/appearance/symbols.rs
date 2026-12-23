@@ -59,7 +59,7 @@ pub(crate) fn display_stamp(d: &Dict) -> Option<Stream> {
     let stamp_intent = d.name(b"IT").is_none_or(|it| it == b"Stamp");
     let name = d.name(b"Name").or(stamp_intent.then_some(b"Draft".as_slice()));
     if let Some((label, col)) = name.and_then(standard_stamp) {
-        return stamp(label, crate::StampLang::En, false, rect, stroke.unwrap_or(col), None, opacity, res);
+        return Some(stamp(label, false, rect, stroke.unwrap_or(col), None, opacity, res));
     }
     let [x0, y0, x1, y1] = rect;
     let (a0, b0, a1, b1) = (x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5);
@@ -389,36 +389,14 @@ impl StampEncoding {
     }
 }
 
-/// The width of one line of a stamp at `size` points, as [`stamp`] draws it before fitting it:
-/// its label (`bold`) or its "By" line.
-pub(crate) fn line_width(line: &str, lang: crate::StampLang, size: f64, bold: bool) -> f64 {
-    // Helvetica-Bold is about 12% wider than the Helvetica widths measure.
-    let helvetica = text_width(&fold_extra(line), size) * if bold { 1.12 } else { 1.0 };
-    if StampEncoding::new(&[line]).first_undrawable(line).is_none() {
-        return helvetica;
-    }
-    pdfcraft_fonts::line_outline(line, &lang.faces(bold), lang.bcp47()).map_or(helvetica, |o| o.width * size)
-}
-
-/// Whether [`stamp`] can draw `line` in `lang`: in Helvetica, or with the language's faces.
-pub(crate) fn stamp_line_drawable(line: &str, lang: crate::StampLang, bold: bool) -> bool {
-    StampEncoding::new(&[line]).first_undrawable(line).is_none() || pdfcraft_fonts::line_missing(line, &lang.faces(bold)).is_none()
+/// The width of a stamp's line at `size` points in Helvetica, as [`stamp`] draws it before fitting it.
+pub(crate) fn line_width(line: &str, size: f64) -> f64 {
+    text_width(&fold_extra(line), size)
 }
 
 /// A rubber stamp: a rounded frame (a pointed tag for sign-here stamps) with the label in bold
-/// capitals, and the dynamic stamps' "By … at …" line. `None` when the label can't be drawn:
-/// no face this build has covers its language.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stamp(
-    label: &str,
-    lang: crate::StampLang,
-    sign_here: bool,
-    rect: [f64; 4],
-    col: Rgb,
-    by: Option<&str>,
-    opacity: f64,
-    mut res: Dict,
-) -> Option<Stream> {
+/// capitals, and the dynamic stamps' "By … at …" line.
+pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: Option<&str>, opacity: f64, mut res: Dict) -> Stream {
     let [x0, y0, x1, y1] = rect;
     let h = y1 - y0;
     let mut c = String::new();
@@ -496,54 +474,35 @@ pub(super) fn stamp(
     let enc = StampEncoding::new(&[label, by.unwrap_or_default()]);
     let (title_h, by_h) = if by.is_some() { (h * 0.5, h * 0.22) } else { (h * 0.52, 0.0) };
     let text_area = if sign_here { (x0 + h * 0.45, x1 - lw * 2.0) } else { (x0 + lw * 2.0, x1 - lw * 2.0) };
-    let room = text_area.1 - text_area.0 - 4.0;
-    let mid = (text_area.0 + text_area.1) / 2.0;
+    let mut size = title_h;
+    let tw = line_width(label, size) * 1.12;
+    if tw > text_area.1 - text_area.0 - 4.0 {
+        size *= (text_area.1 - text_area.0 - 4.0) / tw;
+    }
+    let tw = line_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
+    let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
-    out.extend(format!("{}{}", rg(text_col), rg_stroke(text_col)).bytes());
-    // Lines the standard fonts can draw are text in Helvetica; the others are their glyphs'
-    // outlines, shaped in the stamp's language (see `pdfcraft_fonts::line_outline`).
-    let mut text: Vec<u8> = Vec::new();
-    if enc.first_undrawable(label).is_none() {
-        let mut size = title_h;
-        let tw = text_width(&fold_extra(label), size) * 1.12;
-        if tw > room {
-            size *= room / tw;
-        }
-        let tw = text_width(&fold_extra(label), size) * 1.12;
-        let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
-        text.extend(format!("/HelvB {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(text_area.0 + (text_area.1 - text_area.0 - tw) / 2.0), n(ty)).bytes());
-        text.extend(literal(&enc.encode(label)));
-        text.extend_from_slice(b" Tj\n");
-    } else {
-        let o = pdfcraft_fonts::line_outline(label, &lang.faces(true), lang.bcp47()).ok()?;
-        let (max_h, cy) = if by.is_some() { (h * 0.34, y0 + h * 0.64) } else { (h * 0.4, y0 + h / 2.0) };
-        out.extend(outline_ops(&o, label, title_h, room, max_h, [mid, cy], true).bytes());
-    }
+    out.extend(
+        format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(text_area.0 + (text_area.1 - text_area.0 - tw) / 2.0), n(ty))
+            .bytes(),
+    );
+    out.extend(literal(&enc.encode(label)));
+    out.extend_from_slice(b" Tj\n");
     if let Some(b) = by {
-        // A name no face has is drawn with `?` and marked (`undrawable_text`), as before.
-        let outline = enc.first_undrawable(b).and_then(|_| pdfcraft_fonts::line_outline(b, &lang.faces(false), lang.bcp47()).ok());
-        if let Some(o) = outline {
-            out.extend(outline_ops(&o, b, by_h, room, h * 0.19, [mid, y0 + h * 0.24], false).bytes());
-        } else {
-            let mut s = by_h;
-            let bw = text_width(&fold_extra(b), s);
-            if bw > room {
-                s *= room / bw;
-            }
-            let bw = text_width(&fold_extra(b), s);
-            text.extend(
-                format!("/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(s), n(text_area.0 + (text_area.1 - text_area.0 - bw) / 2.0), n(y0 + h * 0.18)).bytes(),
-            );
-            text.extend(literal(&enc.encode(b)));
-            text.extend_from_slice(b" Tj\n");
+        let mut s = by_h;
+        let bw = line_width(b, s);
+        if bw > text_area.1 - text_area.0 - 4.0 {
+            s *= (text_area.1 - text_area.0 - 4.0) / bw;
         }
+        let bw = line_width(b, s);
+        out.extend(
+            format!("/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(s), n(text_area.0 + (text_area.1 - text_area.0 - bw) / 2.0), n(y0 + h * 0.18)).bytes(),
+        );
+        out.extend(literal(&enc.encode(b)));
+        out.extend_from_slice(b" Tj\n");
     }
-    if !text.is_empty() {
-        out.extend_from_slice(b"BT\n");
-        out.extend(text);
-        out.extend_from_slice(b"ET\n");
-    }
+    out.extend_from_slice(b"ET\n");
     let encoding = enc.font_encoding();
     let font = |base: &str| {
         let mut f = Dict::new();
@@ -557,40 +516,7 @@ pub(super) fn stamp(
     fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
     fonts.set(b"Helv".to_vec(), font("Helvetica"));
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    Some(form(rect, &out, res))
-}
-
-/// Draw one line of a stamp as its glyphs' outlines, filled (and outlined for a bold title, as
-/// the faces aren't all bold): `size` points high at most, shrunk to fit `room` wide and its ink
-/// `max_h` high, its ink centred on `centre`. Marked with the line as `/ActualText`, so it is
-/// still read, searched and copied as text. Nothing for a line without ink.
-fn outline_ops(o: &pdfcraft_fonts::ScriptOutline, line: &str, size: f64, room: f64, max_h: f64, centre: [f64; 2], bold: bool) -> String {
-    let mut ink: Option<[f64; 4]> = None;
-    for p in o.contours.iter().flatten() {
-        let b = ink.get_or_insert([p[0], p[1], p[0], p[1]]);
-        *b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
-    }
-    let Some([ix0, iy0, ix1, iy1]) = ink else { return String::new() };
-    let (iw, ih) = ((ix1 - ix0).max(1e-3), (iy1 - iy0).max(1e-3));
-    let size = size.min(room.max(1.0) / iw).min(max_h.max(1.0) / ih);
-    if !size.is_finite() || size <= 0.0 {
-        return String::new();
-    }
-    let (dx, dy) = (centre[0] - (ix0 + ix1) / 2.0 * size, centre[1] - (iy0 + iy1) / 2.0 * size);
-    let actual: String = std::iter::once(0xFEFF).chain(line.encode_utf16()).map(|u| format!("{u:04X}")).collect();
-    let mut c = format!("/Span <</ActualText <{actual}>>> BDC\nq\n");
-    if bold {
-        c.push_str(&format!("{} w 1 j\n", n(size * 0.03)));
-    }
-    for contour in &o.contours {
-        for (i, p) in contour.iter().enumerate() {
-            c.push_str(&format!("{} {} {}\n", n(dx + p[0] * size), n(dy + p[1] * size), if i == 0 { "m" } else { "l" }));
-        }
-        c.push_str("h\n");
-    }
-    // Non-zero winding: glyph contours overlap (PR #2513).
-    c.push_str(if bold { "B\nQ\nEMC\n" } else { "f\nQ\nEMC\n" });
-    c
+    form(rect, &out, res)
 }
 
 /// An ellipse inscribed in a rectangle, as four Bézier arcs.

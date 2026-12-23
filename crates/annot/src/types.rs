@@ -305,18 +305,18 @@ impl StampKind {
 
     /// The stamp's size (points) for its label in `lang`.
     pub fn size_in(self, lang: StampLang) -> (f64, f64) {
-        let w = appearance::line_width(self.label_in(lang), lang, 16.0, true) + 24.0;
+        let w = appearance::line_width(self.label_in(lang), 16.0) * 1.12 + 24.0;
         let h = if self.group() == StampGroup::Dynamic { 42.0 } else { 30.0 };
-        // Room for a typical "By" line at its size (h × 0.22), so a short label (承認) doesn't
+        // Room for a typical "By" line at its size (h × 0.22), so a short label doesn't
         // shrink it out of sight.
-        let w = if self.group() == StampGroup::Dynamic { w.max(appearance::line_width(&lang.by_sample(), lang, h * 0.22, false) + 16.0) } else { w };
+        let w = if self.group() == StampGroup::Dynamic { w.max(appearance::line_width(&lang.by_sample(), h * 0.22) + 16.0) } else { w };
         let w = if self.group() == StampGroup::SignHere { w + 14.0 } else { w };
         (w.max(80.0), h)
     }
 }
 
 /// Stamp labels by [`StampLang`], in the order of [`StampKind::label_in`].
-const STAMP_LABELS: [[&str; 20]; 36] = [
+const STAMP_LABELS: [[&str; 20]; 19] = [
     [
         "APPROVED",
         "COMPLETED",
@@ -735,380 +735,6 @@ const STAMP_LABELS: [[&str; 20]; 36] = [
         "ELLENŐRIZVE",
         "ÁTDOLGOZVA",
     ],
-    [
-        "ОДОБРЕНО",
-        "ВЫПОЛНЕНО",
-        "КОНФИДЕНЦИАЛЬНО",
-        "ЧЕРНОВИК",
-        "ОКОНЧАТЕЛЬНО",
-        "ДЛЯ ЗАМЕЧАНИЙ",
-        "ДЛЯ ПУБЛИКАЦИИ",
-        "ДЛЯ СВЕДЕНИЯ",
-        "НЕ ОДОБРЕНО",
-        "НЕ ДЛЯ ПУБЛИКАЦИИ",
-        "ПРЕДВАРИТЕЛЬНЫЕ РЕЗУЛЬТАТЫ",
-        "АННУЛИРОВАНО",
-        "ПРИНЯТО",
-        "ПОСТАВЬТЕ ИНИЦИАЛЫ",
-        "ОТКЛОНЕНО",
-        "ПОДПИШИТЕ ЗДЕСЬ",
-        "СВИДЕТЕЛЬ",
-        "ПОЛУЧЕНО",
-        "ПРОВЕРЕНО",
-        "ИСПРАВЛЕНО",
-    ],
-    [
-        "ЗАТВЕРДЖЕНО",
-        "ВИКОНАНО",
-        "КОНФІДЕНЦІЙНО",
-        "ЧЕРНЕТКА",
-        "ОСТАТОЧНО",
-        "ДЛЯ КОМЕНТАРІВ",
-        "ДЛЯ ОПРИЛЮДНЕННЯ",
-        "ДЛЯ ВІДОМА",
-        "НЕ ЗАТВЕРДЖЕНО",
-        "НЕ ДЛЯ ОПРИЛЮДНЕННЯ",
-        "ПОПЕРЕДНІ РЕЗУЛЬТАТИ",
-        "АНУЛЬОВАНО",
-        "ПРИЙНЯТО",
-        "ПОСТАВТЕ ІНІЦІАЛИ",
-        "ВІДХИЛЕНО",
-        "ПІДПИШІТЬ ТУТ",
-        "СВІДОК",
-        "ОТРИМАНО",
-        "ПЕРЕВІРЕНО",
-        "ВИПРАВЛЕНО",
-    ],
-    [
-        "ОДОБРЕНО",
-        "ЗАВЪРШЕНО",
-        "ПОВЕРИТЕЛНО",
-        "ЧЕРНОВА",
-        "ОКОНЧАТЕЛНО",
-        "ЗА КОМЕНТАР",
-        "ЗА ПУБЛИКУВАНЕ",
-        "ЗА СВЕДЕНИЕ",
-        "НЕОДОБРЕНО",
-        "НЕ ЗА ПУБЛИКУВАНЕ",
-        "ПРЕДВАРИТЕЛНИ РЕЗУЛТАТИ",
-        "АНУЛИРАНО",
-        "ПРИЕТО",
-        "ПАРАФИРАЙТЕ ТУК",
-        "ОТХВЪРЛЕНО",
-        "ПОДПИШЕТЕ ТУК",
-        "СВИДЕТЕЛ",
-        "ПОЛУЧЕНО",
-        "ПРЕГЛЕДАНО",
-        "РЕДАКТИРАНО",
-    ],
-    [
-        "БЕКІТІЛДІ",
-        "ОРЫНДАЛДЫ",
-        "ҚҰПИЯ",
-        "ЖОБА",
-        "ТҮПКІЛІКТІ",
-        "ПІКІР ҮШІН",
-        "ЖАРИЯЛАУҒА",
-        "АҚПАРАТ ҮШІН",
-        "БЕКІТІЛМЕДІ",
-        "ЖАРИЯЛАУҒА ЕМЕС",
-        "АЛДЫН АЛА НӘТИЖЕЛЕР",
-        "ЖАРАМСЫЗ",
-        "ҚАБЫЛДАНДЫ",
-        "ИНИЦИАЛДАРДЫ ҚОЙЫҢЫЗ",
-        "ҚАБЫЛДАНБАДЫ",
-        "ОСЫНДА ҚОЛ ҚОЙЫҢЫЗ",
-        "КУӘГЕР",
-        "АЛЫНДЫ",
-        "ҚАРАЛДЫ",
-        "ТҮЗЕТІЛДІ",
-    ],
-    [
-        "ΕΓΚΡΙΘΗΚΕ",
-        "ΟΛΟΚΛΗΡΩΘΗΚΕ",
-        "ΕΜΠΙΣΤΕΥΤΙΚΟ",
-        "ΠΡΟΣΧΕΔΙΟ",
-        "ΤΕΛΙΚΟ",
-        "ΓΙΑ ΣΧΟΛΙΑ",
-        "ΓΙΑ ΔΗΜΟΣΙΕΥΣΗ",
-        "ΜΟΝΟ ΓΙΑ ΕΝΗΜΕΡΩΣΗ",
-        "ΔΕΝ ΕΓΚΡΙΘΗΚΕ",
-        "ΟΧΙ ΓΙΑ ΔΗΜΟΣΙΕΥΣΗ",
-        "ΠΡΟΚΑΤΑΡΚΤΙΚΑ ΑΠΟΤΕΛΕΣΜΑΤΑ",
-        "ΑΚΥΡΟ",
-        "ΑΠΟΔΕΚΤΟ",
-        "ΜΟΝΟΓΡΑΨΤΕ ΕΔΩ",
-        "ΑΠΟΡΡΙΦΘΗΚΕ",
-        "ΥΠΟΓΡΑΨΤΕ ΕΔΩ",
-        "ΜΑΡΤΥΡΑΣ",
-        "ΠΑΡΕΛΗΦΘΗ",
-        "ΕΞΕΤΑΣΤΗΚΕ",
-        "ΑΝΑΘΕΩΡΗΘΗΚΕ",
-    ],
-    [
-        "ĐÃ PHÊ DUYỆT",
-        "ĐÃ HOÀN THÀNH",
-        "BẢO MẬT",
-        "BẢN NHÁP",
-        "BẢN CUỐI",
-        "ĐỂ GÓP Ý",
-        "ĐỂ CÔNG BỐ",
-        "CHỈ ĐỂ THAM KHẢO",
-        "KHÔNG PHÊ DUYỆT",
-        "KHÔNG CÔNG BỐ",
-        "KẾT QUẢ SƠ BỘ",
-        "VÔ HIỆU",
-        "ĐÃ CHẤP NHẬN",
-        "KÝ TẮT TẠI ĐÂY",
-        "ĐÃ TỪ CHỐI",
-        "KÝ TẠI ĐÂY",
-        "NGƯỜI LÀM CHỨNG",
-        "ĐÃ NHẬN",
-        "ĐÃ XEM XÉT",
-        "ĐÃ SỬA ĐỔI",
-    ],
-    [
-        "承認",
-        "完了",
-        "機密",
-        "草案",
-        "最終版",
-        "コメント用",
-        "公開用",
-        "参考資料",
-        "不承認",
-        "非公開",
-        "暫定結果",
-        "無効",
-        "受理",
-        "ここにイニシャル",
-        "却下",
-        "ここに署名",
-        "立会人",
-        "受領",
-        "確認済み",
-        "改訂済み",
-    ],
-    [
-        "已批准",
-        "已完成",
-        "机密",
-        "草稿",
-        "最终版",
-        "征求意见",
-        "可公开发布",
-        "仅供参考",
-        "未批准",
-        "不得公开发布",
-        "初步结果",
-        "作废",
-        "已接受",
-        "在此草签",
-        "已拒绝",
-        "在此签名",
-        "见证人",
-        "已收到",
-        "已审阅",
-        "已修订",
-    ],
-    [
-        "已核准",
-        "已完成",
-        "機密",
-        "草稿",
-        "最終版",
-        "徵求意見",
-        "可公開發布",
-        "僅供參考",
-        "未核准",
-        "不得公開發布",
-        "初步結果",
-        "作廢",
-        "已接受",
-        "在此草簽",
-        "已拒絕",
-        "在此簽名",
-        "見證人",
-        "已收到",
-        "已審閱",
-        "已修訂",
-    ],
-    [
-        "승인됨",
-        "완료됨",
-        "기밀",
-        "초안",
-        "최종",
-        "의견 요청",
-        "공개용",
-        "참고용",
-        "승인 안 됨",
-        "비공개",
-        "예비 결과",
-        "무효",
-        "수락됨",
-        "여기에 이니셜",
-        "거부됨",
-        "여기에 서명",
-        "증인",
-        "수신됨",
-        "검토됨",
-        "수정됨",
-    ],
-    [
-        "معتمد",
-        "مكتمل",
-        "سري",
-        "مسودة",
-        "نهائي",
-        "للتعليق",
-        "للنشر العام",
-        "للعلم فقط",
-        "غير معتمد",
-        "ليس للنشر العام",
-        "نتائج أولية",
-        "ملغى",
-        "مقبول",
-        "ضع الأحرف الأولى هنا",
-        "مرفوض",
-        "وقّع هنا",
-        "شاهد",
-        "مستلم",
-        "تمت المراجعة",
-        "منقح",
-    ],
-    [
-        "پەسەندکرا",
-        "تەواوکرا",
-        "نهێنی",
-        "ڕەشنووس",
-        "کۆتایی",
-        "بۆ ڕاوبۆچوون",
-        "بۆ بڵاوکردنەوەی گشتی",
-        "تەنها بۆ زانیاری",
-        "پەسەندنەکرا",
-        "بۆ بڵاوکردنەوە نییە",
-        "ئەنجامی سەرەتایی",
-        "بەتاڵ",
-        "قبوڵکرا",
-        "واژۆی کورت لێرە",
-        "ڕەتکرایەوە",
-        "لێرە واژۆ بکە",
-        "شایەت",
-        "وەرگیرا",
-        "پێداچوونەوەی بۆ کرا",
-        "دەستکاریکرا",
-    ],
-    [
-        "อนุมัติแล้ว",
-        "เสร็จสมบูรณ์",
-        "ลับ",
-        "ฉบับร่าง",
-        "ฉบับสมบูรณ์",
-        "เพื่อแสดงความคิดเห็น",
-        "เพื่อเผยแพร่สู่สาธารณะ",
-        "เพื่อทราบเท่านั้น",
-        "ไม่อนุมัติ",
-        "ห้ามเผยแพร่สู่สาธารณะ",
-        "ผลเบื้องต้น",
-        "ยกเลิก",
-        "ยอมรับแล้ว",
-        "ลงชื่อย่อที่นี่",
-        "ปฏิเสธแล้ว",
-        "ลงชื่อที่นี่",
-        "พยาน",
-        "ได้รับแล้ว",
-        "ตรวจสอบแล้ว",
-        "แก้ไขแล้ว",
-    ],
-    [
-        "स्वीकृत",
-        "पूर्ण",
-        "गोपनीय",
-        "मसौदा",
-        "अंतिम",
-        "टिप्पणी हेतु",
-        "सार्वजनिक प्रकाशन हेतु",
-        "केवल सूचनार्थ",
-        "अस्वीकृत",
-        "सार्वजनिक प्रकाशन हेतु नहीं",
-        "प्रारंभिक परिणाम",
-        "रद्द",
-        "स्वीकार किया गया",
-        "यहाँ आद्याक्षर करें",
-        "अस्वीकार किया गया",
-        "यहाँ हस्ताक्षर करें",
-        "साक्षी",
-        "प्राप्त",
-        "समीक्षित",
-        "संशोधित",
-    ],
-    [
-        "ఆమోదించబడింది",
-        "పూర్తయింది",
-        "రహస్యం",
-        "ముసాయిదా",
-        "తుది",
-        "వ్యాఖ్య కోసం",
-        "బహిరంగ విడుదల కోసం",
-        "సమాచారం కోసం మాత్రమే",
-        "ఆమోదించబడలేదు",
-        "బహిరంగ విడుదలకు కాదు",
-        "ప్రాథమిక ఫలితాలు",
-        "రద్దు",
-        "అంగీకరించబడింది",
-        "ఇక్కడ పొడి సంతకం చేయండి",
-        "తిరస్కరించబడింది",
-        "ఇక్కడ సంతకం చేయండి",
-        "సాక్షి",
-        "స్వీకరించబడింది",
-        "సమీక్షించబడింది",
-        "సవరించబడింది",
-    ],
-    [
-        "ອະນຸມັດແລ້ວ",
-        "ສຳເລັດແລ້ວ",
-        "ລັບ",
-        "ຮ່າງ",
-        "ສະບັບສຸດທ້າຍ",
-        "ເພື່ອສະແດງຄຳເຫັນ",
-        "ເພື່ອເຜີຍແຜ່ສູ່ສາທາລະນະ",
-        "ເພື່ອຊາບເທົ່ານັ້ນ",
-        "ບໍ່ອະນຸມັດ",
-        "ຫ້າມເຜີຍແຜ່ສູ່ສາທາລະນະ",
-        "ຜົນເບື້ອງຕົ້ນ",
-        "ໂມຄະ",
-        "ຍອມຮັບແລ້ວ",
-        "ເຊັນຫຍໍ້ບ່ອນນີ້",
-        "ປະຕິເສດແລ້ວ",
-        "ເຊັນບ່ອນນີ້",
-        "ພະຍານ",
-        "ໄດ້ຮັບແລ້ວ",
-        "ກວດສອບແລ້ວ",
-        "ແກ້ໄຂແລ້ວ",
-    ],
-    [
-        "تأیید شد",
-        "تکمیل شد",
-        "محرمانه",
-        "پیش‌نویس",
-        "نهایی",
-        "برای اظهارنظر",
-        "برای انتشار عمومی",
-        "فقط جهت اطلاع",
-        "تأیید نشد",
-        "انتشار عمومی ممنوع",
-        "نتایج اولیه",
-        "باطل",
-        "پذیرفته شد",
-        "اینجا پاراف کنید",
-        "رد شد",
-        "اینجا امضا کنید",
-        "شاهد",
-        "دریافت شد",
-        "بررسی شد",
-        "اصلاح شد",
-    ],
 ];
 
 /// The language a stamp's label is written in (the interface language when it is placed).
@@ -1134,27 +760,10 @@ pub enum StampLang {
     Sq,
     Ro,
     Hu,
-    Ru,
-    Uk,
-    Bg,
-    Kk,
-    El,
-    Vi,
-    Ja,
-    ZhHans,
-    ZhHant,
-    Ko,
-    Ar,
-    Ckb,
-    Th,
-    Hi,
-    Te,
-    Lo,
-    Fa,
 }
 
 impl StampLang {
-    pub const ALL: [StampLang; 36] = [
+    pub const ALL: [StampLang; 19] = [
         StampLang::En,
         StampLang::Fr,
         StampLang::De,
@@ -1174,28 +783,17 @@ impl StampLang {
         StampLang::Sq,
         StampLang::Ro,
         StampLang::Hu,
-        StampLang::Ru,
-        StampLang::Uk,
-        StampLang::Bg,
-        StampLang::Kk,
-        StampLang::El,
-        StampLang::Vi,
-        StampLang::Ja,
-        StampLang::ZhHans,
-        StampLang::ZhHant,
-        StampLang::Ko,
-        StampLang::Ar,
-        StampLang::Ckb,
-        StampLang::Th,
-        StampLang::Hi,
-        StampLang::Te,
-        StampLang::Lo,
-        StampLang::Fa,
     ];
 
-    /// The language code of the UI catalog ("pt-br") or of `/PCLang`; unknown codes are English.
-    pub fn from_code(code: &str) -> Self {
-        Self::ALL.into_iter().find(|l| l.code() == code).unwrap_or_default()
+    /// The language with this code, as the UI catalogs ("pt-br") and `/PCLang` write it.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.code() == code)
+    }
+
+    /// The language stamps are placed in for the interface language `code`: English when they
+    /// have no translation (the languages Helvetica has no letters for).
+    pub fn for_interface(code: &str) -> Self {
+        Self::from_code(code).unwrap_or_default()
     }
 
     pub fn code(self) -> &'static str {
@@ -1219,139 +817,7 @@ impl StampLang {
             Self::Sq => "sq",
             Self::Ro => "ro",
             Self::Hu => "hu",
-            Self::Ru => "ru",
-            Self::Uk => "uk",
-            Self::Bg => "bg",
-            Self::Kk => "kk",
-            Self::El => "el",
-            Self::Vi => "vi",
-            Self::Ja => "ja",
-            Self::ZhHans => "zh-hans",
-            Self::ZhHant => "zh-hant",
-            Self::Ko => "ko",
-            Self::Ar => "ar",
-            Self::Ckb => "ckb",
-            Self::Th => "th",
-            Self::Hi => "hi",
-            Self::Te => "te",
-            Self::Lo => "lo",
-            Self::Fa => "fa",
         }
-    }
-
-    /// The script of the language's labels (ISO 15924), which picks the faces for them.
-    pub fn script(self) -> &'static str {
-        match self {
-            Self::En
-            | Self::Fr
-            | Self::De
-            | Self::Es
-            | Self::It
-            | Self::Pt
-            | Self::Ca
-            | Self::Nb
-            | Self::Fi
-            | Self::Id
-            | Self::PtPt
-            | Self::Cs
-            | Self::Pl
-            | Self::Sl
-            | Self::Tr
-            | Self::Lt
-            | Self::Sq
-            | Self::Ro
-            | Self::Hu => "Latn",
-            Self::Ru => "Cyrl",
-            Self::Uk => "Cyrl",
-            Self::Bg => "Cyrl",
-            Self::Kk => "Cyrl",
-            Self::El => "Grek",
-            Self::Vi => "Latn",
-            Self::Ja => "Jpan",
-            Self::ZhHans => "Hans",
-            Self::ZhHant => "Hant",
-            Self::Ko => "Kore",
-            Self::Ar => "Arab",
-            Self::Ckb => "Arab",
-            Self::Th => "Thai",
-            Self::Hi => "Deva",
-            Self::Te => "Telu",
-            Self::Lo => "Laoo",
-            Self::Fa => "Arab",
-        }
-    }
-
-    /// The language's BCP 47 tag, for shaping ("zh-Hant" picks a face's traditional forms).
-    pub fn bcp47(self) -> &'static str {
-        match self {
-            Self::Pt => "pt-BR",
-            Self::PtPt => "pt-PT",
-            Self::En
-            | Self::Fr
-            | Self::De
-            | Self::Es
-            | Self::It
-            | Self::Ca
-            | Self::Nb
-            | Self::Fi
-            | Self::Id
-            | Self::Cs
-            | Self::Pl
-            | Self::Sl
-            | Self::Tr
-            | Self::Lt
-            | Self::Sq
-            | Self::Ro
-            | Self::Hu => self.code(),
-            Self::Ru => "ru",
-            Self::Uk => "uk",
-            Self::Bg => "bg",
-            Self::Kk => "kk",
-            Self::El => "el",
-            Self::Vi => "vi",
-            Self::Ja => "ja",
-            Self::ZhHans => "zh-Hans",
-            Self::ZhHant => "zh-Hant",
-            Self::Ko => "ko",
-            Self::Ar => "ar",
-            Self::Ckb => "ckb",
-            Self::Th => "th",
-            Self::Hi => "hi",
-            Self::Te => "te",
-            Self::Lo => "lo",
-            Self::Fa => "fa",
-        }
-    }
-
-    /// The faces a label (`bold`) or a "By" line in this language is drawn with when the
-    /// standard fonts can't: the bundled Inter for Latin, Greek and Cyrillic, craft-fonts for the
-    /// other scripts (see [`pdfcraft_fonts::line_faces`]).
-    pub fn faces(self, bold: bool) -> Vec<&'static pdfcraft_fonts::EmbeddedFace> {
-        pdfcraft_fonts::line_faces(self.script(), bold)
-    }
-
-    /// Whether this build can draw all the language's labels and the words of its "By" line: in
-    /// the standard fonts, or with [`Self::faces`]. A build without craft-fonts can't draw the
-    /// scripts that need it (Japanese, Arabic, Hindi, …).
-    pub fn drawable(self) -> bool {
-        static DRAWABLE: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
-        let all = DRAWABLE.get_or_init(|| {
-            Self::ALL
-                .iter()
-                .map(|&lang| {
-                    let words = lang.by_words().map(|(by, on, _, at, _)| format!("{by} {on} {at}")).unwrap_or_default();
-                    StampKind::ALL.iter().all(|k| appearance::stamp_line_drawable(k.label_in(lang), lang, true))
-                        && appearance::stamp_line_drawable(&words, lang, false)
-                })
-                .collect()
-        });
-        Self::ALL.iter().position(|l| *l == self).and_then(|i| all.get(i)).copied().unwrap_or(false)
-    }
-
-    /// The language stamps are placed in for the interface language `code`: its own when this
-    /// build can draw it ([`Self::drawable`]), else English.
-    pub fn for_interface(code: &str) -> Self {
-        Some(Self::from_code(code)).filter(|l| l.drawable()).unwrap_or_default()
     }
 
     /// The dynamic stamps' sample "By …" line shown in the palette.
@@ -1376,23 +842,6 @@ impl StampLang {
             Self::Sq => "Nga emri data dhe ora",
             Self::Ro => "De nume data și ora",
             Self::Hu => "Készítette: név dátum és idő",
-            Self::Ru => "Автор: имя, дата и время",
-            Self::Uk => "Автор: ім'я, дата й час",
-            Self::Bg => "От име на дата в час",
-            Self::Kk => "Авторы: аты, күні мен уақыты",
-            Self::El => "Από όνομα στις ημερομηνία ώρα",
-            Self::Vi => "Bởi tên ngày giờ",
-            Self::Ja => "作成者: 名前 日付 時刻",
-            Self::ZhHans => "由 姓名 于 日期 时间",
-            Self::ZhHant => "由 姓名 於 日期 時間",
-            Self::Ko => "작성자: 이름 날짜 시간",
-            Self::Ar => "بواسطة الاسم في التاريخ والوقت",
-            Self::Ckb => "لەلایەن ناو لە ڕێکەوت و کات",
-            Self::Th => "โดย ชื่อ วันที่ เวลา",
-            Self::Hi => "द्वारा: नाम दिनांक समय",
-            Self::Te => "రచయిత: పేరు తేదీ సమయం",
-            Self::Lo => "ໂດຍ ຊື່ ວັນທີ ເວລາ",
-            Self::Fa => "توسط نام در تاریخ و ساعت",
         }
     }
 
@@ -1430,23 +879,6 @@ impl StampLang {
             Self::Sq => Some(("Nga", "më", '.', "në ora", false)),
             Self::Ro => Some(("De", "la", '.', "ora", false)),
             Self::Hu => Some(("Készítette:", "", '.', "", true)),
-            Self::Ru => Some(("Автор:", "", '.', "", false)),
-            Self::Uk => Some(("Автор:", "", '.', "", false)),
-            Self::Bg => Some(("От", "на", '.', "в", false)),
-            Self::Kk => Some(("Авторы:", "", '.', "", false)),
-            Self::El => Some(("Από", "στις", '/', "", false)),
-            Self::Vi => Some(("Bởi", "ngày", '/', "lúc", false)),
-            Self::Ja => Some(("作成者:", "", '/', "", true)),
-            Self::ZhHans => Some(("由", "于", '-', "", true)),
-            Self::ZhHant => Some(("由", "於", '/', "", true)),
-            Self::Ko => Some(("작성자:", "", '.', "", true)),
-            Self::Ar => Some(("بواسطة", "في", '/', "الساعة", false)),
-            Self::Ckb => Some(("لەلایەن", "لە", '/', "کاتژمێر", false)),
-            Self::Th => Some(("โดย", "วันที่", '/', "เวลา", false)),
-            Self::Hi => Some(("द्वारा:", "दिनांक", '/', "समय", false)),
-            Self::Te => Some(("రచయిత:", "తేదీ", '/', "సమయం", false)),
-            Self::Lo => Some(("ໂດຍ", "ວັນທີ", '/', "ເວລາ", false)),
-            Self::Fa => Some(("توسط", "در", '/', "ساعت", false)),
         }
     }
 }

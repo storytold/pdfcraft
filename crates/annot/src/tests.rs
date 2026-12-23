@@ -1552,23 +1552,6 @@ fn every_language_has_its_own_stamp_label() {
         (StampLang::Sq, "REZULTATE PARAPRAKE"),
         (StampLang::Ro, "REZULTATE PRELIMINARE"),
         (StampLang::Hu, "ELŐZETES EREDMÉNYEK"),
-        (StampLang::Ru, "ПРЕДВАРИТЕЛЬНЫЕ РЕЗУЛЬТАТЫ"),
-        (StampLang::Uk, "ПОПЕРЕДНІ РЕЗУЛЬТАТИ"),
-        (StampLang::Bg, "ПРЕДВАРИТЕЛНИ РЕЗУЛТАТИ"),
-        (StampLang::Kk, "АЛДЫН АЛА НӘТИЖЕЛЕР"),
-        (StampLang::El, "ΠΡΟΚΑΤΑΡΚΤΙΚΑ ΑΠΟΤΕΛΕΣΜΑΤΑ"),
-        (StampLang::Vi, "KẾT QUẢ SƠ BỘ"),
-        (StampLang::Ja, "暫定結果"),
-        (StampLang::ZhHans, "初步结果"),
-        (StampLang::ZhHant, "初步結果"),
-        (StampLang::Ko, "예비 결과"),
-        (StampLang::Ar, "نتائج أولية"),
-        (StampLang::Ckb, "ئەنجامی سەرەتایی"),
-        (StampLang::Th, "ผลเบื้องต้น"),
-        (StampLang::Hi, "प्रारंभिक परिणाम"),
-        (StampLang::Te, "ప్రాథమిక ఫలితాలు"),
-        (StampLang::Lo, "ຜົນເບື້ອງຕົ້ນ"),
-        (StampLang::Fa, "نتایج اولیه"),
     ];
     assert_eq!(expected.len(), StampLang::ALL.len(), "one expectation per language");
     for (lang, label) in expected {
@@ -1614,94 +1597,28 @@ fn stamps_are_drawn_in_their_language() {
         &Meta::default(),
     )
     .unwrap();
-    // An Egyptian hieroglyph: no face PdfCraft has or fetches draws it.
     assert_eq!(appearance::undrawable_text(&list(&doc, 0)[i]).map(|u| u.1), Some('\u{13000}'), "only the letter with no glyph is reported");
-    assert_eq!(StampLang::from_code("pt-br"), StampLang::Pt);
-    assert_eq!(StampLang::from_code("pt-pt"), StampLang::PtPt);
-    assert_eq!(StampLang::from_code("ja"), StampLang::Ja);
-    assert_eq!(StampLang::from_code("xx"), StampLang::En, "no translation falls back to English");
+    assert_eq!(StampLang::for_interface("ja"), StampLang::En, "no translation falls back to English");
     for lang in StampLang::ALL {
-        assert_eq!(StampLang::from_code(lang.code()), lang);
-        assert!(StampKind::ALL.iter().all(|k| k.size_in(lang).0 >= 80.0 && !k.label_in(lang).is_empty()));
-        if lang.script() == "Latn" && lang != StampLang::Vi {
-            let helvetica = |k: &StampKind| pdfcraft_fonts::first_undrawable(&appearance::fold_extra(k.label_in(lang))).is_none();
-            assert!(StampKind::ALL.iter().all(helvetica), "{lang:?} is drawn in Helvetica");
-        }
-    }
-}
-
-fn add_stamp(doc: &mut Document, stamp: StampKind, lang: StampLang, by: Option<&str>) -> usize {
-    let (w, h) = stamp.size_in(lang);
-    let shape = Shape::Stamp { rect: [100.0, 100.0, 100.0 + w, 100.0 + h], stamp, lang, by: by.map(str::to_string) };
-    add_annotation(
-        doc,
-        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() },
-        &Meta::default(),
-    )
-    .unwrap()
-}
-
-#[test]
-fn stamps_outside_the_standard_fonts_are_drawn_as_outlines() {
-    let mut doc = fixture();
-    // Cyrillic is drawn with the bundled Inter in every build.
-    assert!(StampLang::Ru.drawable() && StampLang::Uk.drawable() && StampLang::El.drawable() && StampLang::Vi.drawable());
-    let i = add_stamp(&mut doc, StampKind::DynApproved, StampLang::Ru, Some("Автор: Иван 02.10.2026 14:14"));
-    let d = &list(&doc, 0)[i];
-    let ap = ap_content(&doc, d);
-    // ОДОБРЕНО, as UTF-16 after the byte order mark.
-    assert!(ap.contains("/ActualText <FEFF041E0414041E041104200415041D041E>"), "the label stays text to read and copy: {ap}");
-    assert!(ap.contains("\nB\nQ\nEMC") && ap.contains("\nf\nQ\nEMC"), "the label is filled and outlined, the By line filled");
-    assert!(!ap.contains(" Tj") && !ap.contains('?'), "nothing is written in Helvetica: {ap}");
-    assert_eq!(d.name(b"PCLang"), Some(&b"ru"[..]));
-    assert!(appearance::undrawable_text(d).is_none());
-    assert!(appearance::build(&doc, d).is_some(), "it can be restyled");
-    set_style(&mut doc, 0, i, StyleChange::new(Some([0.1, 0.2, 0.9]), None, None, None), &meta("")).unwrap();
-    assert!(ap_content(&doc, &list(&doc, 0)[i]).contains("/ActualText <FEFF041E"), "restyled in Russian");
-    // An English stamp keeps its Helvetica label; a Cyrillic name on it becomes outlines.
-    let j = add_stamp(&mut doc, StampKind::DynReviewed, StampLang::En, Some("By Иван at 2:14 pm, Oct 02, 2026"));
-    let d = &list(&doc, 0)[j];
-    let ap = ap_content(&doc, d);
-    assert!(ap.contains("(REVIEWED) Tj") && ap.contains("/ActualText <FEFF0042"), "{ap}");
-    assert!(appearance::undrawable_text(d).is_none(), "the name is drawn, not reported");
-}
-
-#[test]
-fn every_language_this_build_can_draw_draws_every_stamp() {
-    let mut doc = fixture();
-    for lang in StampLang::ALL {
-        if !lang.drawable() {
-            eprintln!("skipping {}: this build has no face for {} (craft-fonts, CRAFT_FONTS_DIR)", lang.code(), lang.script());
-            assert_eq!(StampLang::for_interface(lang.code()), StampLang::En, "stamps are placed in English instead");
-            continue;
-        }
         assert_eq!(StampLang::for_interface(lang.code()), lang);
-        for stamp in StampKind::ALL {
-            let by = (stamp.group() == StampGroup::Dynamic).then(|| format!("{} Ada", lang.by_words().map_or("By", |w| w.0)));
-            let i = add_stamp(&mut doc, stamp, lang, by.as_deref());
-            let d = &list(&doc, 0)[i];
-            let ap = ap_content(&doc, d);
-            assert!(!ap.contains('?') && appearance::undrawable_text(d).is_none(), "{} {stamp:?}: {ap}", lang.code());
-            assert!(ap.contains(" Tj") || ap.contains("/ActualText"), "{} {stamp:?} has its label", lang.code());
-            let (w, _) = stamp.size_in(lang);
-            assert!(w.is_finite() && (80.0..2000.0).contains(&w), "{} {stamp:?}: {w}", lang.code());
-        }
+        assert!(StampKind::ALL.iter().all(|k| k.size_in(lang).0 >= 80.0 && !k.label_in(lang).is_empty()));
+        let by = lang.by_sample();
+        let drawn = |t: &str| pdfcraft_fonts::first_undrawable(&appearance::fold_extra(t)).is_none();
+        assert!(StampKind::ALL.iter().all(|k| drawn(k.label_in(lang))) && drawn(&by), "{lang:?} is drawn in Helvetica");
     }
 }
 
 #[test]
-fn a_stamp_whose_language_this_build_cant_draw_keeps_its_artwork() {
-    // A Japanese stamp written by a build with craft-fonts, opened by one without (or a language
-    // a later build drops): the appearance can't be redrawn, so it is kept and not restyled.
+fn a_stamp_in_a_language_this_version_lacks_keeps_its_artwork() {
     let mut d = Dict::new();
     d.set(b"Subtype".to_vec(), Object::name("Stamp"));
     d.set(b"Rect".to_vec(), Object::Array([100.0, 100.0, 220.0, 130.0].into_iter().map(Object::Real).collect()));
     d.set(b"Name".to_vec(), Object::name("Approved"));
     d.set(b"PCStamp".to_vec(), Object::Bool(true));
+    d.set(b"PCLang".to_vec(), Object::name("fr"));
+    assert!(appearance::build(&bare_doc(), &d).is_some());
     d.set(b"PCLang".to_vec(), Object::name("ja"));
-    assert_eq!(appearance::build(&bare_doc(), &d).is_some(), StampLang::Ja.drawable());
-    d.set(b"PCLang".to_vec(), Object::name("xx"));
-    assert!(appearance::build(&bare_doc(), &d).is_some(), "an unknown language is English");
+    assert!(appearance::build(&bare_doc(), &d).is_none(), "not redrawn in English");
 }
 
 #[test]
@@ -3245,17 +3162,7 @@ fn comment_text_the_standard_fonts_cannot_draw_is_kept_and_marked() {
         &meta("s"),
     )
     .unwrap();
-    // A build with craft-fonts draws the name as outlines, so nothing is marked; without, `?`.
-    let by = "By 张三 at 2:14 pm, Oct 02, 2026";
-    if pdfcraft_fonts::line_missing(by, &StampLang::En.faces(false)).is_none() {
-        assert_eq!(mark(&doc, s), None);
-        // The by-line is kept as text for search and copy: `/ActualText <FEFF…>`, its UTF-16 code units behind a BOM.
-        let hex: String = std::iter::once(0xFEFF).chain(by.encode_utf16()).map(|u| format!("{u:04X}")).collect();
-        let ap = ap_content(&doc, &list(&doc, 0)[s]);
-        assert!(ap.contains(&format!("/ActualText <{hex}>")), "{ap}");
-    } else {
-        assert_eq!(mark(&doc, s), Some('张'));
-    }
+    assert_eq!(mark(&doc, s), Some('张'));
     // Our own `?` appearance is redrawn on a restyle; Western European text clears the mark.
     set_style(&mut doc, 0, t, StyleChange::new(Some([1.0, 0.0, 0.0]), None, None, None), &meta("")).unwrap();
     assert_eq!(mark(&doc, t), Some('签'));
