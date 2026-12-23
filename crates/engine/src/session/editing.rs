@@ -1061,9 +1061,11 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
 }
 
 /// The names of the text fields `edit` filled (in a batch too, or an import) that held a rich
-/// value in `prev`, or were given one, and hold none in `next`.
+/// value in `prev`, or were given one, and hold none in `next`. A stored `/RV` counts whether or
+/// not it reads, so one too large or undecodable to read is still noticed when a fill removes it.
 fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<String> {
-    use pdfcraft_forms::{FieldKind, FieldValue, richtext::field_rich_value};
+    use pdfcraft_forms::{Field, FieldKind, FieldValue};
+    use std::collections::{HashMap, HashSet};
     fn filled<'a>(edit: &'a Edit, held: &'a [String], out: &mut Vec<(&'a str, bool)>) {
         match edit {
             Edit::SetFieldValue { name, value } => out.push((name, matches!(value, FieldValue::Rich(_)))),
@@ -1080,27 +1082,46 @@ fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_co
             _ => false,
         }
     }
+    let has_rv = |doc: &pdfcraft_cos::Document, f: &Field| {
+        doc.get(f.obj).as_dict().and_then(|d| d.get(b"RV")).is_some_and(|rv| !matches!(*doc.resolve(rv), pdfcraft_cos::Object::Null))
+    };
+    let (before, after) = (pdfcraft_forms::fields(prev), pdfcraft_forms::fields(next));
     let held: Vec<String> = if imports(edit) {
-        pdfcraft_forms::fields(prev)
-            .iter()
-            .filter(|f| f.kind == FieldKind::Text && field_rich_value(prev, f).is_some())
-            .map(|f| f.name.clone())
-            .collect()
+        let mut seen = HashSet::new();
+        before.iter().filter(|f| f.kind == FieldKind::Text && has_rv(prev, f) && seen.insert(f.name.as_str())).map(|f| f.name.clone()).collect()
     } else {
         Vec::new()
     };
     let mut names = Vec::new();
     filled(edit, &held, &mut names);
+    // A name filled twice is checked once, as given a rich value if either fill gave one.
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    let mut merged: Vec<(&str, bool)> = Vec::with_capacity(names.len());
+    for (name, given) in names {
+        match at.get(name) {
+            Some(&i) => merged[i].1 |= given,
+            None => {
+                at.insert(name, merged.len());
+                merged.push((name, given));
+            }
+        }
+    }
+    let names = merged;
     if names.is_empty() {
         return Vec::new();
     }
-    let (before, after) = (pdfcraft_forms::fields(prev), pdfcraft_forms::fields(next));
+    // Every text field of a name: a twin can hold the rich value the first one lacks.
+    let mut by_name: HashMap<&str, Vec<&Field>> = HashMap::new();
+    for f in before.iter().filter(|f| f.kind == FieldKind::Text) {
+        by_name.entry(f.name.as_str()).or_default().push(f);
+    }
+    let after_by_obj: HashMap<_, &Field> = after.iter().filter(|f| f.kind == FieldKind::Text).map(|f| (f.obj, f)).collect();
     let mut lost: Vec<String> = Vec::new();
+    let mut said: HashSet<&str> = HashSet::new();
     for (name, given) in names {
-        // Every text field of the name: a twin can hold the rich value the first one lacks.
-        for old in before.iter().filter(|f| f.name == name && f.kind == FieldKind::Text) {
-            let Some(new) = after.iter().find(|f| f.obj == old.obj && f.kind == FieldKind::Text) else { continue };
-            if (given || field_rich_value(prev, old).is_some()) && field_rich_value(next, new).is_none() && !lost.iter().any(|n| n == name) {
+        for old in by_name.get(name).into_iter().flatten() {
+            let Some(new) = after_by_obj.get(&old.obj) else { continue };
+            if (given || has_rv(prev, old)) && !has_rv(next, new) && said.insert(name) {
                 lost.push(name.to_owned());
             }
         }

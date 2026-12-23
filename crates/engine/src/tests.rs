@@ -18635,3 +18635,37 @@ fn an_import_reports_rich_text_lost() {
     let notices = &s.get(id).unwrap().edit_notices;
     assert!(notices.iter().any(|n| matches!(n, crate::EditNotice::RichTextLost { fields } if fields == &["note".to_string()])), "batch: {notices:?}");
 }
+
+/// A stored `/RV` too large to read still counts as rich text a fill removes, and one an import
+/// leaves in place is not reported as lost.
+#[test]
+fn a_fill_that_removes_an_unreadable_rich_value_says_so() {
+    let ns = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+    let huge = format!("<body {ns}><p>{}</p></body>", "a".repeat((1 << 20) + 16));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".to_string(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (note) /V (abc) /RV ({huge}) /Rect [10 250 310 268] /P 3 0 R >>"),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (other) /V (abc) /Rect [10 200 310 218] /P 3 0 R >>".to_string(),
+    ];
+    let xfdf = |name: &str| {
+        let text = format!(
+            "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"{name}\"><value>short</value></field></fields></xfdf>"
+        );
+        Edit::ImportData { name: "d.xfdf".into(), bytes: Arc::new(text.into_bytes()) }
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("unreadable.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    s.apply(id, xfdf("other")).unwrap();
+    assert!(s.get(id).unwrap().edit_notices.is_empty(), "an unreadable value an import leaves is not lost");
+    s.apply(id, xfdf("note")).unwrap();
+    let said: Vec<String> = s.get(id).unwrap().edit_notices.iter().map(ToString::to_string).collect();
+    assert_eq!(said, ["form field \"note\": saved as plain text, its rich text formatting could not be kept"]);
+    s.undo(id).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: crate::FieldValue::Text("abd".into()) }).unwrap();
+    let said: Vec<String> = s.get(id).unwrap().edit_notices.iter().map(ToString::to_string).collect();
+    assert_eq!(said, ["form field \"note\": saved as plain text, its rich text formatting could not be kept"], "a plain fill");
+}
