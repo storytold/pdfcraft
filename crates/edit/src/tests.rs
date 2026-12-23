@@ -11941,6 +11941,59 @@ fn visual_order_stays_with_its_own_font_object() {
     }
 }
 
+/// An edit whose text is the same in both orders (कम, or no Indic text) replaces the page's only
+/// sign of visual order. After a reopen the font's other line still reads in typing order, and a
+/// second edit is still written ि-first, for a line and for a paragraph (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_reads_the_same_in_both_orders() {
+    let badhiya = "बढ़िया";
+    for neutral in ["कम", "क", "कम मन"] {
+        for paragraph in [false, true] {
+            let edit = |doc: &mut Document, text: &str| {
+                if paragraph {
+                    text::rewrite_block(doc, 0, 0, Some(text), &text::BlockStyle::default()).unwrap();
+                } else {
+                    text::replace_line(doc, 0, 0, text).unwrap();
+                }
+            };
+            let mut doc =
+                shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET BT /F1 12 Tf 40 300 Td (ABCDE) Tj ET");
+            edit(&mut doc, neutral);
+            let mut doc = reopen(&doc);
+            let lines = text::text_lines(&doc, 0).unwrap();
+            assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [neutral, badhiya]);
+            assert!(lines.iter().all(|l| l.visual_order), "{neutral}");
+            // दिन: ि is drawn before द. The first edit's span goes with its text.
+            edit(&mut doc, "दिन");
+            let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            assert!(content.contains("(BMN)"), "{content}");
+            assert_eq!(content.matches("PCVisualOrder").count(), 1, "{content}");
+            let texts: Vec<String> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+            assert_eq!(texts, ["दिन", badhiya]);
+        }
+    }
+}
+
+/// A line that joins `/ActualText` and plain glyphs of a font drawn in visual order: the plain
+/// glyphs are put into typing order, and the `/ActualText` stays as it is (#2509).
+#[test]
+fn plain_glyphs_beside_actual_text_read_in_typing_order() {
+    let read = |content: &str| {
+        let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", content);
+        text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>()
+    };
+    // कि with its text, then दिन in the same line: another word, and the same word.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (BF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} ( BMN) Tj ET")), ["कि दिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} (BMN) Tj ET")), ["किदिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (BMN) Tj {ki} ET")), ["दिनकि"]);
+    // The plain word alone shows the font's order; नर् in `/ActualText` is no र्न.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC ( BMN) Tj ET"), ["नर् दिन"]);
+    // A conjunct with its text in the middle of a word takes the ि drawn before it: क्षि.
+    let ksha = "/Span << /ActualText <FEFF0915094D0937> >> BDC (K) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (B) Tj {ksha} (N) Tj ET")), ["क्षिन"]);
+}
+
 /// Two font objects with one `/BaseFont` join into a line, F1 in typing order and F2 in visual order. What
 /// F2's words show does not count for F1: दिन in F1 stays as it is, and an edit of the joined line
 /// is written in F1's typing order. A word drawn in both fonts is one word in visual order (#2509).

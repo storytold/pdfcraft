@@ -802,7 +802,9 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
-    actual_text: Vec<Option<(usize, usize, String)>>,
+    // Where each `/ActualText` span starts in the shown runs and the operators, its text, and
+    // whether an edit marked its font as drawn in visual order.
+    actual_text: Vec<Option<(usize, usize, String, bool)>>,
 }
 
 impl MarkedContent {
@@ -825,26 +827,28 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
-        self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        let marked = list.as_ref().is_some_and(|dict| matches!(dict.get(super::fallback::VISUAL_ORDER_MARK), Some(Object::Bool(true))));
+        self.actual_text.push(logical.map(|text| (shown_count, index, text, marked)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, logical))) = self.actual_text.pop() {
+        if let Some(Some((start, open, logical, marked))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
             // Glyphs drawn exactly as the visual order of their Indic `/ActualText` show their
-            // font is drawn in visual order, so an edit writes it that way again (#2509). Only a
-            // span drawn in one font says which font that is.
+            // font is drawn in visual order, so an edit writes it that way again (#2509), and so
+            // does an earlier edit's mark. Only a span drawn in one font says which font that is.
             let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
             let one_font = tail
                 .windows(2)
                 .all(|pair| pair[0].font_id == pair[1].font_id && pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
-            let indic_visual = one_font && drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && {
+            let shows_order = || {
                 let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
-                logical != drawn && crate::indic::to_visual(&logical) == drawn
+                drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && logical != drawn && crate::indic::to_visual(&logical) == drawn
             };
+            let indic_visual = one_font && (marked || shows_order());
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {

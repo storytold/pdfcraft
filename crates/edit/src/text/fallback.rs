@@ -771,6 +771,10 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
     Some(metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code) * size + char_spacing).sum())
 }
 
+/// In the property list of a span [`source_show`] writes: the span's font is drawn in Indic visual
+/// order, whatever its text shows.
+pub(super) const VISUAL_ORDER_MARK: &[u8] = b"PCVisualOrder";
+
 /// Shows `text`, in typing order but for right-to-left runs, which are already reversed. A font
 /// drawn in Indic visual order gets it in that order ([`encode_typed`]), with `text` as the
 /// `/ActualText`, so the line reads back as typed.
@@ -779,12 +783,15 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
         let shown = Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]);
         // Indic text written in visual order carries its typing order, so it reads back as typed
         // even when nothing else on the page shows the font's order (#2509). Text drawn as typed needs
-        // it too when reading would reorder it: a word ending in a dead RA (पुनर्) is not a reph.
-        if !metrics.visual_order || (crate::indic::to_visual(text) == text && crate::indic::to_logical(text) == text) {
+        // it too when reading would reorder it: a word ending in a dead RA (पुनर्) is not a reph. Text
+        // that is the same in both orders (कम) says so by a mark of our own, or an edit to it would
+        // lose the order of a font nothing else on the page shows.
+        if !metrics.visual_order || text.trim().is_empty() {
             return Ok(vec![shown]);
         }
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(text))));
+        properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
         return Ok(vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]), shown, Op::new("EMC", Vec::new())]);
     }
     let adjustment = -1000.0 * (space + (char_spacing + word_spacing) / size);
@@ -805,6 +812,9 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
         let logical = crate::bidi::to_logical(text);
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
+        if metrics.visual_order {
+            properties.set(VISUAL_ORDER_MARK.to_vec(), Object::Bool(true));
+        }
         out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));
         out.push(Op::new("EMC", Vec::new()));
     }

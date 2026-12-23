@@ -47,8 +47,9 @@ impl TextLine {
     /// The runs of text the line joins, in content order: each run's text as its glyphs show it,
     /// the boxes of its words (a part of `ink`), and whether joining put a space between it and
     /// the run before (`text` has one there; runs closer together join with none, so one word
-    /// can span runs). None when the line's text was reordered for reading (right-to-left or
-    /// visual-order Indic text): then only the line's text as a whole says what it reads.
+    /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
+    /// typing order. None when the line's text was reordered as a whole for reading
+    /// (right-to-left): then only the line's text says what it reads.
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
         let mut start = 0;
         self.runs.iter().map(move |(text, end, spaced, _)| {
@@ -634,35 +635,76 @@ pub(super) struct RunFont {
     /// The run is known to be in visual order: a legacy font, or glyphs drawn as the visual order
     /// of their `/ActualText`.
     visual_order: bool,
+    /// The run's text is `/ActualText`, already in typing order.
+    actual_text: bool,
 }
 
 impl RunFont {
     fn new(start: usize, s: &Shown) -> Self {
-        Self { start, font: s.font_id.clone(), visual_order: s.visual_order }
+        Self { start, font: s.font_id.clone(), visual_order: s.visual_order, actual_text: s.actual_text }
     }
 }
 
-/// The words of `text`, each with the whitespace after it and the fonts its Indic letters are drawn
-/// in (not a font that only draws its punctuation).
-fn words_and_fonts<'a>(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Item = (&'a str, &'a str, Vec<&'a Option<FontId>>)> {
-    // Vowel signs are alphabetic, nuktas and viramas aren't; dandas and digits are no letters.
-    let letter =
-        |c: char| matches!(c, '\u{0900}'..='\u{0D7F}') && (c.is_alphabetic() || crate::indic::is_indic_nukta(c) || crate::indic::is_indic_virama(c));
-    let mut at = 0;
-    text.split_inclusive(char::is_whitespace).map(move |piece| {
-        let (word, gap) = piece.split_at(piece.trim_end().len());
-        let (start, end) = (at, at + word.len());
-        at += piece.len();
-        let first = fonts.partition_point(|run| run.start <= start).saturating_sub(1);
-        let last = fonts.partition_point(|run| run.start < end);
-        let used = (first..last).filter_map(|i| {
-            let run = fonts.get(i)?;
-            let run_end = fonts.get(i + 1).map_or(end, |next| next.start.min(end));
-            let drawn = text.get(run.start.max(start)..run_end)?;
-            drawn.chars().any(letter).then_some(&run.font)
-        });
-        (word, gap, used.collect())
-    })
+/// A word of a line, the whitespace after it, and the part of it each run draws.
+struct Word<'a> {
+    start: usize,
+    text: &'a str,
+    gap: &'a str,
+    parts: Vec<(&'a RunFont, &'a str)>,
+}
+
+impl<'a> Word<'a> {
+    /// The words of `text`, whose runs are `fonts`.
+    fn all(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Item = Word<'a>> {
+        let mut at = 0;
+        text.split_inclusive(char::is_whitespace).map(move |piece| {
+            let (word, gap) = piece.split_at(piece.trim_end().len());
+            let (start, end) = (at, at + word.len());
+            at += piece.len();
+            let first = fonts.partition_point(|run| run.start <= start).saturating_sub(1);
+            let last = fonts.partition_point(|run| run.start < end);
+            let parts = (first..last).filter_map(|i| {
+                let run = fonts.get(i)?;
+                let run_end = fonts.get(i + 1).map_or(end, |next| next.start.min(end));
+                Some((run, text.get(run.start.max(start)..run_end)?))
+            });
+            Word { start, text: word, gap, parts: parts.collect() }
+        })
+    }
+
+    /// The fonts its Indic letters are drawn in (not a font that only draws its punctuation).
+    fn fonts(&self) -> impl Iterator<Item = &'a Option<FontId>> {
+        // Vowel signs are alphabetic, nuktas and viramas aren't; dandas and digits are no letters.
+        let letter = |c: char| {
+            matches!(c, '\u{0900}'..='\u{0D7F}') && (c.is_alphabetic() || crate::indic::is_indic_nukta(c) || crate::indic::is_indic_virama(c))
+        };
+        self.parts.iter().filter(move |(_, text)| text.chars().any(letter)).map(|(run, _)| &run.font)
+    }
+
+    /// Whether its glyphs' text can be read as one word: it has some, and any `/ActualText` in it
+    /// is the same in both orders (a conjunct's, say), so it stands where its glyphs are drawn.
+    fn drawn_whole(&self) -> bool {
+        let same = |text: &str| crate::indic::to_visual(text) == text && crate::indic::to_logical(text) == text;
+        self.parts.iter().any(|(run, _)| !run.actual_text) && self.parts.iter().all(|(run, text)| !run.actual_text || same(text))
+    }
+
+    /// The word in typing order, given the fonts drawn in visual order. `/ActualText` that puts
+    /// letters in typing order itself stays as it is, and only the glyphs beside it are reordered.
+    fn to_logical(&self, visual: &std::collections::HashSet<Option<FontId>>) -> String {
+        if !self.fonts().any(|font| visual.contains(font)) {
+            return self.text.to_owned();
+        }
+        if self.drawn_whole() {
+            return crate::indic::to_logical(self.text);
+        }
+        let mut out = String::with_capacity(self.text.len());
+        for parts in self.parts.chunk_by(|a, b| a.0.actual_text == b.0.actual_text) {
+            let text: String = parts.iter().map(|(_, text)| *text).collect();
+            let plain = parts.first().is_some_and(|(run, _)| !run.actual_text);
+            out.push_str(&if plain { crate::indic::to_logical(&text) } else { text });
+        }
+        out
+    }
 }
 
 /// Puts text drawn in Indic visual order into typing order, and flags the lines whose font draws
@@ -677,12 +719,12 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
     let mut visual: std::collections::HashSet<Option<FontId>> = std::collections::HashSet::new();
     for l in lines.iter() {
         visual.extend(l.run_fonts.iter().filter(|run| run.visual_order).map(|run| run.font.clone()));
-        if l.actual_text || l.logical_order {
+        if l.logical_order {
             continue;
         }
-        for (word, _, fonts) in words_and_fonts(&l.text, &l.run_fonts) {
-            if crate::indic::shows_visual_order(word) {
-                visual.extend(fonts.into_iter().cloned());
+        for word in Word::all(&l.text, &l.run_fonts) {
+            if crate::indic::shows_visual_order(word.text) && word.drawn_whole() {
+                visual.extend(word.fonts().cloned());
             }
         }
     }
@@ -690,24 +732,62 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
         let fonts = std::mem::take(&mut l.run_fonts);
         // The line's own font decides: an edit writes the whole line in it.
         l.visual_order = visual.contains(&l.font_id);
-        if visual.is_empty() || l.actual_text {
+        if visual.is_empty() || l.logical_order {
             continue;
         }
         let mut text = String::with_capacity(l.text.len());
-        for (word, gap, fonts) in words_and_fonts(&l.text, &fonts) {
-            if fonts.iter().any(|font| visual.contains(*font)) {
-                text.push_str(&crate::indic::to_logical(word));
-            } else {
-                text.push_str(word);
+        let mut moved = Vec::new();
+        for word in Word::all(&l.text, &fonts) {
+            let logical = word.to_logical(&visual);
+            if logical != word.text {
+                moved.push(word.start..word.start + word.text.len());
             }
-            text.push_str(gap);
+            text.push_str(&logical);
+            text.push_str(word.gap);
         }
-        // The runs hold the text in drawing order, which no longer reads as the line does.
-        if l.text != text {
-            l.runs.clear();
+        if !moved.is_empty() {
+            l.runs = reordered_runs(&l.runs, &fonts, &text, &moved);
+            l.text = text;
         }
-        l.text = text;
     }
+}
+
+/// The `runs` of a line whose words at `moved` were put into typing order, giving `text`. Reordering
+/// moves letters within a word only, so every run keeps its place in the line. A moved word drawn by
+/// several runs can't be told apart by run any more: it becomes a run of its own, apart from the
+/// other words of the runs it starts and ends in, so what lies on one word is not taken to lie on
+/// its neighbours (the redaction audit, #2509).
+fn reordered_runs(
+    runs: &[(String, usize, bool, String)],
+    fonts: &[RunFont],
+    text: &str,
+    moved: &[std::ops::Range<usize>],
+) -> Vec<(String, usize, bool, String)> {
+    // The moved word that `at` is inside of, not at an edge of.
+    let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
+    let mut out: Vec<(std::ops::Range<usize>, usize, bool, &String)> = Vec::new();
+    let mut ink_start = 0;
+    for ((shown, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+        let (start, end) = (run.start, run.start + shown.len());
+        // Each word of a run has its box, unless a jump inside a word gave it two or the text is
+        // `/ActualText`: then the run can't be cut between its words.
+        let cuts = if shown.split_whitespace().count() == ink_end - ink_start {
+            [inside(start).map(|word| word.end), inside(end).map(|word| word.start)]
+        } else {
+            [None, None]
+        };
+        let mut from = start;
+        for to in cuts.into_iter().flatten().filter(|cut| (start + 1..end).contains(cut)).chain([end]) {
+            let ink = if to == end { *ink_end } else { ink_start + shown.get(..to - start).map_or(0, |t| t.split_whitespace().count()) };
+            match out.last_mut() {
+                Some(last) if inside(from).is_some() => (last.0.end, last.1) = (to, ink),
+                _ => out.push((from..to, ink, *spaced && from == start, font)),
+            }
+            from = to;
+        }
+        ink_start = *ink_end;
+    }
+    out.into_iter().map(|(range, ink, spaced, font)| (text.get(range).unwrap_or_default().to_owned(), ink, spaced, font.clone())).collect()
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
