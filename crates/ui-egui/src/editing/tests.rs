@@ -173,6 +173,48 @@ fn a_refused_text_box_is_put_back_whole() {
     assert_eq!(content.select_added, None, "nothing was added to select");
 }
 
+/// The queue can be replaced by another page control, or dropped after a split-pane edit.
+#[test]
+fn queued_added_text_is_restored_when_its_edit_is_missing_or_replaced() {
+    for replacement in [None, Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 })] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], "Typed".into(), crate::content_ui::default_style());
+        draft.focus = true;
+        let session = &mut app.views[0].session;
+        session.content.draft = Some(draft.clone());
+        assert!(session.content.queue_draft(&[]).is_some());
+        session.pending_edit = replacement;
+        assert!(!app.process_pending_edits(&ctx), "an unrelated accepted edit does not accept the typing");
+        assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&draft));
+        assert_eq!(app.views[0].session.content.select_added, None);
+        assert!(app.session.get(app.views[0].id).unwrap().added().is_empty());
+    }
+}
+
+/// Accepting the text in a nested batch must not restore it or overwrite a newer editor.
+#[test]
+fn queued_added_text_in_an_accepted_batch_preserves_the_next_draft() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+    let draft = |text: &str| crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], text.into(), crate::content_ui::default_style());
+    let next = draft("Next");
+    let session = &mut app.views[0].session;
+    session.content.draft = Some(draft("First"));
+    let edit = session.content.queue_draft(&[]).unwrap();
+    session.content.draft = Some(next.clone());
+    session.pending_edit = Some(pdfcraft_engine::Edit::Batch {
+        label: "Page edits".into(),
+        edits: vec![pdfcraft_engine::Edit::Batch { label: "Typed text".into(), edits: vec![edit] }],
+    });
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&next));
+    let saved = app.session.get(app.views[0].id).unwrap().added();
+    assert!(matches!(saved, [item] if matches!(&item.content, pdfcraft_engine::AddedContent::Text(t) if t.text == "First")));
+}
+
 /// Save commits the open text box before anything is written, even when it then asks where.
 #[test]
 fn save_commits_the_open_text_box() {
