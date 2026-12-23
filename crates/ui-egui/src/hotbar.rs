@@ -536,7 +536,7 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
     // Text boxes and callouts: the border's own colour, for new ones and the selected one this tool made (not a
     // locked one). With one selected the well shows its colours (Comment Properties may have changed them), else the
     // tool's.
-    let selected = (tool.has_border_color() || tool.has_fill())
+    let selected = (tool.has_border_color() || tool.has_fill() || tool.has_line())
         .then(|| {
             app.active_ids().and_then(|(index, id)| {
                 let (page, annotation) = app.views.get(index)?.session.comments.primary()?;
@@ -549,8 +549,10 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
         .flatten();
     // The fill row shows the selected comment's fill, so No fill is a change when the tool's own default is none.
     let selected_fill = selected.as_ref().and_then(|(.., p)| p.as_ref()).filter(|p| p.fillable).map(|p| p.fill);
-    // So do the pen weight and the line type.
-    let selected_line = selected.as_ref().and_then(|(.., p)| p.as_ref()).and_then(|p| Some((p.width?, p.line?)));
+    // So does the line type. A weight is marked only where the tool and the one selected comment both have it: a marked
+    // one takes no click.
+    let several = app.active_ids().and_then(|(index, _)| app.views.get(index)).is_some_and(|v| v.session.comments.selection().len() > 1);
+    let selected_line = selected.as_ref().and_then(|(.., p)| p.as_ref()).and_then(|p| Some((p.width.filter(|_| !several), p.line?)));
     if tool.has_border_color() {
         let style = app.comment_prefs.style(tool);
         let (own, text) = match selected.as_ref().and_then(|(.., p)| p.as_ref()) {

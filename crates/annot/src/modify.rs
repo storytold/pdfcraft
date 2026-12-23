@@ -1417,6 +1417,8 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     let direct = crate::draw::with_direct_values(doc, &d);
     let (old_width, old_bs) = (border_width_of(&direct), direct.get(b"BS").and_then(Object::as_dict).cloned());
     let old_dash = appearance::dash_lengths(&direct);
+    // Our own patterns follow the weight; another program's dash is kept as it is.
+    let own = old_dash.as_deref().and_then(|dash| LineType::marked(&direct, dash, old_width));
     let regrow = width.filter(|_| typewriter).and_then(|w| {
         let by = w.max(0.0) - if d.contains(b"BS") || d.contains(b"Border") { old_width } else { 0.0 };
         let rect = grow(text_box_of(&d)?, by);
@@ -1445,8 +1447,6 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             let w = width.unwrap_or(old_w).max(0.0);
             let mut bs = old_bs.unwrap_or_default();
             bs.set(b"W".to_vec(), Object::Real(w));
-            // Our own patterns follow the weight; another program's dash is kept as it is.
-            let own = old_dash.as_deref().and_then(|dash| LineType::marked(d, dash, old_w));
             if let Some(line) = line.or(own) {
                 crate::create::set_dash(&mut bs, &line.pattern(w));
                 line.mark(d);

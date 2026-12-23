@@ -530,15 +530,19 @@ impl PdfCraftApp {
     pub fn open_comment_props(&mut self, ctx: &egui::Context, page: usize, index: usize) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
-        let Some(mut p) = doc.comment_props(page, index) else { return };
         // Fill & Sign's typed text keeps its solid border: its own controls and defaults have no line type.
-        if doc.info.annotations.iter().any(|a| a.page == page && a.index == index && crate::comments::typed_text(a)) {
-            p.line = None;
-        }
+        let props = |page: usize, index: usize| {
+            let mut p = doc.comment_props(page, index)?;
+            if doc.info.annotations.iter().any(|a| a.page == page && a.index == index && crate::comments::typed_text(a)) {
+                p.line = None;
+            }
+            Some(p)
+        };
+        let Some(p) = props(page, index) else { return };
         let selection =
             self.views.get(i).map(|v| &v.session.comments).filter(|c| c.is_selected((page, index))).map(|c| c.selection()).unwrap_or_default();
         let others: Vec<(usize, usize, CommentProps)> =
-            selection.into_iter().filter(|k| *k != (page, index)).filter_map(|(pg, ix)| doc.comment_props(pg, ix).map(|c| (pg, ix, c))).collect();
+            selection.into_iter().filter(|k| *k != (page, index)).filter_map(|(pg, ix)| props(pg, ix).map(|c| (pg, ix, c))).collect();
         let me = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && !a.is_reply());
         // Every state change set on it, including a reviewer's later ones, which reply to their
         // earlier (ISO 32000-2 §12.5.6.3).

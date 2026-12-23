@@ -3572,7 +3572,12 @@ fn border_style_of(d: &Dict) -> (Vec<u8>, Vec<f64>, f64) {
 #[test]
 fn line_types_are_dashed_borders_that_follow_the_weight() {
     for t in LineType::ALL {
-        assert_eq!((LineType::from_key(t.key()), LineType::of(Some(&t.pattern(2.0)), 2.0)), (Some(t), t));
+        assert_eq!(LineType::from_key(t.key()), Some(t));
+        let mut doc = fixture();
+        let mut shape = new(0, Shape::Rectangle { rect: [10.0, 10.0, 100.0, 60.0] });
+        (shape.style.line, shape.style.width) = (t, 2.0);
+        let r = add_annotation(&mut doc, &shape, &meta("r")).unwrap();
+        assert_eq!(props(&reopen(&doc), 0, r).unwrap().line, Some(t));
     }
     let mut doc = fixture();
     let mut shape = new(0, Shape::Rectangle { rect: [10.0, 10.0, 100.0, 60.0] });
@@ -3648,7 +3653,10 @@ fn a_callouts_leader_takes_its_line_type() {
 /// `/Border` gives it.
 #[test]
 fn another_programs_dash_is_kept_by_a_new_weight() {
-    for style in ["/BS << /W 1 /S /D /D [8 4] >>", "/Border [0 0 1 [8 4]]"] {
+    // Of the lengths of a line type of ours it is Dashed too.
+    for (style, dash) in
+        [("/BS << /W 1 /S /D /D [8 4] >>", [8.0, 4.0]), ("/Border [0 0 1 [8 4]]", [8.0, 4.0]), ("/BS << /W 1 /S /D /D [1 1.5] >>", [1.0, 1.5])]
+    {
         let body = format!("<< /Type /Annot /Subtype /Square /Rect [10 10 100 60] /C [1 0 0] {style} >>");
         let mut doc = document_of(&[
             b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -3660,9 +3668,25 @@ fn another_programs_dash_is_kept_by_a_new_weight() {
         // (Twice: at a weight on the way the lengths may be those of a line type of ours.)
         for width in [2.0, 3.0] {
             set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(width), None), &meta("")).unwrap();
-            assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), vec![8.0, 4.0], width), "{style}");
+            assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), dash.to_vec(), width), "{style}");
         }
     }
+}
+
+/// Our own dash is known by its mark, also where a rewritten file gives the mark by reference.
+#[test]
+fn a_line_type_marked_by_reference_follows_the_weight() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 600] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 100 60] /C [1 0 0] /BS << /W 1 /S /D /D [1 1.5] >> /PCLineType 5 0 R >>",
+        b"/dotted",
+    ]);
+    assert_eq!(props(&doc, 0, 0).unwrap().line, Some(LineType::Dotted));
+    set_style(&mut doc, 0, 0, StyleChange::new(None, None, Some(2.0), None), &meta("")).unwrap();
+    assert_eq!(border_style_of(&list(&doc, 0)[0]), (b"D".to_vec(), vec![2.0, 3.0], 2.0));
+    assert_eq!(props(&doc, 0, 0).unwrap().line, Some(LineType::Dotted));
 }
 
 /// Table 182: an ink annotation's `/BS` gives the width and dash pattern its paths are drawn with.

@@ -690,10 +690,9 @@ impl LineType {
         })
     }
 
-    /// The line type a line `width` wide is shown as: Solid without a dash, Dashed for a dash of
-    /// another program's.
-    pub fn of(dash: Option<&[f64]>, width: f64) -> Self {
-        dash.map_or(Self::Solid, |d| Self::exact(d, width).unwrap_or(Self::Dashed))
+    /// The line type the comment `d` is shown with: Solid without a dash, Dashed for a dash of another program's.
+    pub(crate) fn of(d: &Dict) -> Self {
+        appearance::dash_lengths(d).map_or(Self::Solid, |dash| Self::marked(d, &dash, appearance::border_width(d)).unwrap_or(Self::Dashed))
     }
 }
 

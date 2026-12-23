@@ -324,18 +324,18 @@ pub(crate) fn pin_button(ui: &mut egui::Ui, prefs: &mut CommentPrefs) {
 
 /// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness. `selected_fill` is the fill
 /// of the selected comment the tool made (`Some(None)`: it has none), which the fill row shows in place of the tool's
-/// default; `None` when there is no such comment. `selected_line` is that comment's line weight and type, which the pen
-/// weights and line types show in the same way.
+/// default; `None` when there is no such comment. `selected_line` is that comment's line weight (`None`: several are
+/// selected) and type.
 pub(crate) fn quick_bar_controls(
     ui: &mut egui::Ui,
     tool: CommentTool,
     prefs: &mut CommentPrefs,
     recent: &RecentColours,
     selected_fill: Option<Option<Rgb>>,
-    selected_line: Option<(f64, pdfcraft_engine::LineType)>,
+    selected_line: Option<(Option<f64>, pdfcraft_engine::LineType)>,
 ) -> QuickBarPick {
     let style = prefs.style(tool);
-    let (shown_width, shown_line) = selected_line.unwrap_or((style.width, style.line));
+    let (selected_width, shown_line) = selected_line.unwrap_or((Some(style.width), style.line));
     let current_fill = selected_fill.unwrap_or(style.fill);
     let mut out = QuickBarPick::default();
     pin_button(ui, prefs);
@@ -408,7 +408,9 @@ pub(crate) fn quick_bar_controls(
                 }
                 // Pen weights as drawings name them.
                 let pens: Vec<Entry<String>> = PENS_MM.iter().map(|mm| Entry::new(mm.to_string(), mm.to_string())).collect();
-                let on = PENS_MM.iter().find(|mm| (pen_points(**mm) - shown_width).abs() < 0.001).map_or_else(String::new, ToString::to_string);
+                let has = |mm: f64, width: f64| (pen_points(mm) - width).abs() < 0.001;
+                let on = PENS_MM.iter().find(|mm| has(**mm, style.width) && selected_width.is_some_and(|w| has(**mm, w)));
+                let on = on.map_or_else(String::new, ToString::to_string);
                 let mut pen = None;
                 Field::new(tl!("Pen weight (mm)")).show(ui, |ui, _| {
                     pen = Segmented::new(tl!("Pen weight (mm)"), Bind::given(on.clone()), &pens).show(ui).value().cloned();
@@ -417,13 +419,19 @@ pub(crate) fn quick_bar_controls(
                     prefs.set_width(tool, pen_points(mm));
                     out.width = Some(pen_points(mm));
                 }
-                let mut line = shown_line;
+                // A click on the type shown counts too: it may not be the tool's, or not every selected comment's.
+                let (mut line, mut picked) = (shown_line, None);
                 RadioGroup::new(tl!("Line type"), Bind::bound(&mut line)).show(ui, |ui, _| {
                     for t in pdfcraft_engine::LineType::ALL {
-                        Radio::new(t).label(super::line_type_name(t)).show(ui);
+                        if Radio::new(t).label(super::line_type_name(t)).show(ui).clicked() {
+                            picked = Some(t);
+                        }
                     }
                 });
                 if line != shown_line {
+                    picked = Some(line);
+                }
+                if let Some(line) = picked {
                     prefs.set_line(tool, line);
                     out.line = Some(line);
                 }

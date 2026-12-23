@@ -369,7 +369,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         color,
         opacity: appearance::part_opacity(d).line,
         width,
-        line: has_line(&subtype).then(|| LineType::of(appearance::dash_lengths(d).as_deref(), appearance::border_width(d))),
+        line: has_line(&subtype).then(|| LineType::of(d)),
         icon: (subtype == "Text").then(|| d.name(b"Name").and_then(|n| NoteIcon::from_name(&String::from_utf8_lossy(n))).unwrap_or(NoteIcon::Note)),
         modified: text_value(doc, d, b"M"),
         restylable: crate::draw::can_draw(doc, raw),
