@@ -162,17 +162,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
             }
         }
     }
-    if !toggled && !opened {
-        for event in &out.events {
-            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                && let Some(key) = keys.last()
-                && let Some(layer) = order.layer(*key)
-            {
-                result.layer_lead = Some(layer);
-                if !order.locked(*key) {
-                    result.layer = Some((layer, !order.visible(*key)));
-                }
-            }
+    if !toggled
+        && !opened
+        && let Some((layer, key, flip)) = selected_layer(&out.events, &order)
+    {
+        result.layer_lead = Some(layer);
+        if flip && !order.locked(key) {
+            result.layer = Some((layer, !order.visible(key)));
         }
     }
     let row: Option<usize> = *cx.memory.shown::<Option<usize>>(menu_slot);
@@ -187,6 +183,17 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>
     result
 }
 
+/// The layer a selection event picked, as (layer, row key, whether the pick flips its visibility). A pick made
+/// together with a request for the row's context menu selects the row and leaves its visibility alone.
+fn selected_layer<E>(events: &[CollectionEvent<usize, E>], order: &Order<'_>) -> Option<(usize, usize, bool)> {
+    let menu = events.iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_)));
+    events.iter().rev().find_map(|event| {
+        let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event else { return None };
+        let key = *keys.last()?;
+        Some((order.layer(key)?, key, !menu))
+    })
+}
+
 /// The rows of the Layers panel's menu: New Layer, and with layers Layer Properties and Reset to Initial Visibility.
 pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
     let Some(doc) = app.active_ids().and_then(|(_, id)| app.session.get(id)) else { return Vec::new() };
@@ -196,4 +203,40 @@ pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
         rows.push(PanelRow::Command(CommandRef::new("layers.reset_visibility")));
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::ui::contract::ContextMenuRequest;
+    use pdfcraft_render::{Layer, LayerRow};
+
+    use super::*;
+
+    fn info() -> DocInfo {
+        let mut info = DocInfo::default();
+        info.layers.push(Layer { id: (1, 0), name: "A".into(), visible: true, initial: true, locked: false });
+        info.layer_order.push(LayerRow { depth: 0, item: LayerItem::Layer(0) });
+        info
+    }
+
+    fn selection() -> CollectionEvent<usize, ()> {
+        CollectionEvent::Selection {
+            change: SelectionChange::Set(vec![0]),
+            by: craft::ui::contract::LeadSource::Pointer,
+            mods: craft::keymap::Mods::NONE,
+        }
+    }
+
+    #[test]
+    fn a_plain_pick_flips_the_layer() {
+        let info = info();
+        assert_eq!(selected_layer(&[selection()], &Order(&info)), Some((0, 0, true)));
+    }
+
+    #[test]
+    fn a_secondary_click_selects_without_flipping() {
+        let info = info();
+        let menu = CollectionEvent::ContextMenu(ContextMenuRequest::new(0, egui::Pos2::ZERO));
+        assert_eq!(selected_layer(&[selection(), menu], &Order(&info)), Some((0, 0, false)));
+    }
 }
