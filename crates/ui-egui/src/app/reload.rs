@@ -148,8 +148,16 @@ impl PdfCraftApp {
                 }
                 if let Some(reason) = simulation_warning {
                     let off = tl!("Simulation profile off");
-                    // A tab in the background reloads too: say which document lost it.
-                    let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
+                    // A tab in the background reloads too: say which document lost it, by its path
+                    // when another open document has the same file name.
+                    let name = self
+                        .session
+                        .get(id)
+                        .map(|d| {
+                            let shared = self.views.iter().any(|v| v.id != id && self.session.get(v.id).is_some_and(|o| o.name == d.name));
+                            d.path.clone().filter(|_| shared).unwrap_or_else(|| d.name.clone())
+                        })
+                        .unwrap_or_default();
                     let detail = crate::i18n::fmt(tl!("Couldn't simulate the output intent of {name}: {e}"), &[("name", &name), ("e", &reason)]);
                     self.notify(format!("{off}\n{detail}"));
                 }
@@ -295,6 +303,34 @@ mod tests {
         let notice =
             craft::ui::notices::PostedNotice::new(format!("Simulation profile off\nCouldn't simulate the output intent of {name}: {reason}"));
         assert!(app.posted_notices.contains(&notice), "{:?}", app.posted_notices);
+    }
+
+    #[test]
+    fn the_simulation_warning_tells_two_files_of_one_name_apart() {
+        let (_first, first) = TempDir::new("simulation-twin-a", &fixture(1));
+        let (_second, second) = TempDir::new("simulation-twin-b", &fixture(1));
+        let mut r = Rig::new(&first);
+        let ctx = r.h.ctx.clone();
+        r.app().open_path(&second);
+        r.steps(4);
+        let app = r.app();
+        assert_eq!(app.views.len(), 2);
+        let grey = craft_cms::Builtin::SGray.profile().to_bytes();
+        let profile = pdfcraft_engine::simulation_profile_from_bytes(&grey).unwrap().from_output_intent();
+        app.posted_notices.clear();
+
+        for i in 0..2 {
+            let id = app.views[i].id;
+            assert!(app.session.set_simulation_profile(id, Some(profile.clone())));
+            app.reload_view(&ctx, i, Arc::new(fixture(2)));
+        }
+
+        for (i, path) in [first, second].iter().enumerate() {
+            let reason = app.session.get(app.views[i].id).unwrap().output_intent_profile().unwrap_err();
+            let notice =
+                craft::ui::notices::PostedNotice::new(format!("Simulation profile off\nCouldn't simulate the output intent of {path}: {reason}"));
+            assert!(app.posted_notices.contains(&notice), "{:?}", app.posted_notices);
+        }
     }
 
     /// Reload from disk drops the unsaved Apply redactions step in every view of the document.
