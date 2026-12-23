@@ -1,7 +1,10 @@
 //! Output Preview (Print production ▸ Output preview): a page's inks, their coverage, total
 //! area coverage against a limit, and the page as its inks print it, overprinting included.
 
-use pdfcraft_render::{Separations, Simulation};
+use std::io::Read as _;
+use std::sync::Arc;
+
+use pdfcraft_render::{MAX_PROFILE_BYTES, Separations, Simulation, check_simulation_profile};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Content, Result, ToolError, encode_png, failed};
@@ -51,6 +54,19 @@ fn points(a: &Args) -> Result<Vec<[f64; 2]>> {
 }
 
 impl Automation {
+    /// The `simulation_profile` file, held to the roots like any input and checked as the panel does.
+    fn simulation_profile(&self, shown: &str) -> Result<Arc<[u8]>> {
+        let path = self.resolve(shown, false)?;
+        let io = |e: std::io::Error| failed(format!("{shown}: {e}"));
+        if !std::fs::metadata(&path).map_err(io)?.is_file() {
+            return Err(bad(format!("{shown}: not a regular file")));
+        }
+        let mut icc = Vec::new();
+        std::fs::File::open(&path).map_err(io)?.take(MAX_PROFILE_BYTES as u64 + 1).read_to_end(&mut icc).map_err(io)?;
+        check_simulation_profile(&icc).map_err(|e| bad(format!("{shown} can't be a simulation profile: {e}")))?;
+        Ok(icc.into())
+    }
+
     pub(crate) fn print_output_preview(&mut self, a: &Args) -> Result<Vec<Content>> {
         let id = self.doc(a)?.id;
         let page = self.page(a)?;
@@ -71,8 +87,10 @@ impl Automation {
         let only = if a.get("inks").is_some() { Some(a.strs("inks")?) } else { None };
         let plate = a.opt_str("plate")?;
         let points = points(a)?;
+        let loaded = a.opt_str("simulation_profile")?;
+        let profile = loaded.map(|p| self.simulation_profile(p)).transpose()?;
 
-        let s = self.renderer(id)?.separate(page, (dpi / 72.0) as f32, overprint).map_err(failed)?;
+        let s = self.renderer(id)?.separate_with_profile(page, (dpi / 72.0) as f32, overprint, profile).map_err(failed)?;
         let known = |name: &str| s.inks.iter().any(|i| i.name() == name);
         if let Some(over) = only.iter().flatten().chain(plate.iter()).find(|n| s.unseparated.iter().any(|u| u == *n)) {
             return Err(bad(format!(
@@ -85,7 +103,11 @@ impl Automation {
             return Err(bad(format!("page {} has no ink {missing:?}; its inks are {}", page + 1, names.join(", "))));
         }
         let enabled: Vec<bool> = s.inks.iter().map(|i| only.as_ref().is_none_or(|o| o.contains(&i.name()))).collect();
-        let mut out = vec![Content::Json(report(&s, &enabled, limit, &points))];
+        let mut json = report(&s, &enabled, limit, &points);
+        if let Some(path) = loaded {
+            json["simulation_profile"] = json!(path);
+        }
+        let mut out = vec![Content::Json(json)];
         match image {
             "composite" => {
                 let pixels = s.composite(&enabled, mark.then_some((limit as f32, MARK)));
@@ -110,6 +132,7 @@ fn simulation(s: &Simulation) -> Value {
         Simulation::OutputIntent { profile, condition } => {
             json!({ "label": s.label(), "method": "output_intent", "profile": profile, "condition": condition })
         }
+        Simulation::Profile { profile } => json!({ "label": s.label(), "method": "profile", "profile": profile }),
         Simulation::DeviceFormulas => json!({ "label": s.label(), "method": "device_formulas" }),
     }
 }

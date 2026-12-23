@@ -4,6 +4,7 @@ TabPanel "Output preview"
   Button "Close Output preview"
   Label "Simulate overprinting"
   CheckBox "Simulate overprinting" [on]
+  Button "Load simulation profile…"
   Label "Simulation: device formulas"
   Label "No usable CMYK output intent: RGB and CIE-based colours separate by the ISO 32000 device formulas."
   Label "Inks"

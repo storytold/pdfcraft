@@ -1613,7 +1613,8 @@ pub fn tools() -> Vec<ToolDef> {
                     "points": { "type": "array", "items": point(), "maxItems": 256, "description": "Read each ink's coverage at these points." },
                     "image": { "type": "string", "enum": ["none", "composite", "plate"], "description": "Also return a PNG. Default none." },
                     "plate": { "type": "string", "description": "The ink whose plate image plate returns." },
-                    "mark_tac": { "type": "boolean", "description": "In the composite, paint pixels above tac_limit. Default false." }
+                    "mark_tac": { "type": "boolean", "description": "In the composite, paint pixels above tac_limit. Default false." },
+                    "simulation_profile": { "type": "string", "description": "Path of a CMYK ICC profile (16 MB at most) to show the plates through: the composite and ink colours use it in place of the output intent's. Colour that isn't CMYK separates through it only when the page has no usable output intent." }
                 }),
                 &["doc", "page"],
             )),

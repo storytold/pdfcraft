@@ -1,8 +1,10 @@
 //! Print production ▸ Output preview: while the panel is open, the pages on screen show what their inks print
 //! (each page separated into plates on the host's jobs, then composed back), the panel lists the inks with a switch
 //! each, reads every ink's coverage under the pointer, and marks where the total area coverage passes a limit.
+//! A simulation profile loaded from a file shows the pages as that press would print their inks.
 
 mod panel;
+mod profile;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -14,6 +16,7 @@ use pdfcraft_render::{Coverage, Separations};
 use crate::canvas::PageXform;
 
 pub(crate) use panel::panel;
+pub(crate) use profile::LoadedProfile;
 
 /// The longest side a page is separated at, in device pixels. Separations do not follow the zoom (each zoom step would
 /// separate the page again); this keeps a page sharp at about 180 dpi on A4, within `MAX_PLATE_PIXELS`.
@@ -64,6 +67,8 @@ pub(crate) struct OutputPreview {
     pub(crate) warn: bool,
     /// The total area coverage limit, in percent.
     pub(crate) limit: f32,
+    /// The simulation profile loaded from a file, which the pages are shown through.
+    pub(crate) profile: Option<LoadedProfile>,
     pages: HashMap<usize, Entry>,
     queue: Option<JobQueue<u64, Result<Separations, String>>>,
     running: Option<Running>,
@@ -80,6 +85,7 @@ impl Default for OutputPreview {
             hidden: BTreeSet::new(),
             warn: false,
             limit: DEFAULT_LIMIT,
+            profile: None,
             pages: HashMap::new(),
             queue: None,
             running: None,
@@ -178,12 +184,13 @@ impl OutputPreview {
         let long = LONG_SIDE.min(ctx.input(|i| i.max_texture_side) as f32);
         let dpi = 72.0 * long / info.width.max(info.height).max(1.0);
         let (bytes, overprint) = (frame.doc.display.clone(), self.overprint);
+        let profile = self.profile.as_ref().map(|p| p.icc.clone());
         let queue = self.queue.get_or_insert_with(|| {
             JobQueue::new(frame.host.jobs_shared().clone(), frame.wake.clone(), QueueOptions { name: "output-preview", ..QueueOptions::default() })
         });
         self.serial += 1;
         self.running = Some(Running { serial: self.serial, page, source });
-        queue.submit(self.serial, Priority::VISIBLE, move |_| Separations::new(&bytes, page, dpi, overprint));
+        queue.submit(self.serial, Priority::VISIBLE, move |_| Separations::with_profile(&bytes, page, dpi, overprint, profile));
     }
 
     /// Draw each separated page's composite as a texture again where its look changed.

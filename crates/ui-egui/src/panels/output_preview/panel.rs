@@ -1,5 +1,6 @@
 //! The panel body: the options, the ink list with coverage under the pointer, and the total area coverage limit.
 
+use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -9,9 +10,10 @@ use pdfcraft_render::{Separations, Simulation};
 
 use super::OutputPreview;
 
-/// Draw the panel for `current` (the page being looked at).
-pub(crate) fn panel(ui: &mut egui::Ui, state: &mut OutputPreview, current: usize) {
+/// Draw the panel for `current` (the page being looked at). `true` asks for a simulation profile file.
+pub(crate) fn panel(ui: &mut egui::Ui, state: &mut OutputPreview, current: usize) -> bool {
     Checkbox::new(Bind::bound(&mut state.overprint)).label(tl!("Simulate overprinting")).show(ui);
+    let load = profile_controls(ui, state);
     let Some(entry) = state.pages.get(&current) else {
         let line = if state.running.is_some_and(|r| r.page == current) {
             tl!("Separating page {n}…").replace("{n}", &(current + 1).to_string())
@@ -21,23 +23,38 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut OutputPreview, current: usize
         if !line.is_empty() {
             Text::new(line).shade(Shade::Muted).show(ui);
         }
-        return;
+        return load;
     };
     let s = match &entry.result {
         Ok(s) => s.clone(),
         Err(e) => {
             Text::new(tl!("The page could not be separated: {error}").replace("{error}", e)).tone(craft::theme::variant::Tone::Bad).show(ui);
-            return;
+            return load;
         }
     };
     simulation_line(ui, &s);
+    if state.profile.is_some() && matches!(s.simulation, Simulation::OutputIntent { .. }) {
+        Text::new(tl!("The loaded profile changes what you see; colour still separates through the output intent.")).shade(Shade::Faint).show(ui);
+    }
     inks(ui, state, &s, current);
     totals(ui, state, &s);
+    load
+}
+
+/// Load a simulation profile, or name the loaded one and remove it. `true` asks for the file.
+fn profile_controls(ui: &mut egui::Ui, state: &mut OutputPreview) -> bool {
+    if let Some(name) = state.profile.as_ref().map(|p| p.name.clone()) {
+        Text::new(tl!("Profile file: {name}").replace("{name}", &name)).shade(Shade::Muted).show(ui);
+        if Button::new(tl!("Remove profile").to_string()).show(ui).clicked() {
+            state.set_profile(None);
+        }
+    }
+    Button::new(tl!("Load simulation profile…").to_string()).show(ui).clicked()
 }
 
 fn simulation_line(ui: &mut egui::Ui, s: &Separations) {
     let line = match &s.simulation {
-        Simulation::OutputIntent { profile, .. } => tl!("Simulation: {profile}").replace("{profile}", profile),
+        Simulation::OutputIntent { profile, .. } | Simulation::Profile { profile } => tl!("Simulation: {profile}").replace("{profile}", profile),
         Simulation::DeviceFormulas => tl!("Simulation: device formulas").to_string(),
     };
     Text::new(line).shade(Shade::Muted).show(ui);

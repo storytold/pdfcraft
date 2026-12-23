@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_render::{InkInfo, MAX_PLATE_PIXELS, PageRenderer, RenderConfig, Separations, Simulation};
+use pdfcraft_render::{InkInfo, MAX_PLATE_PIXELS, PageRenderer, RenderConfig, Separations, Simulation, check_simulation_profile};
 
 #[path = "../support/synthetic_icc.rs"]
 mod synthetic_icc;
@@ -189,4 +189,46 @@ fn an_output_intent_profile_that_cannot_be_shown_is_refused() {
     let pdf = pressed("0.5 0.5 0.5 rg 0 0 40 40 re f", profile);
     let err = renderer(pdf).separate(0, 1.0, true).expect_err("refused");
     assert!(err.contains("screen colour"), "{err}");
+}
+
+fn loaded(pdf: &[u8], profile: Vec<u8>) -> Separations {
+    Separations::with_profile(pdf, 0, 72.0, true, Some(profile.into())).expect("separates")
+}
+
+#[test]
+fn a_loaded_profile_shows_the_plates_in_place_of_the_output_intents() {
+    let doc = pressed("0 0 0 1 k 0 0 40 40 re f", stream("/N 4", &synthetic_icc::cmyk_profile(PRESS, true)));
+    let own = separate(doc.clone(), true);
+    let s = loaded(&doc, synthetic_icc::cmyk_profile_faint("Faint press"));
+    assert_eq!(s.simulation, own.simulation, "colour still separates through the output intent");
+    assert_eq!(at(&s, 20, 20), at(&own, 20, 20));
+    assert!(rgb(&s.composite(&[], None), 20, 20)[0] > rgb(&own.composite(&[], None), 20, 20)[0] + 20);
+    assert_ne!(s.inks[3].swatch, own.inks[3].swatch);
+}
+
+#[test]
+fn without_an_output_intent_colour_separates_through_the_loaded_profile() {
+    let s = loaded(&page("0.5 0.5 0.5 rg 0 0 40 40 re f", ""), synthetic_icc::cmyk_profile(PRESS, true));
+    assert_eq!(s.simulation, Simulation::Profile { profile: PRESS.into() });
+    let press = synthetic_icc::btoa(synthetic_icc::srgb_gray_lightness(0.5), 0.0, 0.0);
+    let got = at(&s, 20, 20);
+    for (g, want) in got.iter().zip(press) {
+        assert!(g.abs_diff((want * 100.0).round() as u32) <= 2, "{got:?}");
+    }
+    let shown = rgb(&s.composite(&[], None), 20, 20);
+    assert!(shown.iter().all(|c| c.abs_diff(128) <= 4), "{shown:?}");
+}
+
+#[test]
+fn a_profile_that_cannot_simulate_is_refused() {
+    assert!(check_simulation_profile(&synthetic_icc::cmyk_profile(PRESS, true)).is_ok());
+    for profile in [
+        synthetic_icc::gray_profile("Gray"),
+        synthetic_icc::cmyk_profile("Proofing only", false),
+        synthetic_icc::cmyk_profile_print_only(PRESS),
+        b"not a profile".to_vec(),
+        vec![0; (16 << 20) + 1],
+    ] {
+        assert!(check_simulation_profile(&profile).is_err());
+    }
 }

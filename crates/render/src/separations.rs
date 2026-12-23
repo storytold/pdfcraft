@@ -29,6 +29,12 @@ pub enum Simulation {
         /// The intent's `/OutputConditionIdentifier` (a registered name such as `FOGRA39`).
         condition: Option<String>,
     },
+    /// Through a profile the caller loaded: the page has no output intent with a usable CMYK
+    /// profile.
+    Profile {
+        /// The profile's description.
+        profile: String,
+    },
     /// By the device formulas: the page has no output intent with a usable CMYK profile.
     DeviceFormulas,
 }
@@ -37,7 +43,7 @@ impl Simulation {
     /// What is simulated, as the panel shows it: the profile, or "device formulas".
     pub fn label(&self) -> &str {
         match self {
-            Self::OutputIntent { profile, .. } => profile,
+            Self::OutputIntent { profile, .. } | Self::Profile { profile } => profile,
             Self::DeviceFormulas => "device formulas",
         }
     }
@@ -78,6 +84,24 @@ impl CmykConversion for Bundled {
     }
 }
 
+/// The largest profile [`check_simulation_profile`] takes, as large as an output intent's.
+pub const MAX_PROFILE_BYTES: usize = 16 << 20;
+
+/// Whether `icc` can be a simulation profile: a CMYK ICC profile that separates colour and
+/// shows its inks on screen.
+pub fn check_simulation_profile(icc: &[u8]) -> Result<(), String> {
+    if icc.len() > MAX_PROFILE_BYTES {
+        return Err("the profile is larger than 16 MB".into());
+    }
+    simulation_press(icc).map(drop)
+}
+
+fn simulation_press(icc: &[u8]) -> Result<CmsConversion, String> {
+    let press = CmsConversion::new(icc).map_err(|e| e.to_string())?;
+    press.to_srgb8(&[0; 4], &mut [0; 3]).ok_or("the profile cannot convert ink values to screen colour")?;
+    Ok(press)
+}
+
 /// A page separated into plates, one per ink.
 pub struct Separations {
     pub page: usize,
@@ -95,7 +119,8 @@ pub struct Separations {
     /// How process colour from other spaces became CMYK.
     pub simulation: Simulation,
     plates: Plates,
-    /// The output intent's printing condition, when [`simulation`](Self::simulation) used it.
+    /// The printing condition the plates are shown through: the loaded profile, else the output
+    /// intent's when [`simulation`](Self::simulation) used it.
     press: Option<Arc<CmsConversion>>,
 }
 
@@ -114,7 +139,15 @@ impl Separations {
     /// Separates page `page` (from 0) of the PDF `bytes` at `dpi` (reduced to fit
     /// [`MAX_PLATE_PIXELS`]).
     pub fn new(bytes: &[u8], page: usize, dpi: f32, overprint: bool) -> Result<Self, String> {
-        let opts = Options { overprint, fallback: Fallback::DeviceFormulas };
+        Self::with_profile(bytes, page, dpi, overprint, None)
+    }
+
+    /// [`Self::new`], shown through the CMYK ICC profile `profile` when there is one. The
+    /// composite and swatches use it in place of the output intent's; process colour that isn't
+    /// CMYK separates through it only when the page has no usable output intent.
+    pub fn with_profile(bytes: &[u8], page: usize, dpi: f32, overprint: bool, profile: Option<Arc<[u8]>>) -> Result<Self, String> {
+        let loaded = profile.as_deref().map(simulation_press).transpose()?;
+        let opts = Options { overprint, fallback: profile.map_or(Fallback::DeviceFormulas, Fallback::Profile) };
         let plates = craft_prepress::plates(bytes, page, dpi, &opts).map_err(|e| e.to_string())?;
         let (simulation, press) = match &plates.conversion {
             Conversion::OutputIntent { profile, condition } => {
@@ -127,8 +160,10 @@ impl Separations {
                 let press = press.map(Arc::new);
                 (Simulation::OutputIntent { profile: profile.clone(), condition: condition.clone() }, press)
             }
+            Conversion::Fallback { profile } => (Simulation::Profile { profile: profile.clone() }, None),
             _ => (Simulation::DeviceFormulas, None),
         };
+        let press = loaded.map(Arc::new).or(press);
         let mut separations = Self {
             page,
             width: plates.width,
@@ -230,6 +265,11 @@ impl Separations {
 impl PageRenderer {
     /// Separates page `page` (from 0) at `scale` device pixels per point. See [`Separations::new`].
     pub fn separate(&mut self, page: usize, scale: f32, overprint: bool) -> Result<Separations, String> {
-        Separations::new(self.bytes(), page, scale * 72.0, overprint)
+        self.separate_with_profile(page, scale, overprint, None)
+    }
+
+    /// [`Self::separate`], shown through `profile`. See [`Separations::with_profile`].
+    pub fn separate_with_profile(&mut self, page: usize, scale: f32, overprint: bool, profile: Option<Arc<[u8]>>) -> Result<Separations, String> {
+        Separations::with_profile(self.bytes(), page, scale * 72.0, overprint, profile)
     }
 }

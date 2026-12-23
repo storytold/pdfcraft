@@ -242,3 +242,31 @@ fn output_preview_echoes_a_fractional_tac_limit_as_given() {
     assert_eq!(r["total_area_coverage"]["limit"], 99.9, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn output_preview_takes_a_simulation_profile_from_a_file_inside_the_root() {
+    let base = tmp("output-preview-profile");
+    let dir = base.join("root");
+    std::fs::create_dir_all(&dir).unwrap();
+    let press = synthetic_icc::cmyk_profile("PdfCraft synthetic press", true);
+    std::fs::write(dir.join("press.icc"), &press).unwrap();
+    std::fs::write(base.join("outside.icc"), &press).unwrap();
+    std::fs::write(dir.join("notes.icc"), b"not a profile").unwrap();
+    std::fs::write(dir.join("page.pdf"), inks_pdf("0.5 0.5 0.5 rg 0 0 100 100 re f", "", &[])).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "page.pdf" }))["doc"].as_u64().unwrap();
+
+    let plain = ok(&mut a, "print_output_preview", json!({ "doc": doc, "page": 1 }));
+    let r = ok(&mut a, "print_output_preview", json!({ "doc": doc, "page": 1, "simulation_profile": "press.icc", "points": [[50, 50]] }));
+    assert_eq!(r["simulation"], json!({ "label": "PdfCraft synthetic press", "method": "profile", "profile": "PdfCraft synthetic press" }), "{r}");
+    assert_eq!(r["simulation_profile"], "press.icc", "{r}");
+    assert!(r["points"][0]["inks"]["Cyan"].as_f64().unwrap() > 20.0, "the gray separates through the press, not on black alone: {r}");
+    assert_ne!(r["inks"], plain["inks"], "{r}");
+
+    for (path, why) in [("notes.icc", "can't be a simulation profile"), ("../outside.icc", "outside the allowed directory"), ("gone.icc", "gone.icc")]
+    {
+        let e = a.call("print_output_preview", &json!({ "doc": doc, "page": 1, "simulation_profile": path })).unwrap_err().to_string();
+        assert!(e.contains(why), "{path}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -40,18 +40,23 @@ pub fn srgb_gray_lightness(v: f64) -> f64 {
 /// A CMYK output profile (`prtr`) of the synthetic printing condition, described as
 /// `description`. With `btoa` false it has no PCS-to-device tables (and so can't be printed to).
 pub fn cmyk_profile(description: &str, btoa_tables: bool) -> Vec<u8> {
-    cmyk_tables(description, true, btoa_tables)
+    cmyk_tables(description, true, btoa_tables, 1.0)
+}
+
+/// A second press, its inks at half the strength, so it shows the same plates differently.
+pub fn cmyk_profile_faint(description: &str) -> Vec<u8> {
+    cmyk_tables(description, true, true, 0.5)
 }
 
 /// The printing condition with PCS-to-device tables but no device-to-PCS ones: plates can be
 /// made through it, but its inks cannot be shown on a screen.
 pub fn cmyk_profile_print_only(description: &str) -> Vec<u8> {
-    cmyk_tables(description, false, true)
+    cmyk_tables(description, false, true, 1.0)
 }
 
-fn cmyk_tables(description: &str, atob_tables: bool, btoa_tables: bool) -> Vec<u8> {
+fn cmyk_tables(description: &str, atob_tables: bool, btoa_tables: bool, strength: f64) -> Vec<u8> {
     let atob_table = lut16(4, 3, 2, false, |node| {
-        let cmyk = [node[0], node[1], node[2], node[3]];
+        let cmyk = [node[0], node[1], node[2], node[3]].map(|v| v * strength);
         encode_lab(atob(cmyk))
     });
     let mut tags: Vec<(&[u8; 4], Vec<u8>)> =

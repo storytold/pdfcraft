@@ -2,7 +2,10 @@
 //! lists the page's inks and reads their coverage under the pointer, with and without overprint simulation, and names
 //! what the process plates simulate.
 
+use std::sync::Arc;
+
 use crate::support::{self, AppHarness as _};
+use craft::host::{Picked, ScriptedFiles};
 use egui::Pos2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -54,9 +57,16 @@ fn pressed() -> Vec<u8> {
 }
 
 fn harness_with(document: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    harness_picking(document, Vec::new())
+}
+
+/// [`harness_with`], the file picker answering with `picks` (name and contents) in turn.
+fn harness_picking(document: Vec<u8>, picks: Vec<(&str, Vec<u8>)>) -> Harness<'static, PdfCraftApp> {
+    let answers: Vec<Picked> = picks.into_iter().map(|(name, bytes)| Picked::Contents(vec![(name.to_owned(), bytes)])).collect();
+    let files = Arc::new(ScriptedFiles::answering(answers));
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         support::install_runtime(&cc.egui_ctx);
-        let mut app = crate::control::new_app();
+        let mut app = crate::control::app_with_files(files);
         let ctx = egui::Context::default();
         app.set_option(&ctx, "language", "en").unwrap();
         app.open_bytes(&ctx, "inks.pdf", None, document.clone()).unwrap();
@@ -136,4 +146,41 @@ fn output_preview_names_the_output_intent_it_simulates() {
     wait(&mut h, None, "the separation", |h| count(h, "Gold") == 1);
     assert_eq!(count(&h, "Simulation: PdfCraft synthetic press"), 1);
     assert_eq!(count(&h, "Simulation: device formulas"), 0);
+}
+
+#[test]
+fn output_preview_shows_the_pages_through_a_profile_loaded_from_a_file() {
+    let mut h = harness_picking(fixture(), vec![("press.icc", synthetic_icc::cmyk_profile("PdfCraft synthetic press", true))]);
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the profile", |h| count(h, "Simulation: PdfCraft synthetic press") == 1);
+    assert_eq!(count(&h, "Profile file: press.icc"), 1);
+    assert_eq!(count(&h, OVER_INTENT), 0, "the document has no output intent to keep");
+
+    h.get_by_label("Remove profile").click();
+    wait(&mut h, None, "the profile to go", |h| count(h, "Simulation: device formulas") == 1);
+    assert_eq!(count(&h, "Profile file: press.icc"), 0);
+}
+
+const OVER_INTENT: &str = "The loaded profile changes what you see; colour still separates through the output intent.";
+
+#[test]
+fn a_loaded_profile_says_the_output_intent_still_separates() {
+    let mut h = harness_picking(pressed(), vec![("faint.icc", synthetic_icc::cmyk_profile_faint("Faint press"))]);
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the note", |h| count(h, OVER_INTENT) == 1);
+    assert_eq!(count(&h, "Simulation: PdfCraft synthetic press"), 1);
+}
+
+#[test]
+fn output_preview_refuses_a_file_that_is_not_a_cmyk_profile() {
+    let mut h = harness_picking(fixture(), vec![("notes.icc", b"not a profile".to_vec())]);
+    assert!(h.execute("prepress.output_preview"));
+    wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h.get_by_label("Load simulation profile…").click();
+    wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains("Couldn't use notes.icc").next().is_some());
+    assert_eq!(count(&h, "Profile file: notes.icc"), 0);
 }
