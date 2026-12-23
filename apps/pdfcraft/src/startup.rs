@@ -359,6 +359,54 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// A file of the last session named at launch opens once, after the restored ones and in front, however the launch
+    /// spells it (#442, #3425).
+    #[test]
+    fn a_restored_file_named_at_launch_opens_last_and_in_front() {
+        use craft::platform::session::{Session, SessionDocument};
+        let dir = std::env::temp_dir().join(format!("pdfcraft-launch-restored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ["a.pdf", "b.pdf", "c.pdf"].map(|name| {
+            let path = dir.join(name);
+            std::fs::write(&path, launch_pdf("")).unwrap();
+            path.to_str().unwrap().to_owned()
+        });
+        let named = &files[0];
+        let dotted = dir.join(".").join("a.pdf").to_str().unwrap().to_owned();
+        let spellings = [
+            (named.clone(), 0),
+            (format!("{named}#page=2"), 1),
+            (dotted.clone(), 0),
+            (format!("{dotted}#page=2"), 1),
+            (format!("file://{named}#page=2"), 1),
+        ];
+        // The launch file was a background tab, or the one in front.
+        for front in [2, 0] {
+            for (spelling, page) in &spellings {
+                let mut args = parse(&["--two-paged", "--zoom", "100", spelling]);
+                let mut app = test_app();
+                app.reopen_last_session = true;
+                let documents = files.iter().map(|path| SessionDocument { path: path.clone(), ..Default::default() }).collect();
+                app.last_session = Session { documents, active: Some(files[front].clone()) };
+                app.reopen_last_files(&args.files);
+                open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+                let mut h = shown(app);
+                h.run_steps(4);
+                let app = h.state();
+                let names: Vec<_> = app.views.iter().map(|v| app.session.get(v.id).unwrap().name.as_str()).collect();
+                assert_eq!(names, ["b.pdf", "c.pdf", "a.pdf"], "{spelling}, front {front}");
+                assert_eq!(app.active, Some(2), "{spelling}, front {front}: the launch file is in front");
+                let view = &app.views[2];
+                assert_eq!((view.current(), view.zoom(), view.view.display), (*page, 1.0, PageDisplay::TwoUp), "{spelling}, front {front}");
+                for view in &app.views[..2] {
+                    assert_eq!(view.view.display, PageDisplay::Single, "{spelling}, front {front}: restored tabs keep their display");
+                    assert_eq!(view.fit(), craft::pages::Fit::Width, "{spelling}, front {front}: restored tabs keep their fit");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn launch_zoom_only_changes_the_active_launch_file() {
         let path = std::env::temp_dir().join(format!("pdfcraft-multi-zoom-{}.pdf", std::process::id()));
