@@ -59,17 +59,24 @@ pub struct PlacedWord {
 
 impl PlacedWord {
     /// Place a pixel-space word with `to_user`, which maps an image pixel (x right, y down) to
-    /// user space.
+    /// user space. The word's [`WordDirection`] picks the corner its baseline starts at and
+    /// the edge it runs along, so a word read sideways stays sideways (#7254).
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
         let [l, t, r, b] = word.rect;
-        let o = to_user(l, b);
-        let br = to_user(r, b);
-        let tl = to_user(l, t);
+        // The baseline's start and end, and the top of the first letter, in pixels.
+        let (start, end, top) = match word.direction {
+            WordDirection::Across => ((l, b), (r, b), (l, t)),
+            WordDirection::Down => ((l, t), (l, b), (r, t)),
+            WordDirection::Up => ((r, b), (r, t), (l, b)),
+        };
+        let o = to_user(start.0, start.1);
+        let end = to_user(end.0, end.1);
+        let top = to_user(top.0, top.1);
         PlacedWord {
             text: word.text.clone(),
             origin: o,
-            across: [br[0] - o[0], br[1] - o[1]],
-            up: [tl[0] - o[0], tl[1] - o[1]],
+            across: [end[0] - o[0], end[1] - o[1]],
+            up: [top[0] - o[0], top[1] - o[1]],
             confidence: word.confidence,
             source: word.source.clone(),
         }
