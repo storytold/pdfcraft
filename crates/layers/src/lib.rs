@@ -56,9 +56,9 @@ pub struct LayerEdit {
 }
 
 impl LayerEdit {
-    /// Whether an output state is written into the usage applications.
-    fn lists_outputs(&self) -> bool {
-        [self.print, self.export].into_iter().flatten().any(|s| s.state_name().is_some())
+    /// Whether the edit changes a print or export state, listing it or taking it out.
+    fn sets_outputs(&self) -> bool {
+        self.print.is_some() || self.export.is_some()
     }
 
     fn touches_config(&self) -> bool {

@@ -735,3 +735,118 @@ fn an_export_state_that_pushes_other_layers_past_the_budget_is_refused() {
     assert_eq!(result, Err(LayerError::OutputBeyondReaders("Export")));
     assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
+
+/// A Print-event application for `category` listing `groups`.
+fn print_application(category: &str, groups: Vec<ObjRef>) -> Object {
+    let mut app = usage_application("Print", category, groups[0]);
+    if let Object::Dict(d) = &mut app {
+        d.set("OCGs", refs(&groups));
+    }
+    app
+}
+
+/// Layer `l[1]` is visible by default with a view state of OFF: printing it reads that state only
+/// while a Print application for the View category lists it within the budget.
+fn view_state_off(doc: &mut Document, layer: ObjRef) {
+    let mut view = Dict::new();
+    view.set("ViewState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    set_usage(doc, layer, Object::Dict(usage));
+}
+
+#[test]
+fn an_edit_that_pushes_a_view_recommendation_past_the_budget_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    view_state_off(&mut doc, l[1]);
+    // 65,534 items, then the view application's category and its group: the budget to the last.
+    let first = print_application("Print", vec![l[2]; 65_533]);
+    set_config(&mut doc, "AS", Object::Array(vec![first, print_application("View", vec![l[1]])]));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn an_edit_that_makes_another_layers_recommendation_readable_is_refused() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[1], Object::Dict(usage));
+    // Walls' own application is cut from the view one it is in, which frees the budget for Doors'.
+    let first = print_application("Print", vec![l[2]]);
+    let second = print_application("View", vec![l[0]; 65_533]);
+    set_config(&mut doc, "AS", Object::Array(vec![first, second, print_application("Print", vec![l[1]])]));
+    assert_eq!(properties(&doc, l[1]).unwrap().print, OutputState::WhenVisible, "Doors is out of reach");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Never), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn printing_when_visible_is_checked_against_the_other_layers_too() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    let mut groups = vec![l[0]];
+    groups.extend(vec![l[2]; 65_533]);
+    let first = print_application("Print", groups);
+    set_config(&mut doc, "AS", Object::Array(vec![first, print_application("Print", vec![l[1]])]));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")), "taking Walls out frees budget Doors' state would then use");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
+fn a_layer_an_application_of_its_own_lists_is_not_added_to_the_others() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
+    view_state_off(&mut doc, l[1]);
+    // 65,536 items in all: 2, then 65,532, then the view application's category and group.
+    let first = print_application("Print", vec![l[0]]);
+    let second = print_application("Print", vec![l[2]; 65_531]);
+    set_config(&mut doc, "AS", Object::Array(vec![first, second, print_application("View", vec![l[1]])]));
+    set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::Always), ..edit() }).unwrap();
+    let apps = print_applications(&doc);
+    assert!(apps[0].1.contains(&l[0]), "the first lists it");
+    assert!(!apps[1].1.contains(&l[0]), "the second is left as it was");
+}
+
+#[test]
+fn the_default_configuration_an_alternate_also_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let shared = doc.add(Object::Dict(Dict::new()));
+    set_ocp(&mut doc, "D", Object::Ref(shared));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Ref(shared)]));
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().locked);
+    assert!(doc.get(shared).as_dict().is_some_and(Dict::is_empty), "the alternate is not locked with it");
+    let added = add_layer(&mut doc, "Doors", &edit()).unwrap();
+    assert!(lists(&config_entry(&doc, b"Order"), added));
+    assert!(doc.get(shared).as_dict().is_some_and(Dict::is_empty), "nor does it gain the new layer");
+}
+
+#[test]
+fn a_list_a_radio_button_group_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let list = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(list));
+    set_config(&mut doc, "RBGroups", Object::Array(vec![Object::Ref(list)]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().visible);
+    assert!(lists(&doc.get(list), l[0]), "the radio button group is as it was");
+}
+
+#[test]
+fn the_entries_read_for_all_the_alternates_share_one_budget() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let off = doc.add(refs(&l));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    let mut alternate = Dict::new();
+    alternate.set("AS", Object::Array(vec![Object::Null; 100]));
+    set_ocp(&mut doc, "Configs", Object::Array(vec![Object::Dict(alternate); 700]));
+    set_properties(&mut doc, l[0], &LayerEdit { visible: Some(true), ..edit() }).unwrap();
+    assert!(lists(&doc.get(off), l[0]), "70,000 entries are more than are read, so every list counts as shared");
+}

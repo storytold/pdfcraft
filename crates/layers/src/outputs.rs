@@ -45,7 +45,8 @@ pub(crate) fn set_applied(
         }
         return Ok(());
     };
-    let mut applied = false;
+    // One application of its own lists the layer, so the others are not given it as well.
+    let mut applied = listed && lists_in_own(doc, entries, event, layer);
     let mut kept = Vec::with_capacity(entries.len().saturating_add(1));
     for entry in std::mem::take(entries) {
         let mut app = Slot::open(doc, Some(&entry), shared);
@@ -53,7 +54,7 @@ pub(crate) fn set_applied(
         if let Object::Dict(d) = &mut app.value
             && auto::event_of(doc, d).as_deref() == Some(event.as_bytes())
         {
-            let edited = edit_application(doc, d, event, layer, listed, shared)?;
+            let edited = edit_application(doc, d, event, layer, (listed, !applied), shared)?;
             applied |= edited.applies;
             keep = !edited.emptied;
         }
@@ -82,7 +83,16 @@ pub(crate) fn set_applied(
 }
 
 /// Apply the edit to one application whose event is `event`.
-fn edit_application(doc: &mut Document, app: &mut Dict, event: &str, layer: ObjRef, listed: bool, shared: &Shared) -> Result<Edited, LayerError> {
+/// `listed` is whether the layer is to be listed, and `may_add` whether this application may be
+/// the one that gains it.
+fn edit_application(
+    doc: &mut Document,
+    app: &mut Dict,
+    event: &str,
+    layer: ObjRef,
+    (listed, may_add): (bool, bool),
+    shared: &Shared,
+) -> Result<Edited, LayerError> {
     let mut left = usize::MAX;
     let recommending: Vec<Vec<u8>> =
         auto::categories(doc, app, &OUTPUT, &mut left).into_iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
@@ -95,13 +105,13 @@ fn edit_application(doc: &mut Document, app: &mut Dict, event: &str, layer: ObjR
             let before = a.len();
             if !listed || mixed {
                 a.retain(|o| o.as_ref() != Some(layer));
-            } else if own && !a.iter().any(|o| o.as_ref() == Some(layer)) {
+            } else if own && may_add && !a.iter().any(|o| o.as_ref() == Some(layer)) {
                 a.push(Object::Ref(layer));
             }
             edited.emptied = a.is_empty() && a.len() != before;
             edited.applies = listed && own;
         }
-        other if listed && own => {
+        other if listed && own && may_add => {
             *other = Object::Array(vec![Object::Ref(layer)]);
             edited.applies = true;
         }
@@ -119,4 +129,22 @@ fn usage_application(event: &str, layer: ObjRef) -> Object {
     d.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
     d.set("Category", Object::Array(vec![Object::name(event)]));
     Object::Dict(d)
+}
+
+/// Whether an application for `event` that is for its category alone already lists `layer`.
+fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) -> bool {
+    entries.iter().take(auto::OUTPUT.applications()).any(|entry| {
+        let app = doc.resolve(entry);
+        let Some(app) = app.as_dict() else { return false };
+        if auto::event_of(doc, app).as_deref() != Some(event.as_bytes()) {
+            return false;
+        }
+        let mut left = usize::MAX;
+        let named = auto::categories(doc, app, &OUTPUT, &mut left);
+        let recommending: Vec<_> = named.iter().filter(|c| RECOMMENDING.contains(&c.as_slice())).collect();
+        let groups = doc.resolve(app.get(b"OCGs").unwrap_or(&Object::Null));
+        !recommending.is_empty()
+            && recommending.iter().all(|c| c.as_slice() == event.as_bytes())
+            && groups.as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer)))
+    })
 }
