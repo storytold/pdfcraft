@@ -8088,6 +8088,25 @@ fn js_get_page_box_reads_effective_boxes_without_editing_the_document() {
 }
 
 #[test]
+fn automatic_field_print_arguments_do_not_promise_a_dialog() {
+    use pdfcraft_forms::{FieldEvent, Scripts};
+    let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    let fields = pdfcraft_forms::fields(&cos);
+    let target = fields.iter().find(|f| f.name == "qty").unwrap();
+    let mut runner = js::JsRunner::new(&cos, "order.pdf", false);
+    runner.run(FieldEvent::Validate, "this.print(false);", target, "2", &fields, &cos);
+    assert!(runner.output.errors.is_empty());
+    assert!(runner.output.requests.is_empty());
+    assert_eq!(
+        runner.output.console,
+        [
+            "PdfCraft ignored the print() arguments.",
+            "Print requested by an automatic field script was ignored; use a button or the JavaScript console to print",
+        ]
+    );
+}
+
+#[test]
 fn automatic_field_scripts_cannot_print() {
     use pdfcraft_forms::{FieldEvent, Scripts};
     let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();

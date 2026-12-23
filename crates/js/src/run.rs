@@ -207,10 +207,23 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) call: Option<JsObject>,
 }
 
+/// Kept across document initialization and the action, then consumed once per job.
+pub(crate) struct IgnoredPrintArguments;
+
+pub(crate) fn report_print_arguments(ctx: &mut Context, out: &mut Outcome) {
+    if ctx.remove_data::<IgnoredPrintArguments>().is_some() {
+        out.console.push("PdfCraft ignored the print() arguments.".into());
+    }
+}
+
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
     match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
-        Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
+        Ok(mut ctx) => {
+            let mut out = run_in_context(&mut ctx, script, event, doc, fields, setup, limits);
+            report_print_arguments(&mut ctx, &mut out);
+            out
+        }
         Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
     }
 }

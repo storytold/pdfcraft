@@ -456,12 +456,10 @@ pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
 }
 
 pub(crate) fn print(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let shared = host(ctx)?;
-    let mut h = shared.borrow_mut();
+    host(ctx)?.borrow_mut().request(Request::Print);
     if !args.is_empty() {
-        h.print("PdfCraft ignored the print() arguments. Select print options in the dialog.".into());
+        ctx.insert_data(crate::run::IgnoredPrintArguments);
     }
-    h.request(Request::Print);
     Ok(JsValue::undefined())
 }
 

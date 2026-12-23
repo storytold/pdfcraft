@@ -412,8 +412,28 @@ fn print_reports_ignored_arguments_and_preserves_requests() {
     assert_eq!(o.error, None);
     assert_eq!(o.result.as_deref(), Some("42"));
     assert_eq!(o.requests, [Request::Print, Request::Print, Request::Print]);
-    assert_eq!(o.console.len(), 2);
-    assert!(o.console.iter().all(|line| line.contains("print") && line.contains("ignored")));
+    assert_eq!(o.console, ["PdfCraft ignored the print() arguments."]);
+    assert!(go("this.print()", &Event::doc("Open")).console.is_empty());
+}
+
+#[test]
+fn print_arguments_once_per_session_job() {
+    let job = crate::session::Job {
+        script: "this.print(false);".into(),
+        event: Event::doc("Open"),
+        doc: doc(),
+        fields: Arc::new(Vec::new()),
+        doc_scripts: vec!["this.print({bSilent:true});".into()],
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let mut session = crate::session::ScriptSession::default();
+    for count in [2, 1] {
+        let out = session.run(job.clone(), &[]);
+        assert_eq!(out.error, None);
+        assert_eq!(out.requests.len(), count);
+        assert_eq!(out.console, ["PdfCraft ignored the print() arguments."]);
+    }
 }
 
 #[test]
