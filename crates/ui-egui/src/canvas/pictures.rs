@@ -316,7 +316,8 @@ impl PageReports {
     /// or `None` when it was. Notes are per picture (page and region): a drawn render takes away the
     /// older notes of its own picture kind (whole page or tile) at its own region or another zoom, never the other kind's, and a fallback from a render older than the newest one that
     /// drew its region is stale. A Busy fallback is asked for again, at once when another tile of the
-    /// page drew the preview, else after [`RETRY_AFTER`] (see [`RenderReports::retry_due`]). A report from a job
+    /// page drew the preview (while the page has quick retries left), else after [`RETRY_AFTER`], and after the quick
+    /// retries after [`SLOW_RETRY_AFTER`] (see [`RenderReports::retry_due`]). A report from a job
     /// of a zoom the view has since left (a newer job of the same kind began at another zoom) is ignored.
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
