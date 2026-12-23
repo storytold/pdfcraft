@@ -171,6 +171,9 @@ pub(super) fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
         Some(_) => return None,
         None => text,
     };
+    if date.len() > "YYYY-MM-DD".len() {
+        return None;
+    }
     let shape: String = date.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
     let picture = match shape.as_str() {
         "9999" => "YYYY",
@@ -205,6 +208,9 @@ fn is_iso_time(text: &str) -> bool {
 
 /// The one to three two-digit fields of `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`.
 fn time_fields(text: &str) -> Option<Vec<u32>> {
+    if text.len() > "hh:mm:ss".len() {
+        return None;
+    }
     let fields: Vec<&str> = if text.contains(':') {
         text.split(':').collect()
     } else if text.is_ascii() && text.len().is_multiple_of(2) {

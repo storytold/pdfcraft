@@ -2176,6 +2176,20 @@ mod formcalc {
         assert_eq!(calc(r#"Format("99", 12345)"#), "12345");
     }
 
+    #[test]
+    fn isodate2num_validates_the_entire_calendar_date() {
+        for text in
+            ["2024-02-29T", "20240229Tnoon", "2024-02-29T25:00", "20240229T12:30Zjunk", "2024-02-29extra", "2024-2-9", "202402291", "2023-02-29"]
+        {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+        let leap_day = calc(r#"Date2Num("2024-02-29", "YYYY-MM-DD")"#);
+        assert_ne!(leap_day, "0");
+        for text in ["20240229", "2024-02-29", "20240229T123045Z", "2024-02-29T23:59:59.5-04:00"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), leap_day, "{text}");
+        }
+    }
+
     /// IsoDate2Num reads the shorter ISO 8601 forms the XFA spec lists (`YYYY[MM[DD]]` and
     /// `YYYY[-MM[-DD]]`): a month or day left out is the first. The spec's example gives 1 for
     /// `1900` and `1900-01`, the same as for `1900-01-01`.
