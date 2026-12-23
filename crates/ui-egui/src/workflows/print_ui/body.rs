@@ -110,6 +110,10 @@ fn unit_kind(unit: Unit) -> UnitKind {
 /// stale click cannot apply to a newer failure on a different printer (#8527).
 pub(super) const COMPAT_ACTION_PREFIX: &str = "compat.as_image:";
 
+/// Action prefix for turning off per-printer compatibility mode without changing the global
+/// `Print as image` preference; the target printer name follows to guard against stale clicks (#8527).
+pub(super) const COMPAT_CLEAR_PREFIX: &str = "compat.clear:";
+
 /// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
 /// enabled and its tooltip.
 fn button_row(key: &str, label: Label, buttons: Vec<(std::borrow::Cow<'static, str>, Label, bool, Option<Label>)>) -> Param {
@@ -275,8 +279,20 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             )],
         ));
     }
-    if d.printer_uses_compat_as_image() {
-        params.push(note("note.compat_mode", tl!("Compatibility mode is on for this printer: Print as image. Turn it off under Advanced.")));
+    if d.printer_uses_compat_as_image()
+        && let Some(printer) = d.printer.as_deref()
+    {
+        params.push(note("note.compat_mode", tl!("Compatibility mode is on for this printer: Print as image.")));
+        params.push(button_row(
+            "compat_mode_actions",
+            Label::default(),
+            vec![(
+                format!("{COMPAT_CLEAR_PREFIX}{printer}").into(),
+                lbl(tl!("Turn off")),
+                true,
+                Some(lbl(tl!("Turn off Print as image compatibility mode for this printer without changing the global Print as image setting"))),
+            )],
+        ));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
     // thing PdfCraft can do.

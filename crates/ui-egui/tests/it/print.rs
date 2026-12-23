@@ -2553,3 +2553,49 @@ fn older_vector_failure_after_accepting_recovery_keeps_error_without_reopening_o
     assert!(draft.record_compat_failure(3, "Shared", "DXGI print context error: (0x80004005)".into()));
     assert_eq!(draft.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
 }
+
+#[test]
+fn turn_off_compat_button_clears_only_selected_printer_without_affecting_global_as_image() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.set("as_image", json!(true));
+    h.state_mut().print_draft.remember_compat_as_image("Local");
+    h.state_mut().print_draft.remember_compat_as_image("Shared");
+    h.settle();
+
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    assert!(h.has_note("note.compat_mode"));
+    assert!(h.query_by_role_and_label(Role::Button, "Turn off").is_some());
+
+    // A stale Turn off action targeting another printer is ignored and clears neither printer.
+    h.action("compat.clear:Local");
+    h.settle();
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared", "Local"]);
+    assert!(h.has_note("note.compat_mode"));
+    assert!(h.state().print_draft.as_image);
+
+    // Clicking Turn off for the active printer removes only that printer, keeping global as_image=true.
+    h.action("compat.clear:Shared");
+    h.settle();
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Local"]);
+    assert!(!h.has_note("note.compat_mode"));
+    assert!(h.query_by_role_and_label(Role::Button, "Turn off").is_none());
+    assert!(h.state().print_draft.as_image, "global manual Print as image remains enabled");
+    assert!(h.state().print_draft.effective_as_image());
+
+    // Switching to another printer or Save as PDF keeps global as_image=true.
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+    h.pick(None);
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+}

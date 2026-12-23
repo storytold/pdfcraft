@@ -520,6 +520,19 @@ impl PrintDraft {
         self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
     }
 
+    /// Turn off per-printer compatibility mode (`Print as image`) for `target_printer` when it is
+    /// the currently selected printer, without modifying the global manual [`Self::as_image`]
+    /// preference (#8527).
+    pub fn clear_compat_as_image(&mut self, target_printer: &str) -> bool {
+        let Some(current) = self.printer.as_deref() else { return false };
+        if !setups::printer_name_eq(current, target_printer) {
+            return false;
+        }
+        let before = self.compat_as_image_printers.len();
+        self.compat_as_image_printers.retain(|name| !setups::printer_name_eq(name, target_printer));
+        self.compat_as_image_printers.len() != before
+    }
+
     /// Accept the pending compatibility recovery for `target_printer`, enabling per-printer
     /// compatibility mode and advancing its ticket high-water mark so an older slower vector job
     /// finishing afterwards does not reopen the same recovery offer (#8527).
