@@ -198,7 +198,61 @@ fn af_merge_change_uses_utf16_selection_and_commit_state() {
     e.will_commit = true;
     assert_eq!(go("AFMergeChange(event)", &e).result.as_deref(), Some("a𐐀bc"));
     let o = go("event.willCommit=false; event.selEnd=999; AFMergeChange(event)", &e);
-    assert!(o.error.as_deref().is_some_and(|s| s.contains("selection")));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("X"));
+}
+
+#[test]
+fn af_merge_change_handles_endpoints_independently() {
+    let mut e = Event::field("Keystroke", "qty", "abcd");
+    e.change = "X".into();
+    e.will_commit = false;
+    for (start, end, expected) in [
+        ("-1", "2", "Xcd"),
+        ("'bad'", "2", "Xcd"),
+        ("undefined", "2", "Xcd"),
+        ("9", "2", "abcdXcd"),
+        ("1", "-1", "aX"),
+        ("1", "9", "aX"),
+        ("1", "'bad'", "aX"),
+        ("1", "undefined", "aX"),
+        ("3", "1", "abcXbcd"),
+        ("'2'", "'3'", "abXd"),
+        ("1.9", "2.9", "aXcd"),
+        ("0", "-0.5", "X"),
+        ("Infinity", "Infinity", "abcdX"),
+        ("-Infinity", "-Infinity", "X"),
+        ("NaN", "NaN", "X"),
+    ] {
+        let script = format!("event.selStart={start}; event.selEnd={end}; AFMergeChange(event)");
+        let out = go(&script, &e);
+        assert_eq!(out.error, None, "{script}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}
+
+#[test]
+fn af_merge_change_preserves_split_surrogates() {
+    let o = go(
+        r#"var s=AFMergeChange({value:'𐐀', change:'X', selStart:1, selEnd:1});
+        s.length === 3 && s.charCodeAt(0) === 0xd801 && s[1] === 'X' && s.charCodeAt(2) === 0xdc00"#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn af_merge_change_bounds_the_merged_length() {
+    let blocks = crate::xfa::MAX_PAYLOAD / 4 / 1024;
+    let script = format!(
+        r#"var v='a'.repeat(1024).repeat({blocks});
+        try {{ AFMergeChange({{value:v, change:'X', selStart:v.length, selEnd:0}}); 'accepted' }}
+        catch(e) {{ String(e).includes('text limit') }}"#
+    );
+    let out = go(&script, &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("true"));
 }
 
 #[test]

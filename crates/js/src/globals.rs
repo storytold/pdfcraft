@@ -643,26 +643,24 @@ pub(crate) fn platform() -> &'static str {
 
 /// Preview a Keystroke edit without changing the event. Selection offsets count
 /// JavaScript UTF-16 code units. At commit the event already holds the final value.
+/// The [Acrobat selEnd example](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/jsapiref/JS_API_AcroJS.html#selend)
+/// selects the prefix and suffix independently, so a reversed range can repeat text.
 fn af_merge_change(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let event = arg(args, 0).as_object().ok_or_else(|| error("AFMergeChange requires an event"))?;
     let value = event.get(js_string!("value"), ctx)?.to_string(ctx)?;
     if event.get(js_string!("willCommit"), ctx)?.to_boolean() {
         return Ok(value.into());
     }
-    let index = |v: JsValue| {
-        v.as_number()
-            .filter(|i| *i >= 0.0 && *i <= value.len() as f64 && i.fract() == 0.0)
-            .map(|i| i as usize)
-            .ok_or_else(|| error("AFMergeChange selection must be inside the value"))
-    };
-    let start = index(event.get(js_string!("selStart"), ctx)?)?;
-    let end = index(event.get(js_string!("selEnd"), ctx)?)?;
-    if start > end {
-        return Err(error("AFMergeChange selection is reversed"));
-    }
+    let len = value.len();
+    let start = event.get(js_string!("selStart"), ctx)?.to_number(ctx)?;
+    let end = event.get(js_string!("selEnd"), ctx)?.to_number(ctx)?;
+    // Test the original numbers before truncating: a negative fraction is out of range.
+    let start = if start > 0.0 { start.min(len as f64) as usize } else { 0 };
+    let end = if (0.0..=len as f64).contains(&end) { end as usize } else { len };
     let change = event.get(js_string!("change"), ctx)?.to_string(ctx)?;
-    if value.len().saturating_add(change.len()) > super::xfa::MAX_PAYLOAD / 2 {
-        return Err(error("AFMergeChange input exceeds its text limit"));
+    let merged_len = start.saturating_add(change.len()).saturating_add(len.saturating_sub(end));
+    if merged_len > super::xfa::MAX_PAYLOAD / 2 {
+        return Err(error("AFMergeChange result exceeds its text limit"));
     }
     let before = value.get(..start).ok_or_else(|| error("invalid selection start"))?;
     let after = value.get(end..).ok_or_else(|| error("invalid selection end"))?;
