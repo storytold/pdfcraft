@@ -179,6 +179,8 @@ pub struct PrepareView {
     /// Paste count per destination page: each paste there lands one step further.
     pastes: std::collections::HashMap<usize, u32>,
     gesture: Gesture,
+    /// A plain press on a group member narrows it only if that press ends as a click.
+    narrow_on_release: Option<(String, usize)>,
     outcome: PrepareOutcome,
 }
 
@@ -197,6 +199,11 @@ impl PrepareView {
             }
         }
         names
+    }
+
+    /// Whether `key` is selected: the anchor or one of the fields selected with it.
+    pub(crate) fn contains(&self, key: &(String, usize)) -> bool {
+        self.selected.as_ref() == Some(key) || self.also.contains(key)
     }
 
     pub(crate) fn select(&mut self, key: (String, usize), extend: bool) {
