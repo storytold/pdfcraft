@@ -1219,7 +1219,7 @@ fn form_harness() -> Harness<'static, PdfCraftApp> {
 fn form_fields_rail_marker_follows_the_active_document() {
     let mut h = harness(&[]);
     let marked = |h: &Harness<'static, PdfCraftApp>| {
-        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Form fields").rect();
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Fields").rect();
         h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill.a() > 0 && button.contains(c.center)))
     };
     assert!(!marked(&h), "no form fields on the first tab");
