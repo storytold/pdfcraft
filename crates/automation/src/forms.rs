@@ -448,9 +448,6 @@ impl Automation {
             let f = doc.form.iter().find(|f| &f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
             edits.push(Edit::SetFieldValue { name: name.clone(), value: value_for(f, v)? });
         }
-        // Fields whose formatting the fill is expected to leave in place: already rich, or given rich.
-        let formatted: Vec<&String> =
-            values.iter().filter(|(name, v)| v.is_object() || doc.field_rich_value(name).is_some()).map(|(name, _)| name).collect();
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Fill in form".into(), edits } };
         let mut out = self.apply(a, edit)?;
         out["filled"] = json!(values.len());
@@ -465,14 +462,6 @@ impl Automation {
             })
             .collect();
         let doc = self.doc(a)?;
-        // A value the formatting could not follow (too long to write as rich text, say) is saved
-        // as plain text: said, so the loss of formatting is not silent.
-        cut.extend(
-            formatted
-                .iter()
-                .filter(|name| doc.field_rich_value(name).is_none())
-                .map(|name| json!(format!("form field {name:?}: saved as plain text, its rich text formatting could not be kept"))),
-        );
         // A value the box cuts off at a fixed font size is saved whole but shows only in part:
         // said, not silent (#4018).
         cut.extend(values.keys().filter_map(|name| doc.field_overflow(name).map(|(page, o)| (name, page, o))).map(|(name, page, o)| {

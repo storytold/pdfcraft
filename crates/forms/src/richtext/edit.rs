@@ -3,7 +3,7 @@
 
 use pdfcraft_cos::Document;
 
-use super::{MAX_RICH_BYTES, Run, field_rich_value, parse, to_xhtml};
+use super::{MAX_RICH_BYTES, MAX_RICH_RUNS, MAX_RICH_STYLE_BYTES, Run, field_rich_value, parse, to_xhtml};
 use crate::Field;
 
 /// How [`flat_text`] joins paragraphs.
@@ -45,7 +45,9 @@ pub(crate) fn normalise_breaks(text: &str) -> String {
 /// `runs` edited to say `text`, keeping the formatting: the characters `text` shares with the
 /// runs' plain text at its start and end keep their styles, and the characters between take the
 /// style of the character before them (the first character's when the edit is at the start). A
-/// line break in `text` is a paragraph break. `None` when `text` is over [`MAX_RICH_BYTES`].
+/// line break in `text` is a paragraph break. `None` when `text` is over [`MAX_RICH_BYTES`], or the runs it needs are more than
+/// [`MAX_RICH_RUNS`] or hold more than [`MAX_RICH_STYLE_BYTES`] of font names between them (checked
+/// before each run is built).
 pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
     if text.len() > MAX_RICH_BYTES {
         return None;
@@ -73,6 +75,13 @@ pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
     };
     let style_of = |s: Option<usize>| s.and_then(|i| runs.get(i)).map(|r| r.style.clone()).unwrap_or_default();
     let mut out: Vec<Run> = Vec::new();
+    let mut style_bytes = 0usize;
+    // Charged before a run's style is cloned, so an edit past the limits builds nothing more.
+    let mut charge = |style: &Option<usize>, out: &Vec<Run>| -> bool {
+        let family: usize = style.and_then(|i| runs.get(i)).map_or(0, |r| r.style.family.iter().map(String::len).sum());
+        style_bytes = style_bytes.saturating_add(family);
+        out.len() < MAX_RICH_RUNS && style_bytes <= MAX_RICH_STYLE_BYTES
+    };
     let mut paragraph = 0usize;
     let mut current: Option<Option<usize>> = None;
     let mut break_style = runs.first().map(|_| 0);
@@ -87,6 +96,9 @@ pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
         match out.last_mut() {
             Some(run) if current == Some(s) => run.text.push(*ch),
             _ => {
+                if !charge(&s, &out) {
+                    return None;
+                }
                 out.push(Run { text: ch.to_string(), style: style_of(s), paragraph });
                 current = Some(s);
             }
@@ -94,6 +106,9 @@ pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
     }
     // A last paragraph with no text is one empty run, as `parse` reads it.
     if out.last().is_none_or(|r| r.paragraph < paragraph) {
+        if !charge(&break_style, &out) {
+            return None;
+        }
         out.push(Run { text: String::new(), style: style_of(break_style), paragraph });
     }
     Some(out)

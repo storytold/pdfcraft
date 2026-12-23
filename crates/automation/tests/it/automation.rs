@@ -18046,7 +18046,8 @@ fn form_fill_keeps_rich_text_formatting() {
     // The span holding the untouched word is still bold.
     let at = rv.find("now").unwrap_or(0);
     let span = rv[..at].rfind("<span").map_or("", |open| &rv[open..at]);
-    assert!(span.contains("font-weight:700"), "the untouched word stays bold: {rv}");
+    // The span still open at the word, not an earlier one that closed before it.
+    assert!(span.contains("font-weight:700") && !span.contains("</span>"), "the untouched word stays bold: {rv}");
     let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": "<div>x</div>" } } }));
     assert!(bad.is_err(), "a value that isn't rich text is refused");
 }

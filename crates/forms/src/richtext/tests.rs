@@ -205,3 +205,25 @@ fn a_fill_with_a_second_root_is_refused() {
     assert!(matches!(parse_filled(two, None), Err(RichTextError::MalformedXml(_))));
     assert!(parse_filled("<body><p>first</p></body>", None).is_ok());
 }
+
+/// An unreadable declaration after a readable one is dropped, as CSS does: the earlier value stands.
+#[test]
+fn a_later_unreadable_declaration_keeps_the_earlier_value() {
+    let rt = parse(&body("<p style=\"color:#FF0000;color:bogus\">x</p>"), None).unwrap();
+    assert_eq!(rt[0].style.color, Some([1.0, 0.0, 0.0]));
+    let rt = parse(&body("<p style=\"font-size:12pt;font-size:big\">x</p>"), None).unwrap();
+    assert_eq!(rt[0].style.size_pt, Some(12.0));
+}
+
+/// An edit that would need more runs, or more font-name bytes, than a rich value may hold builds
+/// none of them: `restyle` says `None` rather than allocating the model first.
+#[test]
+fn an_edit_past_the_run_and_style_budgets_builds_nothing() {
+    let plain = parse(&body("<p>x</p>"), None).unwrap();
+    assert!(restyle(&plain, &"x\n".repeat(MAX_RICH_RUNS - 2)).is_some());
+    assert!(restyle(&plain, &"x\n".repeat(MAX_RICH_RUNS + 1)).is_none(), "one run a line, over the run limit");
+    let family = (0..16).map(|i| format!("{i:X}{}", "F".repeat(63))).collect::<Vec<_>>().join(",");
+    let styled = parse(&body(&format!("<p style=\"font-family:{family}\">x</p>")), None).unwrap();
+    assert!(restyle(&styled, &"x\n".repeat(MAX_RICH_STYLE_BYTES / 1024 - 2)).is_some());
+    assert!(restyle(&styled, &"x\n".repeat(MAX_RICH_STYLE_BYTES / 1024 + 1)).is_none(), "1 KiB of font names a run, over the style budget");
+}

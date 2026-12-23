@@ -111,6 +111,10 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// A fill left these text fields (by name) as plain text: they held a rich value, or were
+    /// given one, and the new text could not keep its formatting (too long to write as rich text,
+    /// say).
+    RichTextLost { fields: Vec<String> },
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -130,6 +134,10 @@ impl std::fmt::Display for EditNotice {
                     "{which} {} changed after the background was added, so {own} own white backdrop was not turned back on (it looks the same on white paper)",
                     page_runs(pages)
                 )
+            }
+            EditNotice::RichTextLost { fields } => {
+                let names: Vec<String> = fields.iter().map(|n| format!("{n:?}")).collect();
+                write!(f, "form field {}: saved as plain text, its rich text formatting could not be kept", names.join(", "))
             }
             EditNotice::RedactionElsewhere(e) => elsewhere_text(e, f),
             EditNotice::RedactionIdentification(id) => {

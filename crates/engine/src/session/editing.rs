@@ -1053,7 +1053,39 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
             notices.push(EditNotice::BackdropsLeftOff { pages });
         }
     }
+    let lost = crate::doc_state::guard_logged("listing the rich text a fill lost", || rich_text_lost(edit, prev, next)).unwrap_or_default();
+    if !lost.is_empty() {
+        notices.push(EditNotice::RichTextLost { fields: lost });
+    }
     notices
+}
+
+/// The names of the text fields `edit` filled (in a batch too) that held a rich value in `prev`,
+/// or were given one, and hold none in `next`.
+fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<String> {
+    use pdfcraft_forms::{FieldKind, FieldValue, richtext::field_rich_value};
+    fn filled<'a>(edit: &'a Edit, out: &mut Vec<(&'a str, bool)>) {
+        match edit {
+            Edit::SetFieldValue { name, value } => out.push((name, matches!(value, FieldValue::Rich(_)))),
+            Edit::Batch { edits, .. } => edits.iter().for_each(|e| filled(e, out)),
+            _ => {}
+        }
+    }
+    let mut names = Vec::new();
+    filled(edit, &mut names);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let (before, after) = (pdfcraft_forms::fields(prev), pdfcraft_forms::fields(next));
+    let mut lost: Vec<String> = Vec::new();
+    for (name, given) in names {
+        let Some(old) = before.iter().find(|f| f.name == name && f.kind == FieldKind::Text) else { continue };
+        let Some(new) = after.iter().find(|f| f.name == name && f.kind == FieldKind::Text) else { continue };
+        if (given || field_rich_value(prev, old).is_some()) && field_rich_value(next, new).is_none() && !lost.iter().any(|n| n == name) {
+            lost.push(name.to_owned());
+        }
+    }
+    lost
 }
 
 #[cfg(test)]

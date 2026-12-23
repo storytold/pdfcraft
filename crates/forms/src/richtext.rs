@@ -334,7 +334,10 @@ fn parse_declarations(s: &str, ignored: &mut Vec<String>) -> Style {
 
 fn set<T>(slot: &mut Option<T>, value: Option<T>) -> bool {
     let read = value.is_some();
-    *slot = value;
+    // An unreadable declaration is dropped, as CSS does: an earlier readable one stands.
+    if read {
+        *slot = value;
+    }
     read
 }
 

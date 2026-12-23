@@ -195,8 +195,10 @@ impl TextBox {
         if self.fits(after) {
             return (after.to_string(), p + inserted.len());
         }
-        // The longest of the insertion's first `from..=to` characters that fits, halving: in one
-        // font a longer text is never narrower. `None` when even `from` doesn't fit.
+        // The longest of the insertion's first `from..=to` characters that fits, halving. In plain
+        // text a longer one is never narrower; with rich text an inserted character that takes
+        // a smaller style can narrow it, so this may keep a little less than the most that fits (never
+        // more). `None` when even `from` doesn't fit.
         let longest = |from: usize, to: usize| -> Option<usize> {
             if from > to || !self.fits(&with(from)) {
                 return None;
