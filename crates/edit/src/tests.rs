@@ -5924,6 +5924,73 @@ fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
     assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
 }
 
+/// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
+/// ancestor clip. Both pictures intersect the BBox's bounds, but the first is outside its shape.
+fn pictures_inside_sheared_form(nested: bool, page_clip: &str) -> Document {
+    let art = "q 20 0 -15 15 -75 80 cm /Photo Do Q q 20 0 0 15 10 40 cm /Photo Do Q";
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R >> >> >>",
+        &stream("", &format!("{page_clip} /Outer Do")),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /Nested 6 0 R >> >>", "/Nested Do"),
+        &stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 1 1 100 100] /Resources << /XObject << /Inner 7 0 R /Photo 8 0 R >> >>",
+            if nested { "/Inner Do" } else { art },
+        ),
+        &stream("/Type /XObject /Subtype /Form /BBox [-100 -100 200 200] /Resources << /XObject << /Photo 8 0 R >> >>", art),
+        &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "A"),
+    ])
+}
+
+/// #10318: the corner of a sheared Form's bounding rectangle is not part of its BBox clip.
+#[test]
+fn reading_images_form_bbox_rejects_a_clipped_away_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "the bounds alone do not reject this picture");
+        // This maps to [-80, 90] in the sheared Form: outside [0, 0, 100, 100].
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an invisible picture is not selectable");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_keeps_a_visible_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: a visible photo inside every Form remains selectable");
+        assert!(pictures.iter().all(|picture| !picture.has_editor_crop()), "a Form BBox is not an editor crop");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_preserves_an_exact_ancestor_clip() {
+    let pictures = images::reading_images(&pictures_inside_sheared_form(true, "0 0 600 800 re 160 140 10 15 re W* n"), 0).unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert!(!pictures[1].contains([165.0, 147.0]), "the ancestor's even-odd hole still clips the photo");
+    assert!(pictures[1].contains([156.0, 142.0]), "a visible corner outside the hole remains selectable");
+}
+
+/// #10318: resolving the BBox array is not enough; each coordinate may also be indirect.
+#[test]
+fn reading_images_form_bbox_resolves_indirect_coordinates() {
+    for nested in [false, true] {
+        let mut doc = pictures_inside_sheared_form(nested, "");
+        let zero = Object::Ref(doc.add(Object::Int(0)));
+        let hundred = Object::Ref(doc.add(Object::Int(100)));
+        let bbox = Object::Array(vec![zero.clone(), zero, hundred.clone(), hundred]);
+        let bbox = Object::Ref(doc.add(bbox));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"BBox".to_vec(), bbox)).unwrap();
+        let pictures = images::reading_images(&reopen(&doc), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "indirect coordinates keep the bounding clip");
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an indirect BBox keeps its exact clip too");
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: the visible photo stays selectable");
+    }
+}
+
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
 /// to call `BezPath`'s `line_to`/`curve_to`/`close_path` on an empty path, which panics by contract,
 /// taking `object_list`, `page_images` and the Office export's image walk down with it (#3581).
