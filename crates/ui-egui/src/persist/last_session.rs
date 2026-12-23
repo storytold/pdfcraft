@@ -7,6 +7,7 @@ use craft::platform::session::{self, MAX_DOCUMENTS, Session, SessionDocument};
 use crate::{PdfCraftApp, TabGroupId, panes::Place};
 
 /// A file can join a group that already exists, or create one shared with other session opens.
+#[derive(Clone)]
 pub(crate) enum OpenGroup {
     Existing((TabGroupId, Place)),
     #[cfg(not(target_arch = "wasm32"))]
