@@ -441,6 +441,57 @@ fn texts_of(app: &PdfCraftApp, view: usize) -> Vec<String> {
         .collect()
 }
 
+/// A text box being typed on page `page` (0-based) of the first document.
+fn type_text_box(r: &mut Rig, page: usize) {
+    let draft = pdfcraft_ui_egui::TextDraft::new(page, None, [20.0, 200.0, 180.0, 220.0], "Typed".into(), Default::default());
+    r.state_mut().views[0].session.content.draft = Some(draft);
+}
+
+/// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
+/// can delete the pages it took, so there the text would be gone from both documents.
+#[test]
+fn split_extract_and_office_export_include_the_text_box_still_being_typed() {
+    let by_page = pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1));
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().split_active(&ctx, &by_page);
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    let part = h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).expect("the first part is written");
+    let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+    let text = PageRenderer::new(Arc::new(part), Default::default()).render(request).text.unwrap().plain_text();
+    assert!(text.contains("Typed"), "Split: {text}");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions { delete: true, ..Default::default() });
+    assert_eq!(pages(h.state(), 0), 1, "the extracted page is deleted");
+    assert!(texts_of(h.state(), 1)[0].contains("Typed"), "Extract");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    h.answer(Picked::Paths(vec!["/out/doc0.html".into()]));
+    let html = h.files.file(std::path::Path::new("/out/doc0.html")).expect("the HTML is written");
+    assert!(String::from_utf8_lossy(&html).contains("Typed"), "HTML");
+}
+
+/// Text the document refuses stops Split before it asks for a folder, and stays in its box.
+#[test]
+fn split_stops_over_refused_text_and_keeps_it() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    // The document has two pages, so text for a tenth page is refused.
+    type_text_box(&mut h, 9);
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+    assert_eq!(h.files.open(), 0, "no folder is asked for");
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+}
+
 /// #3593: Extract pages takes page ranges typed in its Pages field, in the order typed, each page
 /// once; left empty, it takes the selected pages as before. A range it can't use is refused, with
 /// the Extract button off.
