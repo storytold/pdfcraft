@@ -350,6 +350,14 @@ impl PdfCraftApp {
         }
 
         let d = &mut self.print_draft;
+        if let Some(target_printer) = action.strip_prefix(body::COMPAT_ACTION_PREFIX) {
+            d.accept_compat_recovery(target_printer);
+            return;
+        }
+        if let Some(target_printer) = action.strip_prefix(body::COMPAT_CLEAR_PREFIX) {
+            d.clear_compat_as_image(target_printer);
+            return;
+        }
         match action {
             "custom" => {
                 d.custom_new = match d.custom_new {

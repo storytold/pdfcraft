@@ -168,6 +168,13 @@ pub struct PrintDraft {
     pub driver_choices: std::collections::BTreeMap<String, String>,
     /// Settings for this draft only, never persisted with printer setups.
     pub driver_settings: Option<PrivateDriverSettings>,
+    /// Compatibility recovery offered after a Windows print job fails with an interface/DXGI error
+    /// (#8527): `(job_ticket, printer_name, error_message)`. Never triggers a silent retry.
+    pub compat_recovery: Option<(u64, String, String)>,
+    /// Highest print job ticket that succeeded or had its compatibility recovery accepted per
+    /// printer in this session, so an older failing job finishing out of order does not resurface
+    /// stale compatibility recovery (#8527).
+    pub compat_last_success_ticket: std::collections::BTreeMap<String, u64>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
@@ -191,6 +198,11 @@ pub struct PrintDraft {
     /// The paper, sizing and two-sided choice each printer was last printed with, the printer
     /// printed to last first; kept across restarts (#2001).
     pub setups: Vec<(String, PrinterSetup)>,
+    /// Printers with per-printer `Print as image` compatibility mode enabled (#8527). Kept
+    /// separate from [`Self::as_image`] (the manual global preference, #6392) and [`Self::setups`]
+    /// so enabling compatibility mode never alters `last_printer` recency, layout settings, or
+    /// manual global choices.
+    pub compat_as_image_printers: Vec<String>,
 }
 
 impl Default for PrintDraft {
@@ -241,6 +253,8 @@ impl Default for PrintDraft {
             driver_options: None,
             driver_choices: Default::default(),
             driver_settings: None,
+            compat_recovery: None,
+            compat_last_success_ticket: Default::default(),
             show_driver_options: false,
             driver_error: None,
             driver_settings_error: None,
@@ -251,6 +265,7 @@ impl Default for PrintDraft {
             papers_loading: None,
             two_sided: Default::default(),
             setups: Vec::new(),
+            compat_as_image_printers: Vec::new(),
         }
     }
 }
@@ -494,11 +509,87 @@ impl PrintDraft {
         setups::record(&mut self.setups, &printer, setup);
     }
 
+    /// Record compatibility mode (`Print as image`) specifically for `printer` without touching
+    /// [`Self::setups`], `last_printer` recency, or the manual global [`Self::as_image`] (#8527).
+    pub fn remember_compat_as_image(&mut self, printer: &str) {
+        if printer.trim().is_empty() || printer.len() > setups::MAX_NAME_BYTES {
+            return;
+        }
+        self.compat_as_image_printers.retain(|name| !setups::printer_name_eq(name, printer));
+        self.compat_as_image_printers.insert(0, printer.to_string());
+        self.compat_as_image_printers.truncate(setups::MAX_PRINTERS);
+    }
+
+    /// Turn off per-printer compatibility mode (`Print as image`) for `target_printer` when it is
+    /// the currently selected printer, without modifying the global manual [`Self::as_image`]
+    /// preference (#8527).
+    pub fn clear_compat_as_image(&mut self, target_printer: &str) -> bool {
+        let Some(current) = self.printer.as_deref() else { return false };
+        if !setups::printer_name_eq(current, target_printer) {
+            return false;
+        }
+        let before = self.compat_as_image_printers.len();
+        self.compat_as_image_printers.retain(|name| !setups::printer_name_eq(name, target_printer));
+        self.compat_as_image_printers.len() != before
+    }
+
+    /// Accept the pending compatibility recovery for `target_printer`, enabling per-printer
+    /// compatibility mode and advancing its ticket high-water mark so an older slower vector job
+    /// finishing afterwards does not reopen the same recovery offer (#8527).
+    pub fn accept_compat_recovery(&mut self, target_printer: &str) -> bool {
+        let Some((failed_ticket, failed_printer)) =
+            self.compat_recovery.as_ref().and_then(|(ticket, p, _)| setups::printer_name_eq(p, target_printer).then(|| (*ticket, p.clone())))
+        else {
+            return false;
+        };
+        self.compat_recovery = None;
+        self.remember_compat_as_image(&failed_printer);
+        let key = setups::printer_name_key(&failed_printer);
+        let entry = self.compat_last_success_ticket.entry(key).or_insert(failed_ticket);
+        *entry = (*entry).max(failed_ticket);
+        true
+    }
+
+    /// Record a successful print job for `printer` at `ticket`, advancing its high-water mark and
+    /// clearing any compatibility recovery for that printer from an earlier or equal ticket (#8527).
+    pub fn record_print_success(&mut self, ticket: u64, printer: &str) {
+        if !printer.trim().is_empty() {
+            let key = setups::printer_name_key(printer);
+            let entry = self.compat_last_success_ticket.entry(key).or_insert(ticket);
+            *entry = (*entry).max(ticket);
+        }
+        if self.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| setups::printer_name_eq(p, printer) && ticket >= *failed_ticket) {
+            self.compat_recovery = None;
+        }
+    }
+
+    /// Record a compatibility-eligible print failure for `printer` at `ticket` (#8527). Returns
+    /// `false` if compatibility mode is already enabled for `printer`, a newer or equal job has
+    /// already succeeded or had its recovery accepted on `printer`, or a newer recovery is
+    /// already pending.
+    pub fn record_compat_failure(&mut self, ticket: u64, printer: &str, error: String) -> bool {
+        if printer.trim().is_empty() {
+            return false;
+        }
+        if self.compat_as_image_printers.iter().any(|name| setups::printer_name_eq(name, printer)) {
+            return false;
+        }
+        let key = setups::printer_name_key(printer);
+        if self.compat_last_success_ticket.get(&key).is_some_and(|&ok_ticket| ok_ticket >= ticket) {
+            return false;
+        }
+        if self.compat_recovery.as_ref().is_some_and(|(prev_ticket, _, _)| ticket < *prev_ticket) {
+            return false;
+        }
+        self.compat_recovery = Some((ticket, printer.to_string(), error));
+        true
+    }
+
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
-    /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
-    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
-    /// gives back. A custom paper taken off the list since leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints in
+    /// order: Reverse pages is the printer's own, so it doesn't follow the last printer to the
+    /// next. While Label holds the label stock, the printer's paper is what leaving Label gives
+    /// back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
         self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
@@ -519,9 +610,8 @@ impl PrintDraft {
         self.sheet = 0;
     }
 
-    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
-    /// the other remembered choices carry over from the session, but this one starts over with
-    /// each job, so the printer's own is what it opens with.
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time: the
+    /// other remembered choices carry over from the session (#6392).
     pub fn apply_setup_reverse(&mut self) {
         self.reverse = self.remembered_reverse();
     }
@@ -531,6 +621,19 @@ impl PrintDraft {
     fn remembered_reverse(&self) -> bool {
         let Some(printer) = self.printer.as_deref() else { return false };
         self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
+    }
+
+    /// Whether the chosen printer has per-printer compatibility mode (`Print as image`, #8527)
+    /// enabled. Save as PDF (`None`) always returns `false`.
+    pub fn printer_uses_compat_as_image(&self) -> bool {
+        let Some(printer) = self.printer.as_deref() else { return false };
+        self.compat_as_image_printers.iter().any(|name| setups::printer_name_eq(name, printer))
+    }
+
+    /// Effective `Print as image` state for the selected destination: true if either the manual
+    /// global preference (#6392) or the selected printer's compatibility mode (#8527) is enabled.
+    pub fn effective_as_image(&self) -> bool {
+        self.as_image || self.printer_uses_compat_as_image()
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
@@ -615,7 +718,7 @@ impl PrintDraft {
     /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
     /// and white when colours print as black (which prints as image by itself).
     fn raster(&self) -> Option<print::Raster> {
-        (self.as_image || self.black_only).then_some(print::Raster {
+        (self.effective_as_image() || self.black_only).then_some(print::Raster {
             dpi: self.dpi,
             grayscale: self.grayscale,
             black_only: self.black_only,

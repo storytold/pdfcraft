@@ -340,22 +340,31 @@ impl Session {
         Ok(Arc::unwrap_or_clone(bytes))
     }
 
+    /// The effective raster configuration [`Session::print_pdf`] / [`Session::print_pdf_marked`]
+    /// uses for `id` with `settings`: `Some(_)` when the caller requested rasterization
+    /// (`Print as image`, `Print colours as black`, app-managed colour) or when the document's
+    /// permissions allow only low-resolution printing (ISO 32000-2 Table 22, bit 12 clear).
+    pub fn effective_print_raster(&self, id: DocId, settings: &print::Settings) -> Option<print::Raster> {
+        let doc = self.get(id)?;
+        if doc.permissions().is_some_and(|p| !p.print_high_quality()) {
+            return Some(print::Raster {
+                dpi: settings.raster.as_ref().map_or(LOW_RESOLUTION_PRINT_DPI, |r| r.dpi.min(LOW_RESOLUTION_PRINT_DPI)),
+                grayscale: settings.raster.as_ref().is_some_and(|r| r.grayscale),
+                black_only: settings.raster.as_ref().is_some_and(|r| r.black_only),
+                colour: settings.raster.as_ref().and_then(|r| r.colour.clone()),
+            });
+        }
+        settings.raster.clone()
+    }
+
     fn print_pdf_marked_unchecked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
         }
-        // Table 22, bit 12 clear: only a low-level representation may be printed, so the pages
-        // always go as pictures, at no more than the low resolution.
-        let low_res = doc.permissions().is_some_and(|p| !p.print_high_quality()).then(|| print::Raster {
-            dpi: settings.raster.as_ref().map_or(LOW_RESOLUTION_PRINT_DPI, |r| r.dpi.min(LOW_RESOLUTION_PRINT_DPI)),
-            grayscale: settings.raster.as_ref().is_some_and(|r| r.grayscale),
-            black_only: settings.raster.as_ref().is_some_and(|r| r.black_only),
-            colour: settings.raster.as_ref().and_then(|r| r.colour.clone()),
-        });
         // Print as image: the pages used become pictures first, then the picture document is
         // imposed in their place (its page k is the k-th distinct source page used).
-        if let Some(raster) = low_res.as_ref().or(settings.raster.as_ref()) {
+        if let Some(raster) = self.effective_print_raster(id, settings) {
             if marks.is_some() {
                 return Err(EditError::Print(MARKS_AS_PICTURES.into()));
             }
@@ -365,7 +374,7 @@ impl Session {
                     distinct.push(p);
                 }
             }
-            let bytes = print_raster::rasterize(doc, &distinct, raster, settings.content).map_err(EditError::Print)?;
+            let bytes = print_raster::rasterize(doc, &distinct, &raster, settings.content).map_err(EditError::Print)?;
             let pictures = pdfcraft_cos::Document::open(Arc::new(bytes)).map_err(|e| EditError::Print(e.to_string()))?;
             let remapped = print::Settings {
                 pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),

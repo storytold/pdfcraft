@@ -21,7 +21,7 @@ mod sheet;
 
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 pub use setups::PrinterSetup;
-pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
+pub(crate) use setups::{from_json as setups_from_json, printer_name_eq, sanitize_compat_printers, to_json as setups_to_json};
 
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
 /// the UI thread); further pages print whole.
@@ -85,6 +85,9 @@ pub(crate) struct RunningPrint {
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
     pub(crate) count: Arc<super::job_count::JobCount>,
+    /// Whether this job actually went through rasterization (via `Print as image`,
+    /// `Print colours as black`, app-managed colour, or low-resolution-only print permissions).
+    pub(crate) was_rasterized: bool,
 }
 
 /// The Print dialog's work in the background: the printer list, the per-printer reads and the
@@ -457,7 +460,7 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            self.report_print_job(finished.ticket, &finished.printer, finished.was_rasterized, done.result);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -524,11 +527,37 @@ impl PdfCraftApp {
         queue.submit(name, Priority::VISIBLE, move |_| pdfcraft_engine::guard(|| source(&asked)).unwrap_or(None));
     }
 
+    /// Whether a spooler error looks like a Windows DXGI / print-control compatibility failure
+    /// (#8527). Matches language-independent tokens so localized OS messages are recognized,
+    /// without matching generic `E_FAIL` (`0x80004005`) on its own (e.g. "Access is denied").
+    pub(crate) fn is_compat_print_error(error: &str) -> bool {
+        let lower = error.to_ascii_lowercase();
+        let has_print_control_context = lower.contains("dxgi print context error") || lower.contains("failed to close print control");
+        let has_nointerface = lower.contains("0x80004002");
+        has_print_control_context || has_nointerface
+    }
+
     /// Report the outcome of a finished print job to the user.
-    fn report_print_job(&mut self, printer: &str, result: Result<String, String>) {
+    fn report_print_job(&mut self, ticket: u64, printer: &str, was_rasterized: bool, result: Result<String, String>) {
         match result {
-            Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
-            Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)])),
+            Ok(msg) => {
+                self.print_draft.record_print_success(ticket, printer);
+                if msg.is_empty() {
+                    self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)]));
+                } else {
+                    self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)]));
+                }
+            }
+            Err(e) if !was_rasterized && !printer.is_empty() && Self::is_compat_print_error(&e) => {
+                if self.print_draft.record_compat_failure(ticket, printer, e.clone()) {
+                    self.notify_fmt(
+                        "Couldn't print to {printer} ({error}). Check the printer queue before printing again; you can open Print to try Print as image for this printer.",
+                        &[("printer", printer), ("error", &e)],
+                    );
+                } else {
+                    self.notify_error(e);
+                }
+            }
             Err(e) => self.notify_error(e),
         }
     }
@@ -563,6 +592,7 @@ impl PdfCraftApp {
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
+        let was_rasterized = self.session.effective_print_raster(id, &settings).is_some();
         let name = doc.name.clone();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
@@ -581,7 +611,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, was_rasterized)
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -597,7 +627,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, was_rasterized: bool) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -623,16 +653,16 @@ impl PdfCraftApp {
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
+        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, was_rasterized });
         self.show_print_progress(&printer, None);
         Ok(PrintStart::Sent)
     }
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, was_rasterized: bool) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg));
+        self.report_print_job(0, &printer, was_rasterized, Ok(msg));
         Ok(PrintStart::Sent)
     }
 
@@ -996,7 +1026,7 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone() });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), was_rasterized: false });
         app.show_print_progress("Office", None);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
         assert!(!cancellable);
@@ -1022,7 +1052,12 @@ mod tests {
         assert!(posted.last().is_some_and(|m| m.contains("Office")), "it names the printer: {posted:?}");
 
         // A job the spooler refuses ends its card too, and says why.
-        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.running.push(RunningPrint {
+            ticket: 1,
+            printer: "Office".into(),
+            count: Arc::new(crate::JobCount::default()),
+            was_rasterized: false,
+        });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
         app.poll_print();

@@ -15,7 +15,7 @@ use crate::print_paper::is_paper_name;
 pub const MAX_PRINTERS: usize = 32;
 /// A longer printer name in the settings file is refused (CUPS and Windows queue names are far
 /// shorter).
-const MAX_NAME_BYTES: usize = 1024;
+pub(super) const MAX_NAME_BYTES: usize = 1024;
 
 /// The paper, sizing, two-sided and page order choices a printer was last printed with.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +29,34 @@ pub struct PrinterSetup {
     pub duplex: Option<Duplex>,
     /// Reverse pages: last page first, for a printer that stacks its output face up.
     pub reverse: bool,
+}
+
+/// Canonical case-insensitive key for comparing printer queue names across Windows and CUPS
+/// (handles Unicode casing while callers preserve the original name for display/storage).
+pub fn printer_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Whether two printer queue names refer to the same queue, ignoring leading/trailing
+/// whitespace and Unicode letter case.
+pub fn printer_name_eq(a: &str, b: &str) -> bool {
+    printer_name_key(a) == printer_name_key(b)
+}
+
+/// Keep at most [`MAX_PRINTERS`] unique, non-empty printer names within [`MAX_NAME_BYTES`]
+/// for the per-printer `Print as image` compatibility list (#8527).
+pub fn sanitize_compat_printers(printers: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in printers {
+        if out.len() >= MAX_PRINTERS {
+            break;
+        }
+        if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || out.iter().any(|existing| printer_name_eq(existing, name)) {
+            continue;
+        }
+        out.push(name.clone());
+    }
+    out
 }
 
 /// Put `setup` first for `printer`, replacing what it had, and drop the oldest past
@@ -124,6 +152,18 @@ mod tests {
             entry["reverse"] = bad;
             assert_eq!(from_json(&serde_json::json!([entry])), Some(Vec::new()), "{entry}");
         }
+    }
+
+    #[test]
+    fn sanitize_compat_printers_filters_and_bounds_entries() {
+        let oversized = "x".repeat(MAX_NAME_BYTES + 1);
+        let mut input = vec!["".to_string(), "Shared".into(), oversized, "Shared".into(), "Local".into()];
+        input.extend((0..MAX_PRINTERS * 2).map(|i| format!("Q{i}")));
+        let sanitized = sanitize_compat_printers(&input);
+        assert_eq!(sanitized.len(), MAX_PRINTERS);
+        assert_eq!(sanitized[0], "Shared");
+        assert_eq!(sanitized[1], "Local");
+        assert_eq!(sanitized[2], "Q0");
     }
 
     #[test]

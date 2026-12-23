@@ -174,6 +174,7 @@ impl PdfCraftApp {
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
+            compat_as_image_printers: Some(d.compat_as_image_printers.clone()),
             duplex: Some(print_names::duplex(d.duplex).to_string()),
             grayscale: Some(d.grayscale),
             collate: Some(d.collate),
@@ -457,6 +458,9 @@ impl PdfCraftApp {
         }
         if let Some(setups) = parsed(&p.print_printers).and_then(|v| crate::print_ui::setups_from_json(&v)) {
             self.print_draft.setups = setups;
+        }
+        if let Some(printers) = &p.compat_as_image_printers {
+            self.print_draft.compat_as_image_printers = crate::print_ui::sanitize_compat_printers(printers);
         }
         // The Print dialog's remembered choices (#2001). Settings are untrusted: an unknown name
         // or a scale outside the dialog's range keeps the default. The scale is applied before the

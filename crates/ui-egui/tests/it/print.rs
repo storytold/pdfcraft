@@ -2129,3 +2129,473 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+#[test]
+fn compat_recovery_saves_as_image_for_failed_printer_without_retrying() {
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let c = calls.clone();
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(move |_pdf, job| {
+        let name = job.printer.clone().unwrap_or_default();
+        c.lock().unwrap().push(name);
+        Err("DXGI print context error: Failed to close print control: Esta interface não é suportada (0x80004005)".into())
+    }));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(calls.lock().unwrap().as_slice(), ["Shared"], "job failed once without retrying");
+    assert_eq!(
+        h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()),
+        Some("Shared"),
+        "localized 0x80004005 error triggers compatibility recovery"
+    );
+
+    // Reopen Print and switch to another printer before accepting recovery: the recovery must
+    // remember `as_image = true` for the printer whose job failed ("Shared"), not "Local".
+    h.reopen();
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(h.has_note("note.compat_recovery"), "recovery notice is visible in the Print dialog");
+    assert!(h.query_by_label_contains("Printing to Shared failed").is_some(), "recovery notice is exposed to accessibility");
+    assert!(h.query_by_role_and_label(Role::Button, "Print as image").is_some(), "recovery button exposes Button role and 'Print as image' label");
+    h.action("compat.as_image:Shared");
+    h.settle();
+
+    assert_eq!(calls.lock().unwrap().len(), 1, "clicking recovery never resubmits the job");
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert!(!h.state().print_draft.as_image, "manual global Print as image stays off");
+    assert!(!h.state().print_draft.effective_as_image(), "Local stays in vector mode");
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared"]);
+
+    // Switching to Shared enables effective Print as image and shows the compatibility notice.
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    assert!(!h.state().print_draft.as_image, "manual global Print as image is still off");
+    assert!(h.has_note("note.compat_mode"), "compatibility notice is shown for Shared");
+    assert!(h.query_by_label_contains("Compatibility mode is on for this printer").is_some(), "compatibility notice is exposed to accessibility");
+
+    // Switching to Save as PDF or Local leaves Shared's compatibility mode behind; returning to Shared restores it.
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.effective_as_image(), "Save as PDF uses vector mode");
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.effective_as_image(), "Shared restores remembered compatibility mode");
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(!h.state().print_draft.effective_as_image(), "Local uses vector mode");
+
+    // Manually unchecking Print as image on Shared removes Shared from compatibility mode permanently.
+    h.pick(Some("Shared"));
+    h.settle();
+    h.set("as_image", json!(false));
+    h.settle();
+    assert!(!h.state().print_draft.effective_as_image());
+    assert!(!h.has_note("note.compat_mode"), "unchecking Print as image hides the compatibility notice");
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty(), "Shared is removed from compat list");
+
+    // Switching away and back to Shared stays in vector mode.
+    h.pick(Some("Local"));
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(!h.state().print_draft.effective_as_image(), "Shared stays off after user turned compatibility mode off");
+}
+
+#[test]
+fn manual_as_image_persists_across_printers_without_compat_notice() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Alpha", true), printer("Beta", false)]));
+    let _sent = record_spooler(&mut h);
+
+    h.open();
+    h.settle();
+    h.pick(Some("Alpha"));
+    h.settle();
+    h.set("as_image", json!(true));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(!h.has_note("note.compat_mode"), "manual Print as image must not show compatibility notice");
+
+    // Print to Alpha: manual choice stays manual, not saved as Alpha-only compatibility mode.
+    h.ok();
+    h.run_print();
+    h.reopen();
+    h.settle();
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+    assert!(!h.has_note("note.compat_mode"), "Alpha still does not show compatibility notice after printing");
+
+    // Switching to Beta and Save as PDF keeps manual Print as image enabled (#6392).
+    h.pick(Some("Beta"));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(!h.has_note("note.compat_mode"));
+
+    h.pick(None);
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(!h.has_note("note.compat_mode"));
+}
+
+#[test]
+fn compat_recovery_preserves_last_printer_recency_and_layout() {
+    use pdfcraft_engine::print::spool::Duplex;
+
+    let printers_list = vec![craft::print::ui::Printer::new("Shared").is_default(true), craft::print::ui::Printer::new("Local")];
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, job| {
+        if job.printer.as_deref() == Some("Shared") { Err("DXGI print context error: (0x80004005)".into()) } else { Ok(String::new()) }
+    }));
+
+    // Print fails on Shared, then succeeds on Local with reverse=true and duplex=LongEdge.
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Shared"));
+
+    h.reopen();
+    h.pick(Some("Local"));
+    h.settle();
+    h.set("reverse", json!(true));
+    h.set("duplex", json!("long_edge"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.last_printer(&printers_list).map(|p| p.name.as_str()), Some("Local"));
+
+    // Accept recovery for Shared while Local is the most recently printed-to printer.
+    h.reopen();
+    h.settle();
+    h.action("compat.as_image:Shared");
+    h.settle();
+
+    assert_eq!(h.state().print_draft.last_printer(&printers_list).map(|p| p.name.as_str()), Some("Local"), "last_printer stays Local");
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared"]);
+    // Switching to Shared must not inherit Local's reverse or duplex settings.
+    h.pick(Some("Shared"));
+    h.settle();
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(h.has_note("note.compat_mode"));
+    assert!(!h.state().print_draft.reverse, "Shared must not inherit Local's reverse setting");
+
+    // If another printer fails later while Shared is selected, Shared's compat_mode notice remains visible.
+    h.state_mut().print_draft.compat_recovery = Some((99, "Local".into(), "0x80004005".into()));
+    h.settle();
+    assert!(h.has_note("note.compat_recovery"));
+    assert!(h.has_note("note.compat_mode"), "compat_mode notice remains visible alongside another printer's recovery");
+    h.state_mut().print_draft.compat_recovery = None;
+
+    // Restarting still preselects Local as the most recent printer, while remembering Shared's compat mode.
+    let mut r = harness_restarted(h.state().settings_snapshot());
+    r.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+    r.open();
+    r.settle();
+    assert_eq!(r.destination(), Destination::Printer("Local".into()));
+    assert!(!r.state().print_draft.effective_as_image(), "Local stays in vector mode after restart");
+    assert_eq!(r.state().print_draft.duplex, Some(Duplex::LongEdge));
+    r.pick(Some("Shared"));
+    r.settle();
+    assert!(r.state().print_draft.effective_as_image(), "Shared keeps compat mode after restart");
+}
+
+#[test]
+fn compat_mode_does_not_leak_on_receive_list_fallback_or_restart() {
+    let show_shared = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = show_shared.clone();
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(move || {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            vec![printer("Shared", true), printer("Local", false)]
+        } else {
+            vec![printer("Local", true)]
+        }
+    }));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.state_mut().print_draft.remember_compat_as_image("Shared");
+    assert!(h.state().print_draft.effective_as_image());
+    assert!(!h.state().print_draft.as_image);
+
+    // Snapshot while Shared (compat enabled) is active, then restart where only Local is offered.
+    let saved = h.state().settings_snapshot();
+    let mut r = harness_restarted(saved);
+    r.state_mut().printer_source = Some(Arc::new(|| vec![printer("Local", true)]));
+    r.open();
+    r.settle();
+    assert_eq!(r.destination(), Destination::Printer("Local".into()));
+    assert!(!r.state().print_draft.as_image, "restart must not promote compat mode into manual global as_image");
+    assert!(!r.state().print_draft.effective_as_image(), "Local must not inherit Shared's compat mode after restart");
+    assert_eq!(r.state().print_draft.compat_as_image_printers, ["Shared"]);
+
+    // Also verify live refresh (`receive_list`) falling back from Shared to Local.
+    show_shared.store(false, std::sync::atomic::Ordering::Relaxed);
+    h.reopen();
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Local".into()));
+    assert!(!h.state().print_draft.effective_as_image(), "receive_list fallback to Local must not inherit Shared's compat mode");
+    assert!(!h.state().print_draft.as_image);
+}
+
+#[test]
+fn stale_compat_recovery_action_is_ignored_when_newer_failure_replaces_it() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: (0x80004005)".into())));
+
+    // First Shared fails, then Local fails (replacing compat_recovery).
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Shared"));
+
+    h.reopen();
+    h.pick(Some("Local"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Local"));
+
+    // Firing the stale action for Shared must be ignored and leave Local's recovery intact.
+    h.reopen();
+    h.settle();
+    h.action("compat.as_image:Shared");
+    h.settle();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Local"));
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+}
+
+#[test]
+fn out_of_order_print_completions_are_symmetric_for_compat_recovery() {
+    use pdfcraft_ui_egui::PrintDraft;
+
+    // Order 1: ticket 0 fails on Shared, then ticket 1 succeeds on Shared -> recovery cleared.
+    let mut d1 = PrintDraft::default();
+    assert!(d1.record_compat_failure(0, "Shared", "0x80004005".into()));
+    d1.record_print_success(1, "Shared");
+    assert!(d1.compat_recovery.is_none());
+
+    // Order 2 (reverse): ticket 1 succeeds on Shared first, then ticket 0 fails -> suppressed.
+    let mut d2 = PrintDraft::default();
+    d2.record_print_success(1, "Shared");
+    assert!(!d2.record_compat_failure(0, "Shared", "0x80004005".into()));
+    assert!(d2.compat_recovery.is_none());
+
+    // A newer failure (ticket 2) after ticket 1 succeeded is still offered.
+    assert!(d2.record_compat_failure(2, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((2, "Shared")));
+
+    // An older failure (ticket 0) cannot overwrite ticket 2's recovery.
+    assert!(!d2.record_compat_failure(0, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((2, "Shared")));
+
+    // Success on Local (ticket 5) does not suppress a newer failure on Shared (ticket 3).
+    d2.record_print_success(5, "Local");
+    assert!(d2.record_compat_failure(3, "Shared", "0x80004005".into()));
+    assert_eq!(d2.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
+}
+
+#[test]
+fn compat_recovery_is_not_offered_when_job_already_ran_as_image_or_on_bare_e_fail() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    // Bare E_FAIL (0x80004005) without DXGI / print-control context must not trigger recovery.
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("Access is denied (0x80004005)".into())));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "bare E_FAIL 0x80004005 must not offer Print as image");
+
+    // A DXGI print-control error on a job that already ran with Print as image must not offer it again.
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: Failed to close print control (0x80004005)".into())));
+    h.reopen();
+    h.settle();
+    h.set("as_image", json!(true));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "job already running as_image must not offer Print as image");
+
+    // A DXGI print-control error when black_only already rasterized the job must not offer Print as image.
+    h.reopen();
+    h.settle();
+    h.set("as_image", json!(false));
+    h.set("black_only", json!(true));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "job already rasterized via black_only must not offer Print as image");
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+
+    // A document restricted to low-resolution printing (Table 22 bit 12 clear) already prints as
+    // pictures, so a DXGI print-control error must not offer Print as image even with as_image=false and black_only=false.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let low_res_bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let mut low_res = rig_on(ScriptedFiles::new(), move |app| {
+        app.open_bytes(&egui::Context::default(), "low-res.pdf", None, low_res_bytes).unwrap();
+    });
+    low_res.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    low_res.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: Failed to close print control (0x80004005)".into())));
+    low_res.open();
+    low_res.settle();
+    low_res.pick(Some("Shared"));
+    low_res.settle();
+    assert!(!low_res.state().print_draft.effective_as_image());
+    assert!(!low_res.state().print_draft.black_only);
+    low_res.ok();
+    low_res.run_print();
+    assert!(
+        low_res.state().print_draft.compat_recovery.is_none(),
+        "low-resolution-restricted PDF already rasterized in engine must not offer Print as image"
+    );
+    assert!(low_res.state().print_draft.compat_as_image_printers.is_empty());
+}
+
+#[test]
+fn compat_printer_matching_is_unicode_case_insensitive_and_preserves_display_casing() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Ünïcödé Printer", true), printer("Local", false)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: (0x80004005)".into())));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Ünïcödé Printer"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Ünïcödé Printer"));
+
+    // Accepting with different Unicode casing still matches and updates compat_as_image_printers without duplicates.
+    h.reopen();
+    h.settle();
+    h.action("compat.as_image:ünïcödé printer");
+    h.settle();
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Ünïcödé Printer"]);
+
+    // Unchecking removes it regardless of casing differences.
+    h.state_mut().print_draft.compat_as_image_printers = vec!["ÜNÏCÖDÉ PRINTER".into()];
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    h.set("as_image", json!(false));
+    h.settle();
+    assert!(h.state().print_draft.compat_as_image_printers.is_empty());
+}
+
+#[test]
+fn older_vector_failure_after_accepting_recovery_keeps_error_without_reopening_offer() {
+    use pdfcraft_ui_egui::PrintDraft;
+
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true)]));
+    h.state_mut().spooler = Some(Arc::new(|_pdf, _job| Err("DXGI print context error: older job 1 failure (0x80004005)".into())));
+
+    // Queue slower vector Job 1 (ticket 0) without running it yet.
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.ok();
+
+    // Newer vector Job 2 (ticket 1) fails first and user accepts recovery before Job 1 finishes.
+    assert!(h.state_mut().print_draft.record_compat_failure(1, "Shared", "DXGI print context error: newer job 2 failure (0x80004005)".into()));
+    h.open();
+    h.action("compat.as_image:Shared");
+    assert!(h.state().print_draft.compat_recovery.is_none());
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared"]);
+    h.close();
+
+    // Slower older vector Job 1 now finishes failing: original error is shown, recovery is not reopened.
+    h.run_print();
+    assert!(h.state().print_draft.compat_recovery.is_none(), "older vector failure must not reopen an already-handled recovery offer");
+    assert!(h.query_by_label_contains("older job 1 failure").is_some(), "original error remains visible via notify_error");
+
+    // Even if the user manually unchecks compatibility mode after accepting recovery for ticket 2,
+    // an older ticket (1) remains suppressed while a genuinely newer ticket (3) can still offer recovery.
+    let mut draft = PrintDraft::default();
+    assert!(draft.record_compat_failure(2, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert!(draft.accept_compat_recovery("Shared"));
+    draft.compat_as_image_printers.clear();
+    assert!(!draft.record_compat_failure(1, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert!(draft.compat_recovery.is_none());
+    assert!(draft.record_compat_failure(3, "Shared", "DXGI print context error: (0x80004005)".into()));
+    assert_eq!(draft.compat_recovery.as_ref().map(|(t, p, _)| (*t, p.as_str())), Some((3, "Shared")));
+}
+
+#[test]
+fn turn_off_compat_button_clears_only_selected_printer_without_affecting_global_as_image() {
+    let mut h = harness();
+    h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Shared", true), printer("Local", false)]));
+
+    h.open();
+    h.settle();
+    h.pick(Some("Shared"));
+    h.settle();
+    h.set("as_image", json!(true));
+    h.state_mut().print_draft.remember_compat_as_image("Local");
+    h.state_mut().print_draft.remember_compat_as_image("Shared");
+    h.settle();
+
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.printer_uses_compat_as_image());
+    assert!(h.has_note("note.compat_mode"));
+    assert!(h.query_by_role_and_label(Role::Button, "Turn off").is_some());
+
+    // A stale Turn off action targeting another printer is ignored and clears neither printer.
+    h.action("compat.clear:Local");
+    h.settle();
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Shared", "Local"]);
+    assert!(h.has_note("note.compat_mode"));
+    assert!(h.state().print_draft.as_image);
+
+    // Clicking Turn off for the active printer removes only that printer, keeping global as_image=true.
+    h.action("compat.clear:Shared");
+    h.settle();
+    assert_eq!(h.state().print_draft.compat_as_image_printers, ["Local"]);
+    assert!(!h.has_note("note.compat_mode"));
+    assert!(h.query_by_role_and_label(Role::Button, "Turn off").is_none());
+    assert!(h.state().print_draft.as_image, "global manual Print as image remains enabled");
+    assert!(h.state().print_draft.effective_as_image());
+
+    // Switching to another printer or Save as PDF keeps global as_image=true.
+    h.pick(Some("Local"));
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+    h.pick(None);
+    h.settle();
+    assert!(h.state().print_draft.as_image);
+    assert!(h.state().print_draft.effective_as_image());
+}
