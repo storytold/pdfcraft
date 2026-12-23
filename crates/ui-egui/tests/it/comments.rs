@@ -3636,6 +3636,23 @@ fn copy_selected_into_highlight_disabled_by_default() {
     assert_eq!(note_on(&h, 0, 0).as_deref(), Some(""), "its note opens empty");
 }
 
+/// Turning the copying off while Preferences is open holds when another row is changed there.
+#[test]
+fn copy_selected_into_highlight_change_survives_another_open_preference_edit() {
+    let mut h = harness(copy_into_highlight);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    h.set_option("copy-selected-into-highlight", "false").unwrap();
+    h.run_steps(2);
+    let other = "Hide hover previews for highlights without comment text";
+    h.get_by_role_and_label(Role::CheckBox, other).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, other).click();
+    h.run_steps(2);
+    assert!(h.state().comment_prefs.hide_empty_highlight_hover, "the other row was applied");
+    assert!(!h.state().comment_prefs.copy_selected_into_highlight, "the copying stays off");
+}
+
 #[test]
 fn preference_hides_author_only_highlight_hover_previews() {
     // A highlight annotation with author Ada and empty contents over the first page.

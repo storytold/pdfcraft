@@ -463,6 +463,7 @@ impl PdfCraftApp {
                     "false" => false,
                     _ => return Err("copy-selected-into-highlight must be true or false".into()),
                 };
+                self.sync_open_copy_selected_into_highlight();
             }
             ("page-boxes", _) => {
                 self.show_page_boxes = match value {
