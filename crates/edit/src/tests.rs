@@ -12054,6 +12054,13 @@ fn a_joined_line_keeps_each_fonts_own_order() {
         assert_eq!(lines, [format!("{kitab}\u{0964}").as_str(), din]);
     }
 
+    // F1's `/ActualText` कि in a word with F2's plain िदन shows F2's order, not F1's: दिन in F1 stays.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (FB) Tj EMC";
+    let doc =
+        page(&format!("BT /F1 12 Tf 40 500 Td {ki} /F2 12 Tf (BMN) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET BT /F2 12 Tf 40 300 Td (BMN) Tj ET"));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| (l.text.as_str(), l.visual_order)).collect::<Vec<_>>(), [("किदिन", false), (din, false), (din, true)]);
+
     // One word in two fonts, and F2's own line that shows nothing by itself.
     let doc = page("BT /F1 12 Tf 40 500 Td (B) Tj /F2 12 Tf (FGEA) Tj ET BT /F2 12 Tf 40 400 Td (ABCDE) Tj ET");
     for lines in read(&doc) {

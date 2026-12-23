@@ -672,13 +672,20 @@ impl<'a> Word<'a> {
         })
     }
 
-    /// The fonts its Indic letters are drawn in (not a font that only draws its punctuation).
+    /// The fonts whose glyphs show the word's order: all of a word read whole, else those of its
+    /// plain glyphs only, as `/ActualText` says nothing about its font.
     fn fonts(&self) -> impl Iterator<Item = &'a Option<FontId>> {
+        let whole = self.drawn_whole();
+        Self::letters(&self.parts).filter(move |(run, _)| whole || !run.actual_text).map(|(run, _)| &run.font)
+    }
+
+    /// The `parts` that draw Indic letters (not just punctuation).
+    fn letters(parts: &[(&'a RunFont, &'a str)]) -> impl Iterator<Item = (&'a RunFont, &'a str)> {
         // Vowel signs are alphabetic, nuktas and viramas aren't; dandas and digits are no letters.
         let letter = |c: char| {
             matches!(c, '\u{0900}'..='\u{0D7F}') && (c.is_alphabetic() || crate::indic::is_indic_nukta(c) || crate::indic::is_indic_virama(c))
         };
-        self.parts.iter().filter(move |(_, text)| text.chars().any(letter)).map(|(run, _)| &run.font)
+        parts.iter().copied().filter(move |(_, text)| text.chars().any(letter))
     }
 
     /// Whether its glyphs' text can be read as one word: it has some, and any `/ActualText` in it
@@ -700,8 +707,8 @@ impl<'a> Word<'a> {
         let mut out = String::with_capacity(self.text.len());
         for parts in self.parts.chunk_by(|a, b| a.0.actual_text == b.0.actual_text) {
             let text: String = parts.iter().map(|(_, text)| *text).collect();
-            let plain = parts.first().is_some_and(|(run, _)| !run.actual_text);
-            out.push_str(&if plain { crate::indic::to_logical(&text) } else { text });
+            let drawn = Self::letters(parts).any(|(run, _)| !run.actual_text && visual.contains(&run.font));
+            out.push_str(&if drawn { crate::indic::to_logical(&text) } else { text });
         }
         out
     }
@@ -758,7 +765,7 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
 /// moves letters within a word only, so every run keeps its place in the line. A moved word drawn by
 /// several runs can't be told apart by run any more: it becomes a run of its own, apart from the
 /// other words of the runs it starts and ends in, so what lies on one word is not taken to lie on
-/// its neighbours (the redaction audit, #2509).
+/// its neighbours (the redaction audit, #2509). Drawn in several fonts, it names none.
 fn reordered_runs(
     runs: &[(String, usize, bool, String)],
     fonts: &[RunFont],
@@ -767,7 +774,7 @@ fn reordered_runs(
 ) -> Vec<(String, usize, bool, String)> {
     // The moved word that `at` is inside of, not at an edge of.
     let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
-    let mut out: Vec<(std::ops::Range<usize>, usize, bool, &String)> = Vec::new();
+    let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
     let mut ink_start = 0;
     for ((shown, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
         let (start, end) = (run.start, run.start + shown.len());
@@ -782,14 +789,20 @@ fn reordered_runs(
         for to in cuts.into_iter().flatten().filter(|cut| (start + 1..end).contains(cut)).chain([end]) {
             let ink = if to == end { *ink_end } else { ink_start + shown.get(..to - start).map_or(0, |t| t.split_whitespace().count()) };
             match out.last_mut() {
-                Some(last) if inside(from).is_some() => (last.0.end, last.1) = (to, ink),
-                _ => out.push((from..to, ink, *spaced && from == start, font)),
+                Some(last) if inside(from).is_some() => {
+                    (last.0.end, last.1) = (to, ink);
+                    // No one font may encode a word of two: its width is not measured in either.
+                    last.3 = last.3.filter(|first| *first == font);
+                }
+                _ => out.push((from..to, ink, *spaced && from == start, Some(font))),
             }
             from = to;
         }
         ink_start = *ink_end;
     }
-    out.into_iter().map(|(range, ink, spaced, font)| (text.get(range).unwrap_or_default().to_owned(), ink, spaced, font.clone())).collect()
+    out.into_iter()
+        .map(|(range, ink, spaced, font)| (text.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .collect()
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
@@ -1136,4 +1149,24 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     read_visual_indic_fonts(&mut lines);
     lines.retain(|l| !l.text.trim().is_empty());
     Ok((lines, w.budget.truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word drawn in two fonts is one run that names neither, so its width is not measured in a
+    /// font that may not encode it; the words beside it keep their own font and boxes.
+    #[test]
+    fn a_word_of_two_fonts_is_a_run_of_its_own_without_a_font() {
+        let run = |start, font: &str| RunFont { start, font: Some(FontId::Inline(font.len() as u64)), visual_order: true, actual_text: false };
+        let own = |text: &str, ink, font: &str| (text.to_string(), ink, false, font.to_string());
+        // कन ि, then न कन: नि is drawn in both.
+        let (first, second) = ("\u{0915}\u{0928} \u{093F}", "\u{0928} \u{0915}\u{0928}");
+        let typed = "\u{0915}\u{0928} \u{0928}\u{093F} \u{0915}\u{0928}";
+        let moved = std::slice::from_ref(&(7..13));
+        let split = |b: &str| reordered_runs(&[own(first, 2, "F1"), own(second, 4, b)], &[run(0, "F1"), run(first.len(), b)], typed, moved);
+        assert_eq!(split("F20"), [own("\u{0915}\u{0928} ", 1, "F1"), own("\u{0928}\u{093F}", 3, ""), own(" \u{0915}\u{0928}", 4, "F20")]);
+        assert_eq!(split("F1").get(1), Some(&own("\u{0928}\u{093F}", 3, "F1")));
+    }
 }
