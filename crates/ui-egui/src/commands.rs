@@ -468,6 +468,9 @@ impl PdfCraftApp {
                 _ => crate::copy_refused().to_string(),
             },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
+            commands::Needs::TwoPageView if self.active.is_some() && spec.id == "view.layout.rtl" => {
+                tl!("Switch to two-page view first to read the pages right to left").to_string()
+            }
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
             commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
             commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
@@ -680,6 +683,13 @@ impl PdfCraftApp {
             "view.layout.cover" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     v.view.cover = !v.view.cover;
+                    v.view.go_to(v.current());
+                }
+            }
+            // Right-to-left page order (#2339): a view setting; the file is unchanged.
+            "view.layout.rtl" => {
+                if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
+                    v.view.rtl = !v.view.rtl;
                     v.view.go_to(v.current());
                 }
             }

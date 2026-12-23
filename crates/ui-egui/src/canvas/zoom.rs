@@ -23,6 +23,7 @@ impl DocView {
             display: self.view.display,
             continuous: self.view.continuous,
             cover: self.view.cover,
+            rtl: self.view.rtl,
             fit: self.view.fit,
             zoom: self.view.zoom,
         });
@@ -58,6 +59,7 @@ impl DocView {
         self.view.display = saved.display;
         self.view.continuous = saved.continuous;
         self.view.cover = saved.cover;
+        self.view.rtl = saved.rtl;
         self.view.fit = saved.fit;
         self.view.zoom = saved.zoom;
         if filled {
@@ -88,6 +90,7 @@ impl DocView {
             display: self.view.display,
             continuous: self.view.continuous,
             cover: self.view.cover,
+            rtl: self.view.rtl,
             fit: self.view.fit,
             zoom: self.view.zoom,
         })
@@ -125,6 +128,12 @@ impl DocView {
         self.view.display == PageDisplay::TwoUp
     }
 
+    /// Whether the view lays two-page spreads right to left (#2339): the setting is on and the view shows spreads.
+    /// The next page or spread is then the one to the left.
+    pub fn reads_right_to_left(&self) -> bool {
+        self.view.rtl && self.cover_applies()
+    }
+
     /// The page (or spread) the view shows first, as `FitWindow` sizes the window to it
     /// ([`crate::viewer_prefs::window_commands`]). `None` when there is no such page.
     ///
@@ -136,6 +145,7 @@ impl DocView {
         let options = LayoutOptions {
             display: self.view.display,
             cover: self.view.cover,
+            rtl: self.view.rtl,
             continuous: self.view.continuous,
             page_gaps: self.view.page_gaps,
             ..LayoutOptions::ACROBAT

@@ -3322,3 +3322,85 @@ fn a_page_whose_content_was_cut_is_named_in_a_notice() {
     let state = crate::control::ok(&mut h, &client, "ui.state", serde_json::json!({}));
     assert_eq!(state["active"]["cut_pages"], serde_json::json!([1]), "{state}");
 }
+
+/// [`PAGES`] bound on the right (`/ViewerPreferences /Direction /R2L`) and opening in two-page view.
+const RIGHT_BOUND: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /PageLayout /TwoPageLeft /ViewerPreferences << /Direction /R2L >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// Right-to-left page order (#2339) is a view setting: in two-page view the earlier page of each spread moves to the
+/// right, and the document is not changed.
+#[test]
+fn right_to_left_page_order_puts_the_earlier_page_on_the_right() {
+    let mut h = harness(&[("layout", "two-page"), ("zoom", "50")]);
+    let (one, two) = (rect(&h, 0).expect("page 1 on screen"), rect(&h, 1).expect("page 2 on screen"));
+    assert!(one.right() <= two.left(), "left to right by default: {one:?} {two:?}");
+    assert!(h.execute("view.layout.rtl"));
+    h.run_steps(4);
+    assert!(h.state().views[0].view.rtl, "the toggle flips the setting");
+    let (one, two) = (rect(&h, 0).expect("page 1 on screen"), rect(&h, 1).expect("page 2 on screen"));
+    assert!(two.right() <= one.left(), "page 2 is left of page 1: {one:?} {two:?}");
+    assert!((one.top() - two.top()).abs() < 1.0, "the spread stays one row");
+    let id = h.state().views[0].id;
+    assert!(!h.state().session.get(id).expect("open").dirty, "reading order does not change the file");
+    // Outside two-page view there is no spread to order: the command is disabled.
+    h.set_option("layout", "single").unwrap();
+    h.run_steps(2);
+    assert!(!h.execute("view.layout.rtl"));
+}
+
+/// With right-to-left spreads the next spread is to the left: Left turns forward and Right back, while Page Down and
+/// Page Up keep document order.
+#[test]
+fn left_arrow_turns_forward_in_right_to_left_spreads() {
+    let mut h = harness(&[("layout", "two-page"), ("zoom", "50"), ("rtl", "on")]);
+    let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+        h.key_press(key);
+        h.run_steps(4);
+        h.state().views[0].current()
+    };
+    let pages: Vec<usize> = [Key::ArrowLeft, Key::ArrowRight, Key::PageDown, Key::PageUp].map(|k| press(&mut h, k)).into();
+    assert_eq!(pages, [2, 0, 2, 0], "spreads 1–2 and 3: Left and Page Down forward, Right and Page Up back");
+    // Left to right again, Right is forward.
+    h.set_option("rtl", "off").unwrap();
+    h.run_steps(4);
+    assert_eq!(press(&mut h, Key::ArrowRight), 2);
+}
+
+/// A file bound on the right opens with its spreads right to left.
+#[test]
+fn a_right_bound_file_opens_with_right_to_left_spreads() {
+    let mut h = harness(&[]);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "right.pdf", None, RIGHT_BOUND.to_vec()).expect("opens");
+    h.run_steps(8);
+    let at = h.state().active.expect("the new tab is active");
+    let v = &h.state().views[at];
+    assert_eq!(v.view.display, pdfcraft_ui_egui::canvas::PageDisplay::TwoUp);
+    assert!(v.view.rtl, "/Direction /R2L opens right to left");
+    let (one, two) = (v.page_screen_rect(0).expect("page 1 on screen"), v.page_screen_rect(1).expect("page 2 on screen"));
+    assert!(two.right() <= one.left(), "page 2 is left of page 1: {one:?} {two:?}");
+    // The other tab, bound on the left, keeps left to right.
+    assert!(!h.state().views[0].view.rtl);
+}
+
+/// The UI control channel sets the order as the command does, and refuses it outside two-page view.
+#[test]
+fn rtl_option_sets_the_page_order_in_two_page_view_only() {
+    let mut h = harness(&[]);
+    assert!(h.set_option("rtl", "on").is_err(), "rtl needs two-page view first");
+    assert!(!h.state().views[0].view.rtl);
+    h.set_option("layout", "two-page").unwrap();
+    assert!(h.set_option("rtl", "maybe").is_err());
+    h.set_option("rtl", "on").unwrap();
+    assert!(h.state().views[0].view.rtl);
+    h.set_option("rtl", "off").unwrap();
+    assert!(!h.state().views[0].view.rtl);
+    let mut app = crate::control::new_app();
+    assert!(app.set_option(&egui::Context::default(), "rtl", "on").is_err(), "rtl needs an open document");
+}

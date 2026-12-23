@@ -929,6 +929,18 @@ evidence = ["crates/ui-egui/tests/it/viewer.rs::layouts_fit_height_labels_and_sy
 notes = "View ▸ Page display, the rail's Page display button or the palette; disabled outside two-page view; next / previous page step one spread at a time even when several spreads fit on screen"
 
 [[feature]]
+id = "view.right-to-left-spreads"
+title = "Right-to-left page order in two-page view"
+area = "B"
+tier = "P2"
+milestone = "M3"
+status = "shipped"
+commands = ["view.layout.rtl"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/view.rs::right_to_left_page_order_puts_the_earlier_page_on_the_right", "crates/ui-egui/tests/it/view.rs::left_arrow_turns_forward_in_right_to_left_spreads", "crates/ui-egui/tests/it/view.rs::a_right_bound_file_opens_with_right_to_left_spreads", "crates/ui-egui/tests/it/view.rs::rtl_option_sets_the_page_order_in_two_page_view_only", "crates/ui-egui/tests/it/ui.rs::a_file_opened_again_shows_its_last_view"]
+notes = "Issue #2339. View ▸ Page display ▸ Right-to-left page order (also the rail's Page display button and the palette) puts the earlier page of each two-page spread on the right, a page on its own (the cover, an odd last page) in the right slot; disabled outside two-page view. A view setting: the file is not changed. Left turns to the next spread and Right to the previous one, also in full screen; Page Up, Page Down, Home and End keep document order, and so do the Next page and Previous page commands (Ctrl or Cmd with the arrows). A file bound on the right (/ViewerPreferences /Direction /R2L, doc_initial_view binding right) opens with it on, and the last view remembered for a file keeps it. Also through the UI control channel (`rtl`, reported as active.rtl); see docs/page-display.md. No automation tool: it is a view setting, not a document change."
+
+[[feature]]
 id = "view.page-gaps"
 title = "Show or hide gaps between pages"
 area = "B"

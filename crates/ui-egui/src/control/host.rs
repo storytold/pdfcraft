@@ -78,6 +78,8 @@ impl crate::PdfCraftApp {
                 "layout": format!("{:?}", v.view.display),
                 "continuous": v.view.continuous,
                 "page_gaps": v.view.page_gaps,
+                // Right-to-left page order (#2339), the setting as set; it shows in two-page view.
+                "rtl": v.view.rtl,
                 "organize": v.organize,
                 "grid_zoom": self.organize_zoom,
                 "thumbnail_zoom": v.thumbnail_zoom(),
