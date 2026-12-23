@@ -275,6 +275,20 @@ fn a_view_remembered_without_the_order_keeps_a_right_bound_files_order() {
     assert!(!open(r#""page": 1, "zoom": "fit-page", "display": "two-up", "rtl": false"#), "a remembered choice wins");
 }
 
+/// #2339: Always use my default zoom and page layout keeps the user's layout, not the way the
+/// file is bound, so a file bound on the right still reads its spreads right to left.
+#[test]
+fn always_default_view_keeps_a_right_bound_files_order() {
+    let mut app = crate::control::new_app();
+    app.always_default_view = true;
+    app.view_defaults.display = craft::pages::PageDisplay::TwoUp;
+    let bound_right = "/PageLayout /SinglePage /ViewerPreferences << /Direction /R2L >>";
+    app.open_bytes(&egui::Context::default(), "x.pdf", None, fixture(bound_right)).unwrap();
+    let v = &app.views[0];
+    assert_eq!(v.view.display, craft::pages::PageDisplay::TwoUp, "the default layout wins over the file's");
+    assert!(v.view.rtl, "the file's reading direction is kept");
+}
+
 #[test]
 fn always_default_view_wins_over_a_remembered_view() {
     let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-always-default-{}.pdf", std::process::id())).to_string_lossy().into_owned();

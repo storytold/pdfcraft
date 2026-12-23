@@ -1,6 +1,9 @@
-# Continuous page display
+# Page display
 
-> **Last updated:** 2026-10-18 · Viewer: optional page gaps.
+> **Last updated:** 2026-12-23 · Viewer: right-to-left page order.
+
+How pages are laid out in the viewer: a continuous strip without gaps between pages, and
+two-page spreads read right to left for books bound on the right.
 
 To read pages as a continuous strip, open **View → Page display**, choose **Single page**,
 turn **Continuous scrolling** on, and turn **Show gaps between pages** off. The Page display
@@ -39,6 +42,9 @@ page of each spread moves to the right; a page on its own, such as the cover, ke
 slot. Left then turns to the next spread and Right to the previous one; Page Up, Page Down,
 Home and End keep document order, and so do Next page and Previous page (Ctrl or Cmd with
 Right and Left). It is a view setting and does not change the PDF. A file
-whose viewer preferences say it is bound on the right (`/Direction /R2L`) opens with it on.
+whose viewer preferences say it is bound on the right (`/Direction /R2L`) opens with it on,
+also with **Always use my default zoom and page layout** on.
 The UI control channel accepts `set key=rtl value=on` (two-page view only), and `state`
 reports `active.rtl`.
+
+Revision history: 2026-12-23 — added right-to-left page order and documentation.

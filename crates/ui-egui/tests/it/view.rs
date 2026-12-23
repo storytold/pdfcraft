@@ -3468,5 +3468,6 @@ fn rtl_option_sets_the_page_order_in_two_page_view_only() {
     h.set_option("rtl", "off").unwrap();
     assert!(!h.state().views[0].view.rtl);
     let mut app = crate::control::new_app();
-    assert!(app.set_option(&egui::Context::default(), "rtl", "on").is_err(), "rtl needs an open document");
+    let err = app.set_option(&egui::Context::default(), "rtl", "on").unwrap_err();
+    assert!(err.contains("needs an open document"), "rtl needs an open document, not {err:?}");
 }
