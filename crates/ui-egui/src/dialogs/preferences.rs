@@ -25,7 +25,7 @@ use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
 use crate::i18n::{self, Lang};
 use crate::scroll_speed::ScrollSpeed;
-use crate::state::Mode;
+use crate::state::{DefaultTool, Mode};
 use crate::ui_scale;
 use crate::units::Unit;
 

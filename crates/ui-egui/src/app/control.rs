@@ -1,6 +1,6 @@
 use super::{
-    DocView, Mode, PdfCraftApp, PropsTab, QuickTool, RightPanel, canvas, combine_ui, comments, dialogs, export_ui, fill_sign, i18n, measure_ui,
-    prepare, scroll_speed, ui_scale,
+    DefaultTool, DocView, Mode, PdfCraftApp, PropsTab, QuickTool, RightPanel, canvas, combine_ui, comments, dialogs, export_ui, fill_sign, i18n,
+    measure_ui, prepare, scroll_speed, ui_scale,
 };
 
 /// The agent folders an agent's request leaves in force while the input it queued is handled.
