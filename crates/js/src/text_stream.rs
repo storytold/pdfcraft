@@ -28,7 +28,7 @@ fn check_charset(args: &[JsValue], ctx: &mut Context) -> JsResult<()> {
 
 fn encode(_: &JsValue, args: &[JsValue], streams: &JsWeakMap, ctx: &mut Context) -> JsResult<JsValue> {
     check_charset(args, ctx)?;
-    let input = arg(args, 0).as_string().ok_or_else(|| error("util.streamFromString needs a string"))?;
+    let input = args.first().ok_or_else(|| error("util.streamFromString needs a string"))?.to_string(ctx)?;
     let too_large = || error("util.streamFromString exceeds the 1 MiB UTF-8 limit");
     if input.len() > MAX_BYTES {
         return Err(too_large());

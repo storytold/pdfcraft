@@ -298,6 +298,24 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn text_streams_convert_numeric_field_values() {
+    let out = go("var x=getField('qty').value; typeof x + '|' + util.stringFromStream(util.streamFromString(x))", &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("number|4"));
+}
+
+#[test]
+fn text_streams_require_input_and_limit_converted_bytes() {
+    let script = r#"var errors=[];
+    try {util.streamFromString()} catch(e) {errors.push(e.message)}
+    try {util.streamFromString({toString:function(){return 'é'.repeat(1024).repeat(513)}})} catch(e) {errors.push(e.message)}
+    errors.join('|')"#;
+    let out = go(script, &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("util.streamFromString needs a string|util.streamFromString exceeds the 1 MiB UTF-8 limit"));
+}
+
+#[test]
 fn text_streams_read_utf8_bytes_in_both_hosts() {
     let script = r#"var a=util.streamFromString('é🌱ok','UTF-8'), b=util.streamFromString('é🌱');
     [a.read(0), a.read(1), a.read(5), util.stringFromStream(a), a.read(1),
