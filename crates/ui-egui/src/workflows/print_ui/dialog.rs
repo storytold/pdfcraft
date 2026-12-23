@@ -139,6 +139,11 @@ impl PdfCraftApp {
         state.settings = settings_of(&self.print_draft, looking);
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
+        // Color Handling offers the installed printer profiles, listed once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.print_draft.colour_profiles.is_none() {
+            self.print_draft.colour_profiles = Some(print::colour::installed_profiles());
+        }
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
@@ -242,6 +247,9 @@ impl PdfCraftApp {
             d.driver_settings_error = None;
             d.show_driver_options = false;
             d.driver_error = None;
+            // A profile describes one printer's colour: the next printer, or a saved PDF, keeps
+            // none of it.
+            d.choose_colour_profile(None);
             // What this printer was last printed with (#2001).
             d.apply_setup();
             d.reset_unoverridden_custom_paper();
