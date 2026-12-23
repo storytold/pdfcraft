@@ -622,6 +622,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         retained: 0,
         dropped: 0,
         layers_changed: Default::default(),
+        ocg_filter_noticed: false,
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
@@ -644,6 +645,36 @@ fn printd_rejects_invalid_months_without_panicking() {
     );
     assert_eq!(o.error, None);
     assert_eq!(o.result.as_deref(), Some("5|12"));
+}
+
+/// The numeric PDF format includes the time zone of the supplied date (#8708).
+#[test]
+fn printd_pdf_format_preserves_timezone_offsets() {
+    let o = go(
+        "var d=new Date(2024,0,2,3,4,5); var out=[];
+        for (var offset of [-330,210,-9.35,296.033333,0]) {
+            d.getTimezoneOffset=function(){return offset};
+            out.push(util.printd(0,d));
+        }
+        d.getTimezoneOffset=function(){throw 1};
+        out.push(util.printd('D:yyyymmddHHMMss',d)); out.join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some("D:20240102030405+05'30'|D:20240102030405-03'30'|D:20240102030405+00'09'|D:20240102030405-04'56'|D:20240102030405Z|D:20240102030405")
+    );
+    // Selectors that truncate to 0 pick the PDF template, so they get the zone too.
+    let frac = go(
+        "var d=new Date(2024,0,2,3,4,5); d.getTimezoneOffset=function(){return -330};
+        [0.5,-0.9,NaN].map(function(s){return util.printd(s,d)}).join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(frac.error, None);
+    assert_eq!(frac.result.as_deref(), Some("D:20240102030405+05'30'|D:20240102030405+05'30'|D:20240102030405+05'30'"));
+    let bad = go("var d=new Date(); d.getTimezoneOffset=function(){return 1440}; util.printd(0,d)", &Event::doc("Open"));
+    assert!(bad.error.as_deref().is_some_and(|e| e.contains("invalid date")));
 }
 
 #[test]
@@ -3686,6 +3717,24 @@ fn layer_page_filter_reports_document_wide_results() {
         assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
         assert!(o.layers.is_empty(), "{script}");
     }
+    // Reading page by page reports the limitation once (#10855).
+    let script = "getOCGs(0); getOCGs(1); getOCGs(0)[0].name";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1, "{:?}", o.console);
+    // With the console full, the notice is left out once, not once per call.
+    let script = "for (var i = 0; i < 1000; i++) console.println('x'); getOCGs(0); getOCGs(1); getOCGs(2); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1001, "{:?}", o.console.last());
+    assert!(o.console.last().is_some_and(|line| line.contains("1 more were left out")), "{:?}", o.console.last());
+    // A cleared console does not bring the notice back: it takes no room from later output.
+    let script = "getOCGs(0); console.clear(); for (var i = 0; i < 999; i++) console.println('x'); getOCGs(1); console.println('last'); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1000, "{:?}", o.console.last());
+    assert_eq!(o.console.last().map(String::as_str), Some("last"));
+    assert!(o.console.iter().all(|line| !line.contains("getOCGs")), "the notice was added again");
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
