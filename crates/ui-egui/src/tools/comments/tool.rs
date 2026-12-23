@@ -419,6 +419,10 @@ impl CanvasTool for CommentsTool<'_> {
             }
             if !self.annotate.drawing().is_empty() {
                 self.annotate.cancel_drawing();
+                // The press being held is cancelled with it: its release must not point or place.
+                if let Some((clicks, _)) = self.callout.as_mut() {
+                    clicks.press = None;
+                }
                 return true;
             }
             if self.callout.as_mut().is_some_and(|(clicks, _)| clicks.tip.take().is_some()) {

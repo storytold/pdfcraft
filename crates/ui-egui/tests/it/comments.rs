@@ -5985,6 +5985,11 @@ fn a_pointed_callout_keeps_a_typed_comment_and_goes_with_its_page_and_tool() {
     h.set_option("quick", "callout").unwrap();
     click_pt(&mut h, (40.0, 40.0));
     assert!(tip(&h));
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1] }));
+    assert!(!tip(&h), "its page swapped places");
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
     h.state_mut().views[0].organize = true;
     for tool in ["select", "callout"] {
         h.set_option("quick", tool).unwrap();

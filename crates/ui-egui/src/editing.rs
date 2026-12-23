@@ -131,6 +131,13 @@ fn select_after_edit(
             }
             view.clear_page_selection(None);
         }
+        // Pages swapped, or others put in front of them, change which page an index names.
+        Edit::ReversePages { pages } => {
+            if let Some(&first) = pages.iter().min() {
+                clear_shifted_page_comment_state(view, first);
+            }
+        }
+        Edit::InsertPagesFrom { at, .. } | Edit::SpawnTemplate { at, .. } => clear_shifted_page_comment_state(view, *at),
         // A stroke drawn with the pen stays unselected, so the selection box and
         // author popup don't sit over the next stroke (#429).
         Edit::AddAnnotation(a)
