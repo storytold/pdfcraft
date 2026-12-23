@@ -101,6 +101,40 @@ fn the_command_opens_the_panel_on_the_page_and_leaves_organize_pages() {
 }
 
 #[test]
+fn opening_the_panel_from_the_menu_or_control_leaves_organize_pages_too() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("page.organize"));
+    h.run_steps(4);
+    assert!(h.state().views[0].organize);
+    h.state_mut().set_option(&egui::Context::default(), "panel", "output-preview").unwrap();
+    h.run_steps(3);
+    assert!(!h.state().views[0].organize, "the panel reads the page, whichever way it opens");
+}
+
+#[test]
+fn a_separation_does_not_keep_the_view_busy_behind_organize_pages() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    // One frame: the page separation starts on a worker; the grid then replaces the page before it is taken.
+    h.run_steps(1);
+    h.state_mut().views[0].organize = true;
+    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
+    assert!(idle, "Organize pages shows no page: nothing waits on its separation");
+}
+
+#[test]
+fn a_separation_does_not_keep_a_background_tab_busy() {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    // One frame: the first tab's page separation starts on a worker; another tab then comes to the front.
+    h.run_steps(1);
+    h.state_mut().open_bytes(&egui::Context::default(), "second.pdf", None, fixture()).unwrap();
+    assert_eq!(h.state().active, Some(1), "the second document is in front");
+    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
+    assert!(idle, "the tab in the background shows no page: nothing waits on its separation");
+}
+
+#[test]
 fn output_preview_lists_inks_and_reads_coverage_under_the_pointer() {
     let mut h = harness_with(fixture());
     assert!(h.execute("prepress.output_preview"));
@@ -120,12 +154,12 @@ fn output_preview_lists_inks_and_reads_coverage_under_the_pointer() {
 
     // Without overprint simulation the spot colour knocks the black out: Gold 50% is the total.
     h.get_by_label("Simulate overprinting").click();
-    wait(&mut h, Some(p), "the knocked-out square", |h| count(h, "Page maximum: 100%") == 1);
+    wait(&mut h, Some(p), "the knocked-out square", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Total under the pointer: 50%") == 1);
     assert_eq!(count(&h, "Total under the pointer: 150%"), 0);
 
     // Switching an ink off leaves it out of the total.
     h.get_by_label("Gold").click();
-    wait(&mut h, Some(p), "Gold left out", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Gold: 50%") == 0);
+    wait(&mut h, Some(p), "Gold left out", |h| count(h, "Page maximum: 100%") == 1 && count(h, "Total under the pointer: 0%") == 1);
 }
 
 #[test]

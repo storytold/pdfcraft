@@ -31,8 +31,9 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut OutputPreview, current: usize
         }
     };
     simulation_line(ui, &s);
+    Text::new(tl!("Plates follow the layers' default state in the file, not the layers shown in this tab.")).shade(Shade::Faint).show(ui);
     inks(ui, state, &s, current);
-    totals(ui, state, &s);
+    totals(ui, state, current);
 }
 
 fn simulation_line(ui: &mut egui::Ui, s: &Separations) {
@@ -50,7 +51,7 @@ fn simulation_line(ui: &mut egui::Ui, s: &Separations) {
 
 fn inks(ui: &mut egui::Ui, state: &mut OutputPreview, s: &Separations, current: usize) {
     Text::new(tl!("Inks")).show(ui);
-    let hover = state.hover.lock().ok().and_then(|h| h.clone()).filter(|(page, _)| *page == current).map(|(_, c)| c);
+    let hover = state.hovered_on(current);
     for (i, ink) in s.inks.iter().enumerate() {
         let mut on = !state.hidden.contains(ink.name());
         ui.horizontal(|ui| {
@@ -74,14 +75,13 @@ fn inks(ui: &mut egui::Ui, state: &mut OutputPreview, s: &Separations, current: 
     }
 }
 
-fn totals(ui: &mut egui::Ui, state: &mut OutputPreview, s: &Separations) {
+fn totals(ui: &mut egui::Ui, state: &mut OutputPreview, current: usize) {
     Text::new(tl!("Total area coverage")).show(ui);
-    let enabled = state.enabled(s);
-    let max = s.stats(&enabled).max_total;
-    Text::new(tl!("Page maximum: {n}%").replace("{n}", &max.round().to_string())).show(ui);
-    let hovered = state.hover.lock().ok().and_then(|h| h.clone());
-    match hovered {
-        Some((_, c)) => {
+    if let Some(max) = state.max_total(current) {
+        Text::new(tl!("Page maximum: {n}%").replace("{n}", &max.round().to_string())).show(ui);
+    }
+    match state.hovered_on(current) {
+        Some(c) => {
             Text::new(tl!("Total under the pointer: {n}%").replace("{n}", &c.total.round().to_string())).show(ui);
         }
         None => {
@@ -96,6 +96,22 @@ fn totals(ui: &mut egui::Ui, state: &mut OutputPreview, s: &Separations) {
         drop(out);
     });
     if let Some(v) = limit.filter(|v| v.is_finite()) {
-        state.limit = v as f32;
+        state.limit = whole_limit(v);
+    }
+}
+
+/// The limit is kept whole: the highlight compares whole percents, so a typed 300.4 is 300.
+fn whole_limit(v: f64) -> f32 {
+    v.round().clamp(0.0, 400.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_typed_limit_is_kept_whole_and_in_range() {
+        assert_eq!(super::whole_limit(300.4), 300.0);
+        assert_eq!(super::whole_limit(300.6), 301.0);
+        assert_eq!(super::whole_limit(-5.0), 0.0);
+        assert_eq!(super::whole_limit(900.0), 400.0);
     }
 }

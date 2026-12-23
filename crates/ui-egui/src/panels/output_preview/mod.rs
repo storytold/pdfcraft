@@ -44,6 +44,8 @@ struct Entry {
     source: Source,
     result: Result<Arc<Separations>, String>,
     texture: Option<(Look, egui::TextureHandle)>,
+    /// The page's highest total area coverage over the inks that were on, worked out once per ink set.
+    max_total: Option<(BTreeSet<String>, f32)>,
 }
 
 /// The separation in flight: its serial (an older job's result is stale), its page and what it separates.
@@ -71,6 +73,8 @@ pub(crate) struct OutputPreview {
     /// The ink coverage under the pointer, read by the page's painter (which only borrows the view): (page, coverage).
     hover: Mutex<Option<(usize, Coverage)>>,
     open: bool,
+    /// The egui frame this view was last prepared in.
+    seen: u64,
 }
 
 impl Default for OutputPreview {
@@ -86,6 +90,7 @@ impl Default for OutputPreview {
             serial: 0,
             hover: Mutex::new(None),
             open: false,
+            seen: 0,
         }
     }
 }
@@ -111,12 +116,45 @@ impl OutputPreview {
     /// Drop the separations and textures, keeping the panel's settings.
     pub(crate) fn release(&mut self) {
         self.pages.clear();
+        self.cancel();
+        self.clear_hover();
+    }
+
+    /// Let go of everything a view holds while its panel is not showing on it (closed, a background tab, or the
+    /// Organize pages grid in front of the page); nothing stays pending for a page nobody sees.
+    pub(crate) fn release_idle(&mut self) {
+        if self.open || self.running.is_some() || !self.pages.is_empty() {
+            self.open = false;
+            self.release();
+        }
+    }
+
+    /// Let go when no frame has prepared this view for a while: its tab is in the background, and nothing would ever
+    /// take its finished separation.
+    pub(crate) fn release_unseen(&mut self, frame: u64) {
+        if self.open && frame > self.seen.saturating_add(1) {
+            self.release_idle();
+        }
+    }
+
+    /// Forget the separation in flight; its result, when it arrives, matches no serial and is dropped.
+    fn cancel(&mut self) {
         if self.running.take().is_some()
             && let Some(queue) = &self.queue
         {
             queue.reprioritize(|_, _| None);
         }
-        self.clear_hover();
+    }
+
+    /// The coverage under the pointer when it is over `page`.
+    pub(crate) fn hovered_on(&self, page: usize) -> Option<Coverage> {
+        self.hover.lock().ok().and_then(|h| h.clone()).filter(|(p, _)| *p == page).map(|(_, c)| c)
+    }
+
+    /// The highest total area coverage of `page` as last worked out, for the inks that were on.
+    /// After an ink switch the old figure stays until the page is composed again, a pass later.
+    pub(crate) fn max_total(&self, page: usize) -> Option<f32> {
+        self.pages.get(&page)?.max_total.as_ref().map(|(_, max)| *max)
     }
 
     fn clear_hover(&self) {
@@ -138,24 +176,33 @@ impl OutputPreview {
     /// wanted (the current one first).
     pub(crate) fn prepare(&mut self, ctx: &egui::Context, frame: &Frame<'_>) {
         self.open = frame.open;
+        self.seen = ctx.cumulative_frame_nr();
         if !frame.open {
             self.release();
             return;
         }
         let source = Source { display: Arc::as_ptr(&frame.doc.display) as usize, generation: frame.doc.edit_generation(), overprint: self.overprint };
+        // The Web build has no worker lanes: the owner runs the waiting job, one a pass.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(queue) = &self.queue {
+            queue.run_inline(1);
+        }
         self.take_finished();
         let mut wanted: Vec<usize> = std::iter::once(frame.current).chain(frame.on_screen.iter().copied().filter(|p| *p != frame.current)).collect();
         wanted.truncate(KEEP);
         self.pages.retain(|page, entry| wanted.contains(page) && entry.source == source);
-        if self.running.is_some_and(|r| r.source != source) {
-            self.release();
+        match running_fate(self.running, source, &wanted) {
+            Fate::Keep => {}
+            Fate::Release => self.release(),
+            // Scrolled away: the page in view does not wait behind a page nobody shows.
+            Fate::Cancel => self.cancel(),
         }
         if self.running.is_none()
             && let Some(page) = wanted.into_iter().find(|p| !self.pages.contains_key(p))
         {
             self.start(ctx, frame, page, source);
         }
-        self.texture_pages(ctx);
+        self.texture_pages(ctx, frame.current);
         if self.running.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -166,7 +213,7 @@ impl OutputPreview {
             match self.running {
                 Some(r) if r.serial == finished.key => {
                     self.running = None;
-                    self.pages.insert(r.page, Entry { source: r.source, result: finished.result.map(Arc::new), texture: None });
+                    self.pages.insert(r.page, Entry { source: r.source, result: finished.result.map(Arc::new), texture: None, max_total: None });
                 }
                 _ => {}
             }
@@ -187,18 +234,30 @@ impl OutputPreview {
     }
 
     /// Draw each separated page's composite as a texture again where its look changed.
-    fn texture_pages(&mut self, ctx: &egui::Context) {
+    /// One page a pass, the current one first, so a change of ink switch or limit never stalls a frame on every kept page.
+    fn texture_pages(&mut self, ctx: &egui::Context, current: usize) {
         let look = self.look();
         let warn = look.warn.map(|limit| (limit as f32, MARK));
-        for (page, entry) in &mut self.pages {
-            let Ok(s) = &entry.result else { continue };
-            if entry.texture.as_ref().is_some_and(|(l, _)| *l == look) {
-                continue;
-            }
+        let mut stale: Vec<usize> = self
+            .pages
+            .iter()
+            .filter(|(_, e)| e.result.is_ok() && !e.texture.as_ref().is_some_and(|(l, _)| *l == look))
+            .map(|(page, _)| *page)
+            .collect();
+        stale.sort_by_key(|p| (*p != current, *p));
+        let Some(&page) = stale.first() else { return };
+        if let Some(entry) = self.pages.get_mut(&page)
+            && let Ok(s) = &entry.result
+        {
             let enabled: Vec<bool> = s.inks.iter().map(|ink| !look.hidden.contains(ink.name())).collect();
+            if entry.max_total.as_ref().is_none_or(|(h, _)| *h != look.hidden) {
+                entry.max_total = Some((look.hidden.clone(), s.stats(&enabled).max_total));
+            }
             let image = crate::canvas::texture_image([s.width as usize, s.height as usize], s.composite(&enabled, warn));
             entry.texture = Some((look.clone(), ctx.load_texture(format!("output-preview-{page}"), image, egui::TextureOptions::LINEAR)));
         }
+        // The new texture shows on the next pass, which nothing else would ask for once the separation is done.
+        ctx.request_repaint();
     }
 
     /// Draw page `page`'s composite over its raster, and read the coverage under the pointer.
@@ -212,7 +271,8 @@ impl OutputPreview {
             let painter = painter.with_clip_rect(painter.clip_rect().intersect(xf.rect));
             xf.paint_image(&painter, texture.id(), 0.0, 0.0, 1.0, 1.0);
         }
-        let coverage = painter.ctx().pointer_hover_pos().filter(|p| xf.rect.contains(*p)).and_then(|pointer| {
+        // Only where the page shows: not under a panel, nor past the edge of the canvas.
+        let coverage = painter.ctx().pointer_hover_pos().filter(|p| reads_at(*p, xf.rect, painter.clip_rect())).and_then(|pointer| {
             let (u, v) = xf.screen_to_norm(pointer);
             s.pixel_at(u, v).and_then(|(x, y)| s.coverage_at(x, y, &self.enabled(s)))
         });
@@ -222,5 +282,71 @@ impl OutputPreview {
             None if hover.as_ref().is_some_and(|(p, _)| *p == page) => *hover = None,
             None => {}
         }
+    }
+}
+
+/// What to do with the separation in flight.
+#[derive(Debug, PartialEq)]
+enum Fate {
+    Keep,
+    /// It separates another document state: everything held is stale.
+    Release,
+    /// Its page is no longer wanted.
+    Cancel,
+}
+
+fn running_fate(running: Option<Running>, source: Source, wanted: &[usize]) -> Fate {
+    match running {
+        Some(r) if r.source != source => Fate::Release,
+        Some(r) if !wanted.contains(&r.page) => Fate::Cancel,
+        _ => Fate::Keep,
+    }
+}
+
+/// Coverage is read only where the page shows: on its rectangle and inside what the canvas leaves visible.
+fn reads_at(pointer: egui::Pos2, page: egui::Rect, visible: egui::Rect) -> bool {
+    page.contains(pointer) && visible.contains(pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> Source {
+        Source { display: 1, generation: 1, overprint: true }
+    }
+
+    fn running(page: usize, source: Source) -> Option<Running> {
+        Some(Running { serial: 1, page, source })
+    }
+
+    #[test]
+    fn a_separation_for_a_page_no_longer_wanted_is_cancelled() {
+        assert_eq!(running_fate(running(0, source()), source(), &[3, 4]), Fate::Cancel);
+        assert_eq!(running_fate(running(3, source()), source(), &[3, 4]), Fate::Keep);
+        assert_eq!(running_fate(None, source(), &[3]), Fate::Keep);
+    }
+
+    #[test]
+    fn a_separation_of_another_document_state_is_released() {
+        let other = Source { generation: 2, ..source() };
+        assert_eq!(running_fate(running(3, other), source(), &[3]), Fate::Release);
+    }
+
+    #[test]
+    fn coverage_is_not_read_under_a_panel_or_past_the_canvas() {
+        let page = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 1000.0));
+        let canvas = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(600.0, 800.0));
+        assert!(reads_at(egui::pos2(300.0, 300.0), page, canvas));
+        assert!(!reads_at(egui::pos2(700.0, 300.0), page, canvas), "under the panel, still on the zoomed page");
+        assert!(!reads_at(egui::pos2(1200.0, 300.0), page, canvas), "off the page");
+    }
+
+    #[test]
+    fn the_pointer_reading_belongs_to_one_page() {
+        let state = OutputPreview::default();
+        *state.hover.lock().unwrap() = Some((1, Coverage { inks: vec![10.0], total: 10.0 }));
+        assert!(state.hovered_on(1).is_some());
+        assert!(state.hovered_on(0).is_none(), "another page's total is not the current page's");
     }
 }
