@@ -298,6 +298,13 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn util_printf_zero_pads_hexadecimal_fields() {
+    let o = go("util.printf('%04x|%4x|%02x|%04x|%04s', 255, 255, 4096, 0, 'xy')", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("00FF|  FF|1000|0000|  xy"));
+}
+
+#[test]
 fn util_printf_alternate_float_keeps_the_decimal_separator() {
     let o = go("util.printf('%#.0f|%,2#.0f|%,3#+06.0f|%#.1f|%#d|%.0f', 42, 1234, 7, 2, 3, 4)", &Event::doc("Console"));
     assert_eq!(o.error, None);
