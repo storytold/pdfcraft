@@ -1108,6 +1108,12 @@ impl PdfCraftApp {
         }
         // Follow the existing completion/activation order, not a guessed tab index or path.
         // Failed or cancelled opens cannot cause either override to land on a restored document.
+        // A named destination still being looked up can carry its own zoom: the launch zoom is written after it.
+        if let Some((id, _)) = &self.launch_display_target
+            && self.pending_destinations.iter().any(|pending| pending.doc == *id)
+        {
+            return;
+        }
         let layout = self.launch_layout.take();
         let Some((id, zoom)) = &mut self.launch_display_target else { return };
         let zoom = zoom.take();

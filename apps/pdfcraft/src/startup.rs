@@ -373,13 +373,10 @@ mod tests {
         });
         let named = &files[0];
         let dotted = dir.join(".").join("a.pdf").to_str().unwrap().to_owned();
-        let spellings = [
-            (named.clone(), 0),
-            (format!("{named}#page=2"), 1),
-            (dotted.clone(), 0),
-            (format!("{dotted}#page=2"), 1),
-            (format!("file://{named}#page=2"), 1),
-        ];
+        // A local file URI has three slashes before a Windows drive letter and no backslashes.
+        let uri = if cfg!(windows) { format!("file:///{}", named.replace('\\', "/")) } else { format!("file://{named}") };
+        let spellings =
+            [(named.clone(), 0), (format!("{named}#page=2"), 1), (dotted.clone(), 0), (format!("{dotted}#page=2"), 1), (format!("{uri}#page=2"), 1)];
         // The launch file was a background tab, or the one in front.
         for front in [2, 0] {
             for (spelling, page) in &spellings {
@@ -405,6 +402,26 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file that is open already and named with a destination that has a zoom of its own: the launch zoom is the one
+    /// that stays, whichever of the two is settled first.
+    #[test]
+    fn launch_zoom_follows_a_named_destination_of_an_open_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-named-{}.pdf", std::process::id()));
+        std::fs::write(&path, launch_pdf("/Names << /Dests << /Names [(chap) [4 0 R /XYZ 0 800 2]] >> >>")).unwrap();
+        let file = path.to_str().unwrap();
+        let mut args = parse(&["--zoom", "100", &format!("{file}#nameddest=chap")]);
+        let mut h = shown(test_app());
+        h.state_mut().open_path(file);
+        h.run_steps(3);
+        assert_eq!(h.state().views.len(), 1);
+        open_files(h.state_mut(), &args.files, args.two_paged, &mut args.options);
+        h.run_steps(4);
+        let view = &h.state().views[0];
+        assert_eq!(view.current(), 1, "the named destination is shown");
+        assert_eq!((view.fit(), view.zoom()), (craft::pages::Fit::None, 1.0));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
