@@ -547,7 +547,7 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
         // What's typed in a form field (#166) or an open text box (#10895) is part of what's printed.
         if !self.commit_typing_in(ctx, id) {
-            return Err(tl!("A form field has text that can't be kept yet.").to_string());
+            return Err(tl!("The text being typed can't be kept yet.").to_string());
         }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
