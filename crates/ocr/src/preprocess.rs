@@ -24,9 +24,10 @@ pub struct PreprocessOptions {
     /// Straighten skewed text lines.
     pub deskew: bool,
     /// Remove scan noise: a 3×3 median filter on a noisy page, isolated specks only on a clean one
-    /// scanned at 300 dpi or more (under that, a full stop can be a single pixel).
+    /// scanned at 300 dpi or more (under that, a full stop can be a single pixel, and stays).
     pub denoise: bool,
-    /// Sauvola binarization (window 8, k 0.34); a page already in black and white is left alone.
+    /// Sauvola binarization (window 8, k 0.34); a page already in black and white, blended
+    /// edges included, is left alone.
     pub binarize: bool,
 }
 
@@ -58,15 +59,19 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     let mut inverse = InverseTransform::identity();
     // A broken dpi (zero, negative, NaN) counts as 300.
     let mut dpi = if source_dpi.is_finite() && source_dpi >= 1.0 { source_dpi } else { 300.0 };
+    // 300 dpi worked out in f32 from the page's size can come out as 299.99997.
+    if (dpi - 300.0).abs() < 0.01 {
+        dpi = 300.0;
+    }
     // What the page needs is judged on the pixels as scanned: enlarging turns the hard edges of
     // a black-and-white page grey and smooths noise.
-    let gray = if options.denoise || options.binarize { grayscale(&current) } else { Vec::new() };
-    let options = PreprocessOptions { binarize: options.binarize && !is_bilevel(&gray), ..*options };
     let (w, h) = (current.width as usize, current.height as usize);
+    let gray = if options.denoise || options.binarize { grayscale(&current) } else { Vec::new() };
+    let options = PreprocessOptions { binarize: options.binarize && !is_bilevel(&gray, w, h), ..*options };
     let median = options.denoise && is_noisy(&gray, w, h);
     // Under 300 dpi a lone pixel can be a decimal point or the dot of an "i", so it stays.
     if options.denoise && !median && dpi >= 300.0 {
-        current = median3(&current, |x, y| is_speck(&gray, w, h, x, y));
+        current = median3(&current, |x, y| is_speck(&gray, w, h, x, y, 0));
     }
     drop(gray);
     // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
@@ -450,11 +455,33 @@ fn deskew_rotate(image: &OcrImage, angle_deg: f64) -> (OcrImage, InverseTransfor
     (OcrImage::new(w, h, out).unwrap_or_else(|_| image.clone()), back)
 }
 
-/// Whether a page is already black and white: at most 1 pixel in 500 is neither near black nor
-/// near white (within an eighth of the range). The allowance covers a blended last row and
-/// column of a rendered 1-bit scan; anti-aliased type exceeds it on an ordinary page.
-fn is_bilevel(gray: &[u8]) -> bool {
-    gray.iter().filter(|g| (32..224).contains(*g)).count() <= gray.len() / 500
+/// Whether a page is already black and white: nearly every pixel is near black or near white
+/// (within an eighth of the range) or lies on the edge between the two, touching both. Rendering
+/// a 1-bit scan blends such edges. The other greys, a pale stroke for instance, may be at most
+/// one for every 20 black pixels (blended hairlines); counting them against the ink and not the
+/// page keeps wide margins from hiding them. The last row and column, where a render can blend
+/// with nothing, are not counted.
+fn is_bilevel(gray: &[u8], w: usize, h: usize) -> bool {
+    let (mut black, mut stray) = (0usize, 0usize);
+    for (y, row) in gray.chunks_exact(w.max(1)).enumerate() {
+        for (x, &g) in row.iter().enumerate() {
+            if g < 32 {
+                black += 1;
+            } else if g < 224 && x + 1 < w && y + 1 < h {
+                let near = |ink: bool| neighbours(gray, w, h, x, y).any(|v| if ink { v < 32 } else { v >= 224 });
+                stray += usize::from(!(near(true) && near(false)));
+            }
+        }
+    }
+    stray * 20 <= black
+}
+
+/// The pixels around `x`, `y`: eight, fewer at the edges of the page.
+fn neighbours(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> impl Iterator<Item = u8> {
+    (y.saturating_sub(1)..(y + 2).min(h))
+        .flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(w)).map(move |nx| (nx, ny)))
+        .filter(move |&at| at != (x, y))
+        .filter_map(move |(nx, ny)| gray.get(ny * w + nx).copied())
 }
 
 /// Whether a page is noisy all over, with grain or with salt and pepper.
@@ -464,9 +491,10 @@ fn is_bilevel(gray: &[u8]) -> bool {
 /// Gaussian noise of standard deviation σ gives about 0.95 σ, and grain under 8 levels is too
 /// faint next to ink to be worth the thin strokes a median costs.
 ///
-/// Salt and pepper leaves most neighbours equal, so it is measured by its isolated specks: at
-/// least 3 pixels in 100. Black pixels scattered over 5% to 20% of a page exceed that; the dots
-/// of small type at a low resolution stay under 2%.
+/// Salt and pepper leaves most neighbours equal, so it is measured by its specks: at least 3
+/// pixels in 100 isolated, or, where the noise is dense enough for specks to touch, 7 in 100 with
+/// at most one neighbour like them. Black pixels scattered over 5% to 30% of a page exceed that;
+/// small type at a low resolution stays under both.
 fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
     let (mut rough, mut pairs) = (0usize, 0usize);
     for row in gray.chunks_exact(w.max(1)) {
@@ -476,25 +504,21 @@ fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
     if pairs > 0 && rough * 2 >= pairs {
         return true;
     }
-    let specks = (0..h).map(|y| (0..w).filter(|&x| is_speck(gray, w, h, x, y)).count()).sum::<usize>();
-    specks * 100 >= gray.len() * 3
+    let specks = |alike: usize| (0..h).map(|y| (0..w).filter(|&x| is_speck(gray, w, h, x, y, alike)).count()).sum::<usize>();
+    specks(0) * 100 >= gray.len() * 3 || specks(1) * 100 >= gray.len() * 7
 }
 
-/// Whether the pixel at `x`, `y` is an isolated speck: darker than all its neighbours, or lighter
-/// than all of them, by a quarter of the range. A pixel of a stroke has a neighbour like it.
-fn is_speck(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
-    let at = |x: usize, y: usize| gray.get(y * w + x).copied().map_or(0, i16::from);
-    let g = at(x, y);
-    let (mut lo, mut hi) = (i16::MAX, i16::MIN);
-    for ny in y.saturating_sub(1)..(y + 2).min(h) {
-        for nx in x.saturating_sub(1)..(x + 2).min(w) {
-            if (nx, ny) != (x, y) {
-                lo = lo.min(at(nx, ny));
-                hi = hi.max(at(nx, ny));
-            }
-        }
+/// Whether the pixel at `x`, `y` is a speck: darker than its neighbours, or lighter than them, by
+/// a quarter of the range, all but `alike` of them. A pixel of a stroke has neighbours like it.
+fn is_speck(gray: &[u8], w: usize, h: usize, x: usize, y: usize, alike: usize) -> bool {
+    let Some(&g) = gray.get(y * w + x) else { return false };
+    let (mut around, mut lighter, mut darker) = (0usize, 0usize, 0usize);
+    for v in neighbours(gray, w, h, x, y) {
+        around += 1;
+        lighter += usize::from(v.saturating_sub(g) >= 64);
+        darker += usize::from(g.saturating_sub(v) >= 64);
     }
-    lo.saturating_sub(g) >= 64 || g.saturating_sub(hi) >= 64
+    lighter.max(darker) + alike >= around
 }
 
 /// 3×3 median filter on each colour channel of the pixels `at` selects, edges clamped (border
@@ -1008,22 +1032,33 @@ mod tests {
         assert!(p.image.byte(40.0, 58.0, 0) < 128, "the point is still dark");
     }
 
+    /// 300 dpi short by a rounding error is still 300 dpi: specks go and nothing is enlarged.
+    #[test]
+    fn denoise_takes_a_rounded_300_dpi_for_300() {
+        let mut src = white(32, 32);
+        fill(&mut src, 15, 15, 1, 1);
+        let p = preprocess(src, 299.99997, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == white(32, 32).rgba);
+    }
+
     /// Black pixels scattered over a white page are noise, touching ones included.
     #[test]
     fn denoise_clears_salt_and_pepper() {
-        let mut src = white(64, 64);
-        let mut seed = 7u64;
-        for y in 0..64 {
-            for x in 0..64 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                if (seed >> 33) % 10 == 0 {
-                    gray_at(&mut src, x, y, 0);
+        for percent in [10, 25] {
+            let mut src = white(64, 64);
+            let mut seed = 7u64;
+            for y in 0..64 {
+                for x in 0..64 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    if (seed >> 33) % 100 < percent {
+                        gray_at(&mut src, x, y, 0);
+                    }
                 }
             }
+            let black = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(black(&p.image) * 3 < black(&src), "{percent}%: {} from {}", black(&p.image), black(&src));
         }
-        let black = |img: &OcrImage| grayscale(img).iter().filter(|&&g| g < 128).count();
-        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
-        assert!(black(&p.image) * 10 < black(&src), "{} from {}", black(&p.image), black(&src));
     }
 
     /// A page that is noisy all over is still smoothed by the median.
@@ -1062,6 +1097,32 @@ mod tests {
         let p = preprocess(src.clone(), 200.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
         assert_eq!((p.image.width, p.image.height), (src.width, src.height));
         assert!(p.image.rgba == src.rgba);
+    }
+
+    /// A 1-bit scan drawn a hair smaller has grey edges, and is still black and white.
+    #[test]
+    fn binarize_leaves_a_bilevel_page_with_blended_edges_alone() {
+        let mut src = white(64, 64);
+        for y in 10..54 {
+            for (x, v) in [(20, 128), (21, 0), (22, 0), (23, 0), (24, 128)] {
+                gray_at(&mut src, x, y, v);
+            }
+        }
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == src.rgba);
+    }
+
+    /// White margins do not turn a grey stroke into a black-and-white page.
+    #[test]
+    fn binarize_inks_a_grey_stroke_whatever_the_margins() {
+        let mut src = white(300, 300);
+        for y in 150..152 {
+            for x in 100..144 {
+                gray_at(&mut src, x, y, 70);
+            }
+        }
+        let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!((100..144).all(|x| p.image.byte(f64::from(x), 150.0, 0) == 0));
     }
 
     /// Binarizing clean grey type keeps the gap between two strokes open.
