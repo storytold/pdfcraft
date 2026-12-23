@@ -235,20 +235,18 @@ impl Automation {
             {
                 v["border_shape"] = json!(shape.name().to_ascii_lowercase());
             }
-            // A line that isn't solid, and whether its dash is another program's own.
-            if let Some(p) = doc.comment_props(c.page, c.index)
-                && let Some(line) = p.line.filter(|l| *l != LineType::Solid)
-            {
-                v["line_type"] = json!(line.key());
-                if p.foreign_dash {
-                    v["custom_dash"] = json!(true);
-                }
-            }
             // How opaque it is drawn: as a whole, or its fill and text each at their own.
             // Not for replies, which are drawn with the comment they answer.
             if !c.is_reply()
                 && let Some(p) = doc.comment_props(c.page, c.index)
             {
+                // A line that isn't solid, and whether its dash is another program's own.
+                if let Some(line) = p.line.filter(|l| *l != LineType::Solid) {
+                    v["line_type"] = json!(line.key());
+                    if p.foreign_dash {
+                        v["custom_dash"] = json!(true);
+                    }
+                }
                 v["opacity"] = json!(p.opacity);
                 if let Some(f) = p.fill_opacity {
                     v["fill_opacity"] = json!(f);
