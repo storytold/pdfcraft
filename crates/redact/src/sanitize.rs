@@ -335,38 +335,60 @@ enum PagePart {
     Annots,
     /// One annotation of a page.
     Annot,
-    /// What a page draws: its resources, content streams and group, and annotation appearances.
+    /// What a page draws: its content streams and group, and what its resources and annotation
+    /// appearances hold.
     Drawn,
+    /// A resource dictionary, whose entries are the maps of [`RESOURCE_MAPS`].
+    Resources,
+    /// An annotation's `/AP`, whose entries are each an appearance or a map of them by state.
+    Appearance,
+    /// A map whose keys are names the file chose (a font's, an appearance state's): every entry is
+    /// drawn, whatever its name. One that holds a stream or an array instead is that thing, drawn.
+    Named,
 }
 
 /// Keys [`drawn_by_pages`] never follows in what a page draws: they name a page, an annotation or
 /// a destination rather than something drawn.
 const NOT_DRAWN: [&[u8]; 8] = [b"Annots", b"Kids", b"Parent", b"P", b"Pg", b"Dest", b"A", b"AA"];
 
+/// The entries of a resource dictionary that map names the file chose to resources (ISO 32000-2
+/// §7.8.3, Table 34).
+const RESOURCE_MAPS: [&[u8]; 7] = [b"ExtGState", b"ColorSpace", b"Pattern", b"Shading", b"XObject", b"Font", b"Properties"];
+
 /// The objects the page tree at `pages` shows: its nodes and pages (through `/Kids`), their
 /// `/Annots` arrays and annotations, and what the pages draw (their `/Resources`, `/Contents` and
 /// `/Group`, and their annotations' `/AP`), with what that reaches in turn. A page's other
 /// references, such as a link's destination or an annotation's `/P`, aren't followed: what they
-/// name isn't shown, only pointed at (#7919). Each object is read once for each part it plays, so
-/// the walk is bounded by the number of objects in the file.
+/// name isn't shown, only pointed at (#7919). A name the file chose for a resource, a glyph, a
+/// colorant or an appearance state isn't such a reference, even when it is spelled `/A` or `/P`.
+/// Each object is read once for each part it plays, so the walk is bounded by the number of
+/// objects in the file.
 fn drawn_by_pages(doc: &Document, pages: Option<&Object>) -> std::collections::HashSet<u32> {
     let mut seen = std::collections::HashSet::new();
     let mut todo: Vec<(ObjRef, PagePart)> = Vec::new();
     let parts_in = |o: &Object, part: PagePart, todo: &mut Vec<(ObjRef, PagePart)>| {
         let mut inside = vec![(o, part)];
         while let Some((o, part)) = inside.pop() {
-            let dict = match o {
+            let (dict, part) = match o {
                 Object::Ref(r) => {
                     todo.push((*r, part));
                     continue;
                 }
                 Object::Array(items) => {
-                    let part = if part == PagePart::Annots { PagePart::Annot } else { part };
+                    let part = match part {
+                        PagePart::Annots => PagePart::Annot,
+                        PagePart::Resources | PagePart::Appearance | PagePart::Named => PagePart::Drawn,
+                        part => part,
+                    };
                     inside.extend(items.iter().map(|item| (item, part)));
                     continue;
                 }
-                Object::Dict(d) => d,
-                Object::Stream(s) => &s.dict,
+                Object::Dict(d) => (d, part),
+                // A stream is never one of the maps: its entries are its own.
+                Object::Stream(s) => match part {
+                    PagePart::Resources | PagePart::Appearance | PagePart::Named => (&s.dict, PagePart::Drawn),
+                    part => (&s.dict, part),
+                },
                 _ => continue,
             };
             for (key, value) in dict.iter() {
@@ -375,11 +397,21 @@ fn drawn_by_pages(doc: &Document, pages: Option<&Object>) -> std::collections::H
                     PagePart::Node => match key {
                         b"Kids" => Some(PagePart::Node),
                         b"Annots" => Some(PagePart::Annots),
-                        b"Resources" | b"Contents" | b"Group" => Some(PagePart::Drawn),
+                        b"Resources" => Some(PagePart::Resources),
+                        b"Contents" | b"Group" => Some(PagePart::Drawn),
                         _ => None,
                     },
-                    PagePart::Annots | PagePart::Annot => (key == b"AP").then_some(PagePart::Drawn),
-                    PagePart::Drawn => (!NOT_DRAWN.contains(&key)).then_some(PagePart::Drawn),
+                    PagePart::Annots | PagePart::Annot => (key == b"AP").then_some(PagePart::Appearance),
+                    PagePart::Named => Some(PagePart::Drawn),
+                    PagePart::Drawn | PagePart::Resources | PagePart::Appearance if NOT_DRAWN.contains(&key) => None,
+                    PagePart::Resources if RESOURCE_MAPS.contains(&key) => Some(PagePart::Named),
+                    PagePart::Appearance => Some(PagePart::Named),
+                    PagePart::Drawn | PagePart::Resources => Some(match key {
+                        b"Resources" => PagePart::Resources,
+                        // A Type 3 font's glyphs by name, and a DeviceN space's colorants by name.
+                        b"CharProcs" | b"Colorants" => PagePart::Named,
+                        _ => PagePart::Drawn,
+                    }),
                 };
                 if let Some(next) = next {
                     inside.push((value, next));

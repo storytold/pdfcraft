@@ -432,23 +432,29 @@ fn templates_sharing_their_annotations_are_read_without_repeating_the_work() {
 
 /// As [`a_typeless_template_past_a_depth_cut_a_structure_element_names_refuses_the_removal`], but
 /// what keeps the template (object 7) is the visible page itself: a link written in its `/Annots`
-/// goes to the template, or an annotation there names the template as its page (`/P`). The page
-/// tree reaching the template doesn't make it shown: the removal must take it out of the file or
-/// refuse, never report it gone while its widget's value stays.
+/// goes to the template, an annotation there names the template as its page (`/P`), or a form it
+/// draws does. The page tree reaching the template doesn't make it shown: the removal must take it
+/// out of the file or refuse, never report it gone while its widget's value stays.
 #[test]
 fn a_typeless_template_past_a_depth_cut_a_visible_page_points_at_leaves_or_refuses() {
     const LEVELS: u32 = 40;
     let first = 11;
     use pdfcraft_cos::{Dict, ObjRef, Object};
     let template = || Object::Ref(ObjRef::new(7, 0));
+    // An appearance shown under the state /A: the form (object 8) is drawn, its own /P is not.
+    let mut states = Dict::new();
+    states.set(b"A".to_vec(), Object::Ref(ObjRef::new(8, 0)));
+    let mut appearance = Dict::new();
+    appearance.set(b"N".to_vec(), Object::Dict(states));
     let holders = [
         ("a link's destination", b"Link".as_slice(), b"Dest".as_slice(), Object::Array(vec![template(), Object::Name(b"Fit".to_vec())])),
         ("an annotation's page", b"Square".as_slice(), b"P".as_slice(), template()),
+        ("the page an appearance names", b"Square".as_slice(), b"AP".as_slice(), Object::Dict(appearance)),
     ];
     for (holder, subtype, key, value) in holders {
         let mut extra = vec![
             b"<< /Annots [9 0 R] /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
-            b"null".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /P 7 0 R", b""),
             b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t1) /V (LINKEDVAL7) /Rect [10 10 100 30] >>".to_vec(),
             b"null".to_vec(),
         ];
@@ -470,6 +476,59 @@ fn a_typeless_template_past_a_depth_cut_a_visible_page_points_at_leaves_or_refus
                 Ok(_) => assert!(!full_save_holds(&doc, b"LINKEDVAL7"), "{name}, {holder}: reported done with the template kept"),
                 Err(e) => assert!(matches!(e, RedactError::TemplateKept { .. }), "{name}, {holder}: {e:?}"),
             }
+        }
+    }
+}
+
+/// A `/Templates` tree nested deeper than it is read names, past the cut, a template (object 7)
+/// sharing an object (object 8) with the visible page, which has it under a name spelled like a
+/// key that points at something (`/A`, `/P`, `/Dest`). There it is a name the file chose, so the
+/// shared object counts as shown: the removal takes the template out and doesn't refuse.
+#[test]
+fn a_template_sharing_what_the_page_names_like_a_pointer_leaves_the_file() {
+    const LEVELS: u32 = 40;
+    let first = 11;
+    use pdfcraft_cos::ObjRef;
+    let null = || b"null".to_vec();
+    let type3 = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /A 8 0 R >> \
+        /Encoding << /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1] >>";
+    let own_font = stream("/Subtype /Form /BBox [0 0 1 1] /Resources << /Font << /A 8 0 R >> >>", b"");
+    // What the page and the template both have beside the font /F1 in their resources, their
+    // annotations, and object 9, which some of it goes through.
+    let square = "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AS /A /AP << /N << /A 8 0 R >> >> >>]";
+    let shared: [(&str, &str, &str, Vec<u8>); 7] = [
+        ("a font", "/Font << /F1 5 0 R /A 8 0 R >>", "", null()),
+        ("a form", "/XObject << /P 8 0 R >>", "", null()),
+        ("a property list", "/Properties 9 0 R", "", b"<< /Dest 8 0 R >>".to_vec()),
+        ("a form's own font", "/XObject << /X0 9 0 R >>", "", own_font),
+        ("a Type 3 glyph", "/Font << /F1 5 0 R /T3 9 0 R >>", "", type3.to_vec()),
+        ("a colorant", "/ColorSpace << /CS0 [/DeviceN [/A] /DeviceGray 6 0 R << /Colorants << /A 8 0 R >> >>] >>", "", null()),
+        ("an appearance state", "", square, null()),
+    ];
+    for (what, resources, annots, nine) in shared {
+        let font = if resources.contains("/Font") { "" } else { "/Font << /F1 5 0 R >>" };
+        let template = format!("<< /Resources << {font} {resources} >> {annots} /Note (TPLNAMED7) >>");
+        let part = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"");
+        let mut extra = vec![template.into_bytes(), part, nine, null()];
+        for n in first..first + LEVELS {
+            extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+        }
+        extra.push(b"<< /Names [(t) 7 0 R] >>".to_vec());
+        let doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", &format!("<< /Templates {first} 0 R >>"), extra);
+        let template = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().clone();
+        for (name, remove) in template_removals() {
+            let mut doc = doc.clone();
+            doc.update_dict(ObjRef::new(3, 0), |p| {
+                for key in [b"Resources".as_slice(), b"Annots"] {
+                    if let Some(v) = template.get(key) {
+                        p.set(key.to_vec(), v.clone());
+                    }
+                }
+            })
+            .unwrap();
+            assert!(full_save_holds(&doc, b"TPLNAMED7"), "{name}, {what}: the template is written before the removal");
+            remove(&mut doc).unwrap_or_else(|e| panic!("{name}, {what}: {e}"));
+            assert!(!full_save_holds(&doc, b"TPLNAMED7"), "{name}, {what}: the template is still in the file");
         }
     }
 }
