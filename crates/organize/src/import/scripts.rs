@@ -67,7 +67,7 @@ impl ScriptMerge {
         let (mut scripts, _) = pdfcraft_forms::document_script_entries(src);
         scripts.retain(|(_, action)| is_script(src, action));
         let comes = !scripts.is_empty()
-            && (src_pages.iter().collect::<HashSet<_>>().len() == crate::page_count(src)? || brought_scripts(dst, imported))
+            && (src_pages.iter().collect::<HashSet<_>>().len() == crate::page_count(src)? || brought_scripts(dst, &imported.pages))
             && !runs_only_without_xfa(src);
         if let Some(room) = self.room.filter(|_| comes).and_then(|room| room.after(src, &scripts)) {
             self.room = Some(room);
@@ -153,37 +153,49 @@ fn runs_only_without_xfa(src: &Document) -> bool {
     pdfcraft_xfa::existing_layout(src).is_some() || pdfcraft_xfa::is_dynamic(src)
 }
 
-/// Whether what was `imported` into `dst` holds a script: on a page, on an annotation or a
-/// field, or chained after another action.
-fn brought_scripts(dst: &Document, imported: &Imported) -> bool {
-    let annots = imported.pages.iter().flat_map(|page| {
-        let annots = dst.get(*page).as_dict().and_then(|d| d.get(b"Annots")).map(|a| dst.resolve(a));
-        annots.as_ref().and_then(|a| a.as_array()).into_iter().flatten().filter_map(Object::as_ref).collect::<Vec<_>>()
-    });
-    // A widget that was its own field has its field's scripts on a parent made for the copy.
-    let annots = annots.flat_map(|a| [Some(a), dst.get(a).as_dict().and_then(|d| d.reference(b"Parent"))]).flatten();
-    imported.pages.iter().copied().chain(annots).chain(imported.objects.values().copied()).any(|r| holds_script(dst, &dst.get(r)))
-}
-
-/// Whether `object` holds an action's script, at any depth of what is written inside it.
-fn holds_script(doc: &Document, object: &Object) -> bool {
-    let mut todo = vec![object];
-    while let Some(o) = todo.pop() {
-        let dict = match o {
-            Object::Array(items) => {
-                todo.extend(items);
-                continue;
-            }
-            Object::Dict(d) => d,
-            Object::Stream(s) => &s.dict,
-            _ => continue,
-        };
-        // A resource can be called `/JS` too, but it is no text, and its dictionary no action.
-        let action = || matches!(dict.get(b"S").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name), Some(b"JavaScript" | b"Rendition"));
-        if dict.get(b"JS").is_some_and(|js| matches!(&*doc.resolve(js), Object::String(_)) || action()) {
-            return true;
+/// Whether one of the `pages` copied into `dst` has a script: in an action of its own, of an
+/// annotation on it or of a field above one, or in an action chained after one of these.
+fn brought_scripts(dst: &Document, pages: &[ObjRef]) -> bool {
+    // What was read already: annotations can share a field, an `/AA` or an action.
+    let mut seen = HashSet::new();
+    let mut actions = Vec::new();
+    let mut read = |r: ObjRef| {
+        if !seen.insert(r) {
+            return None;
         }
-        todo.extend(dict.iter().map(|(_, v)| v));
+        let holder = dst.get(r);
+        let d = holder.as_dict()?;
+        actions.extend(d.get(b"A").cloned());
+        if let Some(additional) = d.get(b"AA").filter(|a| a.as_ref().is_none_or(|r| seen.insert(r))) {
+            actions.extend(dst.resolve(additional).as_dict().into_iter().flat_map(|aa| aa.iter().map(|(_, action)| action.clone())));
+        }
+        Some(holder)
+    };
+    for page in pages {
+        let Some(page) = read(*page) else { continue };
+        let annots = page.as_dict().and_then(|d| d.get(b"Annots")).map(|a| dst.resolve(a));
+        for annot in annots.as_ref().and_then(|a| a.as_array()).into_iter().flatten() {
+            let mut at = annot.as_ref();
+            while let Some(holder) = at.and_then(&mut read) {
+                at = holder.as_dict().and_then(|d| d.reference(b"Parent"));
+            }
+        }
+    }
+    while let Some(action) = actions.pop() {
+        if action.as_ref().is_some_and(|r| !seen.insert(r)) {
+            continue;
+        }
+        match &*dst.resolve(&action) {
+            Object::Array(chained) => actions.extend(chained.iter().cloned()),
+            Object::Dict(d) => {
+                // Whatever `/S` says: the app runs a field's `/JS` without looking at it.
+                if d.get(b"JS").is_some_and(|js| matches!(&*dst.resolve(js), Object::String(_) | Object::Stream(_))) {
+                    return true;
+                }
+                actions.extend(d.get(b"Next").cloned());
+            }
+            _ => {}
+        }
     }
     false
 }

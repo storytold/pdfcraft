@@ -136,20 +136,50 @@ fn new_scripts_do_not_push_the_documents_own_past_what_is_read() {
     assert_eq!(after.iter().filter(|(name, _)| name.starts_with('z')).count(), own);
 }
 
-/// `/JS` can be the name of a font too. Only a script makes some of a file's pages bring its
-/// document-level scripts.
-#[test]
-fn a_font_called_js_is_no_script() {
-    let mut src = with_names(
-        "/JavaScript << /Names [(lib) << /S /JavaScript /JS (1;) >>] >>",
-        &["<< /Font << /JS << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>".to_string()],
-    );
+/// What an insert of only the first of two pages does with the file's one document-level script,
+/// that page having `key` set to object 4 of `more`.
+fn insert_first_page(key: &str, more: &[String]) -> crate::DocumentScripts {
+    let mut src = with_names("/JavaScript << /Names [(lib) << /S /JavaScript /JS (1;) >>] >>", more);
     let page = pages(&src).unwrap()[0].obj;
-    src.update_dict(page, |p| p.set(b"Resources".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(4, 0)))).unwrap();
+    src.update_dict(page, |p| p.set(key.as_bytes().to_vec(), Object::Ref(ObjRef::new(4, 0)))).unwrap();
     insert_blank_page(&mut src, 1, 100.0, 100.0).unwrap();
-    let mut dst = with_names("", &[]);
-    let said = insert(&mut dst, &src);
-    assert_eq!((said.carried, said.left_behind), (0, 1));
+    insert(&mut with_names("", &[]), &src)
+}
+
+/// `/JS` can be the name of a font or an image too, or a key of a page's own data. Only a script
+/// that an action runs makes some of a file's pages bring its document-level scripts.
+#[test]
+fn a_js_key_outside_an_action_is_no_script() {
+    for resources in [
+        "/Font << /JS << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        "/XObject << /JS 5 0 R >>",
+        "/Properties << /P << /JS (text) >> >>",
+    ] {
+        let said = insert_first_page("Resources", &[format!("<< {resources} >>"), stream_text("q Q")]);
+        assert_eq!((said.carried, said.left_behind), (0, 1), "{resources}");
+    }
+}
+
+/// Wherever a page's field keeps a script the app runs, its page brings the document-level
+/// scripts: the app reads a field's `/JS` as text or a stream, whatever type its action has.
+#[test]
+fn a_fields_script_brings_the_document_scripts_however_it_is_written() {
+    for field in [
+        "/AA << /F << /JS 6 0 R >> >>",
+        "/AA << /K << /S /JavaScript /JS 6 0 R >> >>",
+        "/AA << /C << /JS (lib\\(\\);) >> >>",
+        "/A << /S /Named /N /NextPage /Next [<< /S /JavaScript /JS (lib\\(\\);) >>] >>",
+        "/Parent 7 0 R",
+    ] {
+        let more = [
+            "[5 0 R]".to_string(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [0 0 9 9] {field} >>"),
+            stream_text("lib();"),
+            "<< /T (top) /Kids [5 0 R] /AA << /V << /S /JavaScript /JS (lib\\(\\);) >> >> >>".to_string(),
+        ];
+        let said = insert_first_page("Annots", &more);
+        assert_eq!((said.carried, said.left_behind), (1, 0), "{field}");
+    }
 }
 
 /// Every dictionary the document holds, those written inside others included.

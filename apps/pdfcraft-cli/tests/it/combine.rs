@@ -1,5 +1,5 @@
-//! `combine` says on stderr which files brought document-level scripts (#8731); the combine
-//! succeeds.
+//! `combine` says on stderr which files brought document-level scripts, and which left theirs
+//! behind (#8731); the combine succeeds.
 
 use std::path::Path;
 use std::process::Command;
@@ -27,13 +27,17 @@ fn pdf(names: &str) -> Vec<u8> {
 }
 
 #[test]
-fn combine_warns_of_the_document_scripts_a_file_brought() {
+fn combine_warns_of_the_document_scripts_a_file_brought_or_left_behind() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-combine-scripts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("a")).unwrap();
     std::fs::create_dir_all(dir.join("b")).unwrap();
     // Two files of one name: the warning tells them apart by their path.
     let (plain, scripted, out) = (dir.join("a/form.pdf"), dir.join("b/form.pdf"), dir.join("out.pdf"));
+    // More scripts than a document can run.
+    let library = dir.join("library.pdf");
+    let scripts: String = (0..2_000).map(|i| format!("(s{i:04}) << /S /JavaScript /JS (1;) >> ")).collect();
+    std::fs::write(&library, pdf(&format!("/JavaScript << /Names [{scripts}] >>"))).unwrap();
     std::fs::write(&plain, pdf("")).unwrap();
     std::fs::write(&scripted, pdf("/JavaScript << /Names [(init) << /S /JavaScript /JS (1;) >>] >>")).unwrap();
     let run = |inputs: [&Path; 2]| {
@@ -43,8 +47,14 @@ fn combine_warns_of_the_document_scripts_a_file_brought() {
         stderr
     };
     assert!(!run([&plain, &plain]).contains("warning"));
-    let stderr = run([&plain, &scripted]);
-    let warnings: Vec<&str> = stderr.lines().filter(|l| l.starts_with("warning:")).collect();
-    assert!(matches!(warnings[..], [w] if w.contains(&*scripted.to_string_lossy()) && w.contains("script")), "{stderr}");
+    let mut said = Vec::new();
+    for file in [&scripted, &library] {
+        let stderr = run([&plain, file]);
+        let warnings: Vec<&str> = stderr.lines().filter(|l| l.starts_with("warning:")).collect();
+        let path = &*file.to_string_lossy();
+        assert!(matches!(warnings[..], [w] if w.contains(path) && w.contains("script")), "{path}: {stderr}");
+        said.push(warnings[0].replace(path, ""));
+    }
+    assert_ne!(said[0].replace("1 ", ""), said[1].replace("2000 ", ""), "scripts left behind are not told as brought");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -316,12 +316,18 @@ pub(crate) fn combine(args: &[String]) -> Result<(), CliError> {
         .combine_unlocked_reporting(&sources, &[], pdfcraft_engine::FieldConflicts::Rename)
         .map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &combined.bytes)?;
-    // The scripts that run when the result opens, and the file each came from (#8731): its path,
-    // as two files may share a name, with control characters escaped so it can't fake a line.
-    for (path, (_, scripts)) in inputs.iter().zip(&combined.document_scripts).filter(|(_, (_, s))| s.carried > 0) {
+    // The scripts that run when the result opens, or that its forms may miss, and the file each
+    // is from (#8731): its path, as two files may share a name, with control characters escaped
+    // so it can't fake a line.
+    for (path, (_, scripts)) in inputs.iter().zip(&combined.document_scripts).filter(|(_, (_, s))| !s.is_empty()) {
         let path: String = path.chars().map(|c| if c.is_control() { c.escape_default().to_string() } else { c.to_string() }).collect();
-        let (n, s) = (scripts.carried, if scripts.carried == 1 { "" } else { "s" });
-        let _ = writeln!(std::io::stderr().lock(), "warning: {path}: brought {n} document-level script{s} that can run when the result is opened");
+        let (verb, n, what) = if scripts.carried > 0 {
+            ("brought", scripts.carried, "can run when the result is opened")
+        } else {
+            ("has", scripts.left_behind, "did not come along with its pages")
+        };
+        let s = if n == 1 { "" } else { "s" };
+        let _ = writeln!(std::io::stderr().lock(), "warning: {path}: {verb} {n} document-level script{s} that {what}");
     }
     Ok(())
 }
