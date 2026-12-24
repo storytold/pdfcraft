@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Centre lines and centre marks: drafting construction geometry drawn as annotations.
 //!
 //! Neither measures anything, so neither carries `/IT`, `/Measure` or a label: ISO 32000-2
