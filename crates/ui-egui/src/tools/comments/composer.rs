@@ -14,12 +14,10 @@ use pdfcraft_cos::ObjRef;
 /// What is typed in it is lost only by its Cancel button:
 /// - Leaving the card posts it as one undo step: a click or drag on the pages, the page's menu, Escape, another tool, or
 ///   another tab.
-/// - What reads the document (Save, Print, an export) posts it first, and stops when the document refuses it. So does
-///   closing a second view of the document. Closing the document asks, as for any unsaved change.
-/// - Every other command, Undo and Redo among them, and a dialog leave it open.
-///
-/// It closes, text and all, when its page or its comment is no longer the object it opened for, in the same place
-/// ([`PdfCraftApp::settle_card`]): a redaction may have removed the comment's text for good.
+/// - What reads the document (Save, Print, an export) and any other edit of it post it first, and stop when the document
+///   refuses it. So does closing a second view of the document. Closing the document asks, as for any unsaved change.
+/// - Every other command and a dialog leave it open. So do Undo and Redo, while its page and its comment are the same
+///   objects ([`PdfCraftApp::settle_card`]).
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
     let field = view.session.comments.card_field.take();
     let c = view.session.comments.composer.as_ref()?;
@@ -241,8 +239,8 @@ impl CommentView {
 }
 
 impl PdfCraftApp {
-    /// Notes what tab `i`'s card is for as it opens, before it is drawn, and closes it once the document has another object
-    /// there. A comment without an object can't be told from another, so its card closes with any change of the document.
+    /// Notes what tab `i`'s card is for as it opens, before it is drawn. Closes it once Undo, Redo or a reload left another
+    /// object there (a comment without one can't be told from another), or, before anything is typed, another text.
     pub(crate) fn settle_card(&mut self, i: usize) {
         let Some(view) = self.views.get_mut(i) else { return };
         let comments = &mut view.session.comments;
@@ -261,6 +259,10 @@ impl PdfCraftApp {
             Some(card) if card.objects == objects && (edited.is_none() || card.has_comment()) => card.text,
             Some(_) => return comments.composer = None,
         };
+        let comment = doc.info.annotations.iter().find(|a| a.page == c.page && Some(a.index) == edited);
+        if comment.is_some_and(|a| c.text == text && a.contents.as_deref().unwrap_or_default() != text) {
+            return comments.composer = None;
+        }
         comments.card = Some(CardFor { card: (c.page, c.at, c.kind.clone()), objects, text, generation });
     }
 
@@ -281,6 +283,11 @@ impl PdfCraftApp {
         }
     }
 
+    /// Posts what is typed in the cards of document `id`, in each of its tabs. False when it refused one.
+    pub(crate) fn post_cards(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+        (0..self.views.len()).all(|i| self.views.get(i).is_none_or(|v| v.id != id) || self.post_card(ctx, i, true))
+    }
+
     /// Posts what is typed in tab `i`'s card, as one undo step. False when the document refused it (it says why): the
     /// card stays, with its text. `tool_done` puts the card's tool down, as Post does.
     pub(crate) fn post_card(&mut self, ctx: &egui::Context, i: usize, tool_done: bool) -> bool {
@@ -298,7 +305,7 @@ impl PdfCraftApp {
         let edit = post(c.clone(), comments.replace.clone(), text, info, &self.comment_prefs);
         let active = self.active.and_then(|a| self.views.get(a)).map(|v| v.view_key());
         self.active = Some(i);
-        let posted = edit.is_some_and(|edit| self.apply_edit(ctx, edit));
+        let posted = edit.is_some_and(|edit| self.apply_edit_alone(ctx, edit).is_ok());
         self.active = active.and_then(|key| self.tab_with_key(key));
         if posted {
             announce(ctx, tl!("Comment saved").to_owned(), Politeness::Polite);

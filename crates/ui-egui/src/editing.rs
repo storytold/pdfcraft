@@ -236,8 +236,19 @@ impl PdfCraftApp {
         self.try_apply_edit(ctx, edit).is_ok()
     }
 
-    /// [`Self::apply_edit`], returning why it failed (already shown to the user).
+    /// [`Self::apply_edit`], returning why it failed (already shown to the user). The text typed in the document's comment
+    /// cards goes in first, and a card the document refuses stops the edit.
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
+        if let Some((_, id)) = self.active_ids()
+            && !self.post_cards(ctx, id)
+        {
+            return Err(pdfcraft_engine::EditError::Cancelled);
+        }
+        self.apply_edit_alone(ctx, edit)
+    }
+
+    /// [`Self::try_apply_edit`] for a card's own post.
+    pub(crate) fn apply_edit_alone(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some((i, id)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
@@ -1012,7 +1023,7 @@ impl PdfCraftApp {
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
     pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
         let Some((i, id)) = self.active_ids() else { return true };
-        if !self.post_card(ctx, i, true) {
+        if !self.post_cards(ctx, id) {
             return false;
         }
         let (applied, _, scroll_refused) = self.apply_queued_edit(ctx, i);
@@ -1703,6 +1714,9 @@ impl PdfCraftApp {
     /// Each tab of the document holds typing of its own (split view). The tab in use stays active
     /// when the others have been committed.
     pub(crate) fn commit_typing_in(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+        if !self.post_cards(ctx, id) {
+            return false;
+        }
         let keep = self.active_ids().filter(|(_, active)| *active == id).and_then(|(i, _)| self.views.get(i)).map(|v| v.pane.key);
         // A prior tab can run scripts that reorder the list before this tab's pick is applied.
         let tabs: Vec<_> = self
@@ -1753,7 +1767,6 @@ impl PdfCraftApp {
                 || v.session.content.draft.is_some()
                 || v.session.line_editor.as_ref().is_some_and(|ed| ed.has_changes())
                 || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
-                || v.session.comments.composer.is_some()
         });
         if self.active != Some(i) {
             if !typing {

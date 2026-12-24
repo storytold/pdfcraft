@@ -283,17 +283,12 @@ impl PdfCraftApp {
     }
 
     /// Remove tab `index` but not its document, which another tab still shows. When it was the
-    /// active tab, that other tab of the document becomes active. A comment's card open in it is posted first; false,
-    /// and the tab stays, when the document refuses that.
-    fn drop_view(&mut self, ctx: &egui::Context, index: usize) -> bool {
-        if !self.post_card(ctx, index, true) {
-            return false;
-        }
-        let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return true };
+    /// active tab, that other tab of the document becomes active.
+    fn drop_view(&mut self, index: usize) {
+        let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
         let active = self.active_key();
         self.views.remove(index);
         self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
-        true
     }
 
     /// Tab `index`'s right-click Split right (or Split down). The tab the main pane shows gets a
@@ -361,10 +356,10 @@ impl PdfCraftApp {
             if place != Place::Second {
                 continue;
             }
-            let twin = self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main);
-            if !(twin && self.drop_view(ctx, i))
-                && let Some(v) = self.views.get_mut(i)
-            {
+            // A comment's card is posted first; the tab stays when the document refuses it.
+            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) && self.post_card(ctx, i, true) {
+                self.drop_view(i);
+            } else if let Some(v) = self.views.get_mut(i) {
                 v.pane.place = Place::Main;
             }
         }
@@ -383,9 +378,10 @@ impl PdfCraftApp {
         }
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
-            if !self.drop_view(ctx, index) {
+            if !self.post_card(ctx, index, true) {
                 return Some(index);
             }
+            self.drop_view(index);
             self.active = keep.and_then(|k| self.tab_with_key(k));
             return self.active;
         }
@@ -400,11 +396,11 @@ impl PdfCraftApp {
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked
     /// about once (a tab with typing of its own stays, to be asked about).
-    fn one_tab_per_document(&mut self, ctx: &egui::Context) {
+    fn one_tab_per_document(&mut self) {
         for i in (0..self.views.len()).rev() {
             let Some(id) = self.views.get(i).map(|v| v.id) else { continue };
             if self.views.iter().take(i).any(|v| v.id == id) && !self.has_unsaved_typing(i) {
-                self.drop_view(ctx, i);
+                self.drop_view(i);
             }
         }
     }
@@ -457,7 +453,7 @@ impl PdfCraftApp {
 /// once).
 pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
-        app.one_tab_per_document(ctx);
+        app.one_tab_per_document();
     }
     app.drain_reveals();
     app.settle_panes(ctx);

@@ -333,20 +333,28 @@ fn a_letter_in_the_frame_of_escape_goes_in_at_the_caret() {
     assert_eq!(texts(&h), ["Boxed", "Żabcd"]);
 }
 
-/// Split view: Escape in the card of the pane that is not in front posts that card.
+/// Split view: Escape in the card of the pane that is not in front posts that card, and so does what reads the document
+/// (a button's script here; Print and the exports go the same way).
 #[test]
 fn escape_posts_the_card_of_its_own_pane() {
-    let mut h = app(|_| {});
-    support::fire_menu(&mut h, "view.split");
-    h.run_steps(4);
-    click_pt(&mut h, 150.0, 100.0);
-    assert_eq!(h.state().active, Some(0));
-    h.state_mut().views[1].session.comments.composer =
-        Some(Composer { page: 0, at: [20.0, 190.0], kind: ComposerKind::Note, text: "Over there".into(), focus: true });
-    h.run_steps(4);
-    press(&mut h, Key::Escape);
-    assert_eq!(texts(&h), ["Boxed", "Over there"]);
-    assert!(h.state().views[1].session.comments.composer.is_none());
+    for escape in [true, false] {
+        let mut h = app(|_| {});
+        support::fire_menu(&mut h, "view.split");
+        h.run_steps(4);
+        click_pt(&mut h, 150.0, 100.0);
+        assert_eq!(h.state().active, Some(0));
+        h.state_mut().views[1].session.comments.composer =
+            Some(Composer { page: 0, at: [20.0, 190.0], kind: ComposerKind::Note, text: "Over there".into(), focus: true });
+        h.run_steps(4);
+        if escape {
+            press(&mut h, Key::Escape);
+        } else {
+            let (ctx, id) = (h.ctx.clone(), h.state().views[0].id);
+            h.state_mut().run_button_script(&ctx, id, "none", "");
+        }
+        assert_eq!(texts(&h), ["Boxed", "Over there"]);
+        assert!(h.state().views[1].session.comments.composer.is_none());
+    }
 }
 
 /// Ending split view, or dragging a tab onto the pane that shows its document, closes a view. Its card is posted first,
@@ -438,22 +446,7 @@ fn a_screen_reader_hears_the_post() {
     assert!(heard);
 }
 
-/// Undo under an edit card nobody typed in stands when the card is left.
-#[test]
-fn an_untouched_edit_card_is_not_posted_over_an_undo() {
-    let mut h = app(|_| {});
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx, Edit::SetAnnotationContents { page: 0, index: 0, text: "Changed".into() }));
-    let p = at(&h, 40.0, 20.0);
-    support::input::double_click(&mut h, p);
-    h.run_steps(4);
-    undo(&mut h);
-    click_pt(&mut h, 250.0, 60.0);
-    press(&mut h, Key::Escape);
-    assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into()], None));
-}
-
-/// Save tells once that the document refused the card, writes nothing and keeps the card.
+/// Save, and any other edit, stops when the document refuses the card, which stays.
 #[test]
 fn a_refused_card_stops_save_and_is_kept() {
     let mut h = app(|_| {});
@@ -463,6 +456,8 @@ fn a_refused_card_stops_save_and_is_kept() {
     h.run_steps(4);
     assert!(support::shown_notice(&h).is_some_and(|n| n.contains("failed")), "it says why");
     assert!(!support::dialog_open(&h), "Save goes no further");
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }), "nor does another edit");
     assert_eq!(card(&h).as_deref(), Some("Refused"));
 }
 
@@ -472,38 +467,64 @@ fn inline() -> Vec<u8> {
     String::from_utf8_lossy(FIXTURE).replace("[5 0 R]", &format!("[{own}]")).into_bytes()
 }
 
-/// A card stays while its page and its comment are the same objects in the same place, and closes with any other change.
+/// Any other edit of the document posts the card first, wherever it changes the document, as a step of its own.
 #[test]
-fn a_card_closes_when_its_page_or_comment_is_another() {
-    let blank = Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 };
-    let turn = Edit::RotatePages { pages: vec![1], degrees: 90 };
+fn another_edit_posts_the_card_first() {
     let cases = [
-        ("edit", turn.clone(), Some("Boxed typed")),
-        ("edit", Edit::DeleteAnnotation { page: 0, index: 0 }, None),
-        ("edit", blank.clone(), None),
-        ("inline", turn.clone(), None),
-        ("note", turn, Some("typed")),
-        ("note", Edit::DeletePages { pages: vec![0] }, None),
-        ("note", Edit::MovePages { pages: vec![0], to: 1 }, None),
-        ("note", blank, None),
+        // Pages 2 and 3 change places; the card is on page 1.
+        Edit::MovePages { pages: vec![2], to: 1 },
+        Edit::RotatePages { pages: vec![1], degrees: 90 },
+        Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 },
+        Edit::DeletePages { pages: vec![1] },
+        Edit::SetAnnotationContents { page: 0, index: 0, text: "Other".into() },
     ];
-    for (kind, edit, kept) in cases {
+    for (kind, edit) in ["edit", "inline", "note"].into_iter().flat_map(|kind| cases.clone().map(|edit| (kind, edit))) {
         let mut h = app_on(if kind == "inline" { inline() } else { FIXTURE.to_vec() }, |_| {});
         let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 2, width: 300.0, height: 200.0 }));
+        h.run_steps(2);
         if kind == "note" {
             tool_card(&mut h, "note", "typed");
         } else {
             edit_card(&mut h, " typed");
         }
         assert!(h.state_mut().apply_edit(&ctx, edit.clone()));
-        h.run_steps(3);
-        assert_eq!(card(&h).as_deref(), kept, "{kind}, {edit:?}");
-        assert!(!texts(&h).iter().any(|t| t.contains("typed")), "{kind}, {edit:?}: nothing is posted");
+        assert_eq!(card(&h), None, "{kind}, {edit:?}");
+        undo(&mut h);
+        let posted: &[&str] = if kind == "note" { &["Boxed", "typed"] } else { &["Boxed typed"] };
+        assert_eq!(texts(&h), posted, "{kind}, {edit:?}");
+        undo(&mut h);
+        assert_eq!(texts(&h), ["Boxed"], "{kind}, {edit:?}: its own undo step");
     }
 }
 
-/// A redaction takes the comment's text out of the file for good, so the card that was editing it, in either pane, writes
-/// none of it again: not by a Save in the same pass, nor by Undo in the next card.
+/// Undo keeps the card open while its page and its comment are the same objects. An edit card nobody typed in closes too
+/// when its comment's text changed.
+#[test]
+fn undo_closes_the_card_of_another_page_or_comment() {
+    let text = Edit::SetAnnotationContents { page: 0, index: 0, text: "Before".into() };
+    let blank = Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 };
+    for (edit, more, kept) in [(text.clone(), "", None), (text, " typed", Some("Before typed")), (blank, " typed", None)] {
+        let mut h = app(|_| {});
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, edit.clone()));
+        let on = usize::from(matches!(edit, Edit::InsertBlankPage { .. }));
+        h.state_mut().views[0].view.go_to(on);
+        h.run_steps(4);
+        let r = h.state().views[0].page_screen_rect(on).expect("on screen");
+        support::input::double_click(&mut h, pos2(r.left() + 40.0 / 300.0 * r.width(), r.top() + 0.9 * r.height()));
+        h.run_steps(4);
+        assert!(card(&h).is_some(), "{edit:?}: it opens");
+        typed(&mut h, more);
+        undo(&mut h);
+        assert_eq!(card(&h).as_deref(), kept, "{edit:?}");
+        assert_eq!(texts(&h), ["Boxed"]);
+    }
+}
+
+/// A redaction takes the comment's text out of the file for good, what was typed in the card
+/// that was editing it, in either pane, included. Nothing writes it again: not a Save in the same pass, nor Undo in the
+/// next card.
 #[test]
 fn a_redacted_comments_text_stays_out_of_the_file() {
     for bytes in [FIXTURE.to_vec(), inline()] {
@@ -534,6 +555,7 @@ fn a_redacted_comments_text_stays_out_of_the_file() {
                 h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace);
                 let app = h.state();
                 let saved = app.session.save_bytes(app.views[0].id).unwrap().to_vec();
+                assert_eq!(saved.windows(5).filter(|w| w == b"%%EOF").count(), 1, "no earlier revision is kept");
                 assert_eq!(texts(&app_on(saved, |_| {})), Vec::<String>::new(), "other pane {other_pane}, at once {at_once}");
             }
         }
