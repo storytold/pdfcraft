@@ -586,6 +586,29 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Text in a box opened while the folder picker is up is applied before the pages are deleted, so
+/// they are kept with it. Text the document refuses keeps them too, and stays in its box.
+#[test]
+fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_folder() {
+    // The document has three pages, so text for a tenth page is refused.
+    for (page, refused) in [(0, false), (9, true)] {
+        let mut h = harness(&[3]);
+        open_extract(&mut h, Extract { separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        type_text_box(&mut h, page);
+        h.answer(Picked::Paths(vec!["/out".into()]));
+        assert!(h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
+        assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
+        assert!(support::shown_notice(&h).is_some(), "the user is told");
+        if refused {
+            let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+            assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+        } else {
+            assert!(texts_of(h.state(), 0)[0].contains("Typed"), "the text is in the document");
+        }
+    }
+}
+
 #[test]
 fn a_close_prompt_still_means_its_own_document_after_a_pending_save_closes_another_tab() {
     let dir = scratch("close-shift");

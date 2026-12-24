@@ -524,13 +524,18 @@ impl PdfCraftApp {
             // the user chooses the folder, and only if they are still what was written: the
             // document must be unedited since (page numbers shift, and edits to those pages
             // aren't in the files) and still the active one (deleting edits the active document).
+            // Text typed meanwhile and still open is applied first, so it counts as an edit; if
+            // it is refused, the pages stay with it.
             let generation = self.session.get(id).map(|d| d.edit_generation());
             let delete = move |app: &mut Self, ctx: &egui::Context| {
                 if !opts.delete {
                     return;
                 }
-                let unchanged = app.session.get(id).map(|d| d.edit_generation()) == generation;
-                if unchanged && app.active_ids().map(|(_, active)| active) == Some(id) {
+                let active = |app: &Self| app.active_ids().is_some_and(|(_, active)| active == id);
+                // Looked at again after the typing is applied: its scripts can change tabs.
+                let unchanged =
+                    active(app) && app.commit_typing_in(ctx, id) && active(app) && app.session.get(id).map(|d| d.edit_generation()) == generation;
+                if unchanged {
                     app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: doomed });
                 } else {
                     app.notify_tr("The pages were extracted but not deleted, because the document changed while you were choosing a folder.");
