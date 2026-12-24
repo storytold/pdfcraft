@@ -111,6 +111,8 @@ lopdf = "0.45"
 # miniz_oxide backend; flate2 prefers zlib-rs when both are built, as the Windows build already did
 # through craft-update. `flate::tests::a_copy_from_before_the_start_is_damage` shows which runs.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# RAR archives (comic books, .cbr), read only: no writer, recovery, crypto or threads.
+rars = { version = "0.13.6", default-features = false }
 weezl = "0.2"
 # CCITT Group 4 encoding (pdfcraft-filters); already in the tree through tiff.
 fax = "0.2.7"

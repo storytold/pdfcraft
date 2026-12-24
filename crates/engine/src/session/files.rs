@@ -63,7 +63,7 @@ impl Session {
         self.write_new(&doc)
     }
 
-    /// Convert a file Create understands (an image, plain text or an Office document) to PDF
+    /// Convert a file Create understands (an image, plain text, a comic or an Office document) to PDF
     /// bytes; a PDF is checked (it must open and allow copying pages) and returned as it is.
     /// An Office document runs LibreOffice ([`office_to_pdf`]), which takes seconds: keep it off
     /// the frame thread ([`Self::convert_to_pdf_inline`] there).
@@ -71,8 +71,8 @@ impl Session {
         self.convert(name, bytes, Office::Convert, ImagePage::Image)
     }
 
-    /// [`Self::convert_to_pdf`], putting an image source on `page`. A PDF, text or Office source is
-    /// unaffected: only an image is laid onto a sheet of a chosen size.
+    /// [`Self::convert_to_pdf`], putting an image source, or each page of a comic, on `page`. A PDF,
+    /// text or Office source is unaffected: only images are laid onto a sheet of a chosen size.
     pub fn convert_to_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         self.convert(name, bytes, Office::Convert, page)
     }
@@ -87,7 +87,7 @@ impl Session {
     fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
             return Err(EditError::Source(format!(
-                "{name}: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file"
+                "{name}: this file type can't be converted; use a PDF, an image, a comic (.cbz, .cbr), a .txt file or a Word, Excel or PowerPoint file"
             )));
         };
         if kind == SourceKind::Office && office == Office::Refuse {
@@ -101,6 +101,7 @@ impl Session {
             SourceKind::Pdf => open_source(name, bytes).map(|_| bytes.clone()),
             SourceKind::Image => self.create_from_images_with(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page),
             SourceKind::Text => self.create_from_text(title, &decode_text(bytes)),
+            SourceKind::Comic => self.write_new(&pdfcraft_create::from_comic(name, bytes, page)?),
             SourceKind::Office => office_to_pdf(name, bytes),
         })
         .map_err(|_| EditError::Source(format!("{name}: the file could not be read")))?;
@@ -139,7 +140,7 @@ impl Session {
         Ok(pdfcraft_organize::page_count(&crate::sources::open_source_into(name, bytes, self.cos(dest)?)?)?)
     }
 
-    /// A file for Combine as PDF bytes: an image, text or Office file is converted; a PDF is
+    /// A file for Combine as PDF bytes: an image, text, comic or Office file is converted; a PDF is
     /// returned as it is, unchecked (Combine reads it itself, with its password), as is a file
     /// named .pdf without a `%PDF-` header, which the reader may still open.
     pub fn as_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
@@ -155,7 +156,7 @@ impl Session {
     fn as_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<Arc<Vec<u8>>, EditError> {
         let pdf = match source_kind(name, bytes) {
             Some(SourceKind::Pdf) => true,
-            Some(SourceKind::Image | SourceKind::Text | SourceKind::Office) => false,
+            Some(SourceKind::Image | SourceKind::Text | SourceKind::Comic | SourceKind::Office) => false,
             None => name.to_ascii_lowercase().ends_with(".pdf"),
         };
         if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office, ImagePage::Image).map(|(_, pdf)| pdf) }

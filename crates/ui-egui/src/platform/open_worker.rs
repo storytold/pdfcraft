@@ -87,6 +87,8 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     }
     match pdfcraft_engine::source_kind(&job.name, &bytes) {
         Some(SourceKind::Image | SourceKind::Text) => return ResultKind::Conversion(bytes),
+        // A comic can hold hundreds of megabytes of pages: it is unpacked and written here too.
+        Some(SourceKind::Comic) => return ResultKind::Converted(pdfcraft_engine::comic_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
         // LibreOffice takes seconds: it runs here, and the frame thread only opens the result.
         Some(SourceKind::Office) => return ResultKind::Converted(pdfcraft_engine::office_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
         Some(SourceKind::Pdf) | None => {}

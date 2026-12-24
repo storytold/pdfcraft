@@ -25,6 +25,12 @@ pub fn office_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, E
     Ok(pdf)
 }
 
+/// Convert the comic book archive `bytes` named `name` (`.cbz`, `.cbr`) to PDF, one page per image.
+/// A long comic takes seconds, so the app calls it off the frame thread.
+pub fn comic_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
+    crate::Session::new().convert_to_pdf(name, bytes).map(|(_, pdf)| pdf)
+}
+
 /// Parse another PDF to copy pages from.
 pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Document, EditError> {
     open_source_with(name, bytes, None)

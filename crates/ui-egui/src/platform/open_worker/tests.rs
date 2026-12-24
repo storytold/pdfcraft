@@ -744,6 +744,27 @@ fn file_open_converts_an_office_document_on_the_worker() {
     }
 }
 
+/// File ▸ Open of a comic: it is unpacked on the worker and opens as a new, unsaved PDF. This one
+/// is a ZIP named .cbr, as many are.
+#[test]
+fn file_open_converts_a_comic_on_the_worker() {
+    let image = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
+    let png = craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let mut zip = craft::zip::Writer::new();
+    for page in ["1.png", "2.png"] {
+        zip.add(page, &png, craft::zip::Compression::Stored).unwrap();
+    }
+    let mut rig = Rig::empty();
+    let file = TempFile::new("comic", "cbr", &zip.finish().unwrap());
+    rig.choose("file.open", &file);
+    assert_eq!(rig.tabs(), 0, "nothing opens before the conversion finishes");
+    rig.release();
+    let app = rig.h.state();
+    let doc = app.session.get(app.views.first().expect("the comic opened").id).expect("the converted document");
+    assert_eq!(doc.info.pages.len(), 2);
+    assert!(doc.path.is_none(), "the PDF is new and unsaved, not the .cbr on disk");
+}
+
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {
