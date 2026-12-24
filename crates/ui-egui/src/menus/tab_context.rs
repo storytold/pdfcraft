@@ -78,7 +78,11 @@ impl crate::PdfCraftApp {
     pub(crate) fn tab_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Detach(tab) => {
+                // Portable native-host tests exercise the same action without a registered command.
+                #[cfg(any(test, target_os = "windows", target_os = "linux"))]
                 self.execute_detach_tab(tab);
+                #[cfg(not(any(test, target_os = "windows", target_os = "linux")))]
+                let _ = tab;
             }
             Action::Close(tab) => {
                 if let Some(i) = self.tab_with_key(tab) {
@@ -208,9 +212,8 @@ mod tests {
         use craft::i18n::WordSet as _;
         let dialog = craft::ui::dialog::DialogWords::english();
         let common = craft::ui::runtime::words::CommonWords::english();
-        // The app words the question as production does on every platform: "Don't save", in lower case.
-        let _ = dialog;
-        ("Don't save".to_string(), common.cancel.as_str().to_string())
+        // craft-libs fixes the buttons' words on every platform: "Don't Save".
+        (dialog.unsaved_dont_save.as_str().to_string(), common.cancel.as_str().to_string())
     }
 
     #[test]

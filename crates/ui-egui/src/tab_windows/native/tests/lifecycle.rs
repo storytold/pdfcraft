@@ -21,7 +21,7 @@ fn minimized_root_finishes_clean_close_and_restores_for_a_prompt() {
         let commands = &result.viewport_commands[&ViewportId::ROOT];
         assert_eq!(commands.contains(&egui::ViewportCommand::Close), !dirty);
         assert_eq!(commands.contains(&egui::ViewportCommand::Minimized(false)), dirty);
-        assert_eq!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), dirty);
+        assert_eq!(host.root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), dirty);
     }
 }
 
@@ -148,7 +148,7 @@ fn a_failing_child_view_still_shows_its_save_dialog_and_can_retry() {
     assert!(harness.state().recovering_window());
     harness.state_mut().window_close_requested = true;
     harness.run_steps(3);
-    assert!(harness.state().dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+    assert!(harness.state().dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
     assert!(!harness.state().window_close_ready);
     harness.get_by_label("Cancel").click();
     harness.run_steps(3);
@@ -185,7 +185,7 @@ fn harness_quit_preserves_a_blocked_draft_in_the_other_pane() {
     harness.run_steps(4);
     let root = &harness.state().root;
     assert!(root.session.get(id).is_some(), "document with blocked draft closed without receiving a decision");
-    assert!(root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "Quit must offer a choice");
+    assert!(root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), "Quit must offer a choice");
     harness.get_by_label("Cancel").click();
     harness.run_steps(3);
     let host = harness.state();
@@ -227,7 +227,7 @@ fn quit_asks_for_draft_in_inactive_twin() {
         }
     }
     assert!(host.root.session.get(id).is_some(), "closed without an answer, remaining views: {}", host.root.views.len());
-    assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+    assert!(host.root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
 }
 
 fn host_with_detached_file() -> (tempfile::TempDir, egui::Context, NativeWindows, std::sync::Arc<craft::host::ManualJobs>) {
@@ -264,7 +264,7 @@ fn closed_root_is_excluded_from_restart() {
     root.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     root.window_close_requested = true;
     harness.run_steps(3);
-    harness.get_by_label("Don't save").click();
+    harness.get_by_label("Don't Save").click();
     harness.run_steps(4);
     let ctx = harness.ctx.clone();
     let host = harness.state_mut();
@@ -341,6 +341,23 @@ fn equal_media_names_on_different_printers_do_not_change_the_selected_size() {
     root.sync_window_preferences(&child);
     assert_eq!(child.print_draft.paper_size(), chosen);
     assert_eq!(root.print_draft.paper_size(), chosen);
+}
+
+#[test]
+fn detached_print_dialog_keeps_its_own_printers_paper_catalog_and_default() {
+    let (mut root, mut child) = (app(), app());
+    for (window, printer, size) in [(&mut root, "One", (200., 300.)), (&mut child, "Two", (400., 500.))] {
+        let draft = &mut window.print_draft;
+        draft.printer = Some(printer.into());
+        draft.apply_printer_papers(vec![("Roll".into(), size)]);
+        draft.paper = draft.papers.len() - 1;
+    }
+    root.print_draft.paper_overridden = true;
+    let original = child.print_draft.clone();
+    child.sync_window_preferences(&root);
+    assert_eq!(child.print_draft.papers, original.papers);
+    assert_eq!(child.print_draft.paper_size(), original.paper_size());
+    assert_eq!(child.print_draft.paper_overridden, original.paper_overridden);
 }
 
 #[test]

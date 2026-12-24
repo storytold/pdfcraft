@@ -101,7 +101,7 @@ impl PdfCraftApp {
         if FileStamp::at(&change.path) != Some(change.stamp) {
             return;
         }
-        if self.session.get(change.key).is_some_and(|d| d.saved_bytes().as_slice() == bytes.as_slice()) {
+        if self.session.get(change.key).is_some_and(|d| d.file_bytes().as_slice() == bytes.as_slice()) {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
             for view in self.views.iter_mut().filter(|view| view.id == change.key) {
                 view.disk_changed = false;
@@ -163,9 +163,13 @@ impl PdfCraftApp {
                         view.document_replaced(ctx, &doc.info);
                     }
                 }
-                // What the form's scripts said while it opened, as on opening.
-                let out = self.session.take_js_output(id);
-                self.handle_js(ctx, id, out);
+                // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
+                // it is shown, as its other script output waits (the frame hands on only the active document's):
+                // its messages and a failure's notice aren't said over another document.
+                if self.active_ids().is_some_and(|(_, active)| active == id) {
+                    let out = self.session.take_js_output(id);
+                    self.handle_js(ctx, id, out);
+                }
                 true
             }
             Err(e) => {
@@ -286,6 +290,24 @@ mod tests {
             let app = self.h.state();
             app.session.get(app.views[0].id).unwrap()
         }
+    }
+
+    /// Reload from disk drops the unsaved Apply redactions step in every view of the document.
+    #[test]
+    fn reloading_clears_the_apply_redactions_count_in_every_view() {
+        let (_dir, path) = TempDir::new("redactions-reload", &fixture(2));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        let app = r.app();
+        let twin = {
+            let doc = app.session.get(app.views[0].id).unwrap();
+            app.views[0].twin(&doc.info)
+        };
+        app.views.push(twin);
+        app.views[0].redactions_applied = 1;
+        app.views[1].redactions_applied = 1;
+        assert!(app.reload_views(&ctx, app.views[0].id, Arc::new(fixture(2))));
+        assert_eq!(app.views[1].redactions_applied, 0);
     }
 
     /// #2348 review (CodeRabbit): a reload from disk replaces the document, so a signature

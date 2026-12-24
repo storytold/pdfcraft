@@ -9,6 +9,7 @@ pub(super) mod immediate;
 mod wayland;
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
+use crate::state::CopyStep;
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
 /// ([`PdfCraftApp::offer_clip_content`]) and copies go out through egui's platform output, which
@@ -129,9 +130,19 @@ impl PdfCraftApp {
         generation
     }
 
+    /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
+    /// time when the app runs it itself ([`Self::drain_text_copies`]).
+    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+        let reads = if self.text_copies_inline { 1 } else { usize::MAX };
+        self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
+    }
+
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
     /// A text field's or an image's copy this frame, and the document closing, drop it instead
-    /// (called at the end of the frame, so it sees this frame's copies).
+    /// (called at the end of the frame, so it sees this frame's copies). Without lanes (the web)
+    /// it first runs the waiting copy for one page read; a copy with pages left goes on in the next
+    /// pass, which the finished run's wake asks for. So a copy that reads one page at most
+    /// reaches the clipboard in the pass of the Copy itself.
     pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
         if copied {
@@ -140,9 +151,20 @@ impl PdfCraftApp {
         }
         let current = self.clipboard_copy_generation.load(std::sync::atomic::Ordering::Relaxed) == self.text_copy_generation;
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
+        if self.text_copies_inline && current {
+            self.text_copies.run_inline(1);
+        }
         while let Some(done) = self.text_copies.try_recv() {
-            if current && open(&self.views, &done.key) && !done.result.is_empty() {
-                self.put_text(&done.result);
+            let wanted = current && open(&self.views, &done.key);
+            match done.result {
+                CopyStep::Done(text) if wanted && !text.is_empty() => {
+                    if let Some(clip) = &mut self.page_clipboard {
+                        clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                    }
+                    self.put_text(&text);
+                }
+                CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
+                CopyStep::Done(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
@@ -515,12 +537,15 @@ impl PdfCraftApp {
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
             self.text_copy_generation = generation;
-            self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.text(cancel).unwrap_or_default());
+            self.submit_text_copy(id, job);
             return true;
         }
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
         if !self.may_copy(id) {
             return false;
+        }
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
         let html = self
             .views
@@ -597,7 +622,7 @@ mod review_tests {
         first.text_copies = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions::default());
         let id = first.views[0].id;
         first.text_copy_generation = first.cancel_text_copies();
-        first.text_copies.submit(id, Priority::BACKGROUND, |_| "old selection".into());
+        first.text_copies.submit(id, Priority::BACKGROUND, |_| CopyStep::Done("old selection".into()));
 
         assert!(second.put_text("new selection"));
         jobs.run_all();
