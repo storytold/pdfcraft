@@ -1,7 +1,7 @@
 //! Optimize PDF ▸ Advanced optimization (Acrobat's PDF Optimizer): Images, Discard Objects,
 //! Discard User Data and Clean Up panels. The result is saved as a copy, like Reduce File Size.
 //!
-//! The optimization (this dialog's, or Reduce File Size's fixed choices) runs on the host's job
+//! The optimization (this dialog's, or Reduce File Size's selected quality) runs on the host's job
 //! queue and shows its progress in a notice with a bar and a Cancel button; the copy is saved once
 //! it is done.
 
@@ -16,12 +16,13 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab, SharedRows};
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::table::Table;
 use pdfcraft_engine::optimize::{
     Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, Preset, QUALITIES, Settings, SpaceCategory, SpaceUse,
 };
 use pdfcraft_engine::optimizer::{OptimizeStage, Optimized};
-use pdfcraft_engine::{DocId, EditError, Hidden, OptimizeReport};
+use pdfcraft_engine::{CopyOf, DocId, EditError, Hidden, OptimizeReport};
 
 // PLAN: assumed `crate::JobCount` (pdf-print-ocr-w6), `crate::notices::{ProgressKey, ProgressNotice, set_progress, end_progress}` (pdf-chrome-w19),
 // `crate::dialogs::host::{open, open_over}(app, dialog[, parent])` (pdf-hub-w2) and the facade paths above (`craft::ui::patterns::form_dialogs`, `craft::ui::table`,
@@ -180,7 +181,7 @@ pub struct OptimizeDraft {
 
 fn quality_id(compression: Compression) -> String {
     let q = match compression {
-        Compression::Jpeg(q) => q,
+        Compression::Jpeg(q) | Compression::JpegOnly(q) => q,
         _ => 60,
     };
     QUALITIES.iter().min_by_key(|(_, v)| (*v as i32 - q as i32).abs()).map_or(60, |(_, v)| *v).to_string()
@@ -194,7 +195,7 @@ fn set_image(fields: &mut DialogFields, block: &str, s: &ImageSettings) {
         key(block, COMPRESSION),
         FieldValue::Text(
             match s.compression {
-                Compression::Jpeg(_) => "jpeg",
+                Compression::Jpeg(_) | Compression::JpegOnly(_) => "jpeg",
                 Compression::Flate => "flate",
                 Compression::Retain => "retain",
             }
@@ -437,7 +438,7 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(880.0, 710.0))))
         .tabs(tabs)
         .shared_rows(SharedRows::Above)
-        .extra_buttons(vec![(AUDIT_ACTION.to_string(), tl!("Audit space usage…").into())])
+        .extra_buttons(vec![(AUDIT_ACTION.to_string(), FooterButton::new(tl!("Audit space usage…"), DialogRole::Other))])
         .values(Bind::bound(fields))
 }
 
@@ -505,11 +506,17 @@ impl ItemSource<usize> for AuditRows<'_> {}
 fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Param {
     Param::custom("space-audit", tl!("Space Audit"), move |ui, _fields, _cx| {
         let pending = pending.load(Ordering::Acquire);
-        let lines = if pending { Vec::new() } else { audit_lines(&rows.read().unwrap_or_else(PoisonError::into_inner)) };
+        let lines = {
+            let rows = rows.read().unwrap_or_else(PoisonError::into_inner);
+            if pending || rows.is_empty() { Vec::new() } else { audit_lines(&rows) }
+        };
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
             if pending {
-                Text::new(tl!("Measuring…")).show(ui);
+                return Text::new(tl!("Measuring…")).show(ui);
+            }
+            if lines.is_empty() {
+                return Text::new(tl!("Space usage is unavailable for this file.")).show(ui);
             }
             let columns = vec![
                 ColumnSpec::new(DESCRIPTION, tl!("Description"), ColumnWidth::Content),
@@ -580,7 +587,15 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     #[cfg(target_arch = "wasm32")]
     app.space_audit_jobs.run_inline(1);
+    let shown = app.space_audit_shown();
     let current = app.active_ids().and_then(|(_, id)| app.session.get(id).map(|doc| (id, doc.edit_generation())));
+    if app.space_audit_of != current {
+        app.space_audit.write().unwrap_or_else(PoisonError::into_inner).clear();
+        app.space_audit_of = None;
+    }
+    if current.is_none() {
+        app.space_audit_pending.store(false, Ordering::Release);
+    }
     while let Some(done) = app.space_audit_jobs.try_recv() {
         // A late audit of another document, or of this one before a later edit, is not the audit to show.
         if current.as_ref() != Some(&done.key) {
@@ -590,15 +605,17 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.space_audit_of = Some(done.key);
         app.space_audit_pending.store(false, Ordering::Release);
     }
-    // An edit that landed before the first measure finished made that result stale and it was dropped above: nothing else starts
-    // the audit again for these dialogs (Properties does it for its own tab), so they would stay on "Measuring…". Start it for the
-    // current edit, once.
-    if let Some(key) = current.as_ref()
-        && app.space_audit_pending.load(Ordering::Acquire)
-        && app.space_audit_of.as_ref() != Some(key)
-        && !app.space_audit_jobs.contains(key)
-    {
+    // OS/single-instance intake can focus another existing tab without closing these dialogs. Refresh completed results too,
+    // not only a pending first measurement that an edit made stale. Properties also measures for its own tab.
+    let audit_open = app.dialogs.get_by_id::<HostedParamDialog>(dialog_id(SPACE_AUDIT_KEY)).is_some()
+        || app.dialogs.get_by_id::<HostedParamDialog>(dialog_id((OPTIMIZER_AUDIT_KEY, AUDIT_INSTANCE))).is_some();
+    if audit_open || app.space_audit_pending.load(Ordering::Acquire) {
         app.measure_space_audit();
+    }
+    // The dialogs drew before this pass: show a cleared, started or completed audit now, not at the next event.
+    // Only a change asks, as a pending audit stays unequal to `current` until it completes.
+    if app.space_audit_shown() != shown {
+        ctx.request_repaint();
     }
 }
 
@@ -632,6 +649,10 @@ pub struct OptimizeRun {
     pub progress: Arc<JobCount>,
     /// The stage the job is in, which names the card's text (`JobCount` carries a count only).
     pub stage: Arc<Mutex<OptimizeStage>>,
+    /// The size of the file the job started from. The job checks a Reduce File Size copy only
+    /// when it is smaller than this, so a copy that isn't is never saved, whatever the document
+    /// has become since.
+    pub source_len: usize,
 }
 
 /// The queue of optimization runs, keyed by document: one run per document, and one at a time by the app's own rule.
@@ -685,6 +706,11 @@ fn summary(r: &OptimizeReport) -> String {
 }
 
 impl PdfCraftApp {
+    /// What the audit rows show: whose rows are held and whether "Measuring…" is up. A change needs a repaint.
+    pub(crate) fn space_audit_shown(&self) -> (Option<(DocId, u64)>, bool) {
+        (self.space_audit_of, self.space_audit_pending.load(Ordering::Acquire))
+    }
+
     /// Measure the active document's space use in the background. With no document the audit is empty.
     pub(crate) fn measure_space_audit(&mut self) {
         let Some((_, id)) = self.active_ids() else {
@@ -700,6 +726,9 @@ impl PdfCraftApp {
             self.space_audit.write().unwrap_or_else(PoisonError::into_inner).clear();
             self.space_audit_of = None;
             self.space_audit_pending.store(true, Ordering::Release);
+        }
+        if self.space_audit_of == Some(key) || self.space_audit_jobs.contains(&key) {
+            return;
         }
         let job = doc.space_audit_job();
         self.space_audit_jobs.submit(key, Priority::BACKGROUND, move |_| job.run());
@@ -727,8 +756,8 @@ impl PdfCraftApp {
         discard: &[Hidden],
         destination: Option<String>,
     ) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         if self.optimize_run.is_some() {
@@ -744,20 +773,38 @@ impl PdfCraftApp {
             Ok(job) => job,
             Err(e) => return self.save_optimized(id, kind, Err(e), destination),
         };
+        let check = job.copy_check();
+        let source_len = self.session.get(id).map_or(0, |d| d.bytes.len());
+        let of = match kind {
+            OptimizeKind::Reduce => CopyOf::Reduce,
+            OptimizeKind::Advanced => CopyOf::Optimize,
+        };
         let progress = Arc::new(JobCount::default());
         let stage = Arc::new(Mutex::new(OptimizeStage::default()));
         let (count, shown) = (progress.clone(), stage.clone());
         self.optimize_jobs.submit(id, Priority::BACKGROUND, move |cancel| {
             #[cfg(not(target_arch = "wasm32"))]
             pdfcraft_engine::optimize::give_way_to_other_programs();
-            job.run(|now| {
+            let going = || !cancel.is_cancelled() && !count.cancelled();
+            let (bytes, report) = job.run(|now| {
                 *shown.lock().unwrap_or_else(PoisonError::into_inner) = now;
                 let (done, total) = stage_counts(now);
                 count.set(done, total);
-                !cancel.is_cancelled() && !count.cancelled()
-            })
+                going()
+            })?;
+            // Checked like a save before it can be saved, here off the UI thread. Reduce File Size
+            // saves no copy that isn't smaller than the file it started from (#490), so that one
+            // isn't checked: it is reported as not smaller, as before.
+            if kind == OptimizeKind::Advanced || bytes.len() < source_len {
+                check.check(&bytes, of)?;
+            }
+            // Cancel pressed while the copy was checked still saves nothing.
+            if !going() {
+                return Err(EditError::Cancelled);
+            }
+            Ok((bytes, report))
         });
-        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage });
+        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len });
         self.show_optimize_stage();
     }
 
@@ -788,11 +835,17 @@ impl PdfCraftApp {
         self.optimize_jobs.run_inline(1);
         while let Some(done) = self.optimize_jobs.try_recv() {
             let Some(run) = self.optimize_run.as_ref().filter(|run| run.doc == done.key) else { continue };
-            let (doc, kind, destination) = (run.doc, run.kind, run.destination.clone());
+            let (doc, kind, destination, source_len) = (run.doc, run.kind, run.destination.clone(), run.source_len);
+            let cancelled = run.progress.cancelled();
             self.optimize_run = None;
             notices::end_progress(self, ProgressKey::Optimize);
             match done.result {
                 Err(EditError::Cancelled) => self.notify_tr("Optimization cancelled"),
+                // Cancel pressed after the job's last look (once the copy was checked) still
+                // writes nothing.
+                Ok(_) if cancelled => self.notify_tr("Optimization cancelled"),
+                // The job did not check this copy, as Reduce File Size doesn't save it.
+                Ok((bytes, _)) if kind == OptimizeKind::Reduce && bytes.len() >= source_len => self.notify_not_smaller(source_len),
                 result => {
                     let result = result.map(|(b, r)| {
                         let detail = if kind == OptimizeKind::Advanced { summary(&r) } else { String::new() };
@@ -817,6 +870,134 @@ mod tests {
 
     use super::*;
 
+    /// OS/single-instance opens focus an existing tab even with an audit dialog open.
+    /// Both audit hosts must drop completed rows and measure the newly focused document once.
+    fn completed_audit_follows_os_focus(from_optimizer: bool) {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        // Synthetic PDFs made here with our testkit; the second gains a bookmark below.
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .build();
+        let first_path = dir.path().join("first.pdf");
+        let second_path = dir.path().join("second.pdf");
+        for path in [&first_path, &second_path] {
+            std::fs::write(path, &pdf).unwrap();
+            app.open_bytes(&ctx, path.file_name().unwrap().to_str().unwrap(), Some(path.to_string_lossy().into_owned()), pdf.clone()).unwrap();
+        }
+        app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Chapter".into(), page: 0, left: None, top: None },
+        );
+        let second_id = app.active_ids().unwrap().1;
+        let second = (second_id, app.session.get(second_id).unwrap().edit_generation());
+        app.intake.sender().open(vec![first_path]);
+        app.open_intake(&ctx);
+        let first_id = app.active_ids().unwrap().1;
+        let first = (first_id, app.session.get(first_id).unwrap().edit_generation());
+        assert_ne!(first_id, second_id);
+        if from_optimizer {
+            open_optimizer(&mut app, &ctx);
+        }
+        open_space_audit(&mut app, &ctx, from_optimizer);
+        jobs.run_all();
+        pass(&mut app, &ctx);
+        let before = app.space_audit.read().unwrap().clone();
+        assert_eq!(app.space_audit_of, Some(first));
+        assert!(!before.is_empty());
+
+        app.intake.sender().open(vec![second_path]);
+        app.open_intake(&ctx);
+        assert_eq!(app.active_ids().unwrap().1, second_id);
+        let dialog = if from_optimizer { dialog_id((OPTIMIZER_AUDIT_KEY, AUDIT_INSTANCE)) } else { dialog_id(SPACE_AUDIT_KEY) };
+        assert!(app.dialogs.get_by_id::<HostedParamDialog>(dialog).is_some(), "OS focus keeps the audit open");
+        pass(&mut app, &ctx);
+        assert!(app.space_audit.read().unwrap().is_empty(), "completed rows of the other PDF are invalidated");
+        assert!(app.space_audit_pending.load(Ordering::Acquire));
+        assert!(app.space_audit_jobs.contains(&second), "the focused PDF is measured without reopening the dialog");
+        // A late first-document result cannot replace the focused document's result.
+        let stale = vec![SpaceUse { category: SpaceCategory::Bookmarks, bytes: 42, percent: 42.0 }];
+        let stale_rows = stale.clone();
+        app.space_audit_jobs.submit(first, Priority::BACKGROUND, move |_| stale_rows);
+        jobs.run_all();
+        pass(&mut app, &ctx);
+        assert_eq!(app.space_audit_of, Some(second));
+        let measured = app.space_audit.read().unwrap().clone();
+        assert!(measured.iter().any(|row| row.category == SpaceCategory::Bookmarks && row.bytes > 0));
+        assert_ne!(measured, stale);
+        assert_ne!(measured, before);
+        assert!(!app.space_audit_pending.load(Ordering::Acquire));
+        pass(&mut app, &ctx);
+        assert!(!app.space_audit_jobs.contains(&second), "an unchanged completed audit is not requeued every frame");
+
+        app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 1, title: "Another chapter".into(), page: 0, left: None, top: None },
+        );
+        let edited = (second_id, app.session.get(second_id).unwrap().edit_generation());
+        assert_ne!(edited, second);
+        pass(&mut app, &ctx);
+        assert!(app.space_audit.read().unwrap().is_empty(), "completed rows of the old generation are invalidated");
+        assert!(app.space_audit_jobs.contains(&edited));
+        app.space_audit_jobs.submit(second, Priority::BACKGROUND, move |_| stale);
+        jobs.run_all();
+        pass(&mut app, &ctx);
+        assert_eq!(app.space_audit_of, Some(edited));
+        assert_ne!(*app.space_audit.read().unwrap(), measured, "the edit has its own measurement");
+    }
+
+    #[test]
+    fn completed_standalone_audit_follows_os_focus_and_edits() {
+        completed_audit_follows_os_focus(false);
+    }
+
+    #[test]
+    fn completed_optimizer_audit_follows_os_focus_and_edits() {
+        completed_audit_follows_os_focus(true);
+    }
+
+    /// The engine returns an empty measurement when no editable COS is available. Feed that
+    /// worker outcome through the real queue and render it, rather than fabricating a zero-byte total.
+    #[test]
+    fn space_audit_distinguishes_pending_unavailable_and_measured_results() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let queue = jobs.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(queue).build();
+            let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&cc.egui_ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
+            open_space_audit(&mut app, &cc.egui_ctx, false);
+            app
+        });
+        h.run_steps(3);
+        h.get_by_label("Measuring…");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
+        let id = h.state().active_ids().unwrap().1;
+        let key = (id, h.state().session.get(id).unwrap().edit_generation());
+        jobs.run_all();
+        // The real measurement has finished, but neither result has been consumed by the UI yet.
+        h.state_mut().space_audit_jobs.submit(key, Priority::BACKGROUND, |_| Vec::new());
+        jobs.run_all();
+        h.run_steps(4);
+        h.get_by_label("Space usage is unavailable for this file.");
+        assert!(h.query_by_label("Measuring…").is_none());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
+        assert!(!h.state().space_audit_jobs.contains(&key), "unavailable is completed, not an endlessly retried pending result");
+        let job = h.state().session.get(id).unwrap().space_audit_job();
+        h.state_mut().space_audit_jobs.submit(key, Priority::BACKGROUND, move |_| job.run());
+        jobs.run_all();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Total");
+        assert!(h.query_by_label("Space usage is unavailable for this file.").is_none());
+    }
+
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.
     #[test]
     fn cancelling_a_queued_optimization_stops_the_worker() {
@@ -831,6 +1012,103 @@ mod tests {
         jobs.run_all();
         let done = app.optimize_jobs.try_recv().expect("the optimization reported its outcome");
         assert!(matches!(done.result, Err(EditError::Cancelled)), "the worker must observe the cancellation");
+    }
+
+    /// A text box still being typed is in the optimized copy.
+    #[test]
+    fn an_optimized_copy_has_the_text_box_still_being_typed() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
+        let (i, id) = app.active_ids().unwrap();
+        let style = crate::content_ui::default_style();
+        app.views[i].session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, [20.0, 200.0, 220.0, 220.0], "Typed".into(), style));
+        app.run_optimize(&ctx, id, OptimizeKind::Advanced, &Settings::default(), &[], None);
+        jobs.run_all();
+        let (copy, _) = app.optimize_jobs.try_recv().expect("the optimization reported its outcome").result.unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(copy, Default::default());
+        let request = pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+        assert!(renderer.render(request).text.unwrap().plain_text().contains("Typed"));
+    }
+
+    /// Runs an optimization of `pdf` to `dest` on `jobs`, pressing Cancel once the job has made and
+    /// checked its copy when `cancel` is set, and returns what the app said.
+    fn optimize_to(
+        app: &mut PdfCraftApp,
+        jobs: &craft::host::ManualJobs,
+        pdf: Vec<u8>,
+        kind: OptimizeKind,
+        cancel: bool,
+        dest: &std::path::Path,
+    ) -> String {
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "doc.pdf", None, pdf).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        app.posted_notices.clear();
+        app.run_optimize(&ctx, id, kind, &Settings::default(), &[], Some(dest.to_string_lossy().into_owned()));
+        jobs.run_all();
+        if cancel {
+            app.cancel_optimize();
+        }
+        app.poll_optimize();
+        assert!(app.optimize_run.is_none(), "the run ended");
+        format!("{:?}", app.posted_notices)
+    }
+
+    /// Encrypted with revision 4 and an AESV3 crypt filter (empty user password): it opens, but its
+    /// rewrite does not. `pad` zeros on the page make the file larger than the rewrite.
+    fn r4_aesv3(pad: usize) -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .version("1.6")
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)))
+            .obj(concat!(
+                "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+                "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+                "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+                "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+            ))
+            .trailer_entry("/Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]")
+            .build()
+    }
+
+    /// The app writes a copy only once the job has checked it, and only if Cancel wasn't pressed
+    /// meanwhile: Cancel pressed after the check, before the app writes, writes nothing; a copy
+    /// that does not reopen is never written; Reduce File Size's copy that isn't smaller is
+    /// reported as not smaller, as before.
+    #[test]
+    fn an_optimized_copy_is_written_only_when_it_reopens_and_was_not_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let plain = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
+            .build();
+
+        let cancelled = dir.path().join("cancelled.pdf");
+        let said = optimize_to(&mut app, &jobs, plain.clone(), OptimizeKind::Reduce, true, &cancelled);
+        assert!(!cancelled.exists(), "{said}");
+        assert!(said.contains("Optimization cancelled"), "{said}");
+        let saved = dir.path().join("saved.pdf");
+        let said = optimize_to(&mut app, &jobs, plain, OptimizeKind::Reduce, false, &saved);
+        assert!(saved.exists(), "the same copy, not cancelled, is written: {said}");
+
+        for (kind, copy) in [(OptimizeKind::Reduce, "reduced copy"), (OptimizeKind::Advanced, "optimized copy")] {
+            let unusable = dir.path().join(format!("unusable-{}.pdf", kind.suffix()));
+            let said = optimize_to(&mut app, &jobs, r4_aesv3(20_000), kind, false, &unusable);
+            assert!(!unusable.exists(), "{said}");
+            assert!(said.contains(&format!("the {copy} could not be reopened")), "{said}");
+        }
+        let small = dir.path().join("small.pdf");
+        let said = optimize_to(&mut app, &jobs, r4_aesv3(0), OptimizeKind::Reduce, false, &small);
+        assert!(!small.exists(), "{said}");
+        assert!(said.contains("already as small as it can be made"), "{said}");
     }
 
     #[test]
@@ -852,7 +1130,7 @@ mod tests {
                 app.open_bytes(&egui::Context::default(), "notes.txt", None, b"hello".to_vec()).unwrap();
                 let (_, doc) = app.active_ids().unwrap();
                 app.optimize_jobs.submit(doc, Priority::BACKGROUND, |_| Err(EditError::Cancelled));
-                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s });
+                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s, source_len: 0 });
                 app
             }
         });

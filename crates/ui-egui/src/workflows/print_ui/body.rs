@@ -248,7 +248,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
             tl!("This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"),
         ));
     }
-    if let Some(e) = &d.driver_error {
+    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
@@ -331,8 +331,9 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
         lbl(tl!("Pages to Print")),
         vec![
             radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
-            // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
+            // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
+            // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
+            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
             choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
             check("reverse", lbl(tl!("Reverse pages")), d.reverse),
         ],
@@ -535,6 +536,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))
         && p != d.paper
     {
+        d.pending_setup_paper = None;
         let before = d.paper;
         d.paper = p;
         d.paper_overridden = true;
