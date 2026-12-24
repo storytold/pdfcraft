@@ -897,6 +897,8 @@ fn unbaked_text_job(text: String, font: egui::FontId, wrap: f32, q: i64, b: Rect
         _ => (egui::Align::Min, b.min.x + 3.0),
     };
     let mut job = egui::text::LayoutJob::simple(text, font, Color32::BLACK, wrap);
+    // Trailing spaces count towards where a line sits, as in the saved appearance and the editor.
+    job.keep_trailing_whitespace = true;
     job.halign = halign;
     (job, egui::pos2(x, b.min.y + 1.0))
 }
@@ -1133,6 +1135,21 @@ mod tests {
         let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
         let end = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
         assert!((end(9) - end(11)).abs() < 1.0, "{} and {}", end(9), end(11));
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    /// Trailing spaces of a right-aligned text push its letters left, as in the saved appearance (#10233).
+    #[test]
+    fn text_without_an_appearance_counts_trailing_spaces() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let b = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0));
+        let letters_end = |text: &str| {
+            let (job, _) = unbaked_text_job(text.to_string(), egui::FontId::proportional(10.0), 190.0, 2, b);
+            let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+            galley.pos_from_cursor(egui::text::CCursor::new(2)).min.x
+        };
+        assert!(letters_end("AB   ") < letters_end("AB") - 1.0, "{} and {}", letters_end("AB   "), letters_end("AB"));
         ctx.end_pass().textures_delta.clear();
     }
 
