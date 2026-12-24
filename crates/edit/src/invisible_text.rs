@@ -17,6 +17,7 @@
 //! invisible text that has to stay is not changed at all.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use pdfcraft_content::{Op, parse};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
@@ -129,7 +130,7 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     // The marked content open now: whether each carries `/ActualText`, and how many do.
     let mut spans: Vec<bool> = Vec::new();
     let mut named_open = 0usize;
-    let mut forms = Forms::new(doc);
+    let mut forms = Forms::new(doc, &properties);
 
     let mut removed = InvisibleTextRemoved::default();
     let mut kept = 0usize;
@@ -353,8 +354,8 @@ const ALL_SCOPES: usize = usize::MAX;
 struct FormText {
     /// The invisible shows it draws, the forms it draws included.
     invisible: usize,
-    /// It shows text, all of it invisible, and paints nothing else (no path, image, shading or
-    /// form).
+    /// It shows text, all of it invisible and none of it marked with `/ActualText`, and paints
+    /// nothing else (no path, image, shading or form).
     only_invisible_text: bool,
 }
 
@@ -374,11 +375,13 @@ struct Forms<'d> {
     /// How many scopes a form's readings in a mode depended on, each count once.
     depends: HashMap<(ObjRef, i64), Vec<usize>>,
     visits: usize,
+    /// The page's `/Properties`, where a form without its own looks a marked-content name up.
+    properties: Rc<Dict>,
 }
 
 impl<'d> Forms<'d> {
-    fn new(doc: &'d Document) -> Self {
-        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), depends: HashMap::new(), visits: 0 }
+    fn new(doc: &'d Document, properties: &Dict) -> Self {
+        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), depends: HashMap::new(), visits: 0, properties: Rc::new(properties.clone()) }
     }
 
     /// What the XObject `name` (looked up in `scope`) draws in text rendering mode `mode` (a form
@@ -418,7 +421,11 @@ impl<'d> Forms<'d> {
                     let empty = Dict::new();
                     let xobjects = own.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
                     let inner = Scope { owner: key.map(|(r, _)| r), xobjects, outer: Some(scope) };
-                    self.read_form(&inner, &data, mode, depth)
+                    // Marked-content names in the form's own `/Properties`, else in the page's.
+                    let own_properties = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"Properties")).map(|x| doc.resolve(x));
+                    let page_properties = Rc::clone(&self.properties);
+                    let properties = own_properties.as_deref().and_then(Object::as_dict).unwrap_or(&page_properties);
+                    self.read_form(&inner, properties, &data, mode, depth)
                 }
                 Err(_) => (UNREAD, 0),
             }
@@ -436,15 +443,33 @@ impl<'d> Forms<'d> {
         (found, reach.max(depends))
     }
 
-    /// [`Self::text_of`] for a form's content `data`, its names looked up in `scope`.
-    fn read_form(&mut self, scope: &Scope<'_>, data: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
+    /// [`Self::text_of`] for a form's content `data`, its XObject names looked up in `scope` and
+    /// its marked-content names in `properties`. Text marked with `/ActualText` is kept as on the
+    /// page: the form is not dropped whole.
+    fn read_form(&mut self, scope: &Scope<'_>, properties: &Dict, data: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
         let mut modes = Modes::new(mode);
         let (mut shows, mut invisible, mut paints_else, mut reach) = (0usize, 0usize, false, 0usize);
+        // The marked content open now (whether each carries `/ActualText`), how many do, and the
+        // shows inside one.
+        let (mut spans, mut named_open, mut named_shows) = (Vec::new(), 0usize, 0usize);
         for op in parse(data).ops {
             if is_show(&op) {
                 shows += 1;
                 if modes.mode == INVISIBLE {
                     invisible += 1;
+                }
+                if named_open > 0 {
+                    named_shows += 1;
+                }
+            } else if op.is("BMC") {
+                spans.push(false);
+            } else if op.is("BDC") {
+                let opens = opens_actual_text(self.doc, &op, properties);
+                named_open += usize::from(opens);
+                spans.push(opens);
+            } else if op.is("EMC") {
+                if spans.pop() == Some(true) {
+                    named_open = named_open.saturating_sub(1);
                 }
             } else if op.is("Do") {
                 paints_else = true;
@@ -458,7 +483,7 @@ impl<'d> Forms<'d> {
             }
             modes.step(&op);
         }
-        (FormText { invisible, only_invisible_text: !paints_else && shows > 0 && invisible == shows }, reach)
+        (FormText { invisible, only_invisible_text: !paints_else && shows > 0 && invisible == shows && named_shows == 0 }, reach)
     }
 }
 

@@ -1217,7 +1217,8 @@ impl Session {
     /// What applying a result to document `id` expects of it right now. After a checked apply
     /// succeeds the document has changed (that apply is its newest edit), so a caller that
     /// applies more of the same review in further steps (page by page) takes a fresh guard
-    /// here; any other edit in between still makes the next apply stale.
+    /// ([`Self::renew_ocr_guard`], which keeps what the result does); any other edit in between
+    /// still makes the next apply stale.
     pub fn ocr_guard(&self, id: DocId) -> Option<OcrGuard> {
         let doc = self.get(id)?;
         Some(OcrGuard {
@@ -1227,6 +1228,12 @@ impl Session {
             bytes: doc.bytes.clone(),
             replaces_invisible_text: false,
         })
+    }
+
+    /// [`Self::ocr_guard`] for `guard`'s document as it is now, for a result that goes on doing what
+    /// `guard`'s did: one that replaces the pages' invisible text goes on replacing it.
+    pub fn renew_ocr_guard(&self, guard: &OcrGuard) -> Option<OcrGuard> {
+        self.ocr_guard(guard.doc).map(|fresh| OcrGuard { replaces_invisible_text: guard.replaces_invisible_text, ..fresh })
     }
 
     /// [`Self::apply_ocr`], but only while the document is still the one that was read; a stale
@@ -1342,8 +1349,9 @@ impl Session {
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
             return Err(why);
         }
+        let replace = job.settings.replace_invisible_text;
         let found = job.run(recognizers, |_, _| true);
-        self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
+        self.apply_ocr_with(id, &found, replace).map_err(|e| e.to_string())?;
         Ok(found)
     }
 }
@@ -2085,19 +2093,50 @@ mod tests {
 
     /// A blank page carrying an earlier recognition's word, "earlier".
     fn scan_with_an_earlier_layer() -> (Session, DocId) {
+        scans_with_an_earlier_layer(1)
+    }
+
+    /// `pages` blank pages, each carrying an earlier recognition's word, "earlier".
+    fn scans_with_an_earlier_layer(pages: usize) -> (Session, DocId) {
         let mut s = Session::new();
-        let bytes = s.create_blank(300.0, 200.0, 1).unwrap();
+        let bytes = s.create_blank(300.0, 200.0, pages).unwrap();
         let id = s.open("scan.pdf", None, bytes, None).unwrap();
-        let old = PlacedWord {
-            text: "earlier".into(),
-            origin: [20.0, 100.0],
-            across: [60.0, 0.0],
-            up: [0.0, 12.0],
-            confidence: None,
-            source: "ocrs".into(),
-        };
-        s.apply(id, Edit::AddOcrText { page: 0, words: vec![old] }).unwrap();
+        for page in 0..pages {
+            let old = PlacedWord {
+                text: "earlier".into(),
+                origin: [20.0, 100.0],
+                across: [60.0, 0.0],
+                up: [0.0, 12.0],
+                confidence: None,
+                source: "ocrs".into(),
+            };
+            s.apply(id, Edit::AddOcrText { page, words: vec![old] }).unwrap();
+        }
         (s, id)
+    }
+
+    /// A replacing result replaces however it is written: read and written in one call with the
+    /// caller's engines (`recognize_text_with`, what automation uses), and applied page by page,
+    /// the guard renewed after each page as a review does.
+    #[test]
+    fn a_replacing_result_replaces_however_it_is_written() {
+        let replace = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        let (r, _) = fake_recognizers();
+        let (mut s, id) = scan_with_an_earlier_layer();
+        s.recognize_text_with(id, &[], replace.clone(), &r).unwrap();
+        let after = crate::tests::page_texts(&s, id).concat();
+        assert!(after.contains("word") && !after.contains("earlier"), "recognize_text_with: {after:?}");
+
+        let (mut s, id) = scans_with_an_earlier_layer(2);
+        let job = s.ocr_job(id, &[], replace).unwrap();
+        let guard = job.guard.clone();
+        let found = job.run(&r, |_, _| true);
+        s.apply_ocr_checked(id, &found[..1], &guard).unwrap();
+        let renewed = s.renew_ocr_guard(&guard).unwrap();
+        s.apply_ocr_checked(id, &found[1..], &renewed).unwrap();
+        for (page, text) in crate::tests::page_texts(&s, id).iter().enumerate() {
+            assert!(text.contains("word") && !text.contains("earlier"), "page {page}, applied page by page: {text:?}");
+        }
     }
 
     /// Replacing takes the earlier layer off the whole page, so a region doesn't replace it: the

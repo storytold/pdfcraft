@@ -1042,8 +1042,8 @@ impl PdfCraftApp {
             }
             // The pages are as they were, but a save (which rewrites the file) or a change of how
             // they are shown may have happened meanwhile: the guard is taken again, so the words are
-            // kept.
-            if let Some(fresh) = self.session.ocr_guard(doc) {
+            // kept (and still replace the earlier recognition when the run was to).
+            if let Some(fresh) = self.session.renew_ocr_guard(&guard) {
                 guard = fresh;
             }
         }

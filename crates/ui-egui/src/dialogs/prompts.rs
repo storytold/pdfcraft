@@ -188,6 +188,12 @@ impl PdfCraftApp {
                 self.prompts.recognize_again = None;
                 if again {
                     self.recognize_again(ctx, scan);
+                } else if self.session.get(scan.doc).map(|d| d.edit_generation()) != Some(scan.generation)
+                    && let Some(view) = self.views.iter_mut().find(|v| v.id == scan.doc)
+                {
+                    // Kept after the document changed: the page at that place may be another one
+                    // now, so it is judged again, as Recognize again does.
+                    view.auto_ocr_tried.remove(&scan.page);
                 }
             } else if self.session.get(scan.doc).is_none() {
                 // The document was closed before an answer: nothing to read any more.

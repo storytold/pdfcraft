@@ -194,6 +194,19 @@ fn a_form_drawn_again_and_again_from_one_place_is_read_once() {
     assert_eq!(invisible_text(&doc, 0), InvisibleText::Removable);
 }
 
+/// A form of invisible text that marks it with `/ActualText` of its own, inline or named, keeps
+/// it: that text is the page's logical text, so the form isn't dropped and the page is refused, as
+/// for invisible text in such a span on the page.
+#[test]
+fn a_form_s_own_replacement_text_keeps_its_invisible_text() {
+    for marked in ["/Span <</ActualText (old words)>> BDC", "/Span /Named BDC"] {
+        let form = format!("{marked} BT /F1 9 Tf 3 Tr 10 600 Td (rest) Tj ET EMC");
+        let mut doc = page("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj ET /Layer Do", &[("Layer", &form)]);
+        assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays, "{marked}");
+        assert!(remove_invisible_text(&mut doc, 0).is_err(), "{marked}");
+    }
+}
+
 /// Invisible text in a content stream damaged partway can't be taken off: the stream would be
 /// written from what decoded, losing what follows the damage. The page doesn't count as one
 /// whose earlier recognition can go, and is left as stored.
