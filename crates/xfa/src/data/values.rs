@@ -137,10 +137,31 @@ fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
 /// The Acrobat date pattern a field's value is kept in: what its keystroke action names
 /// (`AFDate_KeystrokeEx("yyyy-mm-dd")`, the edit picture's), else its format action (a field laid
 /// out before the format action took the display picture names the same pattern in both).
-fn date_pattern_of(doc: &Document, f: &FieldDatum) -> Option<String> {
+fn date_pattern_of(doc: &Document, f: &FieldDatum, tpl: Option<&Template>, som: &str) -> Option<String> {
     let d = doc.get(f.obj);
-    let aa = doc.resolve(d.as_dict()?.get(b"AA")?);
-    let aa = aa.as_dict()?;
+    let d = d.as_dict()?;
+    let actions = d.get(b"AA").map(|a| doc.resolve(a));
+    let aa = actions.as_ref().and_then(|a| a.as_dict());
+    // A static widget without its own actions holds the displayed text even during editing.
+    // Only use a complete, reversible picture so saving the field can recover the same date.
+    if d.get(crate::pdf::SOM_KEY).is_none() && aa.is_none_or(|a| a.get(b"K").is_none() && a.get(b"F").is_none()) {
+        let field = super::template_field(tpl?, som)?;
+        if field.ui != crate::model::Ui::DateTimeEdit || super::is_time_field(field) {
+            return None;
+        }
+        let picture = field.display_picture.as_deref().or(field.picture.as_deref())?;
+        let first = picture.split('|').next()?.trim();
+        let inner = first.strip_prefix("date{").and_then(|p| p.strip_suffix('}')).unwrap_or(first);
+        if inner.contains(['{', '}', 'E']) {
+            return None;
+        }
+        let pattern = super::date_letters(inner)?;
+        let tokens = super::date_tokens(&pattern);
+        let has = |part: &str| tokens.iter().any(|t| t == part);
+        let parts = tokens.iter().filter(|t| t.starts_with(['y', 'm', 'd'])).count();
+        return (parts == 3 && has("yyyy") && has("mm") && has("dd")).then_some(pattern);
+    }
+    let aa = aa?;
     let named = |key: &[u8], call: &str| -> Option<String> {
         let action = doc.resolve(aa.get(key)?);
         let js = text_of(doc, action.as_dict()?, b"JS")?;
@@ -219,7 +240,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
-            FieldData::Text(t) => match date_pattern_of(doc, f) {
+            FieldData::Text(t) => match date_pattern_of(doc, f, tpl, &som) {
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
@@ -264,7 +285,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
-            FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
+            FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f, tpl, &som) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
             }),

@@ -181,7 +181,10 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   engine's own limits end it, and the document's scripts are turned off. Memory a script
   allocates is not capped (the same holds for AcroForm JavaScript).
 - **Static XFA forms** (`/NeedsRendering` absent, AcroForm fields present) keep their AcroForm;
-  only their data is read and written. A form with no fields is also static when its `config`
+  only their data is read and written. Static dates without format or keystroke actions use
+  the template's display picture (otherwise its edit picture) with `YYYY`, `MM` and `DD` for
+  both viewing and typing, and the bind picture for storage.
+  A form with no fields is also static when its `config`
   packet says `<dynamicRender>forbidden</dynamicRender>` (Designer's static PDF form): its pages
   are the form and are not laid out again (#3180). Without that, no fields means dynamic.
   The other way round, a form with fields is dynamic when its `config` packet says
