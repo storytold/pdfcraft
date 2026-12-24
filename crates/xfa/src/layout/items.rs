@@ -146,6 +146,8 @@ pub struct Widget {
     pub border: WidgetBorder,
     /// The field's value: saved (bound) values for choice lists, newline-separated when several.
     pub value: Option<String>,
+    /// XHTML for a text editor that accepts styling. Its plain equivalent stays in `value`.
+    pub rich_value: Option<String>,
     /// The template's default value (what a reset restores); data values are not defaults.
     pub default: Option<String>,
     pub action: Option<Action>,

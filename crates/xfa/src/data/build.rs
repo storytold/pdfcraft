@@ -11,7 +11,7 @@ pub(super) fn xml_name(s: &str) -> String {
 
 /// `s` as XML character data. Characters XML 1.0 cannot hold are left out; the flag says
 /// whether any were.
-pub(super) fn escape(s: &str) -> (String, bool) {
+pub(crate) fn escape(s: &str) -> (String, bool) {
     let mut out = String::with_capacity(s.len());
     let mut dropped = false;
     for c in s.chars() {
