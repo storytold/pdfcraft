@@ -216,6 +216,17 @@ impl PdfCraftApp {
         self.queue_window_drop(ctx, DropMode::Combine, files);
     }
 
+    /// Only one Combine draft exists. Closing it revokes all queued drops it owned, without
+    /// cancelling drops for other windows or documents. The readers can still release their files.
+    pub(crate) fn cancel_combine_drops(&mut self) {
+        self.pending_drops.0.retain(|(mode, _)| !matches!(mode, DropMode::Combine));
+    }
+
+    /// A Combine output cannot omit inputs already accepted but not yet staged in the draft.
+    pub(crate) fn combine_drops_pending(&self) -> bool {
+        self.pending_drops.0.iter().any(|(mode, _)| matches!(mode, DropMode::Combine))
+    }
+
     fn queue_window_drop(&mut self, ctx: &egui::Context, mode: DropMode, files: Vec<OsFile>) {
         if files.is_empty() {
             return;
@@ -285,6 +296,19 @@ impl PdfCraftApp {
                             match read_dropped(self, image) {
                                 Ok(bytes) => self.add_image_on(ctx, page, name, bytes),
                                 Err(error) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &error)]),
+                            }
+                        }
+                        // Our own image insertions keep captured page positions valid, but advance
+                        // the generation. Only targets matching the original generation follow them.
+                        // InsertPages is deliberately not allowed to refresh later targets: it moves pages.
+                        if let Some(after) = self.pick_target(self.active_ids().map(|(_, doc)| doc)) {
+                            for (mode, _) in &mut self.pending_drops.0 {
+                                match mode {
+                                    DropMode::AddImages { target: queued, .. } | DropMode::InsertPages { target: queued, .. } => {
+                                        queued.follow_image_edit(target, after);
+                                    }
+                                    DropMode::Open | DropMode::Combine => {}
+                                }
                             }
                         }
                     }
@@ -523,6 +547,107 @@ mod browser_drop_tests {
                 assert_eq!(added[0].page, 1);
             }
         }
+    }
+
+    #[test]
+    fn browser_drop_queued_images_and_pages_follow_only_the_app_image_insert() {
+        let (mut app, ctx, image, pdf) = fixture();
+        let source = app.views[0].id;
+        let first = pending(&mut app, 0);
+        let second = pending(&mut app, 1);
+        app.insert_dropped(&ctx, vec![pdf], 2);
+        first.send(vec![Ok(image.clone())]).unwrap();
+        second.send(vec![Ok(image)]).unwrap();
+        app.process_window_drops(&ctx);
+        let doc = app.session.get(source).unwrap();
+        assert_eq!(doc.added().iter().map(|added| added.page).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(doc.info.pages.len(), 3);
+    }
+
+    #[test]
+    fn browser_drop_queued_before_user_edit_remains_stale() {
+        let (mut app, ctx, image, pdf) = fixture();
+        let source = app.views[0].id;
+        let first = pending(&mut app, 0);
+        let stale = pending(&mut app, 1);
+        app.insert_dropped(&ctx, vec![pdf], 2);
+        first.send(vec![Ok(image.clone())]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.session.get(source).unwrap().added().len(), 1);
+        app.add_image(&ctx, "user-edit.png".into(), image.bytes.as_ref().unwrap().to_vec());
+        stale.send(vec![Ok(image)]).unwrap();
+        app.process_window_drops(&ctx);
+        let doc = app.session.get(source).unwrap();
+        assert_eq!(doc.added().len(), 2);
+        assert_eq!(doc.info.pages.len(), 2);
+    }
+
+    #[test]
+    fn browser_drop_reveals_its_captured_page_after_navigation() {
+        for delayed in [false, true] {
+            let (mut app, ctx, image, _) = fixture();
+            // Native files may already be ready, while a browser read may finish later.
+            let send = if delayed {
+                Some(pending(&mut app, 0))
+            } else {
+                app.open_dropped(&ctx, vec![image.clone()]);
+                None
+            };
+            app.views[0].go_to_page(1);
+            if let Some(send) = send {
+                send.send(vec![Ok(image)]).unwrap();
+            }
+            app.process_window_drops(&ctx);
+            assert_eq!(app.views[0].current(), 0);
+            assert_eq!(app.views[0].session.content.selected.map(|(page, _)| page), Some(0));
+        }
+    }
+
+    fn pending_combine(app: &mut PdfCraftApp) -> mpsc::Sender<DropReads> {
+        let (send, receive) = mpsc::channel();
+        app.pending_drops.0.push_back((DropMode::Combine, DropFiles::Reading(receive)));
+        send
+    }
+
+    #[test]
+    fn browser_drop_closing_combine_ends_only_that_drafts_pending_inputs() {
+        for reopen in [false, true] {
+            let (mut app, ctx, image, pdf) = fixture();
+            app.open_combine_tab();
+            let send = pending_combine(&mut app);
+            app.close_combine_tab(&ctx);
+            if reopen {
+                app.open_combine_tab();
+                app.drop_into_combine(&ctx, vec![image]);
+            }
+            // A cancelled read can finish after a replacement draft was opened.
+            let _ = send.send(vec![Ok(pdf)]);
+            app.process_window_drops(&ctx);
+            assert_eq!(app.combine_showing(), reopen);
+            assert_eq!(app.combine_draft.len(), usize::from(reopen));
+            if reopen {
+                assert_eq!(app.combine_draft[0].name, "photo.png");
+            }
+        }
+    }
+
+    #[test]
+    fn browser_drop_combine_waits_for_accepted_inputs_before_committing() {
+        let (mut app, ctx, image, pdf) = fixture();
+        let bytes = pdf.bytes.as_ref().unwrap().to_vec();
+        app.stage_combine(vec![("first.pdf".into(), bytes.clone()), ("second.pdf".into(), bytes)]);
+        let send = pending_combine(&mut app);
+        app.combine_staged(&ctx);
+        assert!(app.combine_showing(), "the draft remains open while the accepted input is reading");
+        assert_eq!(app.combine_draft.len(), 2);
+        assert_eq!(app.views.len(), 1);
+        send.send(vec![Ok(image)]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.combine_draft.len(), 3);
+        app.combine_staged(&ctx);
+        assert!(!app.combine_showing());
+        let (_, combined) = app.active_ids().unwrap();
+        assert_eq!(app.session.get(combined).unwrap().info.pages.len(), 3);
     }
 
     #[test]

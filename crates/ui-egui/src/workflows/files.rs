@@ -99,6 +99,16 @@ pub struct PickTarget {
     generation: Option<u64>,
 }
 
+impl PickTarget {
+    /// A queued page target can follow an earlier image insertion that did not move its page.
+    /// Never refresh a stale target, a target in another document, or a target after a page edit.
+    pub(crate) fn follow_image_edit(&mut self, before: Self, after: Self) {
+        if *self == before && before.doc == after.doc {
+            *self = after;
+        }
+    }
+}
+
 /// What Split does once confirmed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SplitPlan {

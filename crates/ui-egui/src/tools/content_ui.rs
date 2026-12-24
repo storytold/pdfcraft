@@ -1474,6 +1474,9 @@ impl crate::PdfCraftApp {
         let before_img = self.session.get(id).map_or(0, |d| d.page_images(page).len());
         let before_added = self.session.get(id).map_or(0, |d| d.added().iter().filter(|a| a.page == page).count());
         if self.apply_edit(ctx, Edit::AddImage { page, rect: None, name, bytes: std::sync::Arc::new(bytes) }) {
+            if self.views[i].current() != page {
+                self.views[i].go_to_page(page);
+            }
             self.views[i].session.content.selected = Some((page, before_added));
             self.views[i].session.content.select_added = Some((page, before_added));
             self.views[i].session.image_selection = Some(crate::edit_text_ui::ImageSelection::at(page, before_img));
