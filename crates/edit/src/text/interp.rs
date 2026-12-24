@@ -526,6 +526,9 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// Where in `text` each box of `ink` starts. Empty for `/ActualText`, whose words can't be matched
+    /// to boxes.
+    pub(super) ink_at: Vec<usize>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -869,6 +872,7 @@ impl MarkedContent {
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
                     }
+                    first.ink_at.clear();
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
@@ -949,6 +953,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // Where each word's glyphs start and end along the run (text space), and whether
     // the next glyph continues the last word.
     let mut words: Vec<(f64, f64)> = Vec::new();
+    let mut ink_at: Vec<usize> = Vec::new();
     let mut in_word = false;
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
@@ -987,6 +992,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    let at = text.len();
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -1006,7 +1012,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                             let (lo, hi) = (y_text.min(ink_end), y_text.max(ink_end));
                             match words.last_mut() {
                                 Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                                _ => words.push((lo, hi)),
+                                _ => {
+                                    words.push((lo, hi));
+                                    ink_at.push(at);
+                                }
                             }
                         }
                         in_word = !blank;
@@ -1020,7 +1029,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         let (lo, hi) = (x_text.min(ink_end), x_text.max(ink_end));
                         match words.last_mut() {
                             Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                            _ => words.push((lo, hi)),
+                            _ => {
+                                words.push((lo, hi));
+                                ink_at.push(at);
+                            }
                         }
                     }
                     in_word = !blank;
@@ -1114,6 +1126,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        ink_at,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,

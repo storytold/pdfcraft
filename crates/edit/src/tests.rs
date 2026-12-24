@@ -11994,13 +11994,14 @@ fn plain_glyphs_beside_actual_text_read_in_typing_order() {
     // In typing order र्कि can be split the same way, and is no evidence.
     let rka = "/Span << /ActualText <FEFF0930094D0915> >> BDC (RQF) Tj EMC";
     assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {rka} (BN) Tj ET BT /F1 12 Tf 40 300 Td (MBN) Tj ET")), ["र्किन", "दिन"]);
-    // Which box a word of `/ActualText` is in isn't known, so its run is never cut between words.
+    // Which box a word of `/ActualText` is in isn't known, so its run is not cut between words, and
+    // the runs stay as drawn.
     let doc = shaped_indic_page(
         "ABCDEF+NotoSansDevanagari-Regular",
         "BT /F1 12 Tf 40 500 Td (B) Tj /Span << /ActualText <FEFF0915092E002009150928> >> BDC (FN) Tj ( F) Tj EMC ET",
     );
     let lines = text::text_lines(&doc, 0).unwrap();
-    assert_eq!(lines[0].runs().map(|(text, ink, _)| (text, ink.len())).collect::<Vec<_>>(), [("किम कन", 3)]);
+    assert_eq!(lines[0].runs().map(|(text, ink, _)| (text, ink.len())).collect::<Vec<_>>(), [("\u{093F}", 1), ("कम कन", 2)]);
     // A conjunct with its text in the middle of a word takes the ि drawn before it: क्षि.
     let ksha = "/Span << /ActualText <FEFF0915094D0937> >> BDC (K) Tj EMC";
     assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (B) Tj {ksha} (N) Tj ET")), ["क्षिन"]);

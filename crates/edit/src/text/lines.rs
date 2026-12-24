@@ -48,7 +48,7 @@ impl TextLine {
     /// the boxes of its words (a part of `ink`), and whether joining put a space between it and
     /// the run before (`text` has one there; runs closer together join with none, so one word
     /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
-    /// typing order. None when the line's text was reordered as a whole for reading
+    /// typing order; when it can't be told apart from its neighbours, those runs stay as drawn. None when the line's text was reordered as a whole for reading
     /// (right-to-left): then only the line's text says what it reads.
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
         let mut start = 0;
@@ -637,11 +637,13 @@ pub(super) struct RunFont {
     visual_order: bool,
     /// The run's text is `/ActualText`, already in typing order.
     actual_text: bool,
+    /// Where in the run's text each of its word boxes starts ([`Shown::ink_at`]).
+    ink_at: Vec<usize>,
 }
 
 impl RunFont {
     fn new(start: usize, s: &Shown) -> Self {
-        Self { start, font: s.font_id.clone(), visual_order: s.visual_order, actual_text: s.actual_text }
+        Self { start, font: s.font_id.clone(), visual_order: s.visual_order, actual_text: s.actual_text, ink_at: s.ink_at.clone() }
     }
 }
 
@@ -755,39 +757,61 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
             text.push_str(word.gap);
         }
         if !moved.is_empty() {
-            l.runs = reordered_runs(&l.runs, &fonts, &text, &moved);
+            l.runs = reordered_runs(&l.runs, &fonts, &l.text, &text, moved);
             l.text = text;
         }
     }
 }
 
-/// The `runs` of a line whose words at `moved` were put into typing order, giving `text`. Reordering
-/// moves letters within a word only, so every run keeps its place in the line. A moved word drawn by
-/// several runs can't be told apart by run any more: it becomes a run of its own, apart from the
-/// other words of the runs it starts and ends in, so what lies on one word is not taken to lie on
-/// its neighbours (the redaction audit, #2509). Drawn in several fonts, it names none.
+/// The `runs` of a line that `shown` its glyphs' text, whose words at `moved` were put into typing
+/// order, giving `text`. Reordering moves letters within a word only, so every run keeps its place in
+/// the line. A moved word drawn by several runs can't be told apart by run any more: it becomes a
+/// run of its own, apart from the other words of the runs it starts and ends in, so what lies on one
+/// word is not taken to lie on its neighbours (the redaction audit, #2509). Drawn in several fonts,
+/// it names none. Where such a run can't be cut beside the word, because no word box starts there
+/// (one glyph draws letters of two words, or the text is `/ActualText`), the word's runs stay as
+/// they are, with the letters each one draws.
 fn reordered_runs(
     runs: &[(String, usize, bool, String)],
     fonts: &[RunFont],
+    shown: &str,
     text: &str,
-    moved: &[std::ops::Range<usize>],
+    mut moved: Vec<std::ops::Range<usize>>,
 ) -> Vec<(String, usize, bool, String)> {
+    // Whether the run that `at` is inside of has a box that starts with the first word from there on.
+    let cuts_at = |at: usize| {
+        let i = fonts.partition_point(|run| run.start < at).saturating_sub(1);
+        let (Some(run), Some((drawn, ..))) = (fonts.get(i), runs.get(i)) else { return false };
+        let at = at.saturating_sub(run.start);
+        let rest = drawn.get(at..).unwrap_or_default();
+        let gap = rest.len() - rest.trim_start().len();
+        rest.trim().is_empty() || run.ink_at.iter().any(|ink| (at..=at + gap).contains(ink))
+    };
+    let mut kept = String::with_capacity(text.len());
+    moved.retain(|word| {
+        let first = fonts.partition_point(|run| run.start <= word.start);
+        let split = fonts.get(first).is_some_and(|run| run.start < word.end);
+        let starts_run = fonts.get(first.saturating_sub(1)).is_some_and(|run| run.start == word.start);
+        let whole = !split || ((starts_run || cuts_at(word.start)) && cuts_at(word.end));
+        // Up to a word left as drawn, the text is in typing order.
+        if !whole {
+            kept.push_str(text.get(kept.len()..word.start).unwrap_or_default());
+            kept.push_str(shown.get(word.clone()).unwrap_or_default());
+        }
+        whole
+    });
+    kept.push_str(text.get(kept.len()..).unwrap_or_default());
+
     // The moved word that `at` is inside of, not at an edge of.
     let inside = |at: usize| moved.get(moved.partition_point(|word| word.end <= at)).filter(|word| word.start < at);
     let mut out: Vec<(std::ops::Range<usize>, usize, bool, Option<&String>)> = Vec::new();
     let mut ink_start = 0;
-    for ((shown, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
-        let (start, end) = (run.start, run.start + shown.len());
-        // Each word of a run has its box, unless a jump inside a word gave it two or the text is
-        // `/ActualText`: then the run can't be cut between its words.
-        let cuts = if !run.actual_text && shown.split_whitespace().count() == ink_end - ink_start {
-            [inside(start).map(|word| word.end), inside(end).map(|word| word.start)]
-        } else {
-            [None, None]
-        };
+    for ((drawn, ink_end, spaced, font), run) in runs.iter().zip(fonts) {
+        let (start, end) = (run.start, run.start + drawn.len());
+        let cuts = [inside(start).map(|word| word.end), inside(end).map(|word| word.start)];
         let mut from = start;
         for to in cuts.into_iter().flatten().filter(|cut| (start + 1..end).contains(cut)).chain([end]) {
-            let ink = if to == end { *ink_end } else { ink_start + shown.get(..to - start).map_or(0, |t| t.split_whitespace().count()) };
+            let ink = if to == end { *ink_end } else { ink_start + run.ink_at.partition_point(|ink| *ink < to - start) };
             match out.last_mut() {
                 Some(last) if inside(from).is_some() => {
                     (last.0.end, last.1) = (to, ink);
@@ -801,7 +825,7 @@ fn reordered_runs(
         ink_start = *ink_end;
     }
     out.into_iter()
-        .map(|(range, ink, spaced, font)| (text.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
+        .map(|(range, ink, spaced, font)| (kept.get(range).unwrap_or_default().to_owned(), ink, spaced, font.cloned().unwrap_or_default()))
         .collect()
 }
 
@@ -1159,14 +1183,25 @@ mod tests {
     /// font that may not encode it; the words beside it keep their own font and boxes.
     #[test]
     fn a_word_of_two_fonts_is_a_run_of_its_own_without_a_font() {
-        let run = |start, font: &str| RunFont { start, font: Some(FontId::Inline(font.len() as u64)), visual_order: true, actual_text: false };
+        let run = |start, font: &str, ink_at: &[usize]| RunFont {
+            start,
+            font: Some(FontId::Inline(font.len() as u64)),
+            visual_order: true,
+            actual_text: false,
+            ink_at: ink_at.to_vec(),
+        };
         let own = |text: &str, ink, font: &str| (text.to_string(), ink, false, font.to_string());
         // कन ि, then न कन: नि is drawn in both.
         let (first, second) = ("\u{0915}\u{0928} \u{093F}", "\u{0928} \u{0915}\u{0928}");
         let typed = "\u{0915}\u{0928} \u{0928}\u{093F} \u{0915}\u{0928}";
-        let moved = std::slice::from_ref(&(7..13));
-        let split = |b: &str| reordered_runs(&[own(first, 2, "F1"), own(second, 4, b)], &[run(0, "F1"), run(first.len(), b)], typed, moved);
+        let runs = |b: &str, second_ink: &[usize]| {
+            let fonts = [run(0, "F1", &[0, 7]), run(first.len(), b, second_ink)];
+            reordered_runs(&[own(first, 2, "F1"), own(second, 4, b)], &fonts, &format!("{first}{second}"), typed, std::iter::once(7..13).collect())
+        };
+        let split = |b: &str| runs(b, &[0, 4]);
         assert_eq!(split("F20"), [own("\u{0915}\u{0928} ", 1, "F1"), own("\u{0928}\u{093F}", 3, ""), own(" \u{0915}\u{0928}", 4, "F20")]);
         assert_eq!(split("F1").get(1), Some(&own("\u{0928}\u{093F}", 3, "F1")));
+        // No box starts with the second कन: the runs stay as drawn.
+        assert_eq!(runs("F20", &[0, 1]), [own(first, 2, "F1"), own(second, 4, "F20")]);
     }
 }
