@@ -370,7 +370,7 @@ const DESCRIPTIONS: [&[u8]; 4] = [b"Alt", b"ActualText", b"T", b"E"];
 /// for every element that lists them, and an indirect `/K` array shared by many elements is
 /// listed again for each, so the steps and the queue are bounded too, not only the distinct
 /// references: past either the cleanup can't be shown complete, and is refused.
-fn over_budget(steps: &mut usize, pending: usize, limit: usize) -> bool {
+pub(crate) fn over_budget(steps: &mut usize, pending: usize, limit: usize) -> bool {
     *steps += 1;
     *steps > limit.saturating_mul(STEPS_PER_REFERENCE) || pending > limit.saturating_mul(STEPS_PER_REFERENCE)
 }
@@ -437,7 +437,7 @@ fn clear_ancestors(doc: &mut Document, elements: &[ObjRef], parents: &Parents, l
 /// `/P`. `Ok(None)` when none has one; [`RedactError::Tags`] when the lookup gives up (more than
 /// [`MAX_PARENTS`] ancestors, or a loop), which isn't the same as having no page. `pages` keeps
 /// each ancestor's answer, so siblings don't climb the same chain again.
-fn inherited_page(doc: &Document, d: &Dict, pages: &mut HashMap<ObjRef, Option<ObjRef>>) -> Result<Option<ObjRef>, RedactError> {
+pub(crate) fn inherited_page(doc: &Document, d: &Dict, pages: &mut HashMap<ObjRef, Option<ObjRef>>) -> Result<Option<ObjRef>, RedactError> {
     let mut chain: Vec<ObjRef> = Vec::new();
     let mut parent = d.get(b"P").and_then(Object::as_ref);
     let found = loop {
@@ -463,7 +463,7 @@ fn inherited_page(doc: &Document, d: &Dict, pages: &mut HashMap<ObjRef, Option<O
 }
 
 /// An element's kids: its `/K` array, or the one kid it has.
-fn kids_of(doc: &Document, d: &Dict) -> Vec<Object> {
+pub(crate) fn kids_of(doc: &Document, d: &Dict) -> Vec<Object> {
     match d.get(b"K").map(|k| doc.resolve(k)) {
         Some(o) => match &*o {
             Object::Array(a) => a.clone(),
@@ -485,7 +485,7 @@ fn refers_to(doc: &Document, o: &Object, gone: &HashSet<ObjRef>) -> bool {
 
 /// What a number or name tree node leads on to: its `/Nums` or `/Names` array (keys and values
 /// alike; the walk ignores numbers and strings) and its `/Kids`.
-fn tree_node_entries(d: &Dict) -> Vec<Object> {
+pub(crate) fn tree_node_entries(d: &Dict) -> Vec<Object> {
     [&b"Nums"[..], b"Names", b"Kids"].iter().filter_map(|key| d.get(key).cloned()).collect()
 }
 
@@ -503,7 +503,7 @@ pub(crate) fn drop_object_refs(doc: &mut Document, gone: &HashSet<ObjRef>) -> Re
 }
 
 /// The most structure-tree references [`drop_object_refs`] visits.
-const MAX_STRUCT_REFS: usize = 2_000_000;
+pub(crate) const MAX_STRUCT_REFS: usize = 2_000_000;
 
 /// [`drop_object_refs`], visiting at most `limit` references. Fail-closed: a tree too large to
 /// walk in full could keep a reference the walk never reached, and an element written in place

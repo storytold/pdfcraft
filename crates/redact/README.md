@@ -232,6 +232,18 @@ and the stream it reaches, whose drawing couldn't be read. An original named now
 page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
 pages (#7922).
 
+An edit made before the redaction (Replace text, say), or an earlier redaction, put the page's
+content into new streams too, and a marked-content reference (`/MCR`) that named the old stream in
+`/Stm` still does. `apply` finds each stream that such a reference for a redacted page names and no
+page lists in `/Contents`, and holds it to the rule above, but it has no redacted copy, so every
+reference to it is removed: an `/MCR` without `/Stm` stands for its page's own content. A
+reference for another page that names the same stream loses its `/Stm` too; one that names any other
+stream is left as it is. A reference with no page, its own or its element's, counts as one for a
+redacted page. A stream with a `/Subtype` or a `/BBox` is taken for the form (or other object) it
+says it is, and stays even when no page draws it. Where an element's page can't be found, or the
+structure tree is too large to walk, `apply` fails with `RedactError::Tags` (#10953). Removing
+hidden text or layers does the same for the pages it rewrites.
+
 ## Remove hidden information / Sanitize
 
 ```rust

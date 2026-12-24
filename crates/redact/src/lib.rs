@@ -32,6 +32,7 @@ mod identification;
 mod image;
 mod interp;
 mod metadata;
+mod old_contents;
 mod originals;
 mod overlay;
 mod pattern_guard;
@@ -846,8 +847,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
     // And a page's original content stream: no page draws it now, but a private key, a structure
-    // element's /Stm or a resource name nothing draws would keep the unredacted bytes (#7922).
-    originals::release(doc, &replaced_contents)?;
+    // element's /Stm or a resource name nothing draws would keep the unredacted bytes (#7922). So
+    // would a tag that names what an earlier edit or redaction replaced on these pages (#10953).
+    let redacted: Vec<ObjRef> = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj).collect();
+    originals::release(doc, &replaced_contents, &redacted)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;

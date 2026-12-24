@@ -836,6 +836,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // The original image and form XObjects the rewrite drops or replaces, on any page.
     let mut doomed = Vec::new();
     let mut retired_properties = Vec::new();
+    let mut rewritten = Vec::new();
     // The page tree is read once, and again only after a page's rewrite (pinning its inherited
     // resources can change its ancestors), not once per page: a scan of many pages stays linear.
     let mut pages = pdfcraft_model::pages(doc);
@@ -913,6 +914,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             // Pin inherited resources before replacing them. When no page still inherits the
             // original holder, retiring it also retires descriptions no longer used anywhere.
             crate::localize_resources(doc, &[pi])?;
+            rewritten.push(page.obj);
             let mut cleaned_page = page.dict.clone();
             cleaned_page.set(b"Contents".to_vec(), Object::Array(new_list.clone()));
             let (_, page_content) = page_streams(doc, &cleaned_page, pi)?;
@@ -955,6 +957,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // cleanup error there would be mistaken for "nothing to remove".
     if write {
         crate::interp::unlink_doomed(doc, &doomed, &retired_properties)?;
+        // Nor through a tag that names the content this pass, or an edit before it, replaced (#10953).
+        crate::originals::release(doc, &[], &rewritten)?;
     }
     Ok((total, retained_off_layers))
 }

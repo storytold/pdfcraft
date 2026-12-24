@@ -1,4 +1,4 @@
-//! The content streams a redacted page no longer draws (#7922).
+//! The content streams a redacted page no longer draws (#7922, #10953).
 //!
 //! A page whose content changes gets new stream objects, and the originals stay: another page may
 //! still draw them, in its `/Contents` or, for one that is a form XObject, with `Do`. Such an
@@ -7,6 +7,10 @@
 //! have a full save write the unredacted bytes. Once the other steps have run, those references
 //! are pointed at the redacted copy, and a second walk proves that no original is left for a full
 //! save to write.
+//!
+//! An edit made before, or an earlier redaction, replaced streams the same way and left them named by
+//! the page's tags ([`crate::old_contents`]). Those have no redacted copy, so the references to one
+//! go: an `/MCR` without `/Stm` stands for its page's own content, which is where the edit put it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +20,12 @@ use crate::RedactError;
 
 /// Deeper than the parser reads objects written in place (128), so only an object built in
 /// memory is refused.
-const MAX_DIRECT_DEPTH: usize = 256;
+pub(crate) const MAX_DIRECT_DEPTH: usize = 256;
+
+/// The streams that must leave the file, by number (a reference under another accepted generation
+/// names the same object): each with the redacted copy its references are pointed at, or `None`
+/// when they are removed.
+type Copies = HashMap<u32, Option<ObjRef>>;
 
 /// `replaced` pairs each original content stream of a redacted page with its redacted copy.
 /// An original some page still lists in `/Contents`, or paints as a form XObject (with `Do`, each
@@ -24,6 +33,10 @@ const MAX_DIRECT_DEPTH: usize = 256;
 /// [`crate::interp::forms_pages_draw`]), stays: that page shows what it holds, and is left as
 /// it was. Every other reference to an original, from any object a full save writes or from the
 /// trailer, is pointed at its copy.
+///
+/// The older streams that tags for one of `pages` (the pages rewritten) name are held to the same
+/// rule, except that they have no copy: every reference to one is removed, an `/MCR`'s `/StmOwn` with
+/// its `/Stm`. That includes an `/MCR` of another page that names the same stream.
 ///
 /// # Errors
 ///
@@ -34,24 +47,24 @@ const MAX_DIRECT_DEPTH: usize = 256;
 ///   only through a pattern, soft mask or Type 3 font some content selects.
 /// - [`RedactError::Residue`] if an original is still reachable after its references were pointed
 ///   at the copy.
-pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Result<(), RedactError> {
-    if replaced.is_empty() {
+/// - What [`crate::old_contents::find`] gives.
+pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)], pages: &[ObjRef]) -> Result<(), RedactError> {
+    if pages.is_empty() {
         return Ok(());
     }
     let drawn = page_contents(doc);
-    // By number: a reference under another accepted generation names the same object.
-    let mut copies: HashMap<u32, ObjRef> = HashMap::new();
+    let mut copies = Copies::new();
     for &(original, copy) in replaced {
         if !drawn.contains(&original.num) {
             // The same original redacted on two pages: either copy holds no more than the page
             // that drew it shows.
-            copies.entry(original.num).or_insert(copy);
+            copies.entry(original.num).or_insert(Some(copy));
         }
     }
-    if copies.is_empty() {
-        return Ok(());
-    }
     let reachable = pdfcraft_cos::reachable_objects(doc)?;
+    let known: HashSet<u32> = drawn.iter().chain(copies.keys()).copied().collect();
+    let pages: HashSet<u32> = pages.iter().map(|p| p.num).collect();
+    copies.extend(crate::old_contents::find(doc, &reachable, &pages, &known)?.into_iter().map(|old| (old, None)));
     if !copies.keys().any(|num| reachable.contains(num)) {
         return Ok(());
     }
@@ -67,7 +80,7 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
         // pointing it at the copy could change what that page shows. Refuse instead.
         if drawn.selected.iter().any(|f| copies.contains_key(&f.num) && !painted.contains(&f.num)) {
             return Err(RedactError::Refused(
-                "an original content stream of a redacted page is reached only through a pattern, soft mask or Type 3 font that some content selects, or drawn as an image, so whether a page shows it can't be told".into(),
+                "an original or earlier content stream of a redacted page is reached only through a pattern, soft mask or Type 3 font that some content selects, or drawn as an image, so whether a page shows it can't be told".into(),
             ));
         }
         copies.retain(|num, _| !painted.contains(num));
@@ -116,7 +129,7 @@ const DRAWS: [&[u8]; 4] = [b"N", b"R", b"D", b"G"];
 /// as a list when it is referenced under one of `LISTS`, or as the whole value of another object.
 /// An object that is only a reference along a chain to an original names that original wherever
 /// it sits, as the renderer follows it. Nesting past [`MAX_DIRECT_DEPTH`] counts as such a place.
-fn in_drawn_place(doc: &Document, nums: impl Iterator<Item = u32> + Clone, copies: &HashMap<u32, ObjRef>) -> bool {
+fn in_drawn_place(doc: &Document, nums: impl Iterator<Item = u32> + Clone, copies: &Copies) -> bool {
     let mut lists = HashSet::new();
     let mut originals: HashSet<u32> = copies.keys().copied().collect();
     for num in nums.clone() {
@@ -202,7 +215,7 @@ fn page_contents(doc: &Document) -> HashSet<u32> {
 }
 
 /// Whether `object`, or what it holds in place, references a key of `copies`.
-fn names(object: &Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> Result<bool, RedactError> {
+fn names(object: &Object, copies: &Copies, depth: usize) -> Result<bool, RedactError> {
     if depth > MAX_DIRECT_DEPTH {
         return Err(RedactError::TooDeep);
     }
@@ -229,8 +242,8 @@ fn names(object: &Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> Result
 }
 
 /// Points every reference in `object` (and what it holds in place) that names a key of `copies`
-/// at its value. Returns whether anything changed.
-fn repoint(object: &mut Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> Result<bool, RedactError> {
+/// at its value, or removes it when that is `None`. Returns whether anything changed.
+fn repoint(object: &mut Object, copies: &Copies, depth: usize) -> Result<bool, RedactError> {
     if depth > MAX_DIRECT_DEPTH {
         return Err(RedactError::TooDeep);
     }
@@ -238,7 +251,7 @@ fn repoint(object: &mut Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> 
     match object {
         Object::Ref(r) => {
             if let Some(copy) = copies.get(&r.num) {
-                *r = *copy;
+                *object = copy.map_or(Object::Null, Object::Ref);
                 changed = true;
             }
         }
@@ -254,11 +267,18 @@ fn repoint(object: &mut Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> 
 }
 
 /// [`repoint`] for each value of `dict`.
-fn repoint_dict(dict: &mut Dict, copies: &HashMap<u32, ObjRef>, depth: usize) -> Result<bool, RedactError> {
+fn repoint_dict(dict: &mut Dict, copies: &Copies, depth: usize) -> Result<bool, RedactError> {
     let keys: Vec<Vec<u8>> = dict.iter().map(|(key, _)| key.clone()).collect();
     let mut changed = false;
     for key in keys {
-        if let Some(value) = dict.get_mut(&key) {
+        let Some(value) = dict.get_mut(&key) else { continue };
+        if value.as_ref().is_some_and(|r| copies.get(&r.num) == Some(&None)) {
+            dict.remove(&key);
+            if key == b"Stm" {
+                dict.remove(b"StmOwn");
+            }
+            changed = true;
+        } else {
             changed |= repoint(value, copies, depth)?;
         }
     }
