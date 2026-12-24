@@ -641,3 +641,181 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
 }
+
+/// An XFA form whose check box `more` opens the attached `Guide.pdf` when it is clicked.
+const OPENS_GUIDE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="more" w="0.3in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><value><integer>0</integer></value>
+  <event activity="click"><script contentType="application/x-javascript">event.target.exportDataObject({cName: "Guide.pdf", nLaunch: 2});</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+
+/// #10970: committing the form can run a script that opens an attached PDF in front. The text
+/// open in the form's tab stays in its box, and never lands in the attachment.
+#[test]
+fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
+    use pdfcraft_engine::{Edit, FieldValue};
+    for fill_sign in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(OPENS_GUIDE)).unwrap();
+        let source = app.views[0].id;
+        let mime = Some("application/pdf".to_string());
+        assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+        let more = app.session.get(source).unwrap().form.iter().find(|f| f.name.contains("more")).unwrap().name.clone();
+
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::SetFieldValue { name: more, value: FieldValue::Check(true) });
+        if fill_sign {
+            session.fill_text = Some(crate::fill_sign::TypeBox {
+                page: 0,
+                at: [30.0, 100.0],
+                text: "Typed text".into(),
+                size: 10.0,
+                color: [0.0; 3],
+                border: crate::fill_sign::TextBorder::NONE,
+                focus: false,
+            });
+        } else {
+            let rect = [20.0, 20.0, 120.0, 40.0];
+            session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, rect, "Typed text".into(), crate::content_ui::default_style()));
+        }
+        let (draft, fill_text) = (session.content.draft.clone(), session.fill_text.clone());
+
+        assert!(!app.commit_typing_in(&ctx, source), "the caller stops: the text is not in the document");
+        assert_eq!(app.views.len(), 2, "the click opened the attachment");
+        let guide = app.session.get(app.views[1].id).unwrap();
+        assert!(!guide.dirty && guide.added().is_empty() && guide.info.annotations.is_empty(), "the attachment is left alone");
+        assert_eq!((&app.views[0].session.content.draft, &app.views[0].session.fill_text), (&draft, &fill_text), "the text stays in its box");
+        assert_eq!(app.active_ids(), Some((0, source)), "the box is shown again");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        // Nothing switches documents the second time: the text goes in its own document.
+        assert!(app.commit_typing_in(&ctx, source));
+        let doc = app.session.get(source).unwrap();
+        let marks = doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Typed text")).count();
+        assert_eq!((marks, doc.added().len()), if fill_sign { (1, 0) } else { (0, 1) }, "the text is in its own document");
+        assert!(!app.session.get(app.views[1].id).unwrap().dirty);
+    }
+}
+
+/// A page with the added texts "A", "B" and "C", open in two views: the app and the tabs, in the
+/// order their typing is committed.
+fn three_texts_in_two_views(ctx: &egui::Context) -> (crate::PdfCraftApp, usize, usize) {
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "a.pdf", None, one_page_pdf()).unwrap();
+    for (text, y) in [("A", 200.0), ("B", 150.0), ("C", 100.0)] {
+        let text = pdfcraft_engine::AddedText { rect: [20.0, y, 180.0, y + 20.0], text: text.into(), ..crate::content_ui::default_style() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    }
+    app.split_tab(ctx, 0, false);
+    assert_eq!((app.views.len(), app.views[0].id), (2, app.views[1].id));
+    (app, 0, 1)
+}
+
+/// Opens added text `index` of page 1 in tab `tab` and types `text` over it.
+fn retype(app: &mut crate::PdfCraftApp, tab: usize, index: usize, text: &str) {
+    let item = app.session.get(app.views[tab].id).unwrap().added()[index].clone();
+    let pdfcraft_engine::AddedContent::Text(old) = &item.content else { panic!("{item:?}") };
+    let mut draft = crate::content_ui::TextDraft::of_item(0, index, item.obj, old);
+    draft.text = text.into();
+    app.views[tab].session.content.draft = Some(draft);
+}
+
+fn added_texts(app: &crate::PdfCraftApp) -> Vec<String> {
+    let text = |a: &pdfcraft_engine::Added| match &a.content {
+        pdfcraft_engine::AddedContent::Text(t) => t.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    app.session.get(app.views[0].id).unwrap().added().iter().map(text).collect()
+}
+
+/// #10971: one view's commit deletes an item, which moves the items after it. The text typed in the
+/// other view still goes in its own item, not in the one that took its index.
+#[test]
+fn a_text_box_follows_its_item_when_another_view_deletes_an_earlier_one() {
+    let ctx = egui::Context::default();
+    for (index, expected) in [(1, ["B typed", "C"]), (2, ["B", "C typed"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 0, "");
+        retype(&mut app, second, index, if index == 1 { "B typed" } else { "C typed" });
+        let id = app.views[first].id;
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), expected);
+        assert!(app.views.iter().all(|v| v.session.content.draft.is_none()), "both boxes are applied");
+    }
+}
+
+/// #10971: the other view's commit deleted or retyped the very text a box holds. The commit stops,
+/// the typing stays in its box and the user is told; trying again applies it.
+#[test]
+fn a_text_box_is_kept_when_another_view_deleted_or_retyped_its_text() {
+    let ctx = egui::Context::default();
+    for (other, stopped, retried) in [("", vec!["A", "C"], vec!["A", "C", "Mine"]), ("Theirs", vec!["A", "Theirs", "C"], vec!["A", "Mine", "C"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 1, other);
+        retype(&mut app, second, 1, "Mine");
+        let id = app.views[first].id;
+        assert!(!app.commit_typing_in(&ctx, id), "the caller stops: the text is not in the document");
+        assert_eq!(added_texts(&app), stopped);
+        assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"), "the typing stays in its box");
+        assert_eq!(app.active, Some(second), "the box is shown");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), retried);
+    }
+}
+
+/// A box opened on the same text with nothing typed in it does not put the old text back.
+#[test]
+fn an_untouched_text_box_does_not_undo_another_views_typing() {
+    let ctx = egui::Context::default();
+    for (other, expected) in [("", vec!["A", "C"]), ("Theirs", vec!["A", "Theirs", "C"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 1, other);
+        retype(&mut app, second, 1, "B");
+        let id = app.views[first].id;
+        assert!(app.commit_typing_in(&ctx, id), "there is no typing to lose");
+        assert_eq!(added_texts(&app), expected);
+    }
+}
+
+/// An edit made through one view starts the other afresh: the text typed in a box open there stays
+/// in the box, which still names its own item. Revert discards it, as it does all typing.
+#[test]
+fn text_typed_in_the_other_view_outlives_an_edit_made_in_this_one() {
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    retype(&mut app, other, 2, "C typed");
+    app.active = Some(tab);
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::DeleteContent { page: 0, index: 0 }));
+    app.settle_panes(&ctx);
+    let draft = app.views[other].session.content.draft.as_ref().expect("the box stays open");
+    assert_eq!((draft.index, draft.text.as_str()), (Some(1), "C typed"));
+
+    app.revert_active(&ctx);
+    app.settle_panes(&ctx);
+    assert_eq!(app.views[other].session.content.draft, None);
+}
+
+/// The other pane's queued edit goes in while a box is open in this one: the box follows its item.
+#[test]
+fn an_open_text_box_follows_its_item_past_the_other_panes_queued_delete() {
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    app.active = Some(tab);
+    retype(&mut app, tab, 2, "C typed");
+    app.views[other].session.pending_edit = Some(pdfcraft_engine::Edit::DeleteContent { page: 0, index: 0 });
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(added_texts(&app), ["B", "C"]);
+    let draft = app.views[tab].session.content.draft.as_ref().unwrap();
+    assert_eq!((draft.index, draft.text.as_str()), (Some(1), "C typed"));
+}

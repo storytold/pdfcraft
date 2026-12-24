@@ -761,6 +761,13 @@ impl PdfCraftApp {
         let applied = own && !scroll_refused;
         let opened = !modal && self.modal_open();
         self.active = Some(i);
+        if generation(self) != before {
+            for j in 0..self.views.len() {
+                if j != k && self.views.get(j).is_some_and(|v| v.id == id) {
+                    self.follow_text_box(j, id);
+                }
+            }
+        }
         // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
         // may have queued an edit or opened a field): the next frame replaces only the tab that
         // isn't active, as if this change had come through the active one.
@@ -1756,13 +1763,63 @@ impl PdfCraftApp {
             }
             self.active = Some(i);
         }
-        self.commit_form_typing(ctx) && self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id)
+        let Some(key) = self.views.get(i).map(|v| v.pane.key) else { return true };
+        if !self.commit_form_typing(ctx) {
+            return false;
+        }
+        // The form's scripts can bring another document forward (a check box's click opening an
+        // attached PDF): the open text boxes still belong to this tab.
+        let Some(i) = self.tab_with_key(key) else { return false };
+        let committed = self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id);
+        if !committed && !self.is_active_document(id) {
+            // `apply_typed_text` refused: show the box that still holds the text.
+            self.active = Some(i);
+            self.notify_tr("The form's scripts switched to another document, so your text was not added. It is still in its box: try again.");
+        }
+        committed
+    }
+
+    fn is_active_document(&self, id: pdfcraft_engine::DocId) -> bool {
+        self.active_ids().is_some_and(|(_, active)| active == id)
+    }
+
+    /// [`Self::apply_edit`] for text typed in document `id`: refused when another document is
+    /// active, which would get the text instead (#10970). The caller keeps the text in its box.
+    fn apply_typed_text(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, edit: Edit) -> bool {
+        self.is_active_document(id) && self.apply_edit(ctx, edit)
+    }
+
+    /// Points tab `i`'s open text box at its item again after another view of document `id` changed
+    /// the page (#10971). False, having told the user, when that view deleted or retyped the item:
+    /// what was typed is still in the box, and goes in the next time it is applied.
+    fn follow_text_box(&mut self, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let Some(doc) = self.session.get(id) else { return true };
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let Some(lost) = view.session.content.follow_item(doc.added()) else { return true };
+        self.notify_item_lost(lost);
+        false
+    }
+
+    /// Says why the text typed in a box was not applied, and what applying it again does.
+    pub(crate) fn notify_item_lost(&mut self, lost: crate::content_ui::ItemLost) {
+        use crate::content_ui::ItemLost;
+        match lost {
+            ItemLost::Deleted => self.notify_tr(
+                "The text you were editing was removed in another view of this document. What you typed is still in its box: try again to add it as new text, or discard it.",
+            ),
+            ItemLost::Retyped => self.notify_tr(
+                "The text you were editing was changed in another view of this document. What you typed is still in its box: try again to replace that change, or discard it.",
+            ),
+        }
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
     /// click-away. Save does that first, so the typed text is in the file instead of being left
     /// open on the screen (#3496).
     fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        if !self.follow_text_box(i, id) {
+            return false;
+        }
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
         // Both are taken out of the view before either edit runs, so keep what is needed to put
@@ -1770,8 +1827,8 @@ impl PdfCraftApp {
         let (draft, select_added, editor) = (view.session.content.draft.clone(), view.session.content.select_added, view.session.line_editor.clone());
         let added = view.session.content.finish_draft(doc.added());
         let paragraph = view.session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
-        let added_ok = added.is_none_or(|edit| self.apply_edit(ctx, edit));
-        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_edit(ctx, edit));
+        let added_ok = added.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
+        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
         if let Some(view) = self.views.get_mut(i) {
             if !added_ok {
                 (view.session.content.draft, view.session.content.select_added) = (draft, select_added);
@@ -1797,7 +1854,7 @@ impl PdfCraftApp {
         let rotation = self.session.get(id).map_or(0, |doc| crate::comments::page_rotation(&doc.info, tb.page));
         let look = crate::fill_sign::TypedLook { color: tb.color, border: tb.border };
         let edit = crate::fill_sign::typed_with(tb.page, tb.at, &tb.text, tb.size, rotation, &author, look);
-        if self.apply_edit(ctx, edit) {
+        if self.apply_typed_text(ctx, id, edit) {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
             }
