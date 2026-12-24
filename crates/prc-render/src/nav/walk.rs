@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Walking through a model: a first-person camera at a body's eye height.
 //!
 //! Solid (ghost off), the walker stops at what it meets, slides along it and falls onto the floor
