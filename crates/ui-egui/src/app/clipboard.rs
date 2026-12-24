@@ -103,6 +103,7 @@ pub(crate) struct SystemClipboardContent {
 }
 
 /// What a readable system clipboard held before a Cut.
+#[derive(PartialEq)]
 enum CutClipboard {
     /// It could be read and held no text or image.
     Empty,
@@ -548,6 +549,28 @@ impl PdfCraftApp {
         }
     }
 
+    /// A rollback snapshot that is not mixed across offers. The platform reads formats one at a
+    /// time, so two consecutive full reads must agree: a same-format offer change between the
+    /// primary reads and HTML cannot then pass as one owner's clipboard.
+    fn capture_restorable_clipboard(&mut self) -> Option<(CutClipboard, Option<String>)> {
+        fn once(app: &mut PdfCraftApp) -> Option<(CutClipboard, Option<String>)> {
+            let system = match app.snapshot_system_clipboard() {
+                SystemClipboardSnapshot::Empty => CutClipboard::Empty,
+                SystemClipboardSnapshot::Content(clip) => CutClipboard::Content(clip),
+                SystemClipboardSnapshot::Failed => return None,
+            };
+            let html = match app.clipboard.read(&[HTML]) {
+                Ok(Some(flavor)) => Some(String::from_utf8(flavor.data).ok()?),
+                Ok(None) => None,
+                Err(_) => return None,
+            };
+            Some((system, html))
+        }
+        let first = once(self)?;
+        let second = once(self)?;
+        (first == second).then_some(first)
+    }
+
     /// Copy in Edit a PDF with objects selected together: copy them for Paste in any open
     /// document, and put their text (or else their first picture) on the system clipboard for
     /// other applications. A cut then deletes them, as one undo step.
@@ -611,48 +634,20 @@ impl PdfCraftApp {
         }
         let (previous_system, previous_html, readable_before) = if snapshot {
             let readable = self.clipboard.readable_any_time();
-            let formats_before = readable.then(|| self.clipboard.formats());
             let unreadable = if cut {
                 tl!("The clipboard can't be read right now; nothing was cut")
             } else {
                 tl!("The clipboard can't be read right now; nothing was copied")
             };
-            let system = if readable {
-                match self.snapshot_system_clipboard() {
-                    SystemClipboardSnapshot::Empty => Some(CutClipboard::Empty),
-                    SystemClipboardSnapshot::Content(clip) => Some(CutClipboard::Content(clip)),
-                    SystemClipboardSnapshot::Failed => {
-                        self.notify_error(unreadable.to_string());
-                        return false;
-                    }
-                }
+            if !readable {
+                (None, None, false)
             } else {
-                None
-            };
-            // A previous HTML flavor must be restored exactly: a read error is an incomplete
-            // rollback snapshot, not a successful absence of HTML. A readable clipboard that
-            // returns Ok(None) is a confirmed absence.
-            let html = match self.clipboard.read(&[HTML]) {
-                Ok(Some(flavor)) => match String::from_utf8(flavor.data) {
-                    Ok(html) => Some(html),
-                    Err(_) if readable => {
-                        self.notify_error(unreadable.to_string());
-                        return false;
-                    }
-                    Err(_) => None,
-                },
-                Ok(None) => None,
-                Err(_) if readable => {
+                let Some((system, html)) = self.capture_restorable_clipboard() else {
                     self.notify_error(unreadable.to_string());
                     return false;
-                }
-                Err(_) => None,
-            };
-            if formats_before.is_some_and(|before| before != self.clipboard.formats()) {
-                self.notify_error(unreadable.to_string());
-                return false;
+                };
+                (Some(system), html, true)
             }
-            (system, html, readable)
         } else {
             (None, None, false)
         };

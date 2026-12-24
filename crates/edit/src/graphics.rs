@@ -4686,6 +4686,10 @@ fn fit_dashed_scale(mut extent: impl FnMut(f64) -> Result<f64, EditError>, targe
         }
     }
     let scale = (lo + hi) / 2.0;
+    // A span reached only at effectively zero scale needs a flat path and is not a resize.
+    if scale <= 1e-12 {
+        return Err(EditError::Invalid("the graphic can't reach the requested box".into()));
+    }
     let got = extent(scale)?;
     if (got - target).abs() <= 1e-4 * target.max(1.0) {
         Ok(scale)
