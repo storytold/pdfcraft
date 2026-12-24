@@ -399,6 +399,15 @@ impl PdfCraftApp {
         done
     }
 
+    /// Why Convert to a static form can't run on the front document: its security, or no XFA form
+    /// it could keep as a static one.
+    fn no_xfa_to_convert(&self) -> String {
+        match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+            Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+            _ => tl!("This document has no XFA form to convert").to_string(),
+        }
+    }
+
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
@@ -409,6 +418,7 @@ impl PdfCraftApp {
             }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
             commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
+            commands::Needs::XfaForm if self.active.is_some() => self.no_xfa_to_convert(),
             // Exporting needs changes and copying allowed, then something to export (#9832).
             commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
                 match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
@@ -1000,6 +1010,12 @@ impl PdfCraftApp {
                 // Flatten what's typed in a field too (#166); a refused value flattens nothing.
                 if self.commit_form_typing(ctx) {
                     self.apply_edit(ctx, Edit::Flatten { comments: false, fields: true });
+                }
+            }
+            "form.xfa_to_static" => {
+                // What is typed in a field goes into the static form too; a refused value converts nothing.
+                if self.commit_form_typing(ctx) {
+                    self.apply_edit(ctx, Edit::XfaToStatic);
                 }
             }
             "form.clear" => {

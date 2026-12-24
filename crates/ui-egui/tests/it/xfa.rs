@@ -2,6 +2,7 @@
 //! its values from the XFA data; one whose template can't be read says that instead of silently
 //! showing a placeholder page.
 
+use crate::support::AppHarness as _;
 use craft::ui::runtime::{env::WindowKey, toast};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -499,4 +500,52 @@ fn a_form_that_turns_field_highlighting_on_gets_it() {
     h.state_mut().open_bytes(&ctx_h, "next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
     h.run_steps(4);
     assert!(h.state().views[1].session.highlight_fields, "the next document opens highlighted");
+}
+
+/// The value of the field `name` in the front document.
+fn field_value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Option<Vec<String>> {
+    let s = h.state();
+    s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone())
+}
+
+/// Prepare a form ▸ Convert to a static form (#10983) keeps the pages and the fields with their
+/// values and takes the XFA out, as one undo step; it is offered for static XFA forms and laid-out
+/// dynamic ones only.
+#[test]
+fn an_xfa_form_converts_to_a_static_form_from_the_app() {
+    let name = "form1[0].page1[0].name[0]";
+    let mut h = open(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"));
+    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static));
+    assert!(h.execute("form.xfa_to_static"));
+    h.run_steps(2);
+    assert_eq!(xfa(&h), None, "the XFA is gone");
+    assert_eq!(field_value(&h, name), Some(vec!["Ada".to_string()]), "the field and its value stay");
+    {
+        let s = h.state();
+        assert!(s.session.get(s.views[0].id).unwrap().dirty);
+    }
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static), "one undo brings the XFA back");
+
+    // A laid-out dynamic form keeps the pages and fields its layout made.
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(2)));
+    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
+    let fields = h.state().session.get(h.state().views[0].id).unwrap().form.len();
+    assert!(fields > 0);
+    assert!(h.execute("form.xfa_to_static"));
+    h.run_steps(2);
+    assert_eq!(xfa(&h), None);
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().form.len(), fields);
+
+    // Neither an ordinary form nor a dynamic form with nothing laid out offers it, and each says why.
+    let field = "<< /FT /Tx /T (name) /Rect [20 20 200 40] /Type /Annot /Subtype /Widget /P 3 0 R >>";
+    for bytes in [pdf("/AcroForm << /Fields [5 0 R] >>", "", &[field]), pdf("/AcroForm << /Fields [] /XFA 42 >>", "", &[])] {
+        let mut h = open(bytes);
+        let before = h.state().session.get(h.state().views[0].id).unwrap().bytes.clone();
+        assert!(!h.execute("form.xfa_to_static"));
+        h.run_steps(2);
+        assert!(shown_notices(&h).iter().any(|t| t == "This document has no XFA form to convert"), "{:?}", shown_notices(&h));
+        assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().bytes, before);
+    }
 }

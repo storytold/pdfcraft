@@ -126,7 +126,10 @@ fn every_registered_command_is_implemented() {
         // as a cancel, which is what a service with nothing queued does.
         let mut app = app_with_files(Arc::new(ScriptedFiles::new()));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        if spec.id.starts_with("form.") || spec.id == "comment.flatten" {
+        if spec.id == "form.xfa_to_static" {
+            let form = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name></page1></form1>");
+            app.open_bytes(&egui::Context::default(), "xfa.pdf", None, form).unwrap();
+        } else if spec.id.starts_with("form.") || spec.id == "comment.flatten" {
             app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         } else if spec.id == "protect.unlock" {
             // Only a permissions password: opens restricted, and can be unlocked.
