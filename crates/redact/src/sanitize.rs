@@ -942,8 +942,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
                 pdfcraft_content::Pieces::join(&data).data(),
                 pdfcraft_content::Pieces::join(&page_content).data(),
             );
-            let contents = crate::tags::content_objects(doc, &list);
-            crate::tags::clean(doc, page.obj, &contents, None, &changed_ids, &empty_ids)?;
+            let own = crate::tags::OwnContent::of(doc, &list);
+            crate::tags::clean(doc, page.obj, &own, None, &changed_ids, &empty_ids)?;
             pages = pdfcraft_model::pages(doc);
         }
         for (old, new, changed, empty) in out.tag_changes {

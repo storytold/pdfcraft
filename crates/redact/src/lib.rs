@@ -1078,8 +1078,8 @@ fn redact_page_content(
         let (_, new_data) = page_streams(doc, &after, pi)?;
         let (changed_ids, empty_ids) =
             tags::touched(doc, &resources, pdfcraft_content::Pieces::join(&data).data(), pdfcraft_content::Pieces::join(&new_data).data());
-        let contents = tags::content_objects(doc, &list);
-        report.tags += tags::clean(doc, page.obj, &contents, None, &changed_ids, &empty_ids)?;
+        let own = tags::OwnContent::of(doc, &list);
+        report.tags += tags::clean(doc, page.obj, &own, None, &changed_ids, &empty_ids)?;
     }
 
     for (old, new, changed, empty) in out.tag_changes {

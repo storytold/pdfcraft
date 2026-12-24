@@ -5,6 +5,7 @@
 //! text, title and expansion (which may spell out the removed words), as do their ancestors;
 //! references to marked content that is now empty are dropped from the element.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -160,40 +161,52 @@ fn same_object(doc: &Document, a: ObjRef, b: ObjRef) -> bool {
         })
 }
 
-/// The most references followed from a `/Contents` entry to its stream, as `Document::resolve` does.
+/// The most references followed to a stream, as `Document::resolve` does.
 const MAX_CHAIN: usize = 32;
 
-/// Every object the entries `list` of a page's `/Contents` name: the streams, and any object on the
-/// way that is only a reference to the next. Each is given under every generation it is read by, so
-/// looking a reference up here is [`same_object`].
-pub(crate) fn content_objects(doc: &Document, list: &[Object]) -> HashSet<ObjRef> {
-    let mut out = HashSet::new();
-    for entry in list {
-        let mut next = entry.as_ref();
-        for _ in 0..MAX_CHAIN {
-            let Some(r) = next.filter(|r| out.insert(*r)) else { break };
-            let accepted = doc.accepted_generations(r.num);
-            if accepted.contains(&r.generation) {
-                out.extend(accepted.into_iter().map(|generation| ObjRef::new(r.num, generation)));
-            }
-            next = Object::as_ref(&doc.get(r));
+/// The stream `r` names, through any object that is only a reference: its object number, and
+/// whether it says it is a form XObject. `None` when it names no stream the document can read.
+fn stream_of(doc: &Document, mut r: ObjRef) -> Option<(u32, bool)> {
+    for _ in 0..MAX_CHAIN {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            Object::Stream(s) => return Some((r.num, crate::subtype(doc, &s.dict).as_deref() == Some(b"Form"))),
+            _ => return None,
         }
     }
-    out
+    None
+}
+
+/// Tells an `/MCR /Stm` that stands for the page's own content from one for a form's (#10934).
+#[derive(Default)]
+pub(crate) struct OwnContent {
+    /// The page's content streams, before it was rewritten, that say they are forms.
+    forms: HashSet<u32>,
+    /// The answer for each `/Stm` met: many references can name one stream, and reading a large
+    /// one again can parse it again.
+    known: RefCell<HashMap<ObjRef, bool>>,
+}
+
+impl OwnContent {
+    /// For a page whose `/Contents` listed `list`.
+    pub(crate) fn of(doc: &Document, list: &[Object]) -> Self {
+        let forms = list.iter().filter_map(Object::as_ref).filter_map(|r| stream_of(doc, r)).filter(|s| s.1).map(|s| s.0).collect();
+        Self { forms, known: RefCell::default() }
+    }
+
+    /// Whether an `/MCR` on the page whose `/Stm` is `stm` marks the page's own content. It does
+    /// unless `stm` is a form other than the page's content: only a form has marked content of its
+    /// own. Any other stream was the page's before an edit or redaction replaced it, or is a
+    /// mistake, and an element that describes removed text must not keep it for that.
+    fn named_by(&self, doc: &Document, stm: ObjRef) -> bool {
+        *self.known.borrow_mut().entry(stm).or_insert_with(|| stream_of(doc, stm).is_none_or(|(num, form)| !form || self.forms.contains(&num)))
+    }
 }
 
 /// The MCID of the kid `o` (of an element on `page`) if it is marked content of the page `target`:
 /// of the form `stream` gives as original, or, when `stream` is `None`, of the page's own content.
-/// An `/MCR` for the page's own content needs no `/Stm`, but may name one of its `contents` there
-/// (#10934).
-fn mcid_of(
-    doc: &Document,
-    o: &Object,
-    page: Option<ObjRef>,
-    target: ObjRef,
-    contents: &HashSet<ObjRef>,
-    stream: Option<(ObjRef, ObjRef)>,
-) -> Option<i64> {
+/// An `/MCR` for the page's own content needs no `/Stm`, but may have one ([`OwnContent`]).
+fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, own: &OwnContent, stream: Option<(ObjRef, ObjRef)>) -> Option<i64> {
     let on_target = |pg: Option<ObjRef>| pg.is_some_and(|p| same_object(doc, p, target));
     match &*doc.resolve(o) {
         Object::Int(n) if on_target(page) && stream.is_none() => Some(*n),
@@ -202,7 +215,7 @@ fn mcid_of(
             let in_stream = match (m.get(b"Stm").and_then(Object::as_ref), stream) {
                 (None, None) => true,
                 (Some(stm), Some((original, _))) => same_object(doc, stm, original),
-                (Some(stm), None) => contents.contains(&stm),
+                (Some(stm), None) => on_target(pg) && own.named_by(doc, stm),
                 (None, Some(_)) => false,
             };
             (on_target(pg) && in_stream).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
@@ -212,17 +225,16 @@ fn mcid_of(
 }
 
 /// Clean the elements owning `changed` marked content on `page`; returns how many changed.
-/// `contents` is what the page's `/Contents` named before it was rewritten ([`content_objects`]),
-/// as the structure tree still does; it isn't read for a form's content (`stream`).
+/// `own` is the page's content before it was rewritten; it isn't read for a form's (`stream`).
 pub(crate) fn clean(
     doc: &mut Document,
     page: ObjRef,
-    contents: &HashSet<ObjRef>,
+    own: &OwnContent,
     stream: Option<(ObjRef, ObjRef)>,
     changed: &HashSet<i64>,
     empty: &HashSet<i64>,
 ) -> Result<usize, RedactError> {
-    clean_within(doc, page, contents, stream, changed, empty, MAX_STRUCT_REFS)
+    clean_within(doc, page, own, stream, changed, empty, MAX_STRUCT_REFS)
 }
 
 /// [`clean`], visiting at most `limit` structure-tree references. Fail-closed (#3302): when the
@@ -233,7 +245,7 @@ pub(crate) fn clean(
 pub(crate) fn clean_within(
     doc: &mut Document,
     page: ObjRef,
-    contents: &HashSet<ObjRef>,
+    own: &OwnContent,
     stream: Option<(ObjRef, ObjRef)>,
     changed: &HashSet<i64>,
     empty: &HashSet<i64>,
@@ -261,7 +273,7 @@ pub(crate) fn clean_within(
     let mut hits: Vec<(ObjRef, Dict, Option<ObjRef>, bool)> = Vec::new();
     // Whether marked content `x` (a kid on page `pg`) is one this cleanup must change.
     let touches = |doc: &Document, x: &Object, pg: Option<ObjRef>| {
-        mcid_of(doc, x, pg, page, contents, stream).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
+        mcid_of(doc, x, pg, page, own, stream).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
     };
     let mut steps = 0usize;
     while let Some((k, pg, above)) = todo.pop() {
@@ -310,8 +322,8 @@ pub(crate) fn clean_within(
                     None => inherited_page(doc, &d, &mut pages)?,
                 };
                 let kids = kids_of(doc, &d);
-                let sensitive = kids.iter().any(|x| mcid_of(doc, x, pg, page, contents, stream).is_some_and(|m| changed.contains(&m)));
-                let remap = stream.is_some() && kids.iter().any(|x| mcid_of(doc, x, pg, page, contents, stream).is_some());
+                let sensitive = kids.iter().any(|x| mcid_of(doc, x, pg, page, own, stream).is_some_and(|m| changed.contains(&m)));
+                let remap = stream.is_some() && kids.iter().any(|x| mcid_of(doc, x, pg, page, own, stream).is_some());
                 if sensitive || remap {
                     hits.push((r, d.clone(), pg, sensitive));
                 }
@@ -332,7 +344,7 @@ pub(crate) fn clean_within(
         };
         let mut keep = Vec::new();
         for mut kid in list {
-            let mcid = mcid_of(doc, &kid, pg, page, contents, stream);
+            let mcid = mcid_of(doc, &kid, pg, page, own, stream);
             if mcid.is_some_and(|m| empty.contains(&m)) {
                 continue;
             }
