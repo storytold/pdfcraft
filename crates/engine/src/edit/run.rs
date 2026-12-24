@@ -961,8 +961,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 relaid: false,
                 instances_removed: &mut cx.xfa_instances_removed,
             };
-            let ran = if matches!(activity.as_str(), "enter" | "exit") {
-                xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
+            let ran = if matches!(activity.as_str(), "enter" | "exit" | "mouseEnter" | "mouseExit" | "mouseDown" | "mouseUp") {
+                xfa::on_widget_event(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
             } else {
                 xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
             };

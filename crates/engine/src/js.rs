@@ -993,8 +993,9 @@ impl Session {
     /// Returns whether the document changed; what the script showed or asked for is in
     /// [`Session::take_js_output`]. Pointer and focus scripts run unasked, so they may not
     /// print, open Save As or show a panel; Mouse Down and Mouse Up come from a click and may.
-    /// Nothing runs on an XFA form (its own events run instead), with JavaScript off, or for a
-    /// widget with no JavaScript for the trigger.
+    /// On a laid-out XFA form, pointer triggers instead run the widget's XFA scripts, with
+    /// click-only requests suppressed. Focus goes through [`Session::field_focus`]. Nothing
+    /// runs with JavaScript off or if the widget has no script for the trigger.
     pub fn field_trigger(&mut self, id: DocId, name: &str, widget: usize, trigger: pdfcraft_forms::Trigger) -> Result<bool, EditError> {
         self.field_trigger_target(id, name, None, widget, trigger)
     }
@@ -1014,10 +1015,31 @@ impl Session {
             return Ok(false);
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
-        if doc.info.xfa.is_some() {
-            return Ok(false);
-        }
         let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
+        if doc.info.xfa.is_some() {
+            let activity = match trigger {
+                Trigger::MouseEnter => "mouseEnter",
+                Trigger::MouseExit => "mouseExit",
+                Trigger::MouseDown => "mouseDown",
+                Trigger::MouseUp => "mouseUp",
+                Trigger::OnFocus | Trigger::OnBlur => return Ok(false),
+            };
+            let Some(tpl) = &doc.xfa_template else { return Ok(false) };
+            let Some(som) = doc
+                .form
+                .iter()
+                .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
+                .and_then(|f| crate::xfa::widget_som(cos, f, widget))
+            else {
+                return Ok(false);
+            };
+            if !crate::xfa::has_event(cos, tpl, &som, activity) {
+                return Ok(false);
+            }
+            let before = doc.generation;
+            self.apply(id, Edit::XfaEvent { som, activity: activity.into() })?;
+            return Ok(self.get(id).is_some_and(|d| d.generation != before));
+        }
         let field = doc
             .form
             .iter()
