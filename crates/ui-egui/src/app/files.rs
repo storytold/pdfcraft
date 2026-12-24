@@ -700,12 +700,13 @@ impl PdfCraftApp {
         // waits for its answer, and opening it then would close the prompt. A file still
         // opening in the background (in the open worker, or a browser read of a drop or a
         // picked file) comes to the front when it arrives, so it is waited for too.
-        // On the web a drop or pick arrives as bytes and opens at once, so nothing is in flight.
+        // Browser drops can still be reading bytes for an edit of this portfolio.
         #[cfg(not(target_arch = "wasm32"))]
         let busy = self.modal_open() || self.picks_pending() || self.pending_opens.iter().any(|p| p.activate);
         #[cfg(target_arch = "wasm32")]
         let busy = self.modal_open();
         if !busy
+            && !self.drop_edit_waiting()
             && let Some((doc, key)) = self.portfolio_initial.take()
             && self.active_ids().is_some_and(|(_, id)| id == doc)
             && let Some(index) = self.portfolio_attachment(doc, &key)

@@ -660,6 +660,21 @@ mod browser_drop_tests {
     }
 
     #[test]
+    fn browser_drop_defers_initial_portfolio_activation_until_the_edit_finishes() {
+        let (mut app, ctx, image, _) = fixture();
+        let source = app.views[0].id;
+        let send = pending(&mut app, 0);
+        app.portfolio_initial = Some((source, "pending.pdf".into()));
+        app.present_portfolios(&ctx);
+        assert!(app.portfolio_initial.is_some());
+        send.send(vec![Ok(image)]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.session.get(source).unwrap().added().len(), 1);
+        app.present_portfolios(&ctx);
+        assert!(app.portfolio_initial.is_none());
+    }
+
+    #[test]
     fn browser_drop_queued_images_and_pages_follow_only_the_app_image_insert() {
         let (mut app, ctx, image, pdf) = fixture();
         let source = app.views[0].id;
