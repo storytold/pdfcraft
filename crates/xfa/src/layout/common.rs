@@ -303,13 +303,65 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
+/// Built-in en_US number pictures (XFA 3.3 pp. 1155–1156). Work in decimal
+/// digits so large integers and half-cent amounts do not first lose precision
+/// to binary floating point. Leave out-of-range values as supplied.
+pub(super) fn number_display(picture: &str, raw: &str) -> Option<String> {
+    let name = picture.strip_prefix("num.")?.strip_suffix("{}")?;
+    let name = name.strip_suffix("(en_US)").unwrap_or(name);
+    let places = match name {
+        "integer" => 0,
+        "decimal" | "currency" | "percent" => 2,
+        _ => return None,
+    };
+    let raw = raw.trim();
+    let magnitude = raw.strip_prefix(['-', '+']).unwrap_or(raw);
+    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    if magnitude == "." || magnitude.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut units = whole.bytes().try_fold(0u128, |n, b| n.checked_mul(10)?.checked_add(u128::from(b - b'0')))?;
+    let mut decimals = fraction.bytes().chain(std::iter::repeat(b'0'));
+    for digit in decimals.by_ref().take(places) {
+        units = units.checked_mul(10)?.checked_add(u128::from(digit - b'0'))?;
+    }
+    if decimals.next()? >= b'5' {
+        units = units.checked_add(1)?;
+    }
+    let cents = matches!(name, "decimal" | "currency");
+    let digits = if cents { units / 100 } else { units }.to_string();
+    let mut shown = String::new();
+    if raw.starts_with('-') && units != 0 {
+        shown.push('-');
+    }
+    if name == "currency" {
+        shown.push('$');
+    }
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            shown.push(',');
+        }
+        shown.push(digit);
+    }
+    if cents {
+        shown.push_str(&format!(".{:02}", units % 100));
+    }
+    if name == "percent" {
+        shown.push('%');
+    }
+    (shown != raw).then_some(shown)
+}
+
 /// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
+/// predefined number above or the ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
 /// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
 /// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
 /// date: the raw value stands then.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     let first = picture.split('|').next()?.trim();
+    if first.starts_with("num.") {
+        return number_display(first, raw);
+    }
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {
         return None;

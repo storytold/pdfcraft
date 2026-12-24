@@ -809,6 +809,47 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
     (shown, saved)
 }
 
+/// Only use the built-in US number pictures when no other locale or
+/// number definitions apply. A clause's own locale wins over the field's.
+fn restrict_number_pictures(form: &mut Subform, inherited: bool, custom: bool) -> bool {
+    fn us(common: &Common, inherited: bool) -> bool {
+        match common.props.attrs.iter().find(|(k, _)| k == "locale").map(|(_, v)| v.trim()) {
+            None | Some("") => inherited,
+            Some("en_US" | "ambient") => true,
+            _ => false,
+        }
+    }
+    fn visit(nodes: &mut [Node], inherited: bool, custom: bool) -> bool {
+        let mut skipped = false;
+        for node in nodes {
+            match node {
+                Node::Subform(s) => skipped |= restrict_number_pictures(s, inherited, custom),
+                Node::Area(a) => skipped |= visit(&mut a.children, inherited, custom),
+                Node::Field(f) => {
+                    if let Some(pic) = f.display_picture.as_deref().and_then(|p| p.split('|').next()).map(str::trim)
+                        && let Some(kind) = pic.strip_prefix("num.").and_then(|p| p.strip_suffix("{}"))
+                        && matches!(kind.split('(').next(), Some("integer" | "decimal" | "currency" | "percent"))
+                        && (custom || !kind.ends_with("(en_US)") && (kind.contains('(') || !us(&f.common, inherited)))
+                    {
+                        f.display_picture = None;
+                        skipped = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        skipped
+    }
+    let here = us(&form.common, inherited);
+    let mut skipped = visit(&mut form.children, here, custom);
+    if let Some(set) = &mut form.page_set {
+        for page in &mut set.areas {
+            skipped |= visit(&mut page.items, here, custom);
+        }
+    }
+    skipped
+}
+
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
@@ -1388,6 +1429,13 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+    }
+    // A custom number pattern or symbols can give these names a different meaning.
+    let custom = children(root, "localeSet").any(|set| {
+        set.descendants().any(|e| e.is_element() && matches!(e.tag_name().name(), "numberPatterns" | "numberSymbols" | "currencySymbols"))
+    });
+    if restrict_number_pictures(&mut root_sf, true, custom) {
+        warnings.push("A predefined number picture needs locale data this viewer cannot apply. Its raw value is shown.".into());
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root

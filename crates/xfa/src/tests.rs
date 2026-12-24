@@ -9142,3 +9142,34 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn predefined_numbers_format_script_values_and_noninteractive_fields() {
+    for (picture, raw, expected) in [
+        ("num.integer{}", "9007199254740993", "9,007,199,254,740,993"),
+        ("num.percent{}", "12.34", "1,234%"),
+        ("num.currency(en_US){}", "999.995", "$1,000.00"),
+        ("num.decimal{}", "-001234.5", "-1,234.50"),
+    ] {
+        assert_eq!(crate::formatted_value(picture, raw).as_deref(), Some(expected));
+    }
+    for (pic, raw) in [("num.default{}", "1234"), ("num.percent{}", "NaN"), ("num.integer{}", "1,23"), ("num.currency(fr_FR){}", "42")] {
+        assert_eq!(crate::formatted_value(pic, raw), None);
+    }
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="amount" w="2in" h="0.3in" access="nonInteractive"><ui><numericEdit/></ui><value><decimal>25</decimal></value><format><picture>num.currency{}</picture></format></field>
+ <field name="rate" w="2in" h="0.3in" access="nonInteractive"><ui><numericEdit/></ui><value><decimal>0.15</decimal></value><format><picture>num.percent{}</picture></format></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount>1234.56</amount></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let form = layout_xml(xml).unwrap();
+    let shown = texts(&form.pages[0]);
+    assert!(shown.iter().any(|s| s == "$1,234.56"), "{shown:?}");
+    assert!(shown.iter().any(|s| s == "15%"), "{shown:?}");
+
+    let foreign = xml.replace(r#"name="form""#, r#"name="form" locale="de_DE""#);
+    let shown = texts(&layout_xml(&foreign).unwrap().pages[0]);
+    assert!(shown.iter().any(|s| s == "1234.56"), "{shown:?}");
+    let custom = xml.replace("</template>", "</template><localeSet><locale name='en_US'><numberPatterns/></locale></localeSet>");
+    let shown = texts(&layout_xml(&custom).unwrap().pages[0]);
+    assert!(shown.iter().any(|s| s == "0.15"), "{shown:?}");
+}
