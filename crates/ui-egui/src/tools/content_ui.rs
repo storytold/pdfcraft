@@ -1265,7 +1265,8 @@ pub(crate) fn hint(ui: &mut egui::Ui) {
     .show(ui);
 }
 
-/// The formats accepted by Add image and by image drops into an open document.
+/// The existing Add image formats, also used by image drops into an open document. Conversion-only
+/// formats such as PCX stay on the ordinary Open route; this does not widen Add image's filter.
 pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"];
 
 impl crate::PdfCraftApp {

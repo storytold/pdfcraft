@@ -350,7 +350,7 @@ impl PdfCraftApp {
     /// Queue-owned opens are not a user tab change. Wait until already accepted edits of the
     /// current, still-valid target have finished before opening their own new tabs. A user tab
     /// change, close or edit invalidates that target in the usual way.
-    fn drop_edit_waiting(&self) -> bool {
+    pub(crate) fn drop_edit_waiting(&self) -> bool {
         let Some(current) = self.pick_target(self.active_ids().map(|(_, doc)| doc)) else { return false };
         self.pending_drops.batches.iter().any(|(mode, _)| match mode {
             DropMode::AddImages { target, .. } | DropMode::InsertPages { target, .. } => *target == current,
@@ -393,7 +393,15 @@ impl PdfCraftApp {
                 .collect();
             match mode {
                 DropMode::Open => self.pending_drops.opens.extend(files.into_iter().map(|source| source.file)),
-                DropMode::Combine => self.finish_combine_drop(ctx, files.into_iter().map(CapturedDrop::checked_file)),
+                DropMode::Combine => {
+                    // A completed read belongs to the existing draft, not to the window focus.
+                    // The user may already be editing a document, including another queued drop.
+                    let active = self.active;
+                    let focused = self.combine_tab.focused;
+                    self.finish_combine_drop(ctx, files.into_iter().map(CapturedDrop::checked_file));
+                    self.active = active;
+                    self.combine_tab.focused = focused;
+                }
                 DropMode::InsertPages { target, at } => {
                     if self.still_pick_target(Some(target)) {
                         self.finish_insert_drop(ctx, files, at);
@@ -858,6 +866,66 @@ mod browser_drop_tests {
         app.process_window_drops(&ctx);
         assert_eq!(app.combine_draft.len(), 1);
         assert!(app.combine_showing());
+    }
+
+    #[test]
+    fn browser_drop_late_combine_keeps_the_users_document_and_page_drop() {
+        let (mut app, ctx, _, pdf) = fixture();
+        let source = app.views[0].id;
+        app.open_combine_tab();
+        let send = pending_combine(&mut app);
+        app.active = Some(0);
+        app.combine_tab.focused = false;
+        app.insert_dropped(&ctx, vec![pdf.clone()], 2);
+        send.send(vec![Ok(pdf)]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.combine_draft.len(), 1, "the already accepted Combine file still joins its draft");
+        assert_eq!(app.active_ids().map(|(_, doc)| doc), Some(source));
+        assert_eq!(app.session.get(source).unwrap().info.pages.len(), 3);
+    }
+
+    #[test]
+    fn browser_drop_image_picker_waits_for_close_without_blocking_the_save_picker() {
+        use craft::host::{PickRequest, Picked, ScriptedFiles};
+        for discard in [false, true] {
+            let (mut app, ctx, image, _) = fixture();
+            let source = app.views[0].id;
+            let service = std::sync::Arc::new(ScriptedFiles::held());
+            app.host = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).files(service.clone()).build());
+            app.add_image_dialog();
+            app.close_guard = Some(craft::quit::CloseGuard::new(craft::quit::CloseScope::Close, vec![source]));
+            assert!(service.answer(Picked::Contents(vec![(image.name, image.bytes.unwrap().to_vec())])).is_some());
+            app.process_picks(&ctx);
+            assert!(app.session.get(source).unwrap().added().is_empty(), "the image must wait until the close decision");
+            // A save picker belonging to the open decision can still complete even while the
+            // earlier image answer is held. Do not write a real output for this regression.
+            let finished = std::rc::Rc::new(std::cell::Cell::new(false));
+            let callback = finished.clone();
+            app.pick_file(PickRequest::save("close.save"), None, move |_, _, _| callback.set(true));
+            assert!(service.answer(Picked::Cancelled).is_some());
+            app.process_picks(&ctx);
+            assert!(finished.get());
+            app.close_guard = None;
+            if discard {
+                app.close_tab(0);
+            }
+            app.process_picks(&ctx);
+            if discard {
+                assert!(app.session.get(source).is_none());
+            } else {
+                assert_eq!(app.session.get(source).unwrap().added().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn browser_drop_two_page_inserts_never_reuse_stale_numeric_positions() {
+        let (mut app, ctx, _, pdf) = fixture();
+        let source = app.views[0].id;
+        app.insert_dropped(&ctx, vec![pdf.clone()], 0);
+        app.insert_dropped(&ctx, vec![pdf], 1);
+        app.process_window_drops(&ctx);
+        assert_eq!(app.session.get(source).unwrap().info.pages.len(), 3, "the second stale numeric destination is not silently shifted");
     }
 
     #[test]

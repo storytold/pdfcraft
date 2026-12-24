@@ -218,6 +218,12 @@ impl PdfCraftApp {
                 waiting.extend(remaining);
                 break;
             }
+            // A native read can have finished while an accepted drop waited for Save changes.
+            // Its tab must not take focus before the still-valid edit has had its turn.
+            if pending.activate && self.drop_edit_waiting() {
+                waiting.push(pending);
+                continue;
+            }
             let retry = self.password_retry == Some(pending.token);
             // Startup display overrides settle in request order, including a password retry.
             if flagged_retry && !retry && pending.display_override.is_some() {
