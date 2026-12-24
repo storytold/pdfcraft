@@ -10,7 +10,7 @@
 //! again after rounding.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_content::{Matrix, Op, parse};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream, serialize};
@@ -85,14 +85,14 @@ fn dash_operand(op: &Op) -> bool {
 
 /// Every run of more than `MIN_SEGMENTS` segments drawn undashed under an invertible CTM.
 /// `ext_dash` answers whether the ExtGState named by a `gs` sets a dash, when it sets one.
-fn runs(ops: &[Op], ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Vec<Run> {
+fn runs(ops: &[Op], base: Matrix, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Vec<Run> {
     let mut out = Vec::new();
-    let mut gs = Gs { ctm: Matrix::IDENTITY, dashed: false };
+    let mut gs = Gs { ctm: base, dashed: false };
     let mut stack: Vec<Gs> = Vec::new();
     let (mut current, mut subpath): (Option<Pt>, Option<Pt>) = (None, None);
     let mut run: Option<Run> = None;
     let mut keep = |r: Run, gs: &Gs| {
-        if r.points.len() > MIN_SEGMENTS && !gs.dashed && r.ctm.invert().is_some() {
+        if r.points.len() > MIN_SEGMENTS + 1 && !gs.dashed && r.ctm.invert().is_some() {
             out.push(r);
         }
     };
@@ -126,11 +126,14 @@ fn runs(ops: &[Op], ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Vec<Run> {
                 subpath
             }
             b"c" | b"v" | b"y" => last_point(&nums),
-            b"re" => match nums.as_slice() {
-                [x, y, _, _] => Some(Pt::new(*x, *y)),
-                _ => None,
-            },
-            b"h" => subpath,
+            b"re" => {
+                subpath = match nums.as_slice() {
+                    [x, y, _, _] => Some(Pt::new(*x, *y)),
+                    _ => None,
+                };
+                subpath
+            }
+            b"h" => current.and(subpath),
             _ => None,
         };
         match op.op.as_slice() {
@@ -138,9 +141,10 @@ fn runs(ops: &[Op], ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Vec<Run> {
             b"q" => break,
             b"Q" => gs = stack.pop().unwrap_or(gs),
             b"cm" => {
-                if let [a, b, c, d, e, f] = nums.as_slice() {
-                    gs.ctm = Matrix([*a, *b, *c, *d, *e, *f]).then(&gs.ctm);
-                }
+                // The renderer takes the last six operands; a matrix that cannot be read leaves the
+                // CTM unknown, so the scan stops.
+                let [.., a, b, c, d, e, f] = nums.as_slice() else { break };
+                gs.ctm = Matrix([*a, *b, *c, *d, *e, *f]).then(&gs.ctm);
             }
             b"d" => gs.dashed = dash_operand(op),
             b"gs" => {
@@ -157,17 +161,20 @@ fn runs(ops: &[Op], ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Vec<Run> {
     out
 }
 
-/// The smoothing of the operators `ops` read from `data`, at `tol` points.
-pub(crate) fn smooth_ops(data: &[u8], ops: &[Op], tol: f64, work: &Work, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Smoothed {
+/// The smoothing of the operators `ops` read from `data`, at `tol` points; `base` takes user space
+/// to points.
+pub(crate) fn smooth_ops(data: &[u8], ops: &[Op], base: Matrix, tol: f64, work: &Work, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> Smoothed {
     let mut out = Smoothed::default();
     if !(tol.is_finite() && tol > 0.0) {
         return out;
     }
     let tol = tol.clamp(MIN_TOLERANCE, MAX_TOLERANCE);
-    for run in runs(ops, ext_dash) {
+    for run in runs(ops, base, ext_dash) {
         let Some(original) = data.get(run.start..run.end) else { continue };
         let Some(r) = rewrite(&run, tol, work) else { continue };
-        if r.bytes.len() < original.len() {
+        // Writing the same lines again with their numbers reformatted is no smoothing.
+        let simplified = r.curves > 0 || r.lines + 1 < run.points.len();
+        if simplified && r.bytes.len() < original.len() {
             out.segments += run.points.len() - 1;
             out.curves += r.curves;
             out.lines += r.lines;
@@ -336,9 +343,25 @@ fn ext_gstate_dash(doc: &Document, resources: &Dict, name: &[u8]) -> Option<bool
     Some(!pattern.is_empty())
 }
 
+/// The objects a page's `/Contents` names: the entry itself and each stream of an array.
+fn content_refs(doc: &Document, contents: &Object) -> HashSet<ObjRef> {
+    let mut out = HashSet::new();
+    if let Object::Ref(r) = contents {
+        out.insert(*r);
+    }
+    if let Some(parts) = doc.resolve(contents).as_array() {
+        out.extend(parts.iter().filter_map(Object::as_ref));
+    }
+    out
+}
+
 /// Smooth one page; returns what it did, `None` when the page is left alone.
-fn smooth_page(doc: &mut Document, page: ObjRef, tol: f64, work: &Work, report: &mut Report) -> Result<(), OptimizeError> {
+fn smooth_page(doc: &mut Document, page: ObjRef, tol: f64, work: &Work, shared: &HashSet<ObjRef>, report: &mut Report) -> Result<(), OptimizeError> {
     let Some(contents) = doc.get(page).as_dict().and_then(|d| d.get(b"Contents").cloned()) else { return Ok(()) };
+    // A private copy of content other pages use would be larger than the original it replaces.
+    if content_refs(doc, &contents).iter().any(|r| shared.contains(r)) {
+        return Ok(());
+    }
     // A page whose content isn't all known is left alone: rewriting it would drop the rest.
     let Some(data) = content_bytes(doc, &contents, &mut DecodeBudget::page()) else { return Ok(()) };
     // A run needs at least this many line operators, and most pages have none.
@@ -360,7 +383,8 @@ fn smooth_page(doc: &mut Document, page: ObjRef, tol: f64, work: &Work, report: 
         seen.borrow_mut().insert(name.to_vec(), found);
         found
     };
-    let s = smooth_ops(&data, &parsed.ops, tol, work, &dash_of);
+    let unit = doc.get(page).as_dict().map_or(1.0, |d| pdfcraft_model::Page { obj: page, dict: d.clone() }.user_unit(doc));
+    let s = smooth_ops(&data, &parsed.ops, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), tol, work, &dash_of);
     if s.edits.is_empty() {
         return Ok(());
     }
@@ -382,6 +406,17 @@ fn smooth_page(doc: &mut Document, page: ObjRef, tol: f64, work: &Work, report: 
     Ok(())
 }
 
+/// The content objects that more than one of `pages` names.
+fn shared_contents(doc: &Document, pages: &[ObjRef]) -> HashSet<ObjRef> {
+    let mut seen = HashSet::new();
+    let mut shared = HashSet::new();
+    for p in pages {
+        let contents = doc.get(*p).as_dict().and_then(|d| d.get(b"Contents").cloned()).unwrap_or(Object::Null);
+        shared.extend(content_refs(doc, &contents).into_iter().filter(|r| !seen.insert(*r)));
+    }
+    shared
+}
+
 /// Smooth the line runs of every page in `pages` to within `tol` points.
 pub(crate) fn run(
     doc: &mut Document,
@@ -395,11 +430,12 @@ pub(crate) fn run(
     }
     // One allowance for the whole document, so many hostile pages cost no more than one.
     let work = Work::new(DOC_WORK);
+    let shared = shared_contents(doc, pages);
     for (done, p) in pages.iter().enumerate() {
         if !progress(Stage::Reading { done, total: pages.len() }) {
             return Err(OptimizeError::Cancelled);
         }
-        smooth_page(doc, *p, tol, &work, report)?;
+        smooth_page(doc, *p, tol, &work, &shared, report)?;
     }
     Ok(())
 }
@@ -421,7 +457,7 @@ mod tests {
 
     fn smooth(data: &[u8], tol: f64) -> (Smoothed, Vec<u8>) {
         let parsed = parse(data);
-        let s = smooth_ops(data, &parsed.ops, tol, &Work::new(DOC_WORK), &|_| None);
+        let s = smooth_ops(data, &parsed.ops, Matrix::IDENTITY, tol, &Work::new(DOC_WORK), &|_| None);
         let mut out = Vec::new();
         let mut at = 0;
         for (a, b, bytes) in &s.edits {
@@ -455,7 +491,7 @@ mod tests {
     fn a_dash_from_a_graphics_state_is_left_alone() {
         let data = arc_content(60, 100.0, "/GS1 gs\n");
         let parsed = parse(&data);
-        let s = smooth_ops(&data, &parsed.ops, 0.1, &Work::new(DOC_WORK), &|n| (n == b"GS1").then_some(true));
+        let s = smooth_ops(&data, &parsed.ops, Matrix::IDENTITY, 0.1, &Work::new(DOC_WORK), &|n| (n == b"GS1").then_some(true));
         assert!(s.edits.is_empty());
     }
 

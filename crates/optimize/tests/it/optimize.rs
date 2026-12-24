@@ -6416,6 +6416,95 @@ fn dashed_lines_and_sharp_corners_are_kept_by_smoothing() {
     assert!(page_content(&square, pg).contains("300 300 l") || page_content(&square, pg).contains("300 300 l\n"));
 }
 
+/// A line 35 long whose vertices wander `amount` either side of it.
+fn wobbly(amount: f64) -> String {
+    format!("0 0 m 5 {amount} l 10 -{amount} l 15 {amount} l 20 -{amount} l 25 {amount} l 30 -{amount} l 35 0 l S\n")
+}
+
+fn set_user_unit(doc: &mut Document, pg: ObjRef, unit: i64) {
+    doc.update_dict(pg, |p| p.set(b"UserUnit".to_vec(), Object::Int(unit))).unwrap();
+}
+
+#[test]
+fn the_tolerance_is_in_points_on_a_page_with_a_user_unit() {
+    // 0.1 either side is within 0.2 points on a unit page, and ten times that on a page of unit 10.
+    let content = wobbly(0.1);
+    let mut plain = Document::new_empty();
+    let pg = page(&mut plain, &[], &content);
+    assert_eq!(optimize(&mut plain, &smoothing()).unwrap().smoothed_pages, 1);
+    assert_ne!(page_content(&plain, pg), content);
+    let mut big = Document::new_empty();
+    let pg = page(&mut big, &[], &content);
+    set_user_unit(&mut big, pg, 10);
+    let r = optimize(&mut big, &smoothing()).unwrap();
+    assert_eq!(r.smoothed_pages, 0, "{r:?}");
+    assert_eq!(page_content(&big, pg), content);
+}
+
+#[test]
+fn a_rectangle_starts_the_subpath_a_close_returns_to() {
+    let content = format!("0 200 m 10 200 l S\n0 0 10 10 re h\n{}", wobbly(0.1).replacen("0 0 m ", "", 1));
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], &content);
+    optimize(&mut doc, &smoothing()).unwrap();
+    // The run starts at the rectangle's corner, so it is one straight line, not a drop from (0, 200).
+    assert!(!page_content(&doc, pg).contains("5 0.1 l"), "{}", page_content(&doc, pg));
+}
+
+#[test]
+fn lines_written_again_with_shorter_numbers_are_not_smoothing() {
+    let content = "0 0 m 100.000 0.000 l 100.000 100.000 l 200.000 100.000 l 200.000 200.000 l 300.000 200.000 l S\n";
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], content);
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    assert_eq!((r.smoothed_pages, r.smoothed_segments), (0, 0), "{r:?}");
+    assert_eq!(page_content(&doc, pg), content);
+}
+
+#[test]
+fn a_matrix_with_surplus_operands_still_scales_the_tolerance() {
+    // The renderer takes the last six operands, so the page is drawn 100 times larger.
+    let content = format!("7 100 0 0 100 0 0 cm\n{}", wobbly(0.1));
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], &content);
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    assert_eq!(r.smoothed_pages, 0, "{r:?}");
+    assert_eq!(page_content(&doc, pg), content);
+}
+
+#[test]
+fn a_close_after_painting_has_no_start_to_return_to() {
+    let content = format!("0 0 m 1 0 l S\nh\n{}", wobbly(0.1).replacen("0 0 m ", "", 1));
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], &content);
+    optimize(&mut doc, &smoothing()).unwrap();
+    // The first line after the close only sets the point; the run starts after it.
+    assert!(page_content(&doc, pg).contains("5 0.1 l"), "{}", page_content(&doc, pg));
+}
+
+#[test]
+fn a_run_of_four_segments_is_kept_whatever_else_the_page_holds() {
+    let content = "0 0 m 10 0.01 l 20 0 l 30 0.01 l 40 0 l S\n% l l l l l\n";
+    let mut doc = Document::new_empty();
+    let pg = page(&mut doc, &[], content);
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    assert_eq!(r.smoothed_pages, 0, "{r:?}");
+    assert_eq!(page_content(&doc, pg), content);
+}
+
+#[test]
+fn content_that_pages_share_is_left_shared() {
+    let content = format!("4 w\n{}S\n", chord_arc(300.0, 300.0, 200.0, std::f64::consts::PI, 400));
+    let mut doc = Document::new_empty();
+    let first = page(&mut doc, &[], &content);
+    let second = page(&mut doc, &[], "");
+    let shared = doc.get(first).as_dict().and_then(|d| d.get(b"Contents").cloned()).unwrap();
+    doc.update_dict(second, |p| p.set(b"Contents".to_vec(), shared)).unwrap();
+    let r = optimize(&mut doc, &smoothing()).unwrap();
+    assert_eq!(r.smoothed_pages, 0, "{r:?}");
+    assert_eq!((page_content(&doc, first), page_content(&doc, second)), (content.clone(), content));
+}
+
 #[test]
 fn a_dash_set_by_a_graphics_state_keeps_the_lines() {
     let mut doc = Document::new_empty();

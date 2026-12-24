@@ -16,6 +16,8 @@ pub(crate) const MAX_COORD: f64 = 1.0e7;
 const MAX_DEPTH: u32 = 24;
 /// Chords per cubic when measuring the curve against the polyline.
 const FLATTEN: usize = 48;
+/// Rounding in the cosine of a turn of exactly 30 degrees, which stays a corner.
+const CORNER_SLACK: f64 = 1e-12;
 /// Newton passes before a range is split.
 const NEWTON_PASSES: usize = 4;
 
@@ -130,14 +132,27 @@ pub(crate) fn deviation(poly: &[Pt], bez: [Pt; 4], work: &Work) -> Option<f64> {
             .fold(0.0, f64::max)
     };
     let worst = farthest(poly, &samples).max(farthest(&samples, poly));
+    // The chords lie inside the curve by at most this much, which the measure above cannot see.
+    let second = |a: Pt, b: Pt, c: Pt| c.sub(b.scale(2.0)).add(a).dot(c.sub(b.scale(2.0)).add(a)).sqrt();
+    let [p0, p1, p2, p3] = bez;
+    let sag = 6.0 * second(p0, p1, p2).max(second(p1, p2, p3)) / (8.0 * (FLATTEN * FLATTEN) as f64);
     // A non-finite measure is not a fit.
-    Some(if worst.is_finite() { worst.sqrt() } else { f64::INFINITY })
+    Some(if worst.is_finite() && sag.is_finite() { worst.sqrt() + sag } else { f64::INFINITY })
 }
 
 /// The straight cubic from `a` to `b`.
 pub(crate) fn straight(a: Pt, b: Pt) -> [Pt; 4] {
     let third = b.sub(a).scale(1.0 / 3.0);
     [a, a.add(third), b.sub(third), b]
+}
+
+/// Whether the turn at `b` between `a` and `c` is a corner: its cosine at most `corner_cos`, with
+/// room for the rounding in a turn of exactly that size.
+fn is_corner(a: Pt, b: Pt, c: Pt, corner_cos: f64) -> bool {
+    match (b.sub(a).unit(), c.sub(b).unit()) {
+        (Some(i), Some(o)) => i.dot(o) <= corner_cos + CORNER_SLACK,
+        _ => true,
+    }
 }
 
 /// Fit `points` (no two consecutive equal, at least two) with pieces whose deviation from their
@@ -149,10 +164,7 @@ pub(crate) fn fit(points: &[Pt], tol: f64, corner_cos: f64, work: &Work) -> Vec<
     let mut start = 0;
     for k in 1..points.len() {
         let corner = match (points.get(k - 1), points.get(k), points.get(k + 1)) {
-            (Some(&a), Some(&b), Some(&c)) => match (b.sub(a).unit(), c.sub(b).unit()) {
-                (Some(i), Some(o)) => i.dot(o) < corner_cos,
-                _ => true,
-            },
+            (Some(&a), Some(&b), Some(&c)) => is_corner(a, b, c, corner_cos),
             _ => true,
         };
         if corner {
@@ -343,6 +355,36 @@ mod tests {
         let pts = arc(40, 100.0, std::f64::consts::FRAC_PI_2);
         let pieces = fit(&pts, 0.25, CORNER, &Work::new(100_000_000));
         assert!(matches!(pieces.as_slice(), [Piece::Curve { end: 40, .. }]), "{pieces:?}");
+    }
+
+    #[test]
+    fn a_turn_of_exactly_thirty_degrees_is_a_corner() {
+        let t = std::f64::consts::FRAC_PI_6;
+        let d = |x: f64| Pt::new(x.cos(), x.sin());
+        for k in 0..5000 {
+            let a = f64::from(k) * 0.0731;
+            let (l1, l2) = (1.0 + f64::from(k % 7), 1.0 + f64::from(k % 5));
+            let b = d(a).scale(l1);
+            let c = b.add(d(a + t).scale(l2));
+            assert!(is_corner(Pt::new(0.0, 0.0), b, c, CORNER), "turn {k}");
+        }
+    }
+
+    #[test]
+    fn the_deviation_counts_how_far_the_chords_lie_inside_the_curve() {
+        let k = 0.552_284_749_8 * 1000.0;
+        let bez = [Pt::new(1000.0, 0.0), Pt::new(1000.0, k), Pt::new(k, 1000.0), Pt::new(0.0, 1000.0)];
+        let on = |i: f64| cubic_at(bez, i / FLATTEN as f64);
+        let mut poly: Vec<Pt> = (0..=20).map(|i| on(f64::from(i))).collect();
+        // A vertex d inside the chord from sample 20 to 21, at its middle.
+        let (a, b) = (on(20.0), on(21.0));
+        let mid = a.add(b).scale(0.5);
+        let inward = Pt::new(-mid.x, -mid.y).unit().unwrap_or(mid);
+        poly.push(mid.add(inward.scale(0.3)));
+        poly.extend((21..=FLATTEN).map(|i| on(i as f64)));
+        let measured = deviation(&poly, bez, &Work::new(100_000_000)).unwrap_or(f64::NAN);
+        // The vertex is about 0.3 inside the chords and so 0.3 plus the sag inside the curve.
+        assert!(measured >= 0.3 + 0.12, "{measured}");
     }
 
     #[test]
