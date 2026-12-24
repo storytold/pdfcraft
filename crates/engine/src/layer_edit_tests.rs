@@ -26,19 +26,30 @@ fn open(bytes: Vec<u8>) -> (Session, crate::DocId) {
     (s, id)
 }
 
-/// A layer's default changed under the user's view: the view stays as it is, and the renderer is
-/// told so, so `doc_info` and what is drawn agree and the next toggle of another layer does not
-/// bring the old default back.
+/// A layer's default edited: the layer shows the new default and the renderer follows, while the
+/// view of the other layers stays as the user has it.
 #[test]
-fn changing_a_default_keeps_the_view_the_user_has() {
+fn changing_a_default_shows_the_new_default_and_keeps_the_other_layers_view() {
     let (mut s, id) = open(two_layers("", ""));
+    s.set_layer_visible(id, 1, false);
     let edit = LayerEdit { visible: Some(false), ..LayerEdit::default() };
     s.apply(id, Edit::SetLayerProperties { layers: vec![(4, 0)], edit }).unwrap();
     let d = s.get(id).unwrap();
-    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (true, false), "shown now, hidden when opened");
-    assert!(d.config.layers.contains(&(4, 0, true)), "the renderer draws it: {:?}", d.config.layers);
-    s.set_layer_visible(id, 1, false);
-    assert!(s.get(id).unwrap().config.layers.contains(&(4, 0, true)), "and another layer's toggle keeps it so");
+    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (false, false), "shown as its new default");
+    assert_eq!((d.info.layers[1].visible, d.info.layers[1].initial), (false, true), "the other layer keeps the user's view");
+    assert!(d.config.layers.contains(&(4, 0, false)) && d.config.layers.contains(&(5, 0, false)), "{:?}", d.config.layers);
+}
+
+/// A default made by the View auto state is edited: the setting wins, so the layer shows it.
+#[test]
+fn a_default_set_over_the_view_auto_state_is_shown() {
+    let (mut s, id) = open(two_layers("/AS [<< /Event /View /Category [/View] /OCGs [4 0 R] >>]", "/Usage << /View << /ViewState /OFF >> >>"));
+    assert!(!s.get(id).unwrap().info.layers[0].visible);
+    let edit = LayerEdit { visible: Some(true), ..LayerEdit::default() };
+    s.apply(id, Edit::SetLayerProperties { layers: vec![(4, 0)], edit }).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (true, true));
+    assert!(!d.config.layers.contains(&(4, 0, false)), "{:?}", d.config.layers);
 }
 
 /// Reading a layer is not a page operation, so a page tree the viewer and the object model read

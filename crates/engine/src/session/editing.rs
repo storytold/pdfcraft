@@ -926,14 +926,17 @@ impl Session {
             }
         } else {
             for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
                     l.visible = old.visible;
                 }
             }
-            // An edit may have moved a layer's default away from the view the user has: the
-            // renderer then needs that view as overrides, or it would draw the new default while
-            // `info` (and the next `layer_set`) say otherwise.
-            if info.layers.iter().any(|l| l.visible != l.initial) {
+            // The renderer is told the shown states too, or the page would follow the file and the
+            // eye not.
+            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
                 doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
             }
         }
