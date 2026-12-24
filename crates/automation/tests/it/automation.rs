@@ -2039,6 +2039,21 @@ fn the_advertised_redact_mark_schema_offers_every_pattern() {
 
 #[cfg(feature = "mcp")]
 #[test]
+/// `doc_optimize` refuses `smooth_lines: true`, so the advertised schema must not offer it: only a
+/// tolerance above 0 or `false`.
+fn the_smooth_lines_schema_offers_only_a_positive_number_or_false() {
+    let mut s = McpServer::new(Automation::new());
+    let list = rpc(&mut s, 1, "tools/list", json!({}));
+    let tool = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "doc_optimize").expect("doc_optimize is listed");
+    let prop = &tool["inputSchema"]["properties"]["smooth_lines"];
+    assert!(prop.get("type").is_none(), "a bare boolean type would offer true: {prop}");
+    let alts = prop["oneOf"].as_array().expect("oneOf");
+    assert!(alts.iter().any(|a| a["type"] == "number" && a["exclusiveMinimum"] == 0), "{prop}");
+    assert!(alts.iter().any(|a| a["const"] == false), "{prop}");
+}
+
+#[cfg(feature = "mcp")]
+#[test]
 fn mcp_compact_lists_the_core_tools_and_two_meta_tools() {
     let mut s = McpServer::new(Automation::new()).with_compact(true);
     let list = rpc(&mut s, 1, "tools/list", json!({}));
