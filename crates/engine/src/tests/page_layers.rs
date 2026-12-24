@@ -255,6 +255,53 @@ fn malformed_content_reports_an_incomplete_scan_and_keeps_layers_already_found()
 }
 
 #[test]
+fn a_comment_at_the_end_of_one_contents_stream_does_not_hide_the_next() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 6 0 R] /Resources << /Properties << /P 5 0 R >> >> >>")
+        .stream("", "q Q % no end of line")
+        .obj("<< /Type /OCG /Name (Next stream) >>")
+        .stream("", "/OC /P BDC EMC");
+    let (s, id) = open(&pdf);
+    assert_eq!(on_page(&s, id, 0), ["Next stream"]);
+}
+
+#[test]
+fn unsupported_or_unresolved_oc_properties_make_the_scan_incomplete() {
+    for operand in ["17", "/Missing", "/Dangling"] {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /P 5 0 R /Dangling 99 0 R >> >> >>")
+            .stream("", format!("/OC {operand} BDC EMC /OC /P BDC EMC"))
+            .obj("<< /Type /OCG /Name (Readable) >>");
+        let (s, id) = open(&pdf);
+        let used = s.get(id).unwrap().layers_on_page(0).unwrap();
+        assert!(!used.complete, "{operand}");
+        assert_eq!(used.layers, [0]);
+    }
+}
+
+#[test]
+fn missing_and_non_stream_xobjects_make_the_scan_incomplete_but_images_do_not() {
+    for (name, complete) in [("Missing", false), ("NotStream", false), ("Image", true)] {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /P 5 0 R >> /XObject << /NotStream 6 0 R /Image 7 0 R >> >> >>")
+            .stream("", format!("/OC /P BDC EMC /{name} Do"))
+            .obj("<< /Type /OCG /Name (Readable) >>")
+            .obj("<< >>")
+            .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [0u8]);
+        let (s, id) = open(&pdf);
+        let used = s.get(id).unwrap().layers_on_page(0).unwrap();
+        assert_eq!(used.complete, complete, "{name}");
+        assert_eq!(used.layers, [0]);
+    }
+}
+
+#[test]
 fn page_layer_scan_reports_missing_contents_and_bounds_operands() {
     let mut scans = Vec::new();
     for contents in ["4 0 R", "[6 0 R 99 0 R 4 0 R]", "6 0 R", "99 0 R"] {
@@ -457,4 +504,28 @@ fn a_form_with_a_depth_cut_child_can_be_read_shallower() {
     let used = s.get(id).unwrap().layers_on_page(0).unwrap();
     assert!(!used.complete);
     assert_eq!(used.layers, [0]);
+}
+
+#[test]
+fn a_form_that_skipped_an_active_ancestor_can_be_read_shallower() {
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F 6 0 R /Retry 17 0 R >> >> >>")
+        .stream("", "/F Do /Retry Do /Retry Do")
+        .obj("<< /Type /OCG /Name (Deep) >>");
+    for next in 7..=16 {
+        pdf = pdf.stream(&format!("{FORM} /Resources << /XObject << /F {next} 0 R >> >>"), "/F Do");
+    }
+    // Form 17 first skips its active ancestor 16, whose other branch cuts off form 19.
+    let pdf = pdf
+        .stream(&format!("{FORM} /Resources << /XObject << /Back 17 0 R /Branch 18 0 R >> >>"), "/Back Do /Branch Do")
+        .stream(&format!("{FORM} /Resources << /XObject << /Ancestor 16 0 R >> >>"), "/Ancestor Do")
+        .stream(&format!("{FORM} /Resources << /XObject << /Leaf 19 0 R >> >>"), "/Leaf Do")
+        .stream(&format!("{FORM} /Resources << /Properties << /P 5 0 R >> >>"), "/OC /P BDC EMC");
+    let (s, id) = open(&pdf);
+    let (used, work) = walked(&s, id, 0, Default::default());
+    assert!(!used.complete);
+    assert_eq!(used.layers, [0]);
+    assert_eq!(work.ops, 23, "the second page-level draw of form 17 uses its cached scan");
 }

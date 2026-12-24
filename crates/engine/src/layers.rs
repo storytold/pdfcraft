@@ -294,7 +294,7 @@ pub(crate) fn page_layers_with(cos: &pdfcraft_cos::Document, page: &pdfcraft_mod
                 Ok((bytes, damaged)) => {
                     walk.complete &= !damaged;
                     data.extend_from_slice(&bytes);
-                    data.push(b' ');
+                    data.push(b'\n');
                 }
                 Err(_) => walk.complete = false,
             }
@@ -360,7 +360,7 @@ enum FormRead {
     Active,
     Finished,
     /// Retry only when the form is reached at a shallower depth.
-    DepthCut(usize),
+    RetryShallower(usize),
 }
 
 /// Check the operands and operator before any inline image data. The typed iterator's committed
@@ -402,14 +402,14 @@ impl UseWalk<'_> {
         }
     }
 
-    /// Note the layers `content` draws on and report whether any nested form hit the depth limit.
+    /// Note the layers `content` draws on and report whether a shallower read could find more.
     fn content(&mut self, data: &[u8], resources: &Resources<'_>, depth: usize) -> bool {
         let properties = resources.properties.dict();
         let xobjects = resources.xobjects.dict();
         // The typed iterator exposes the offset after the last instruction.
         let mut ops = TypedIter::new(data);
         let mut start = 0;
-        let mut depth_cut = false;
+        let mut retry_shallower = false;
         // Inspect the operand stack of the same tokenizer before typed dispatch discards it.
         #[cfg(test)]
         let mut raw_ops = hayro_syntax::content::UntypedIter::new(data);
@@ -428,7 +428,7 @@ impl UseWalk<'_> {
             // page may decode is large, and a section naming a shared object still costs a lookup.
             let Some(left) = self.ops_left.checked_sub(1) else {
                 self.complete = false;
-                return depth_cut;
+                return retry_shallower;
             };
             self.ops_left = left;
             self.work.ops += 1;
@@ -438,6 +438,8 @@ impl UseWalk<'_> {
                         ContentObject::Name(name) => {
                             if let Some(group) = properties.and_then(|dict| dict.get(name.as_ref())) {
                                 self.mark(group, 0);
+                            } else {
+                                self.complete = false;
                             }
                         }
                         ContentObject::Dict(dict) => {
@@ -447,13 +449,19 @@ impl UseWalk<'_> {
                                 _ => self.complete = false,
                             }
                         }
-                        _ => {}
+                        _ => self.complete = false,
                     }
                 }
                 TypedInstruction::XObject(op) => {
-                    let Some(entry) = xobjects.and_then(|dict| dict.get(op.0.as_ref())) else { continue };
+                    let Some(entry) = xobjects.and_then(|dict| dict.get(op.0.as_ref())) else {
+                        self.complete = false;
+                        continue;
+                    };
                     let object = self.cos.resolve(entry);
-                    let Object::Stream(xobject) = &*object else { continue };
+                    let Object::Stream(xobject) = &*object else {
+                        self.complete = false;
+                        continue;
+                    };
                     if let Some(group) = xobject.dict.get(b"OC") {
                         self.mark(group, 0);
                     }
@@ -465,16 +473,21 @@ impl UseWalk<'_> {
                     let own_dict = own.dict();
                     let key = entry.as_ref().map(|r| (r, own_dict.is_none().then_some(resources.scope)));
                     match key.and_then(|key| self.forms.get(&key)) {
-                        Some(FormRead::Active | FormRead::Finished) => continue,
-                        Some(FormRead::DepthCut(previous)) if depth >= *previous => {
-                            depth_cut = true;
+                        Some(FormRead::Active) => {
+                            // The ancestor may still hit the depth limit in a branch we skipped.
+                            retry_shallower = true;
+                            continue;
+                        }
+                        Some(FormRead::Finished) => continue,
+                        Some(FormRead::RetryShallower(previous)) if depth >= *previous => {
+                            retry_shallower = true;
                             continue;
                         }
                         _ => {}
                     }
                     if depth >= MAX_FORM_DEPTH {
                         self.complete = false;
-                        depth_cut = true;
+                        retry_shallower = true;
                         continue;
                     }
                     if !self.budget.enter_form() {
@@ -493,15 +506,15 @@ impl UseWalk<'_> {
                     }
                     self.complete &= !damaged;
                     // A form without resources of its own draws with the ones around it.
-                    let child_cut = if let Some(dict) = own_dict {
+                    let child_partial = if let Some(dict) = own_dict {
                         let own = self.resources(Some(dict), own_entry.and_then(Object::as_ref));
                         self.content(&inner, &own, depth + 1)
                     } else {
                         self.content(&inner, resources, depth + 1)
                     };
-                    depth_cut |= child_cut;
+                    retry_shallower |= child_partial;
                     if let Some(key) = key {
-                        self.forms.insert(key, if child_cut { FormRead::DepthCut(depth) } else { FormRead::Finished });
+                        self.forms.insert(key, if child_partial { FormRead::RetryShallower(depth) } else { FormRead::Finished });
                     }
                 }
                 _ => {}
@@ -511,7 +524,7 @@ impl UseWalk<'_> {
         let mut tail = Reader::new(&data[ops.committed()..]);
         tail.skip_white_spaces_and_comments();
         self.complete &= tail.at_end();
-        depth_cut
+        retry_shallower
     }
 
     /// Note the layer `group` names: a group of the document, or a membership dictionary or a
@@ -579,6 +592,7 @@ impl UseWalk<'_> {
                     self.mark(item, depth + 1);
                 }
             }
+            _ if depth == 0 => self.complete = false,
             _ => {}
         }
     }
