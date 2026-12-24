@@ -182,6 +182,22 @@ fn a_fields_script_brings_the_document_scripts_however_it_is_written() {
     }
 }
 
+/// One object can be an action and also the list of actions or the annotation it was met as first.
+#[test]
+fn an_action_that_is_something_else_too_is_read_as_one() {
+    let script = "/S /JavaScript /JS (lib\\(\\);)";
+    let listed = insert_first_page("AA", &[format!("<< /O 4 0 R {script} >>")]);
+    let annotation = insert_first_page(
+        "Annots",
+        &[
+            "[5 0 R 6 0 R]".to_string(),
+            "<< /Type /Annot /Subtype /Screen /Rect [0 0 9 9] /AA << /U 6 0 R >> >>".to_string(),
+            format!("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] {script} >>"),
+        ],
+    );
+    assert_eq!([listed.carried, annotation.carried], [1, 1]);
+}
+
 /// Every dictionary the document holds, those written inside others included.
 fn every_dict(doc: &Document) -> Vec<Dict> {
     let mut todo: Vec<Object> = doc.object_numbers().into_iter().map(|num| (*doc.get(ObjRef::new(num, 0))).clone()).collect();

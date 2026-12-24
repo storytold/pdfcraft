@@ -47,14 +47,11 @@ fn combine_warns_of_the_document_scripts_a_file_brought_or_left_behind() {
         stderr
     };
     assert!(!run([&plain, &plain]).contains("warning"));
-    let mut said = Vec::new();
-    for file in [&scripted, &library] {
+    for (file, says) in [(&scripted, "brought 1 document-level script "), (&library, "has 2000 document-level scripts that did not come along")] {
         let stderr = run([&plain, file]);
         let warnings: Vec<&str> = stderr.lines().filter(|l| l.starts_with("warning:")).collect();
         let path = &*file.to_string_lossy();
-        assert!(matches!(warnings[..], [w] if w.contains(path) && w.contains("script")), "{path}: {stderr}");
-        said.push(warnings[0].replace(path, ""));
+        assert!(matches!(warnings[..], [w] if w.contains(path) && w.contains(says)), "{path}: {stderr}");
     }
-    assert_ne!(said[0].replace("1 ", ""), said[1].replace("2000 ", ""), "scripts left behind are not told as brought");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -156,17 +156,18 @@ fn runs_only_without_xfa(src: &Document) -> bool {
 /// Whether one of the `pages` copied into `dst` has a script: in an action of its own, of an
 /// annotation on it or of a field above one, or in an action chained after one of these.
 fn brought_scripts(dst: &Document, pages: &[ObjRef]) -> bool {
-    // What was read already: annotations can share a field, an `/AA` or an action.
+    // What was read already, and as what: annotations can share a field, an `/AA` or an action,
+    // and one object can be two of these.
     let mut seen = HashSet::new();
     let mut actions = Vec::new();
     let mut read = |r: ObjRef| {
-        if !seen.insert(r) {
+        if !seen.insert(("holder", r)) {
             return None;
         }
         let holder = dst.get(r);
         let d = holder.as_dict()?;
         actions.extend(d.get(b"A").cloned());
-        if let Some(additional) = d.get(b"AA").filter(|a| a.as_ref().is_none_or(|r| seen.insert(r))) {
+        if let Some(additional) = d.get(b"AA").filter(|a| a.as_ref().is_none_or(|r| seen.insert(("additional", r)))) {
             actions.extend(dst.resolve(additional).as_dict().into_iter().flat_map(|aa| aa.iter().map(|(_, action)| action.clone())));
         }
         Some(holder)
@@ -182,7 +183,7 @@ fn brought_scripts(dst: &Document, pages: &[ObjRef]) -> bool {
         }
     }
     while let Some(action) = actions.pop() {
-        if action.as_ref().is_some_and(|r| !seen.insert(r)) {
+        if action.as_ref().is_some_and(|r| !seen.insert(("action", r))) {
             continue;
         }
         match &*dst.resolve(&action) {
