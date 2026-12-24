@@ -2971,12 +2971,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                             };
                             let combined = fill_paint && stroke_paint;
                             if combined && stroke_visible != Some(true) {
-                                if stroke_visible.is_none() && !fill_paint {
-                                    return Err(EditError::Invalid(
-                                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
-                                    ));
-                                }
-                                visible_fill_bounds_for(
+                                let fill_visible = visible_fill_bounds_for(
                                     &segments,
                                     matches!(keyword, b"B*" | b"b*"),
                                     &shapes,
@@ -2985,7 +2980,16 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                                     &mut points,
                                     &mut work,
                                 )?
-                                .0
+                                .0;
+                                if fill_visible.is_some() || stroke_visible == Some(false) {
+                                    fill_visible
+                                } else {
+                                    // The fill does not establish visibility and the stroke cannot
+                                    // be decided: keep that uncertainty instead of hiding the graphic.
+                                    return Err(EditError::Invalid(
+                                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                                    ));
+                                }
                             } else {
                                 match stroke_visible {
                                     Some(true) => Some(rect),

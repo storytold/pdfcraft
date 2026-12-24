@@ -807,8 +807,9 @@ impl PdfCraftApp {
                         let holds = self.clipboard_holds_mark(&pending.cut_mark);
                         match holds {
                             Some(true) => {
-                                if !self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark)
-                                {
+                                let restored =
+                                    self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark);
+                                if !restored || !self.clipboard.readable_any_time() {
                                     self.pending_cut_restore = Some(pending);
                                 }
                             }
@@ -936,7 +937,8 @@ impl PdfCraftApp {
                 PendingCutRestore { cut_mark: attempted, allow_picture_pixels: true, previous_system: previous, previous_html, previous_mark };
             match self.pending_cut_holds(&pending) {
                 Some(true) => {
-                    if !self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark) {
+                    let restored = self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark);
+                    if !restored || !self.clipboard.readable_any_time() {
                         self.pending_cut_restore = Some(pending);
                     }
                 }
@@ -991,9 +993,9 @@ impl PdfCraftApp {
         let content = match previous {
             CutClipboard::Empty => {
                 return if let Some(html) = previous_html {
-                    matches!(self.clipboard.write(&[Flavor::new(HTML, html.as_bytes().to_vec())]), Ok(_))
+                    matches!(self.clipboard.write(&[Flavor::new(HTML, html.as_bytes().to_vec())]), Ok(Written::Written))
                 } else {
-                    matches!(self.clipboard.write(&[]), Ok(_))
+                    matches!(self.clipboard.write(&[]), Ok(Written::Written))
                 };
             }
             CutClipboard::Content(content) => content,
@@ -1008,10 +1010,10 @@ impl PdfCraftApp {
             None => None,
         };
         if content.text.is_some() && image.is_none() && previous_html.is_none() && content.files.is_none() {
-            return self.put_text(content.text.as_deref().unwrap_or_default());
+            return matches!(self.clipboard.write_text(content.text.as_deref().unwrap_or_default()), Ok(Written::Written));
         }
         if content.text.is_none() && content.image.is_some() && previous_html.is_none() && content.files.is_none() {
-            return image.is_some_and(|image| matches!(self.clipboard.write_image(&image), Ok(_)));
+            return image.is_some_and(|image| matches!(self.clipboard.write_image(&image), Ok(Written::Written)));
         }
         let mut flavors: Vec<Flavor> = Vec::new();
         if let Some(text) = &content.text {
@@ -1026,7 +1028,11 @@ impl PdfCraftApp {
         if let Some(html) = previous_html {
             flavors.push(Flavor::new(HTML, html.as_bytes().to_vec()));
         }
-        if flavors.is_empty() { matches!(self.clipboard.write(&[]), Ok(_)) } else { matches!(self.clipboard.write(&flavors), Ok(_)) }
+        if flavors.is_empty() {
+            matches!(self.clipboard.write(&[]), Ok(Written::Written))
+        } else {
+            matches!(self.clipboard.write(&flavors), Ok(Written::Written))
+        }
     }
 
     /// Restores a refused Cut's previous clipboard once its queued write is readable and still
@@ -1045,13 +1051,16 @@ impl PdfCraftApp {
             Some(false) => return,
             Some(true) => {}
         }
-        if self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark) {
-            // The restored clipboard is what a pending text copy now starts over.
-            if self.text_copy_clipboard.is_some() && self.clipboard.readable_any_time() {
-                let now = self.text_copy_clipboard_now();
-                self.text_copy_clipboard = now.observed.then_some(now);
+        let restored = self.restore_system_clipboard(&pending.previous_system, pending.previous_html.as_deref(), &pending.previous_mark);
+        if restored && self.clipboard.readable_any_time() {
+            // Keep a running text Copy's starting witness: reading the restored clipboard here
+            // would replace it and let the job later overwrite an external successor.
+        } else if !restored || self.clipboard.readable_any_time() {
+            if self.pending_cut_holds(&pending) != Some(false) {
+                self.pending_cut_restore = Some(pending);
             }
-        } else if self.pending_cut_holds(&pending) != Some(false) {
+        } else {
+            // The restore was queued for a later pass; keep the obligation until it is readable.
             self.pending_cut_restore = Some(pending);
         }
     }
