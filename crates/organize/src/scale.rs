@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Scale page contents to a new page size, to fit inside it or to fill it.
 //!
 //! Each page's visible area (its crop box clipped to its media box, ISO 32000-2 §14.11.2) is
