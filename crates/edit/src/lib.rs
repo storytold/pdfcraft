@@ -59,8 +59,8 @@ pub use flatten::{flatten, flatten_fill_sign};
 pub mod graphics;
 mod image_opacity;
 pub use graphics::{
-    MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphic_with_layers, delete_graphics, delete_graphics_with_layers, graphic_paints_in_rect,
-    graphic_paints_in_rect_with_layers, page_graphics, page_graphics_with_layers, resize_graphic, resize_graphic_with_layers,
+    GraphicPaints, MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphic_with_layers, delete_graphics, delete_graphics_with_layers,
+    graphic_paints_in_rect, graphic_paints_in_rect_with_layers, page_graphics, page_graphics_with_layers, resize_graphic, resize_graphic_with_layers,
 };
 pub mod images;
 pub use image_opacity::image_opacities;

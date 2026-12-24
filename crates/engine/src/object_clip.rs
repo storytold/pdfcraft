@@ -103,6 +103,7 @@ impl Document {
             let clipped = [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])];
             clipped[2] > clipped[0] && clipped[3] > clipped[1]
         };
+        let paints = (!graphics.is_empty()).then(|| pdfcraft_edit::GraphicPaints::new(&clip.source, clip.page, &clip.layers)).flatten();
         let placed = |offset| {
             if graphics.is_empty() {
                 pdfcraft_edit::pasted_graphics_placement_loss(&[clip.rect()], offset, Some(crop)) == 0
@@ -112,8 +113,8 @@ impl Document {
                     if members.iter().any(|member| !visible(*member, offset)) {
                         return false;
                     }
-                    match pdfcraft_edit::graphic_paints_in_rect_with_layers(&clip.source, clip.page, g.target.index, offset, crop, &clip.layers) {
-                        Ok(Some(painted)) => painted,
+                    match paints.as_ref().map(|p| p.paints_in_rect(g.target.index, offset, crop)) {
+                        Some(Ok(Some(painted))) => painted,
                         _ => visible(g.rect, offset),
                     }
                 })

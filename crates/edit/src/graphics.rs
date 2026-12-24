@@ -4297,103 +4297,123 @@ pub fn graphic_paints_in_rect_with_layers(
     rect: [f64; 4],
     layers: &[(ObjRef, bool)],
 ) -> Result<Option<bool>, EditError> {
-    let graphics = match page_graphics_with_layers(doc, page, layers) {
-        Ok(graphics) => graphics,
-        Err(_) => return Ok(None),
-    };
-    let Some(graphic) = graphics.get(index) else { return Ok(None) };
-    let p = page_of(doc, page)?;
-    let source_crop = p.crop(doc);
-    let shifted = [rect[0] - offset[0], rect[1] - offset[1], rect[2] - offset[0], rect[3] - offset[1]];
-    let Some(test) = intersection(shifted, source_crop) else { return Ok(Some(false)) };
-    let ops = match page_ops(doc, page) {
-        Ok(ops) => ops,
-        Err(_) => return Ok(None),
-    };
-    let ctms = ctm_states(&ops);
-    let mut work = 0usize;
-    let mut points = 0usize;
-    let mut known = true;
-    let mut all = true;
-    for (i, &(start, end, _matrix)) in graphic.runs.iter().enumerate() {
-        let Some(range) = ops.get(start..end) else { return Ok(None) };
-        let Some(paint) = range.last() else { continue };
-        let keyword = paint.op.as_slice();
-        let fills = graphic.run_fills.get(i).copied().unwrap_or(false);
-        let strokes = graphic.run_stroke_paints.get(i).copied().unwrap_or(false);
-        if !fills && !strokes {
-            known = false;
-            continue;
-        }
-        let run_clip = graphic.run_clips.get(i).copied().unwrap_or(graphic.crop);
-        let Some(test) = intersection(test, run_clip) else {
-            all = false;
-            continue;
-        };
-        let mut path = PathSegs::default();
-        for (op_index, op) in range.iter().enumerate() {
-            let kw = op.op.as_slice();
-            if matches!(kw, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") {
-                let Some(ctm) = ctms.get(start + op_index).copied().flatten() else { return Ok(None) };
-                path.record(op, kw, &ctm);
-            }
-        }
-        if path.bad {
-            return Ok(None);
-        }
-        let Some(paint_ctm) = ctms.get(end.saturating_sub(1)).copied().flatten() else { return Ok(None) };
-        let shapes = &graphic.clip_shapes;
-        let head = graphic.run_clip_heads.get(i).copied().flatten();
-        let mut member_painted = false;
-        let mut member_known = true;
-        if fills {
-            let even_odd = matches!(keyword, b"f*" | b"B*" | b"b*");
-            let Some(polys) = subpaths_with_tolerance(&path.segs, &mut points, BOUNDS_CURVE_TOLERANCE) else { return Ok(None) };
-            match visible_fill_bounds(&polys, even_odd, shapes, head, test, true, &mut work) {
-                Some(Some(_)) => member_painted = true,
-                Some(None) => {}
-                None => member_known = false,
-            }
-        }
-        if !member_painted && strokes {
-            let closed = matches!(keyword, b"s" | b"b" | b"b*");
-            let result = if let Some(Some((dash, phase, reach, cap, dash_matrix))) = graphic.run_dashes.get(i) {
-                dashed_stroke_meets(&path.segs, dash, *phase, closed, *reach, dash_matrix, test, shapes, head, *cap, &mut work)
-            } else if let Some(Some(stroke)) = graphic.run_strokes.get(i) {
-                solid_stroke_meets(
-                    &path.segs,
-                    closed,
-                    stroke.width,
-                    stroke.join,
-                    stroke.limit,
-                    stroke.reach,
-                    &paint_ctm,
-                    test,
-                    shapes,
-                    head,
-                    &mut work,
-                )
-            } else {
-                None
-            };
-            match result {
-                Some(true) => member_painted = true,
-                Some(false) => {}
-                None => member_known = false,
-            }
-        }
-        if !member_painted {
-            if member_known {
-                all = false;
-            } else {
+    let Some(paints) = GraphicPaints::new(doc, page, layers) else { return Ok(None) };
+    paints.paints_in_rect(index, offset, rect)
+}
+
+/// A source-page scan prepared once so several graphics of that page can be checked against
+/// rectangles without discovering the page and rebuilding its transforms for each check.
+pub struct GraphicPaints {
+    graphics: Vec<PageGraphic>,
+    source_crop: [f64; 4],
+    ops: Vec<Op>,
+    ctms: Vec<Option<Matrix>>,
+}
+
+impl GraphicPaints {
+    /// Prepares the page's graphics, operators and transforms once; `None` when the painted check
+    /// is unavailable for this page or layer set.
+    pub fn new(doc: &Document, page: usize, layers: &[(ObjRef, bool)]) -> Option<Self> {
+        let graphics = page_graphics_with_layers(doc, page, layers).ok()?;
+        let p = page_of(doc, page).ok()?;
+        let source_crop = p.crop(doc);
+        let ops = page_ops(doc, page).ok()?;
+        let ctms = ctm_states(&ops);
+        Some(Self { graphics, source_crop, ops, ctms })
+    }
+
+    /// Whether graphic `index` on the prepared page, moved by `offset`, paints any ink inside
+    /// `rect`. Returns `Ok(None)` when the painted check cannot decide.
+    pub fn paints_in_rect(&self, index: usize, offset: [f64; 2], rect: [f64; 4]) -> Result<Option<bool>, EditError> {
+        let Some(graphic) = self.graphics.get(index) else { return Ok(None) };
+        let shifted = [rect[0] - offset[0], rect[1] - offset[1], rect[2] - offset[0], rect[3] - offset[1]];
+        let Some(test) = intersection(shifted, self.source_crop) else { return Ok(Some(false)) };
+        let ops = &self.ops;
+        let ctms = &self.ctms;
+        let mut work = 0usize;
+        let mut points = 0usize;
+        let mut known = true;
+        let mut all = true;
+        for (i, &(start, end, _matrix)) in graphic.runs.iter().enumerate() {
+            let Some(range) = ops.get(start..end) else { return Ok(None) };
+            let Some(paint) = range.last() else { continue };
+            let keyword = paint.op.as_slice();
+            let fills = graphic.run_fills.get(i).copied().unwrap_or(false);
+            let strokes = graphic.run_stroke_paints.get(i).copied().unwrap_or(false);
+            if !fills && !strokes {
                 known = false;
+                continue;
+            }
+            let run_clip = graphic.run_clips.get(i).copied().unwrap_or(graphic.crop);
+            let Some(test) = intersection(test, run_clip) else {
+                all = false;
+                continue;
+            };
+            let mut path = PathSegs::default();
+            for (op_index, op) in range.iter().enumerate() {
+                let kw = op.op.as_slice();
+                if matches!(kw, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") {
+                    let Some(ctm) = ctms.get(start + op_index).copied().flatten() else { return Ok(None) };
+                    path.record(op, kw, &ctm);
+                }
+            }
+            if path.bad {
+                return Ok(None);
+            }
+            let Some(paint_ctm) = ctms.get(end.saturating_sub(1)).copied().flatten() else { return Ok(None) };
+            let shapes = &graphic.clip_shapes;
+            let head = graphic.run_clip_heads.get(i).copied().flatten();
+            let mut member_painted = false;
+            let mut member_known = true;
+            if fills {
+                let even_odd = matches!(keyword, b"f*" | b"B*" | b"b*");
+                let Some(polys) = subpaths_with_tolerance(&path.segs, &mut points, BOUNDS_CURVE_TOLERANCE) else { return Ok(None) };
+                match visible_fill_bounds(&polys, even_odd, shapes, head, test, true, &mut work) {
+                    Some(Some(_)) => member_painted = true,
+                    Some(None) => {}
+                    None => member_known = false,
+                }
+            }
+            if !member_painted && strokes {
+                let closed = matches!(keyword, b"s" | b"b" | b"b*");
+                let result = if let Some(Some((dash, phase, reach, cap, dash_matrix))) = graphic.run_dashes.get(i) {
+                    dashed_stroke_meets(&path.segs, dash, *phase, closed, *reach, dash_matrix, test, shapes, head, *cap, &mut work)
+                } else if let Some(Some(stroke)) = graphic.run_strokes.get(i) {
+                    solid_stroke_meets(
+                        &path.segs,
+                        closed,
+                        stroke.width,
+                        stroke.join,
+                        stroke.limit,
+                        stroke.reach,
+                        &paint_ctm,
+                        test,
+                        shapes,
+                        head,
+                        &mut work,
+                    )
+                } else {
+                    None
+                };
+                match result {
+                    Some(true) => member_painted = true,
+                    Some(false) => {}
+                    None => member_known = false,
+                }
+            }
+            if !member_painted {
+                if member_known {
+                    all = false;
+                } else {
+                    known = false;
+                }
             }
         }
+        if !all {
+            return Ok(Some(false));
+        }
+        Ok(if known { Some(true) } else { None })
     }
-    if !all {
-        return Ok(Some(false));
-    }
-    Ok(if known { Some(true) } else { None })
 }
 
 /// Whether any path of `graphic` actually strokes, including members hidden by a clip.
