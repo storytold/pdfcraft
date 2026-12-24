@@ -1024,3 +1024,39 @@ fn assist_speak_reads_its_text_and_attributes() {
     assert_eq!(eval_on(&root, expr, "spoken"), "Say this|toolTip|1|speak");
     assert_eq!(eval_on(&root, "this.assist.speak.value + '|' + this.assist.isPropertySpecified('speak')", "plain"), "|false");
 }
+
+#[test]
+fn explicit_field_validation_checks_the_live_required_value_and_its_own_message() {
+    use super::super::XfaEffect;
+    use crate::MessageIcon;
+    let o = go_on(&form(), "this.rawValue = null; this.execValidate()", "styled");
+    assert_eq!((o.error, o.result_bool), (None, Some(false)));
+    assert!(o.effects.iter().any(|e| matches!(e, XfaEffect::MessageBox(m) if m.text == "Required" && m.icon == MessageIcon::Error)));
+    let o = go_on(
+        &form(),
+        r#"
+        this.mandatory = "warning";
+        this.mandatoryMessage = "Enter a value";
+        var warned = this.execValidate();
+        this.mandatory = "error";
+        this.rawValue = "0";
+        var filled = this.execValidate();
+        this.mandatory = "disabled";
+        this.rawValue = null;
+        [warned, filled, this.execValidate()].join("|")
+    "#,
+        "plain",
+    );
+    assert_eq!((o.error, o.result.as_deref()), (None, Some("true|true|true")));
+    let messages: Vec<_> = o
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            XfaEffect::MessageBox(m) => Some((m.text.as_str(), m.icon)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, [("Enter a value", MessageIcon::Warning)]);
+    let script_test = go_on(&form(), "this.rawValue = 1; typeof this.execValidate()", "styled");
+    assert_eq!(script_test.result.as_deref(), Some("undefined"), "do not certify an unevaluated script");
+}
