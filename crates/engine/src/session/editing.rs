@@ -267,7 +267,7 @@ impl Session {
         }
         cx.xfa_time_scale = xfa_time_scale;
         cx.xfa_answers = xfa_answers;
-        cx.xfa_calculations = xfa::Calculations { set: false, began_owed: doc.xfa_calculations.owed, ..doc.xfa_calculations };
+        cx.xfa_calculations = xfa::Calculations { set: false, tried: false, began_owed: doc.xfa_calculations.owed, ..doc.xfa_calculations };
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
         cx.today = today;

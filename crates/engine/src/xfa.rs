@@ -140,9 +140,11 @@ pub(crate) struct Calculations {
     pub paused: bool,
     /// They were turned on again and have not all run since: the next event with scripts runs them.
     pub owed: bool,
-    /// The run owed was tried once and cut short, or its event failed. After a second try it is given up, so
-    /// a form too large for the limits doesn't pay for a run at every change of focus.
+    /// The run owed was tried once and cut short, or its event failed. After a second try it is given
+    /// up, so a form too large for the limits doesn't pay for a run at every change of focus.
     pub retry: bool,
+    /// The edit being made tried the run owed.
+    pub tried: bool,
     /// A script of the edit being made turned them on or off.
     pub set: bool,
     /// Whether they were owed when the edit began: tells a debt another event left while the edit
@@ -171,9 +173,8 @@ impl Calculations {
     /// What the document holds after an edit that failed with `self`, when it holds `now`: nothing
     /// of the edit is kept, but its try at the calculations owed counts.
     pub fn failed(self, now: Self) -> Self {
-        let tried = self.began_owed && !self.set && (!self.owed || (self.retry && !now.retry));
-        let owed = now.owed && !(tried && now.retry);
-        Calculations { owed, retry: owed && (tried || now.retry), ..now }
+        let owed = now.owed && !(self.tried && now.retry);
+        Calculations { owed, retry: owed && (self.tried || now.retry), ..now }
     }
 }
 
@@ -1297,10 +1298,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         if self.run.calculations.paused && !asked {
             return Ok(());
         }
-        let Calculations { owed, retry, .. } = self.run.calculations;
+        let Calculations { owed, retry, tried, .. } = self.run.calculations;
         // What is left if this returns early with an error.
-        self.run.calculations.owed = owed && !retry;
-        self.run.calculations.retry = owed;
+        self.run.calculations = Calculations { owed: owed && !retry, retry: owed, tried: tried || owed, ..self.run.calculations };
         let skipped = self.skipped;
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
@@ -2188,7 +2188,7 @@ mod tests {
     /// with.
     #[test]
     fn a_waiting_edit_keeps_a_calculation_debt_left_meanwhile() {
-        let calc = |paused, owed, began_owed| Calculations { paused, owed, retry: false, set: false, began_owed };
+        let calc = |paused, owed, began_owed| Calculations { paused, owed, retry: false, tried: false, set: false, began_owed };
         // Began owing nothing, another event owes them now: still owed.
         assert!(calc(false, false, false).over(calc(false, true, false)).owed);
         // Began owing them and ran them: settled, though the document still shows the debt.
