@@ -90,6 +90,32 @@ impl ScriptRun {
     }
 }
 
+/// The inspector has already separated comments from links, widgets and multimedia.
+/// Share just the fields scripts can read across callbacks and limit the extra copy.
+pub(crate) fn js_comments(info: &pdfcraft_render::DocInfo) -> Option<std::sync::Arc<Vec<pdfcraft_js::Comment>>> {
+    if info.annotations.len() > 10_000 {
+        return None;
+    }
+    let mut budget = 8_usize << 20;
+    let mut comments = Vec::with_capacity(info.annotations.len());
+    for a in &info.annotations {
+        budget = budget.checked_sub(a.subtype.len())?;
+        for s in [&a.name, &a.author, &a.contents, &a.in_reply_to].into_iter().flatten() {
+            budget = budget.checked_sub(s.len())?;
+        }
+        comments.push(pdfcraft_js::Comment {
+            page: a.page,
+            subtype: a.subtype.clone(),
+            name: a.name.clone(),
+            author: a.author.clone().unwrap_or_default(),
+            contents: a.contents.clone().unwrap_or_default(),
+            rect: a.rect,
+            in_reply_to: a.in_reply_to.clone(),
+        });
+    }
+    Some(std::sync::Arc::new(comments))
+}
+
 /// The document's layers as scripts see them (`getOCGs`), in the viewer's order.
 pub(crate) fn js_layers(info: &pdfcraft_render::DocInfo) -> Vec<pdfcraft_js::Layer> {
     info.layers.iter().map(|l| pdfcraft_js::Layer { name: l.name.clone(), on: l.visible, initial: l.initial }).collect()
@@ -233,6 +259,7 @@ impl Session {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
         runner.doc.layers = js_layers(&doc.info);

@@ -565,6 +565,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
+    ctx.register_global_callable(js_string!("getAnnot"), 2, NativeFunction::from_fn_ptr(crate::comments::get_annot))?;
+    ctx.register_global_callable(js_string!("getAnnots"), 4, NativeFunction::from_fn_ptr(crate::comments::get_annots))?;
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 

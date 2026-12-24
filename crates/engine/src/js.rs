@@ -586,6 +586,7 @@ impl JsRunner {
             runtime_highlight: highlight,
             icon_epoch: 0,
             icon_versions: Default::default(),
+            comments: None,
             layers: Vec::new(),
         };
         // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
@@ -1223,6 +1224,7 @@ impl Session {
             return Ok(xfa_click_outcome(out));
         }
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -1840,6 +1842,7 @@ impl Session {
         };
         let cos = &cos;
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
@@ -1950,6 +1953,7 @@ impl Session {
             return self.start_xfa_click(id, som);
         }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.comments = crate::live_scripts::js_comments(&doc.info);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);

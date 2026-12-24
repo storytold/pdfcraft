@@ -191,6 +191,8 @@ pub struct DocInfo {
     pub runtime_highlight: bool,
     /// The document's layers (optional content groups), for `getOCGs`, in the viewer's order.
     pub layers: Vec<crate::Layer>,
+    /// Current comment list, absent when there is no usable snapshot.
+    pub comments: Option<std::sync::Arc<Vec<crate::Comment>>>,
 }
 
 /// The icon a script's message shows: `app.alert`'s `nIcon` and `xfa.host.messageBox`'s

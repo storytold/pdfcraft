@@ -606,6 +606,7 @@ fn app_alert_titles_are_clipped_and_charged() {
     // The title's bytes count against the budget with the text's, and a message the budget
     // has no room for is left out and counted.
     let mut h = Host {
+        comment_budget: crate::xfa::MAX_PAYLOAD,
         event_name: "Open".into(),
         icons: Vec::new(),
         objects: Default::default(),
