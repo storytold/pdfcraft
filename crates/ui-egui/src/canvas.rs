@@ -800,7 +800,13 @@ impl DocView {
         let continuous = self.view.continuous;
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
+        // A card with text typed has its place in the changed document already (`put_cards_back`).
+        let comments = &mut self.session.comments;
+        let card = comments.card_kept(ctx).then(|| (comments.composer.take(), comments.replace.take()));
         self.document_replaced(ctx, info);
+        if let Some(card) = card {
+            (self.session.comments.composer, self.session.comments.replace) = card;
+        }
         self.view.continuous = continuous;
         self.imported_image_baseline = baseline;
         self.set_redaction_state(redactions);
@@ -2154,12 +2160,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
     let can_paste_image = true;
+    // A comment's card waits under a dialog or the palette, which take the keys, and is there again after them.
+    let covered = app.modal_open() || app.palette_open;
     let doc = app.session.get(doc_id)?;
     let info = &doc.info;
     let view = &mut app.views[index];
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
-    if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
+    if !covered && let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);

@@ -4,7 +4,8 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::comments::CommentTool;
+use pdfcraft_engine::Edit;
+use pdfcraft_ui_egui::comments::{CommentTool, Composer, ComposerKind};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 use crate::support;
@@ -78,6 +79,8 @@ fn key(key: Key, modifiers: Modifiers) -> Event {
 
 fn press(h: &mut App, k: Key) {
     h.event(key(k, Modifiers::NONE));
+    h.run_steps(1);
+    h.event(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(4);
 }
 
@@ -236,10 +239,11 @@ fn choosing_another_tool_posts_the_card_and_keeps_that_tool() {
     }
 }
 
+/// A command that reads the document or only moves the view posts the card.
 #[test]
-fn a_command_or_a_dialog_posts_the_card() {
+fn a_command_posts_the_card() {
     for tool in CARD_TOOLS {
-        for command in ["view.zoom.in", "view.read_mode", "file.print", "app.preferences", "page.insert_blank"] {
+        for command in ["view.zoom.in", "view.read_mode", "file.print"] {
             let mut h = app(|_| {});
             tool_card(&mut h, tool, "Under it");
             support::fire_menu(&mut h, command);
@@ -247,6 +251,89 @@ fn a_command_or_a_dialog_posts_the_card() {
             assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "Under it".into()], None), "{tool}, {command}");
         }
     }
+}
+
+/// A dialog covers the card, which is there after it with the caret after its text.
+#[test]
+fn a_dialog_leaves_the_card_open() {
+    for tool in CARD_TOOLS {
+        let mut h = app(|_| {});
+        tool_card(&mut h, tool, "Under");
+        support::fire_menu(&mut h, "app.preferences");
+        h.run_steps(4);
+        assert_eq!((texts(&h), card(&h).as_deref()), (vec!["Boxed".into()], Some("Under")), "{tool}");
+        press(&mut h, Key::Escape);
+        typed(&mut h, " it");
+        press(&mut h, Key::Escape);
+        assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "Under it".into()], None), "{tool}");
+    }
+}
+
+/// Undo and Redo step through the earlier edits, with the card open over them.
+#[test]
+fn undo_and_redo_leave_the_card_open() {
+    for tool in CARD_TOOLS {
+        let mut h = app(|_| {});
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, Edit::SetAnnotationContents { page: 0, index: 0, text: "Changed".into() }));
+        tool_card(&mut h, tool, "Still");
+        for (command, first) in [("Undo", "Boxed"), ("Redo", "Changed"), ("Undo", "Boxed")] {
+            // The toolbar's button: the menu's Undo is the card's own while its field has the focus.
+            let button = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(command))).next();
+            let p = button.expect("the toolbar has it").rect().center();
+            click(&mut h, p);
+            assert_eq!((texts(&h), card(&h).as_deref()), (vec![first.into()], Some("Still")), "{tool}, {command}");
+        }
+        press(&mut h, Key::Escape);
+        assert_eq!(texts(&h), ["Boxed", "Still"], "{tool}");
+    }
+}
+
+/// Escape posts the card with the focus on its buttons too.
+#[test]
+fn escape_on_the_cards_button_posts_it() {
+    let mut h = app(|_| {});
+    tool_card(&mut h, "note", "From Post");
+    h.get_by_role_and_label(Role::Button, "Post").focus();
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "From Post".into()], None));
+}
+
+/// The card stays with its page and its comment when a command moves them.
+#[test]
+fn the_card_follows_its_page_and_its_comment() {
+    let mut h = app(|_| {});
+    let ctx = h.ctx.clone();
+    tool_card(&mut h, "note", "Moved");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
+    h.run_steps(3);
+    let on = |h: &App| h.state().views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+    assert_eq!(on(&h), Some((1, "Moved".into())));
+    undo(&mut h);
+    assert_eq!(on(&h), Some((0, "Moved".into())));
+
+    // A comment before the one being edited is deleted, then its own page.
+    let mut h = app(|_| {});
+    let note = pdfcraft_engine::Shape::Note { at: [200.0, 180.0], icon: pdfcraft_engine::NoteIcon::Comment };
+    let (style, author) = (h.state().comment_prefs.style(CommentTool::Note), String::new());
+    assert!(
+        h.state_mut()
+            .apply_edit(&ctx, Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page: 0, shape: note, style, contents: "Later".into(), author }))
+    );
+    h.run_steps(3);
+    h.state_mut().views[0].session.comments.composer =
+        Some(Composer { page: 0, at: [220.0, 180.0], kind: ComposerKind::Edit(1), text: "Later on".into(), focus: true });
+    h.run_steps(2);
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    h.run_steps(2);
+    press(&mut h, Key::Escape);
+    assert_eq!((texts(&h), card(&h)), (vec!["Later on".into()], None), "the edit is saved to its own comment");
+
+    tool_card(&mut h, "note", "Homeless");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+    h.run_steps(3);
+    assert_eq!(on(&h), Some((0, "Homeless".into())), "on the page left");
 }
 
 /// The card is posted to its own document as its tab is left, whatever is done in the next one.
@@ -298,6 +385,109 @@ fn a_refused_card_is_posted_once_and_kept() {
     h.state_mut().views[0].session.comments.composer.as_mut().unwrap().page = 0;
     h.run_steps(5);
     assert_eq!((texts(&h), card(&h).as_deref()), (vec!["Boxed".into()], Some("Refused")));
+}
+
+/// Save tells once that the document refused the card, and writes nothing. The draft outlives the next edit.
+#[test]
+fn a_refused_card_stops_save_and_is_kept() {
+    let mut h = app(|_| {});
+    let ctx = h.ctx.clone();
+    tool_card(&mut h, "note", "Refused");
+    h.state_mut().views[0].session.comments.composer.as_mut().unwrap().page = 9;
+    support::fire_menu(&mut h, "file.save");
+    h.run_steps(4);
+    let failed = craft::ui::runtime::toast::cards(&ctx, &craft::ui::runtime::env::WindowKey::main())
+        .iter()
+        .filter(|card| {
+            [card.toast.title.as_ref().map(|t| t.as_str()), Some(card.toast.message.as_str())].iter().flatten().any(|t| t.contains("failed"))
+        })
+        .count();
+    assert_eq!((failed, card(&h).as_deref()), (1, Some("Refused")), "one notice");
+    assert!(!support::dialog_open(&h), "Save goes no further");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    h.run_steps(3);
+    assert_eq!(card(&h).as_deref(), Some("Refused"));
+}
+
+/// A Save shortcut meant for the tab just left does nothing to the one now in front.
+#[test]
+fn a_save_for_another_tab_does_not_post_the_card() {
+    let mut h = app(|_| {});
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(3);
+    let front = Composer { page: 0, at: [200.0, 180.0], kind: ComposerKind::Note, text: "Mine".into(), focus: true };
+    h.state_mut().views[0].session.comments.composer = Some(front);
+    h.input_mut().events.push(key(Key::S, Modifiers::COMMAND));
+    h.step();
+    h.state_mut().active = Some(0);
+    h.run_steps(1);
+    assert_eq!((texts(&h), card(&h).as_deref()), (vec!["Boxed".into()], Some("Mine")));
+}
+
+/// Text put into the card in the frame of its Escape goes where the caret is.
+#[test]
+fn a_letter_in_the_frame_of_escape_goes_in_at_the_caret() {
+    let mut h = app(|_| {});
+    tool_card(&mut h, "note", "Żcd");
+    for _ in 0..2 {
+        press(&mut h, Key::ArrowLeft);
+    }
+    support::input::one_frame(&mut h, [Event::Text("ab".into()), key(Key::Escape, Modifiers::NONE)]);
+    h.run_steps(4);
+    assert_eq!(texts(&h), ["Boxed", "Żabcd"]);
+}
+
+/// Split view: Escape in the card of the pane that is not in front posts that card.
+#[test]
+fn escape_posts_the_card_of_its_own_pane() {
+    let mut h = app(|_| {});
+    support::fire_menu(&mut h, "view.split");
+    h.run_steps(4);
+    click_pt(&mut h, 150.0, 100.0);
+    assert_eq!(h.state().active, Some(0));
+    h.state_mut().views[1].session.comments.composer =
+        Some(Composer { page: 0, at: [20.0, 190.0], kind: ComposerKind::Note, text: "Over there".into(), focus: true });
+    h.run_steps(4);
+    press(&mut h, Key::Escape);
+    assert_eq!(texts(&h), ["Boxed", "Over there"]);
+    assert!(h.state().views[1].session.comments.composer.is_none());
+}
+
+/// Ending split view closes the second pane's view of the document, not what is typed in it.
+#[test]
+fn ending_split_view_posts_the_card_of_the_pane_that_closes() {
+    let mut h = app(|_| {});
+    support::fire_menu(&mut h, "view.split");
+    h.run_steps(4);
+    let second = h.state().active.expect("the second pane is in front");
+    h.state_mut().views[second].session.comments.composer =
+        Some(Composer { page: 0, at: [150.0, 180.0], kind: ComposerKind::Note, text: "Second pane".into(), focus: true });
+    h.run_steps(3);
+    support::fire_menu(&mut h, "view.split");
+    h.run_steps(4);
+    assert_eq!((h.state().views.len(), texts(&h), card(&h)), (1, vec!["Boxed".into(), "Second pane".into()], None));
+}
+
+/// Closing one of a document's two tabs asks about the card before anything is posted, and Don't Save drops the card
+/// alone.
+#[test]
+fn closing_one_view_of_two_asks_before_posting() {
+    let mut h = app(|_| {});
+    support::fire_menu(&mut h, "view.split");
+    h.run_steps(4);
+    click_pt(&mut h, 150.0, 100.0);
+    tool_card(&mut h, "note", "Only here");
+    support::fire_menu(&mut h, "file.close");
+    h.run_steps(4);
+    assert!(h.query_all_by_label_contains("Save changes to “text.pdf”").next().is_some(), "it asks");
+    assert_eq!((h.state().views.len(), texts(&h), card(&h).as_deref()), (2, vec!["Boxed".into()], Some("Only here")));
+    h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Don") && l.to_lowercase().contains("save")))
+        .next()
+        .expect("Don't Save")
+        .click();
+    h.run_steps(4);
+    assert_eq!((h.state().views.len(), texts(&h)), (1, vec!["Boxed".into()]));
 }
 
 /// Typing counts as an unsaved change, and Save writes it.

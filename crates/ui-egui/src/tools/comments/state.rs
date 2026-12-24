@@ -145,8 +145,14 @@ pub struct CommentView {
     pub composer: Option<Composer>,
     /// The card was left with text typed: it is posted at the end of the pass.
     pub(crate) card_left: bool,
-    /// The card's text field while it has the focus.
-    pub(crate) card_field: Option<egui::Id>,
+    /// The card held text its document did not have when it was last drawn.
+    pub(crate) card_dirty: bool,
+    /// The card's text field while it has the focus: its focus stop, and egui's widget.
+    pub(crate) card_field: Option<(egui::Id, egui::Id)>,
+    /// The frame the card was kept open in ([`Self::card_kept`]).
+    pub(crate) card_kept_at: Option<u64>,
+    /// The pass that last drew the card, and the one it came on the screen in.
+    pub(crate) card_shown: (u64, u64),
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
@@ -248,7 +254,12 @@ impl CommentView {
             ComposerKind::Edit(i) => !same_slot(c.page, i),
             _ => c.page >= page_count,
         }) {
-            self.composer = None;
+            // What is typed is a new note's when its comment or page is gone.
+            self.composer = self.composer.take().filter(|_| self.card_dirty && page_count > 0).map(|c| Composer {
+                page: c.page.min(page_count - 1),
+                kind: ComposerKind::Note,
+                ..c
+            });
         }
         // A drawing on a page that is gone ends with nothing made.
         if !self.tool.drawing().is_empty() && self.tool.page >= page_count {

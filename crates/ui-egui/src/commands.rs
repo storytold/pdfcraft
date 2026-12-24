@@ -103,11 +103,13 @@ impl PdfCraftApp {
         if let Some(pasted) = &fired.pasted {
             self.offer_clip_content(pasted);
         }
-        // A command closes a comment's open card: what is typed there is in the document before it runs.
-        if let Some(i) = self.active {
-            self.post_card(ctx, i, true);
-        }
         let id = fired.command.id.as_str();
+        // The Edit menu's text commands are for a comment's card too, which stays open.
+        if matches!(id, "edit.copy" | crate::menus::CUT | crate::menus::PASTE | crate::menus::SELECT_ALL)
+            && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+        {
+            view.session.comments.keep_card(ctx);
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
@@ -115,6 +117,9 @@ impl PdfCraftApp {
             && self.last_frame_active.is_some()
             && self.last_frame_active != self.active_ids().map(|(_, doc)| doc)
         {
+            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+                view.session.comments.keep_card(ctx);
+            }
             return;
         }
         // The OCR Verify screen keeps the window's toolbars and owns F8 and Shift+F8 (the next

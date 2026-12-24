@@ -285,6 +285,7 @@ impl PdfCraftApp {
             _ => Vec::new(),
         };
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
+        let cards = self.hold_cards(id);
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -360,6 +361,7 @@ impl PdfCraftApp {
                 {
                     refresh_open_form_drafts(&mut self.views, id, &before, &doc.form);
                 }
+                self.put_cards_back(ctx, id, cards);
                 // Text saved as typed but drawn with `?` (its font can't draw it), or pages whose
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
@@ -520,6 +522,7 @@ impl PdfCraftApp {
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
+        let cards = self.hold_cards(id);
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -538,6 +541,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
+                self.put_cards_back(ctx, id, cards);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
@@ -557,7 +561,10 @@ impl PdfCraftApp {
                     self.notify_fmt("Redid {label}", &[("label", &label)]);
                 }
             }
-            Err(e) => self.notify_error(e),
+            Err(e) => {
+                self.put_cards_back(ctx, id, cards);
+                self.notify_error(e);
+            }
         }
     }
 
@@ -1012,6 +1019,9 @@ impl PdfCraftApp {
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
     pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
         let Some((i, id)) = self.active_ids() else { return true };
+        if !self.post_card(ctx, i, true) {
+            return false;
+        }
         let (applied, _, scroll_refused) = self.apply_queued_edit(ctx, i);
         if !applied || scroll_refused {
             return false;
@@ -1758,10 +1768,7 @@ impl PdfCraftApp {
             }
             self.active = Some(i);
         }
-        self.commit_form_typing(ctx)
-            && self.commit_open_fill_text(ctx, i, id)
-            && self.commit_open_text_edits(ctx, i, id)
-            && self.post_card(ctx, i, true)
+        self.commit_form_typing(ctx) && self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id)
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on

@@ -287,7 +287,15 @@ impl PdfCraftApp {
     fn drop_view(&mut self, index: usize) {
         let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
         let active = self.active_key();
-        self.views.remove(index);
+        let mut gone = self.views.remove(index);
+        // Text typed in a comment's card goes on in the tab that still shows the document.
+        let card = &mut gone.session.comments;
+        if card.card_dirty
+            && let Some(view) = self.views.iter_mut().find(|v| v.id == id && !v.session.comments.card_dirty)
+        {
+            let comments = &mut view.session.comments;
+            (comments.composer, comments.replace, comments.card_dirty) = (card.composer.take(), card.replace.take(), true);
+        }
         self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
     }
 

@@ -652,3 +652,18 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
         assert!((got - want).abs() < 0.01, "the stroke's outer edge is the dragged box: {outer:?}, {dragged:?}");
     }
 }
+
+/// A script or a recognition run can take away the comment whose text is being edited, or its page. The typing goes on as
+/// a new note's.
+#[test]
+fn an_edited_cards_typing_outlives_its_comment_and_page() {
+    let page = || PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
+    let info =
+        DocInfo { pages: vec![page(), page()], annotations: vec![Annotation { page: 1, ..annotation("Text", None, false) }], ..Default::default() };
+    let mut view = CommentView::from_info(&info);
+    let index = info.annotations[0].index;
+    let card = Composer { page: 1, at: [10.0, 10.0], kind: ComposerKind::Edit(index), text: "typed".into(), focus: false };
+    (view.composer, view.card_dirty) = (Some(card.clone()), true);
+    view.document_changed(&DocInfo { pages: vec![page()], ..Default::default() });
+    assert_eq!(view.composer, Some(Composer { page: 0, kind: ComposerKind::Note, ..card }));
+}
