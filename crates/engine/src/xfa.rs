@@ -2148,7 +2148,9 @@ mod tests {
         // Laid out, but with no XFA packets: reading the template fails.
         let mut doc = pdfcraft_cos::Document::new_empty();
         let mut acro = pdfcraft_cos::Dict::new();
-        acro.set(pdfcraft_xfa::LAYOUT_KEY.to_vec(), pdfcraft_cos::Dict::new());
+        let mut mark = pdfcraft_cos::Dict::new();
+        mark.set(b"Pages".to_vec(), O::Int(1));
+        acro.set(pdfcraft_xfa::LAYOUT_KEY.to_vec(), mark);
         let acro = doc.add(acro);
         let root = doc.root().unwrap_or_else(|| panic!("no catalog"));
         let mut catalog = doc.get(root).as_dict().cloned().unwrap_or_default();

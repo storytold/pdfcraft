@@ -10925,6 +10925,7 @@ fn flattening_an_xfa_form_bakes_its_pages_and_takes_the_xfa_out() {
     assert!(d.form.is_empty(), "no fields remain");
     assert_eq!(d.info.xfa, None, "no longer an XFA form: Adobe's viewers show the baked pages");
     assert!(d.xfa.is_none());
+    assert!(!d.xfa_lost.iter().any(|n| n.contains("XFA data")), "the pages show every value: {:?}", d.xfa_lost);
     let texts = page_texts(&s, id).join("\n");
     for want in ["Japan", "typed here", "Country: JP", "12345"] {
         assert!(texts.contains(want), "{want} is page content now: {texts}");
@@ -10978,6 +10979,54 @@ fn a_dynamic_xfa_form_that_was_never_laid_out_keeps_its_xfa_and_the_user_is_told
     let w = s.get(id).unwrap().info.warnings.clone();
     assert!(!w.iter().any(|n| n.starts_with("XFA removed")), "{w:?}");
     assert_eq!(s.get(id).unwrap().info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+}
+
+/// What the form loses of its data with the XFA is what none of its fields holds, by the names and
+/// kinds the fields are read with. Flattening takes the fields away first: that is no reason to
+/// call their values lost.
+#[test]
+fn taking_the_xfa_out_counts_the_data_values_no_field_holds() {
+    let shell = |data: &str, from: &str, to: &str| {
+        let file = pdfcraft_xfa::fixtures::static_shell(&format!("<form1><page1>{data}</page1></form1>"));
+        // One byte per character, so the replacement leaves the other bytes as they are.
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(from), "{from}");
+        Arc::new(file.replacen(from, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>())
+    };
+    let name = "/FT /Tx /T (name[0]) /Parent 7 0 R";
+    let list = "/FT /Ch /Ff 2097152 /Opt [(a) (b) (c)] /T (name[0]) /Parent 7 0 R";
+    let picks = "<name><value>a</value><value>b</value></name>";
+    for (what, file, lost) in [
+        ("both fields' values", shell("<name>Ada</name><agree>1</agree>", name, name), 0),
+        ("a value of no field", shell("<name>Ada</name><note>Call back</note>", name, name), 1),
+        ("a multi-select list's picks", shell(picks, name, list), 0),
+        ("a push button's name", shell("<name>Ada</name>", name, "/FT /Btn /Ff 65536 /T (name[0]) /Parent 7 0 R"), 1),
+        ("a signature field's name", shell("<name>Ada</name>", name, "/FT /Sig /T (name[0]) /Parent 7 0 R"), 1),
+        ("the name of the fields' parent", shell("Call back", name, name), 1),
+        ("a field without its parent", shell("<name>Ada</name>", name, "/FT /Tx /T (name[0])"), 1),
+    ] {
+        for edit in [Edit::XfaToStatic, Edit::Flatten { comments: false, fields: true }] {
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            let id = s.open("static.pdf", None, file.clone(), None).expect("opens");
+            s.apply(id, edit.clone()).unwrap();
+            let d = s.get(id).unwrap();
+            assert_eq!(d.info.xfa, None, "{what}");
+            let said: Vec<&String> = d.xfa_lost.iter().filter(|n| n.contains("XFA data")).collect();
+            match lost {
+                0 => assert!(said.is_empty(), "{what}, {edit:?}: {said:?}"),
+                n => {
+                    assert_eq!(said.len(), 1, "{what}, {edit:?}: {said:?}");
+                    assert!(
+                        said[0].starts_with(&format!("{n} value(s) the form's XFA data held that no field showed")),
+                        "{what}, {edit:?}: {said:?}"
+                    );
+                }
+            }
+            for note in said {
+                assert!(d.info.warnings.iter().any(|w| w.ends_with(note.as_str())), "{what}: also among the warnings");
+            }
+        }
+    }
 }
 
 #[test]

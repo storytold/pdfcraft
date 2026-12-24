@@ -129,13 +129,43 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
         .unwrap_or_else(|| item.to_owned())
 }
 
-/// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
-/// buttons that did nothing but run scripts, and fields whose value differs from the form's
-/// data (data PdfCraft could not read into them, now lost).
-pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+/// What a form's XFA data holds that taking the XFA out loses. It compares the data with the
+/// fields, so it is found before either goes: flattening takes the fields away first.
+pub(crate) struct XfaDataLosses {
+    /// Values no field holds ([`pdfcraft_xfa::unheld_values`]); `None` when that can't be told.
+    unheld: Option<usize>,
+    /// Fields whose value differs from the data's (data PdfCraft could not read into them).
+    differ: usize,
+}
+
+impl XfaDataLosses {
+    pub(crate) fn of(doc: &pdfcraft_cos::Document) -> Self {
+        let data = xfa_field_data(doc);
+        Self { unheld: pdfcraft_xfa::unheld_values(doc, &data), differ: differing_fields(doc, &data) }
+    }
+
+    /// The losses, as lines for the user (empty when there are none).
+    fn notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self.unheld {
+            Some(0) => {}
+            Some(n) => out.push(format!("{n} value(s) the form's XFA data held that no field showed are gone with it")),
+            None => out.push("The form's XFA data could not be compared with its fields, so data the fields didn't show may be gone with it".into()),
+        }
+        if self.differ > 0 {
+            out.push(format!(
+                "{} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone",
+                self.differ
+            ));
+        }
+        out
+    }
+}
+
+/// How many fields hold a value other than the one the form's data has for them.
+fn differing_fields(doc: &pdfcraft_cos::Document, data: &[pdfcraft_xfa::FieldDatum]) -> usize {
     let fields = pdfcraft_forms::fields(doc);
-    let data = xfa_field_data(doc);
-    let differ = pdfcraft_xfa::read_values(doc, &data)
+    pdfcraft_xfa::read_values(doc, data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
@@ -155,17 +185,17 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
                 pdfcraft_xfa::FieldData::None => false,
             }
         })
-        .count();
+        .count()
+}
+
+/// Take the XFA out of `doc` and note what went with it: the packets, the data the fields don't
+/// hold (`lost`), and what no longer works (buttons that did nothing but run scripts).
+pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, lost: &XfaDataLosses) -> Result<(), EditError> {
     let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
+    cx.xfa_removed.extend(lost.notes());
+    cx.xfa_lost.extend(lost.notes());
     cx.xfa_lost.extend(r.losses());
-    if differ > 0 {
-        let note = format!(
-            "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
-        );
-        cx.xfa_removed.push(note.clone());
-        cx.xfa_lost.push(note);
-    }
     Ok(())
 }
 

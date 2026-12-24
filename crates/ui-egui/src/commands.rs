@@ -406,7 +406,7 @@ impl PdfCraftApp {
     fn say_what_the_conversion_lost(&mut self) {
         let lost = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.xfa_lost.clone()).unwrap_or_default();
         if !lost.is_empty() {
-            let message = lost.iter().map(|w| format!("{w}.")).collect::<Vec<_>>().join("\n");
+            let message = lost.iter().map(|w| format!("{}.", w.trim_end_matches('.'))).collect::<Vec<_>>().join("\n");
             self.posted_notices
                 .push(craft::ui::notices::PostedNotice::new(tl!("Converted to a static form. Some of the XFA form is gone:")).message(message));
         }

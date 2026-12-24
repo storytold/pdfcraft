@@ -1,7 +1,7 @@
 use super::scale::scale_pages;
 use super::{
-    AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, a11y, copy_image, decode_data_file, embed_image, fit_picture,
-    image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
+    AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, XfaDataLosses, a11y, copy_image, decode_data_file, embed_image,
+    fit_picture, image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
 };
 use crate::SourceProblem;
 use crate::sources::{comment_source, import_pdf_comments};
@@ -363,7 +363,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
-    /// The part of `xfa_removed` the form doesn't show it lost ([`pdfcraft_xfa::Stripped::losses`]).
+    /// The part of `xfa_removed` the form doesn't show it lost: its data's values
+    /// ([`XfaDataLosses`]) and what [`pdfcraft_xfa::Stripped::losses`] says.
     pub(crate) xfa_lost: Vec<String>,
     /// Pages in the document, for `xfa.layout.pageCount()`.
     pub(crate) pages: usize,
@@ -1331,12 +1332,16 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             // would lay the form out again from its template over the baked pages. A dynamic
             // form that was never laid out keeps its XFA: without it only placeholders remain.
             let shape = (*fields).then(|| pdfcraft_xfa::xfa_shape(doc)).flatten();
+            // Compared with the fields while they are there.
+            let lost = shape.filter(|s| s.strippable()).map(|_| XfaDataLosses::of(doc));
             let n = pdfcraft_model::pages(doc).len();
             pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
-            match shape {
-                Some(shape) if shape.strippable() => strip_xfa(doc, cx)?,
-                Some(_) => cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into()),
-                None => {}
+            match (shape, lost) {
+                (Some(_), Some(lost)) => strip_xfa(doc, cx, &lost)?,
+                (Some(_), None) => {
+                    cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into())
+                }
+                (None, _) => {}
             }
         }
         Edit::XfaToStatic => {
@@ -1346,7 +1351,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             if !shape.strippable() {
                 return Err(EditError::Invalid("this dynamic XFA form was not laid out, so there is no static form to keep".into()));
             }
-            strip_xfa(doc, cx)?;
+            let lost = XfaDataLosses::of(doc);
+            strip_xfa(doc, cx, &lost)?;
         }
         Edit::FlattenFillSign => {
             let n = pdfcraft_model::pages(doc).len();

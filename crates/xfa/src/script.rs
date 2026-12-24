@@ -638,35 +638,20 @@ pub fn fields_by_som(doc: &Document) -> HashMap<String, String> {
 
 /// Resolve each generated SOM path to its AcroForm name and exact field dictionary.
 pub fn field_objects_by_som(doc: &Document) -> HashMap<String, (String, pdfcraft_cos::ObjRef)> {
-    walk_fields(doc).out
-}
-
-/// The SOM path each named AcroForm field binds to the data through, as reading its value takes
-/// it: its `/PCSom` when it has one, otherwise its full name (a static form's fields are named
-/// as their SOM paths and carry no `/PCSom`).
-pub(crate) fn field_bindings(doc: &Document) -> Vec<String> {
-    walk_fields(doc).bindings
-}
-
-/// Every named field of the AcroForm, read once each. A field listed twice in `/Kids` (or among
-/// its own kids) would otherwise be walked again for every path to it, doubling the work at each
-/// level. Fields are told apart by object number, as `Document::get` finds them, so `5 0 R` and
-/// `5 1 R` are one. A field is read again only when it is reached shallower than before: first
-/// reached at `MAX_DEPTH`, its kids would otherwise never be read. `steps` counts every entry
-/// looked at, references or not, so fields sharing one long `/Kids` array stay bounded too;
-/// `walk_all` returns false once it is spent, and every loop then stops.
-struct FieldWalk {
-    /// The fields with a `/PCSom`, by it: their full name and dictionary.
-    out: HashMap<String, (String, pdfcraft_cos::ObjRef)>,
-    /// Every named field's binding ([`field_bindings`]).
-    bindings: Vec<String>,
-    /// The shallowest depth each object number was read at.
-    seen: HashMap<u32, usize>,
-    steps: usize,
-}
-
-fn walk_fields(doc: &Document) -> FieldWalk {
-    fn walk_all(doc: &Document, kids: &[Object], prefix: &str, w: &mut FieldWalk, depth: usize) -> bool {
+    // Each field is read once: a field listed twice in `/Kids` (or among its own kids) would
+    // otherwise be walked again for every path to it, doubling the work at each level. Fields
+    // are told apart by object number, as `Document::get` finds them, so `5 0 R` and `5 1 R`
+    // are one. A field is read again only when it is reached shallower than before: first reached
+    // at `MAX_DEPTH`, its kids would otherwise never be read. `steps` counts every entry looked at, references or not, so fields sharing one
+    // long `/Kids` array stay bounded too; `walk_all` returns false once it is spent, and every
+    // loop then stops.
+    struct Walk {
+        out: HashMap<String, (String, pdfcraft_cos::ObjRef)>,
+        /// The shallowest depth each object number was read at.
+        seen: HashMap<u32, usize>,
+        steps: usize,
+    }
+    fn walk_all(doc: &Document, kids: &[Object], prefix: &str, w: &mut Walk, depth: usize) -> bool {
         kids.iter().all(|k| {
             w.steps += 1;
             if w.steps > MAX_FIELD_STEPS || w.out.len() > 100_000 {
@@ -675,7 +660,7 @@ fn walk_fields(doc: &Document) -> FieldWalk {
             k.as_ref().is_none_or(|r| walk(doc, r, prefix, w, depth))
         })
     }
-    fn walk(doc: &Document, r: pdfcraft_cos::ObjRef, prefix: &str, w: &mut FieldWalk, depth: usize) -> bool {
+    fn walk(doc: &Document, r: pdfcraft_cos::ObjRef, prefix: &str, w: &mut Walk, depth: usize) -> bool {
         if depth > MAX_DEPTH || w.seen.get(&r.num).is_some_and(|&read| read <= depth) {
             return true;
         }
@@ -688,25 +673,20 @@ fn walk_fields(doc: &Document) -> FieldWalk {
             (Some(t), false) => format!("{prefix}.{t}"),
             (None, _) => prefix.to_string(),
         };
-        if t.is_some() {
-            let som = d.get(crate::pdf::SOM_KEY).map(|s| doc.resolve(s)).and_then(|s| s.as_string().map(|s| s.to_text()));
-            // Capped as `out` is, without ending the walk early for `out`.
-            if w.bindings.len() <= 100_000 {
-                w.bindings.push(som.clone().unwrap_or_else(|| name.clone()));
-            }
-            if let Some(som) = som {
-                w.out.insert(som, (name.clone(), r));
-            }
+        if let Some(som) = d.get(crate::pdf::SOM_KEY).map(|s| doc.resolve(s)).and_then(|s| s.as_string().map(|s| s.to_text()))
+            && t.is_some()
+        {
+            w.out.insert(som, (name.clone(), r));
         }
         // Read in place: a copy of the array at every level would cost its length each time.
         let kids = d.get(b"Kids").map(|k| doc.resolve(k));
         walk_all(doc, kids.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default(), &name, w, depth + 1)
     }
-    let mut w = FieldWalk { out: HashMap::new(), bindings: Vec::new(), seen: HashMap::new(), steps: 0 };
-    let Some((_, acro)) = acroform(doc) else { return w };
+    let Some((_, acro)) = acroform(doc) else { return HashMap::new() };
     let fields = acro.get(b"Fields").map(|f| doc.resolve(f));
+    let mut w = Walk { out: HashMap::new(), seen: HashMap::new(), steps: 0 };
     walk_all(doc, fields.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default(), "", &mut w, 0);
-    w
+    w.out
 }
 
 /// What a reset gives the field or exclusion group at `som` in the data: its template default

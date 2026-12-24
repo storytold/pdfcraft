@@ -5093,6 +5093,8 @@ fn a_picture_chosen_for_an_image_field_is_kept_in_the_data_with_its_content_type
     assert_eq!(photo.int(b"Ff"), Some(1 << 16));
     assert_eq!(photo.get(b"PCXfaImage"), Some(&Object::Bool(true)));
     assert!(!photo.contains(b"A") && !photo.contains(b"MK"));
+    // It shows the picture, so taking the XFA out doesn't lose it.
+    assert_eq!(unheld(&doc), Some(0));
 }
 
 #[test]
@@ -5268,6 +5270,18 @@ fn stripping_takes_the_xfa_out_and_leaves_an_ordinary_document() {
     assert_stripping_handles_unbound_data_and_shared_field_tree();
 }
 
+/// The values of the form's data none of its top-level fields holds. [`field_data`] gives a choice
+/// field no value, as writing it is tested elsewhere; here it holds one.
+fn unheld(doc: &Document) -> Option<usize> {
+    let mut fields = field_data(doc);
+    for f in &mut fields {
+        if doc.get(f.obj).as_dict().and_then(|d| d.name(b"FT")) == Some(b"Ch") {
+            f.data = FieldData::Text(String::new());
+        }
+    }
+    unheld_values(doc, &fields)
+}
+
 fn assert_stripping_leaves_ordinary_document() {
     use crate::pdf::strip;
     let mut doc = Document::open(Arc::new(shell(&fields_template("<form><page1><country>JP</country></page1></form>")))).unwrap();
@@ -5278,10 +5292,10 @@ fn assert_stripping_leaves_ordinary_document() {
     let mut ur = pdfcraft_cos::Dict::new();
     ur.set(b"UR3".to_vec(), Object::Dict(pdfcraft_cos::Dict::new()));
     doc.update_dict(root, |d| d.set(b"Perms".to_vec(), Object::Dict(ur))).unwrap();
+    assert_eq!(unheld(&doc), Some(0));
     let r = strip(&mut doc).unwrap();
     assert!(doc.full_save_required());
     assert_eq!(r.packets, vec!["template".to_string(), "datasets".to_string()]);
-    assert_eq!(r.unbound_data, Some(0));
     assert_eq!((r.script_buttons, r.image_fields), (0, 1), "{r:?}");
     assert!(r.usage_rights);
     assert!(r.field_keys >= 7, "{r:?}");
@@ -5331,8 +5345,8 @@ fn assert_stripping_handles_unbound_data_and_shared_field_tree() {
     assert!(!before.strippable(), "nothing laid out yet: stripping would leave the placeholder page");
     render_into(&mut doc).unwrap();
     assert!(crate::xfa_shape(&doc).unwrap().strippable());
+    assert_eq!(unheld(&doc), Some(2));
     let r = strip(&mut doc).unwrap();
-    assert_eq!(r.unbound_data, Some(2), "{r:?}");
     assert_eq!(r.script_buttons, 4, "addRow, removeRow, hello, legacy: {r:?}");
     assert!(crate::xfa_shape(&doc).is_none());
     // A field tree whose dictionaries share one Kids array (every kid listing every other) is
@@ -5369,75 +5383,201 @@ fn assert_stripping_handles_unbound_data_and_shared_field_tree() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
-/// A form with no datasets packet had no data to lose: stripping it says nothing about data, and
-/// only an XDP that doesn't read leaves that unknown.
-#[test]
-fn stripping_a_form_without_data_loses_no_data() {
-    use crate::pdf::strip;
-    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
-    render_into(&mut doc).unwrap();
-    assert!(crate::script::data_of(&doc).is_none(), "the fixture has no datasets");
-    let r = strip(&mut doc).unwrap();
-    assert_eq!(r.unbound_data, Some(0), "{r:?}");
-    assert!(r.losses().iter().all(|n| !n.contains("could not be read")), "{:?}", r.losses());
+/// A document whose `/XFA` is an array of `parts`: each a packet's name and what is listed for it.
+fn with_packets(mut doc: Document, parts: Vec<(&str, Object)>) -> Document {
+    let parts = parts.into_iter().flat_map(|(n, o)| [Object::String(pdfcraft_cos::PdfString::literal(n.as_bytes().to_vec())), o]).collect();
+    set_acro(&mut doc, b"XFA", Object::Array(parts));
+    doc
+}
 
-    let mut doc = Document::open(Arc::new(shell_bytes(b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template>"))).unwrap();
-    let r = strip(&mut doc).unwrap();
-    assert_eq!(r.unbound_data, None, "an XDP that doesn't read may have held data: {r:?}");
-
-    // A datasets element whose data isn't found is no proof the form has none.
-    let empty = br#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"/></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></xdp:xdp>"#;
-    let mut doc = Document::open(Arc::new(shell_bytes(empty))).unwrap();
-    assert_eq!(strip(&mut doc).unwrap().unbound_data, None);
-
-    // Nor is an XDP that left a named datasets packet out: an array without the XDP envelope is
-    // read as its template alone.
-    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
-    let name = |n: &[u8]| Object::String(pdfcraft_cos::PdfString::literal(n.to_vec()));
-    let parts = vec![name(b"template"), Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)), name(b"datasets"), Object::Int(42)];
+/// Set an entry of the AcroForm, which the fixtures write in the catalog.
+fn set_acro(doc: &mut Document, key: &[u8], value: Object) {
     let root = doc.root().unwrap();
     doc.update_dict(root, |c| {
         let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
-        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        acro.set(key.to_vec(), value);
         c.set(b"AcroForm".to_vec(), Object::Dict(acro));
     })
     .unwrap();
-    assert!(crate::read_packets(&doc).unwrap().is_some_and(|p| crate::data::xdp_without_datasets(&p.xdp)), "the XDP alone shows no datasets");
-    assert_eq!(strip(&mut doc).unwrap().unbound_data, None);
+}
+
+fn packet(doc: &mut Document, text: &str) -> Object {
+    Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), text.as_bytes()))))
+}
+
+const STATIC_TEMPLATE: &str = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"/></template>"#;
+
+fn datasets(data: &str) -> String {
+    format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">{data}</xfa:datasets>"#)
+}
+
+/// A form without data has none to lose, whether its datasets are missing or empty; an XDP that
+/// doesn't read may have held some.
+#[test]
+fn a_form_without_data_has_no_values_to_lose() {
+    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
+    render_into(&mut doc).unwrap();
+    assert!(crate::script::data_of(&doc).is_none(), "the fixture has no datasets");
+    assert_eq!(unheld(&doc), Some(0));
+
+    let xdp = |rest: &str| format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{STATIC_TEMPLATE}{rest}</xdp:xdp>"#);
+    let of = |xdp: &str| unheld(&Document::open(Arc::new(shell_bytes(xdp.as_bytes()))).unwrap());
+    assert_eq!(of(&xdp(&datasets(""))), Some(0), "datasets without form data");
+    assert_eq!(of(&xdp(&datasets("<xfa:data/>"))), Some(0));
+    assert_eq!(of(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template>"#), None);
 }
 
 /// A static form's fields carry no `/PCSom`: they bind to the data by their names, as reading
-/// their values does, so the values they hold are not counted as lost. Only a value no field
-/// binds is.
+/// their values does. What they hold is not lost; what no field holds is, also when a field that
+/// holds no value (a push button, a signature) or a container has its name.
 #[test]
-fn stripping_a_static_form_counts_only_data_no_field_binds() {
-    use crate::pdf::strip;
-    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
-    assert_eq!(strip(&mut doc).unwrap().unbound_data, Some(0));
-    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><note>Call back</note></page1></form1>"))).unwrap();
-    assert_eq!(strip(&mut doc).unwrap().unbound_data, Some(1));
+fn a_static_form_loses_the_values_no_field_holds() {
+    let of = |data: &str, fields: &[FieldDatum]| unheld_values(&Document::open(Arc::new(static_shell(data))).unwrap(), fields);
+    let both = static_fields("Ada", true);
+    let named = |name: &str, data: FieldData| FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: name.into(), data };
+    let held = "<form1><page1><name>Ada</name><agree>1</agree></page1></form1>";
+    assert_eq!(of(held, &both), Some(0));
+    assert_eq!(of("<form1><page1><name>Ada</name><note>Call back</note></page1></form1>", &both), Some(1));
+    // No field at all, as when the fields were flattened before the data was looked at.
+    assert_eq!(of(held, &[]), Some(2));
+    assert_eq!(of(held, &[named("form1[0].page1[0].name[0]", FieldData::None)]), Some(2), "a button holds no value");
+    assert_eq!(of("<form1><page1>Call back</page1></form1>", &both), Some(1), "form1.page1 is no field");
+    // A field whose data is structured shows none of it.
+    assert_eq!(of("<form1><page1><name><p>Ada</p></name></page1></form1>", &both), Some(1));
+    // The picks of a multi-select list are its value, together.
+    assert_eq!(of("<form1><page1><name><value>a</value><value>b</value></name></page1></form1>", &both), Some(0));
+    assert_eq!(of("<form1><page1><other><value>a</value><value>b</value></other></page1></form1>", &both), Some(2));
+    // The second instance is not the first one's field's.
+    assert_eq!(of("<form1><page1><name>Ada</name><name>Bob</name></page1></form1>", &both), Some(1));
 }
 
-/// Only a layout mark PdfCraft could have written (a dictionary) makes a form laid out: with any
-/// other value, a dynamic form still has only its placeholder pages and can't be made static.
+/// Data that the tree read from the packet doesn't hold may be lost with it: that is said to be
+/// unknown, never counted as nothing.
 #[test]
-fn an_invalid_layout_mark_is_no_layout() {
-    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
-    render_into(&mut doc).unwrap();
+fn values_the_data_tree_leaves_out_are_not_called_kept() {
+    let of = |data: &str| unheld_values(&Document::open(Arc::new(static_shell(data))).unwrap(), &static_fields("Ada", true));
+    assert_eq!(of("<form1><page1><name>Ada</name>Call back</page1></form1>"), None, "text beside elements");
+    assert_eq!(of(r#"<form1><page1 id="7"><name>Ada</name></page1></form1>"#), None, "an attribute");
+    assert_eq!(of("<form1><page1><name>Ada</name></page1></form1></xfa:data><xfa:data><x>1</x>"), None, "a second data element");
+    let deep = |n: usize| format!("{}x{}", "<a>".repeat(n), "</a>".repeat(n));
+    assert_eq!(of(&deep(60)), Some(1));
+    assert_eq!(of(&deep(70)), None, "nested past the tree");
+    // How the XML is to be read is no value.
+    let marks = r#"<form1 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="t" xfa:dataNode="dataGroup" xml:lang="en"><page1 id=" "><name>Ada</name></page1></form1>"#;
+    assert_eq!(of(marks), Some(0));
+}
+
+/// The count is of the datasets packet Export Data writes. Where the fields' values are read from
+/// other data, or that packet doesn't read, what is lost is unknown.
+#[test]
+fn values_are_counted_in_the_datasets_packet_that_is_exported() {
+    let ada = "<xfa:data><form1><page1><name>Ada</name></page1></form1></xfa:data>";
+    let with = |parts: &dyn Fn(&mut Document) -> Vec<(&'static str, Object)>| {
+        let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name></page1></form1>"))).unwrap();
+        let parts = parts(&mut doc);
+        let doc = with_packets(doc, parts);
+        unheld_values(&doc, &static_fields("Ada", true))
+    };
+    let whole = || Object::Ref(pdfcraft_cos::ObjRef::new(5, 0));
+    let open = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">"#;
+    // The usual array: the envelope's start and end around the packets.
+    let usual = |data: &str| {
+        let data = datasets(data);
+        with(&move |d: &mut Document| {
+            vec![
+                ("preamble", packet(d, open)),
+                ("template", packet(d, STATIC_TEMPLATE)),
+                ("datasets", packet(d, &data)),
+                ("postamble", packet(d, "</xdp:xdp>")),
+            ]
+        })
+    };
+    assert_eq!(usual(ada), Some(0));
+    assert_eq!(usual("<xfa:data><form1><note>Call back</note></form1></xfa:data>"), Some(1));
+    assert_eq!(usual(""), Some(0), "a datasets packet without form data");
+    // A named packet that isn't a stream, or doesn't read, beside data that does.
+    assert_eq!(with(&|_| vec![("template", whole()), ("datasets", Object::Int(42))]), None);
+    assert_eq!(with(&|_| vec![("template", whole()), ("datasets", Object::Ref(pdfcraft_cos::ObjRef::new(900, 0)))]), None);
+    assert_eq!(with(&|d| vec![("template", whole()), ("datasets", packet(d, "<xfa:datasets>"))]), None);
+    // Another packet's datasets element comes first in the XDP: the fields are read from it, and
+    // Export Data writes the packet that is named.
+    let other = |first: &'static str, named: &'static str| {
+        with(&move |d: &mut Document| {
+            vec![
+                ("preamble", packet(d, open)),
+                ("template", packet(d, STATIC_TEMPLATE)),
+                ("config", packet(d, &datasets(first))),
+                ("datasets", packet(d, &datasets(named))),
+                ("postamble", packet(d, "</xdp:xdp>")),
+            ]
+        })
+    };
+    assert_eq!(other("<xfa:data/>", ada), None);
+    assert_eq!(other(ada, "<xfa:data><form1><note>Call back</note></form1></xfa:data>"), None);
+    // Two packets of the name: only the first is exported.
+    let twice = |d: &mut Document| {
+        vec![
+            ("preamble", packet(d, open)),
+            ("template", packet(d, STATIC_TEMPLATE)),
+            ("datasets", packet(d, &datasets(ada))),
+            ("datasets", packet(d, &datasets("<xfa:data><x>1</x></xfa:data>"))),
+            ("postamble", packet(d, "</xdp:xdp>")),
+        ]
+    };
+    assert_eq!(with(&twice), None);
+}
+
+/// A dynamic form is laid out when it has the mark PdfCraft leaves and a page the layout wrote:
+/// a mark of any other kind, or one left beside placeholder pages, keeps nothing worth having.
+#[test]
+fn a_form_is_laid_out_only_when_its_pages_show_it() {
+    let laid_out = |xdp: &str| {
+        let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+        render_into(&mut doc).unwrap();
+        set_acro(&mut doc, b"NeedsRendering", Object::Bool(true));
+        doc
+    };
+    let mark = |pages: i64| {
+        let mut d = Dict::new();
+        d.set(b"Pages".to_vec(), Object::Int(pages));
+        Object::Dict(d)
+    };
+    let mut doc = laid_out(&template(2));
     assert!(xfa_shape(&doc).is_some_and(|s| s.laid_out && s.strippable()));
-    for mark in [Object::Null, Object::Int(1)] {
-        let root = doc.root().unwrap();
-        doc.update_dict(root, |c| {
-            let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
-            acro.set(crate::pdf::LAYOUT_KEY.to_vec(), mark.clone());
-            acro.set(b"NeedsRendering".to_vec(), Object::Bool(true));
-            c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    for not_ours in [Object::Null, Object::Int(1), Object::Dict(Dict::new()), mark(0)] {
+        set_acro(&mut doc, crate::pdf::LAYOUT_KEY, not_ours.clone());
+        let shape = xfa_shape(&doc).unwrap();
+        assert!(!shape.laid_out && !shape.strippable(), "{not_ours:?}: {shape:?}");
+        assert!(existing_layout(&doc).is_none(), "{not_ours:?}");
+    }
+    // The mark, but the placeholder page: stripping would leave only that.
+    let mut stale = Document::open(Arc::new(shell(&template(2)))).unwrap();
+    set_acro(&mut stale, crate::pdf::LAYOUT_KEY, mark(1));
+    let shape = xfa_shape(&stale).unwrap();
+    assert!(!shape.laid_out && !shape.strippable(), "{shape:?}");
+
+    // A form of text alone, its page area unnamed: the page says it was laid out.
+    let bare = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea><contentArea w="7in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><draw w="2in" h="0.3in"><value><text>Hello</text></value></draw></subform></template></xdp:xdp>"#;
+    assert!(xfa_shape(&laid_out(bare)).is_some_and(|s| s.strippable()));
+
+    // A file laid out before pages were named shows it by its widgets, here down a page tree.
+    let mut old = laid_out(&template(2));
+    let root = old.root().unwrap();
+    let pages = old.get(root).as_dict().and_then(|c| c.get(b"Pages")).and_then(Object::as_ref).unwrap();
+    let kids = old.get(pages).as_dict().and_then(|p| p.get(b"Kids").map(|k| old.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap();
+    for k in kids.iter().filter_map(Object::as_ref) {
+        old.update_dict(k, |d| {
+            d.remove(crate::AREA_KEY);
         })
         .unwrap();
-        let shape = xfa_shape(&doc).unwrap();
-        assert!(!shape.laid_out && !shape.strippable(), "{mark:?}: {shape:?}");
-        assert!(existing_layout(&doc).is_none());
     }
+    let mut inner = Dict::new();
+    inner.set(b"Type".to_vec(), Object::name("Pages"));
+    inner.set(b"Kids".to_vec(), Object::Array(kids));
+    let inner = old.add(Object::Dict(inner));
+    // The tree's own node among its kids, as a broken file may have it: looked at once.
+    old.update_dict(pages, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(pages), Object::Ref(inner)]))).unwrap();
+    assert!(xfa_shape(&old).is_some_and(|s| s.strippable()));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use super::{
-    CLICK_KEY, DATE_KEY, Dict, Document, GROUPS, IMAGE_FIELD_KEY, LAYOUT_KEY, NODE_KEY, ObjRef, Object, PdfString, RELEVANT_KEY, SOM_KEY, XfaError,
-    js_action,
+    AREA_KEY, CLICK_KEY, DATE_KEY, Dict, Document, GROUPS, IMAGE_FIELD_KEY, LAYOUT_KEY, NODE_KEY, ObjRef, Object, PdfString, RELEVANT_KEY, SOM_KEY,
+    XfaError, js_action,
 };
 
 /// What laying a form out says when it took the usage rights off (see [`drop_usage_rights`]).
@@ -37,9 +37,6 @@ const MAX_GROUPS_SEARCHED: usize = 10_000;
 pub struct Stripped {
     /// The packets removed, by name (`template`, `datasets`, `config`, `signature`, …).
     pub packets: Vec<String>,
-    /// Data values in the datasets no field held (what the form's data had that its fields
-    /// didn't show); `None` when the template could not be read to tell.
-    pub unbound_data: Option<usize>,
     /// Buttons whose click ran an XFA script, and image fields: they do nothing from now on.
     pub script_buttons: usize,
     pub image_fields: usize,
@@ -67,15 +64,11 @@ impl Stripped {
     }
 
     /// [`Self::notes`] without the line about the packets: what the form lost that it doesn't
-    /// show (data, working buttons, layout, rights) or now holds differently, which a user
-    /// looking at the result would not notice.
+    /// show (working buttons, layout, rights) or now holds differently, which a user looking at
+    /// the result would not notice. The data no field held is told apart: see
+    /// [`crate::unheld_values`], to be asked before the fields or the XFA go.
     pub fn losses(&self) -> Vec<String> {
         let mut out = Vec::new();
-        match self.unbound_data {
-            Some(n) if n > 0 => out.push(format!("{n} value(s) the form's XFA data held that no field showed are gone with it")),
-            None => out.push("The template could not be read, so data the fields didn't show may be gone with the XFA".into()),
-            _ => {}
-        }
         if self.script_buttons + self.image_fields > 0 {
             out.push(format!("{} button(s) that ran XFA scripts and {} image field(s) do nothing now", self.script_buttons, self.image_fields));
         }
@@ -108,7 +101,8 @@ pub struct XfaShape {
     pub needs_rendering: bool,
     /// The AcroForm has fields of its own.
     pub has_fields: bool,
-    /// PdfCraft laid the form out (the layout mark is there).
+    /// PdfCraft laid the form out: the layout mark is there, and so is what it laid out, on a
+    /// page of the document.
     pub laid_out: bool,
 }
 
@@ -132,10 +126,61 @@ pub fn xfa_shape(doc: &Document) -> Option<XfaShape> {
     let bool_of = |v: Option<&Object>| matches!(v.map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true)));
     let needs_rendering = bool_of(catalog.get(b"NeedsRendering")) || bool_of(acro.get(b"NeedsRendering"));
     let has_fields = acro.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().map(|a| !a.is_empty())).unwrap_or(false);
-    // Laid out only when the mark is what `existing_layout` reads (a dictionary): a mark of any
-    // other kind (`null`, a number) is no layout, and the pages are still the placeholders.
-    let laid_out = acro.get(LAYOUT_KEY).is_some_and(|m| doc.resolve(m).as_dict().is_some());
+    // The mark alone doesn't show it: another program may have put the placeholder pages back, or
+    // kept the mark when it made the file anew.
+    let laid_out = acro.get(LAYOUT_KEY).is_some_and(|m| marked_pages(&doc.resolve(m)).is_some()) && shows_layout(doc, catalog);
     Some(XfaShape { needs_rendering, has_fields, laid_out })
+}
+
+/// How many pages a layout mark says were laid out, when it is one [`super::write_form`] leaves: a
+/// dictionary that counts at least one page. A mark of any other kind (`null`, a number, an empty
+/// dictionary) is no layout.
+fn marked_pages(mark: &Object) -> Option<usize> {
+    mark.as_dict()?.int(b"Pages").filter(|n| *n >= 1).map(|n| n.min(100_000) as usize)
+}
+
+/// Most page tree nodes and annotations looked at for what a layout wrote.
+const MAX_LAYOUT_SEARCHED: usize = 20_000;
+
+/// Whether a page of the document is one laying the form out wrote: it names its page area
+/// ([`AREA_KEY`]), or, in a file laid out before pages did, holds a widget with a SOM path (its
+/// own, or its radio group's).
+fn shows_layout(doc: &Document, catalog: &Dict) -> bool {
+    let mut left = MAX_LAYOUT_SEARCHED;
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = catalog.get(b"Pages").and_then(Object::as_ref).into_iter().collect();
+    let has_som = |d: &Dict| d.contains(SOM_KEY) || d.get(b"Parent").is_some_and(|p| doc.resolve(p).as_dict().is_some_and(|p| p.contains(SOM_KEY)));
+    while let Some(r) = todo.pop() {
+        if left == 0 {
+            return false;
+        }
+        left -= 1;
+        if !seen.insert(r) {
+            continue;
+        }
+        let node = doc.get(r);
+        let Some(node) = node.as_dict() else { continue };
+        if node.contains(AREA_KEY) {
+            return true;
+        }
+        let list = |key: &[u8]| {
+            node.get(key)
+                .map(|v| doc.resolve(v))
+                .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Object::as_ref).take(MAX_LAYOUT_SEARCHED).collect::<Vec<_>>()))
+        };
+        for a in list(b"Annots").unwrap_or_default() {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            if doc.get(a).as_dict().is_some_and(has_som) {
+                return true;
+            }
+        }
+        // The first page first: a form is laid out from there.
+        todo.extend(list(b"Kids").unwrap_or_default().into_iter().rev());
+    }
+    false
 }
 
 /// A field's values to write: the key (`/V` or `/DV`) and its new text.
@@ -209,9 +254,9 @@ const MAX_STRIP_FIELDS: usize = 1_000_000;
 /// all), `/NeedsRendering`, the layout mark, the overrides and Reader usage rights go, and
 /// the fields lose the private keys PdfCraft gave them. A flattened form (no fields left)
 /// becomes a plain PDF; one with its fields becomes a static form that Adobe's viewers no
-/// longer lay out again. What the packets held beyond the fields is counted in the report,
-/// so the user can be told; the caller decides whether the form is one to strip
-/// ([`XfaShape::strippable`]). A document without XFA is left as it is.
+/// longer lay out again. The report says what stopped working, so the user can be told (data no
+/// field held is asked for before: [`crate::unheld_values`]); the caller decides whether the form
+/// is one to strip ([`XfaShape::strippable`]). A document without XFA is left as it is.
 pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     let mut out = Stripped::default();
     let Some(root) = doc.root() else { return Ok(out) };
@@ -221,7 +266,6 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     let Some(mut acro) = doc.resolve(&acro_obj).as_dict().cloned() else { return Ok(out) };
     let Some(xfa) = acro.get(b"XFA").cloned() else { return Ok(out) };
     // What is about to go, while it can still be read.
-    out.unbound_data = unbound_data(doc);
     out.layout_warnings = existing_layout(doc).map(|r| r.warnings).unwrap_or_default();
     let mut streams: Vec<ObjRef> = Vec::new();
     match &*doc.resolve(&xfa) {
@@ -344,49 +388,6 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     Ok(out)
 }
 
-/// Values in the datasets that no field holds (leaf text nodes whose data path no field binds
-/// to). A field binds as reading its value takes it ([`crate::script::field_bindings`]): by its
-/// `/PCSom` when the layout wrote one, otherwise by its name, as a static form's fields do.
-/// `None` when the packets or the template can't be read, or the data can't be found in a
-/// datasets packet; `Some(0)` when the form has no datasets packet at all: nothing to lose.
-fn unbound_data(doc: &Document) -> Option<usize> {
-    let packets = crate::read_packets(doc).ok().flatten()?;
-    let Some(data) = crate::data::parse_datasets(&packets.xdp) else {
-        return without_datasets(doc, &packets.xdp).then_some(0);
-    };
-    let tpl = crate::script::template_of(doc).ok()?;
-    let bound: std::collections::HashSet<crate::data::DataPath> =
-        crate::script::field_bindings(doc).iter().map(|som| crate::data::data_path(&tpl, som)).collect();
-    fn walk(
-        n: &crate::data::DataNode,
-        path: &mut crate::data::DataPath,
-        bound: &std::collections::HashSet<crate::data::DataPath>,
-        count: &mut usize,
-        depth: usize,
-    ) {
-        if depth > 64 {
-            return;
-        }
-        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for c in &n.children {
-            let idx = seen.entry(c.name.as_str()).or_insert(0);
-            path.push((c.name.clone(), *idx));
-            *idx += 1;
-            if c.children.is_empty() {
-                if !c.text.trim().is_empty() && !bound.contains(path) {
-                    *count += 1;
-                }
-            } else {
-                walk(c, path, bound, count, depth + 1);
-            }
-            path.pop();
-        }
-    }
-    let mut count = 0;
-    walk(&data, &mut Vec::new(), &bound, &mut count, 0);
-    Some(count)
-}
-
 /// Take the usage rights (`/Perms /UR3`, or the older `/UR`) off a catalog, keeping the rest of
 /// `/Perms` (a certification's `/DocMDP`). They are signed over the form as it was: once its
 /// pages or fields change they are void, and a viewer may lock every field of a form whose
@@ -409,29 +410,13 @@ pub(super) fn drop_usage_rights(doc: &mut Document, catalog: &mut Dict) -> bool 
     true
 }
 
-/// Whether the form has no datasets packet: its XFA entry names none (as an array of packets)
-/// and its XDP reads and holds no datasets element. Assembling the XDP can leave a named packet
-/// out (an array without the XDP envelope keeps only the template), so the names are read too.
-fn without_datasets(doc: &Document, xdp: &str) -> bool {
-    let named = (|| {
-        let root = doc.root()?;
-        let catalog = doc.get(root);
-        let acro = doc.resolve(catalog.as_dict()?.get(b"AcroForm")?);
-        let xfa = doc.resolve(acro.as_dict()?.get(b"XFA")?);
-        Some(match &*xfa {
-            Object::Array(items) => items.iter().any(|i| doc.resolve(i).as_string().is_some_and(|s| s.to_text() == "datasets")),
-            _ => false,
-        })
-    })();
-    named == Some(false) && crate::data::xdp_without_datasets(xdp)
-}
-
 /// The layout a document already carries from an earlier pass, if any.
 pub fn existing_layout(doc: &Document) -> Option<crate::Report> {
     let root = doc.root()?;
     let catalog = doc.get(root);
     let acro = doc.resolve(catalog.as_dict()?.get(b"AcroForm")?);
     let mark = doc.resolve(acro.as_dict()?.get(LAYOUT_KEY)?);
+    let pages = marked_pages(&mark)?;
     let mark = mark.as_dict()?;
     let warnings = mark
         .get(b"Warnings")
@@ -442,12 +427,7 @@ pub fn existing_layout(doc: &Document) -> Option<crate::Report> {
         .filter_map(|w| w.as_string().map(|s| s.to_text()))
         .take(100)
         .collect();
-    Some(crate::Report {
-        pages: mark.int(b"Pages").unwrap_or(0).clamp(0, 100_000) as usize,
-        fields: mark.int(b"Fields").unwrap_or(0).clamp(0, 1_000_000) as usize,
-        template_bytes: 0,
-        warnings,
-    })
+    Some(crate::Report { pages, fields: mark.int(b"Fields").unwrap_or(0).clamp(0, 1_000_000) as usize, template_bytes: 0, warnings })
 }
 
 #[cfg(test)]
