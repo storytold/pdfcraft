@@ -1112,8 +1112,8 @@ pub(super) fn gap_is_crossed(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: u
 
 /// Whether one line above or below the pair `segs[p]`, `segs[s]` (within the same reach as [`gap_is_crossed`]) has text
 /// under both pieces and none in the middle half of the gap between them: a segment ending before the gap that
-/// overlaps `p`'s columns, and one starting after it that overlaps `s`'s, on one baseline, with no segment reaching
-/// across the gap on that baseline. That is a row of two columns; a justified line has its own gap elsewhere, and its
+/// overlaps `p`'s columns, and one starting after it that overlaps `s`'s, on one baseline, with no segment overlapping
+/// the middle half on that baseline. That is a row of two columns; a justified line has its own gap elsewhere, and its
 /// other words cross this one. The evidence has to come from one line: text left of the gap on the line above and text
 /// right of it on the line below show no gutter that either line has. One scan of the segments, which the caller has
 /// paid for, then a sort of the segments that matter, paid for here before it is made.
@@ -1134,7 +1134,7 @@ fn gutter_is_shown_empty(segs: &[Seg], p: usize, s: usize, work: &mut usize) -> 
         {
             continue;
         }
-        let flags = if sc.bbox[0] < left && sc.bbox[2] > right {
+        let flags = if sc.bbox[0] < x1 && sc.bbox[2] > x0 {
             [false, false, true]
         } else if sc.bbox[2] <= x0 && sc.bbox[2] > sp.bbox[0] {
             [true, false, false]
@@ -1156,8 +1156,9 @@ fn gutter_is_shown_empty(segs: &[Seg], p: usize, s: usize, work: &mut usize) -> 
     let tolerance = 0.2 * sp.h.min(ss.h);
     let mut i = 0;
     while i < shown.len() {
-        let mut found = [false; 3];
-        let first = shown[i].0;
+        // Consume the first item even when its baseline is non-finite.
+        let (first, mut found) = shown[i];
+        i += 1;
         while let Some(&(_, flags)) = shown.get(i).filter(|(b, _)| b - first < tolerance) {
             for (seen, flag) in found.iter_mut().zip(flags) {
                 *seen |= flag;

@@ -1980,6 +1980,44 @@ fn a_gutter_on_one_neighbouring_line_still_keeps_the_pieces_apart() {
     assert!(text.lines().all(|l| !(l.contains('a') && l.contains('b'))), "the gutter is joined:\n{text}");
 }
 
+#[test]
+fn middle_ink_on_a_neighbouring_row_does_not_veto_a_crossing() {
+    use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
+    let glyphs = [
+        g("a", 0.0, 100.0, 90.0),
+        g("b", 130.0, 100.0, 220.0),
+        g("c", 0.0, 112.0, 220.0),
+        g("L", 0.0, 86.0, 50.0),
+        g("R", 170.0, 86.0, 220.0),
+        // Only part of this piece is in the middle half (100..120).
+        g("M", 97.0, 86.0, 102.0),
+    ];
+    let segs: Vec<_> = glyphs.iter().enumerate().map(|(i, g)| Seg::new(Run { start: i, end: i + 1 }, g.rect, 10.0, g.rect[2])).collect();
+    let refs: Vec<_> = glyphs.iter().collect();
+    let mut work = CROSSING_WORK;
+    assert!(!gap_is_crossed(&segs[..5], &refs, 0, 1, &mut work), "the row above shows a gutter without its middle piece");
+    let mut work = CROSSING_WORK;
+    assert!(gap_is_crossed(&segs, &refs, 0, 1, &mut work), "the middle piece lets the crossing below count");
+}
+
+#[test]
+fn glyph_layout_advances_past_a_non_finite_neighbour_baseline() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let glyphs = vec![
+            g("a", 0.0, 100.0, 90.0),
+            g("b", 130.0, 100.0, 220.0),
+            g("c", 0.0, 112.0, 220.0),
+            // Finite endpoints, but their difference overflows and the derived baseline is infinite.
+            em_box("x", 80.0, -f32::MAX, 140.0, f32::MAX),
+        ];
+        tx.send(layout(glyphs).plain_text()).unwrap();
+    });
+    let text = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("glyph layout finishes");
+    assert!(text.lines().any(|l| l.contains('a') && l.contains('b')), "the justified line is split:\n{text}");
+    assert!(text.contains('x'), "the glyph with the non-finite baseline is kept");
+}
+
 /// The work [`gap_is_crossed`] spends is counted, and the check gives up (false, as before it existed) when the page's
 /// budget is gone: a long line over thousands of words that are far apart must not make every pair of the row scan it.
 #[test]
