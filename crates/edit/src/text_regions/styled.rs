@@ -2378,12 +2378,23 @@ fn same_state(a: &TextState, b: &TextState) -> bool {
     placed(a) == placed(b)
 }
 
+/// Whether two font resource names draw with the same underlying font object.
+fn same_font_resource(fonts: &Dict, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fonts.get(a.as_bytes()).and_then(|font| font.as_ref()), fonts.get(b.as_bytes()).and_then(|font| font.as_ref())) {
+        (Some(ra), Some(rb)) => ra == rb,
+        _ => false,
+    }
+}
+
 /// Two source runs drawn alike: one resource at one size, in one text and graphics state, colour and
 /// orientation. Only their position differs, which the layout replaces.
-fn same_drawing(a: &TextLine, b: &TextLine) -> bool {
+fn same_drawing(fonts: &Dict, a: &TextLine, b: &TextLine) -> bool {
     let linear = |line: &TextLine| Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
     let (la, lb) = (linear(a), linear(b));
-    a.font == b.font
+    same_font_resource(fonts, &a.font, &b.font)
         && a.base_font == b.base_font
         && a.size == b.size
         && a.bold == b.bold
@@ -2400,6 +2411,7 @@ fn same_drawing(a: &TextLine, b: &TextLine) -> bool {
 /// break (it always starts a new output row). Runs that differ in any drawing property stay apart,
 /// and `validate_contextual_rows` still refuses a row mixing them.
 fn coalesce_contextual_sources(
+    fonts: &Dict,
     lines: &[TextLine],
     draft: &str,
     sources: Vec<(std::ops::Range<usize>, usize)>,
@@ -2419,7 +2431,7 @@ fn coalesce_contextual_sources(
                 && !draft.get(prev.clone()).is_some_and(|text| text.ends_with(row_break))
                 && !draft.get(next.clone()).is_some_and(|text| text.starts_with(row_break))
                 && (sources[start].1 == next_source
-                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(a, b)));
+                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b)));
             if !joinable {
                 break;
             }
@@ -2623,12 +2635,22 @@ fn base_styled_sources(
             calibration.get(index, font)
         }
     };
-    #[derive(PartialEq, Eq)]
     enum BaseFace<'a> {
         BundledOutline,
         Program(&'a str),
-        Resource(&'a str),
+        Resource(&'a str, Option<pdfcraft_cos::ObjRef>),
     }
+    impl PartialEq for BaseFace<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            match (self, other) {
+                (Self::BundledOutline, Self::BundledOutline) => true,
+                (Self::Program(a), Self::Program(b)) => a == b,
+                (Self::Resource(a, ao), Self::Resource(b, bo)) => a == b || (ao.is_some() && ao == bo),
+                _ => false,
+            }
+        }
+    }
+    impl Eq for BaseFace<'_> {}
     // Aliases are draft-only per-source names: compare the face or resource each source
     // actually draws with, not the alias names themselves.
     let base_faces: HashMap<usize, BaseFace<'_>> = base_font_choices
@@ -2639,7 +2661,7 @@ fn base_styled_sources(
             } else if let Some(program) = base_thai.program.get(name) {
                 BaseFace::Program(program.as_str())
             } else {
-                BaseFace::Resource(name.as_str())
+                BaseFace::Resource(name.as_str(), fonts.get(name.as_bytes()).and_then(|font| font.as_ref()))
             };
             (index, face)
         })
@@ -2648,7 +2670,7 @@ fn base_styled_sources(
     chosen.sort_unstable();
     chosen.dedup();
     let factors: HashMap<usize, f64> = chosen.into_iter().map(|index| (index, effective_factor(index))).collect();
-    Ok(coalesce_contextual_sources(lines, draft, base, |previous, next| {
+    Ok(coalesce_contextual_sources(&fonts, lines, draft, base, |previous, next| {
         (factors.get(&previous).copied().unwrap_or(1.0) - factors.get(&next).copied().unwrap_or(1.0)).abs() <= 1e-9
             && base_faces.get(&previous) == base_faces.get(&next)
     }))

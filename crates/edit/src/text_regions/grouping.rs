@@ -432,7 +432,6 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // the larger row is not (a heading's space after it). Joining them let an edit of the
             // heading rewrite every body line under it. Rows that keep one step, such as a
             // centred title over its subtitle, still form one region.
-            let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
             // Rows in one marked paragraph region (`/P`) stay one paragraph even when a
             // reflowed row holds only a small run of another family, which the geometry check
@@ -442,7 +441,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // before. The vertical gap check still applies: a rewrite's rows are separated by a
             // real row step, so tight overlapping rows do not join through the markers alone.
             let rewritten_region = same_region && (prev.soft_break || first.soft_break || prev.hard_break || first.hard_break);
-            !heading_above
+            let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
+            // A marked rewrite region keeps its rows even when reflow isolates a larger run
+            // before a typed break; unmarked source headings still split as before.
+            !(heading_above && !rewritten_region)
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
