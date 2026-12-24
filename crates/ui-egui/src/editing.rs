@@ -94,6 +94,15 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     }
 }
 
+/// Drop paragraph and added-item references whose page slot may now hold another page. An editor
+/// with unsaved typing is kept so the user's text is not lost.
+fn clear_page_list_references(view: &mut crate::DocView) {
+    if view.session.line_editor.as_ref().is_some_and(|editor| !editor.has_changes()) {
+        view.session.line_editor = None;
+    }
+    view.session.content.selected = None;
+}
+
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
 /// is the page's annotations before a delete or a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
@@ -107,22 +116,26 @@ fn select_after_edit(
 ) {
     match edit {
         Edit::MovePages { pages, to } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, 0);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let to = (*to).min(info.pages.len() - n);
             view.select_pages(&(to..to + n).collect::<Vec<_>>());
         }
         Edit::DuplicatePages { pages, at: Some(at) } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, *at);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
         Edit::InsertBlankPage { at, .. } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
         Edit::DeletePages { pages } => {
+            clear_page_list_references(view);
             if let Some(&first) = pages.iter().min() {
                 clear_shifted_page_comment_state(view, first);
             }
