@@ -109,3 +109,14 @@ fn run_script_report_exits_0_when_ok_and_1_when_a_step_fails() {
     assert_eq!(report["steps"][0]["status"], "ok", "{report}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn batch_metadata_follows_conversion() {
+    let dir = workdir("batch-metadata");
+    std::fs::write(dir.join("page.txt"), "Memo").unwrap();
+    let output = batch(&dir, &["page.txt", "--steps", "convert,metadata", "--metadata", r#"{"Subject":"Review"}"#, "--out-dir", "out"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(reported(&output)["files"][0]["steps"][1]["step"], "metadata");
+    assert!(dir.join("out/page.pdf").is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
