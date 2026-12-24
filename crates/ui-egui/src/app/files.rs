@@ -674,7 +674,7 @@ impl PdfCraftApp {
 
     /// Windows: the Mark-of-the-Web for files made from document `id` (#9118): the zone it recorded
     /// (#7888), or the one its own file has now. `None` for a local document, whose files stay
-    /// local, and off Windows. Read it before asking where to write: the picker doesn't stop the
+    /// local, off Windows, and when an agent's folders refuse a read of the file. Read it before asking where to write: the picker doesn't stop the
     /// app, and the document may close or be saved elsewhere before the answer comes.
     pub(crate) fn output_zone(&self, id: DocId) -> Option<Vec<u8>> {
         if let Some(zone) = self.attachment_zones.get(&id) {
@@ -682,8 +682,12 @@ impl PdfCraftApp {
         }
         #[cfg(windows)]
         {
-            let path = self.session.get(id)?.path.as_deref()?;
-            pdfcraft_platform::zone::read_zone(std::path::Path::new(path))
+            let path = std::path::Path::new(self.session.get(id)?.path.as_deref()?);
+            // Reading the file's stream is a fresh read of it: an agent in the open window may
+            // make files from a tab whose file lies outside its read folder, but not read that
+            // file's zone, so a refused read gives no zone.
+            crate::agent_scope::check(path, crate::agent_scope::FileUse::Read).ok()?;
+            pdfcraft_platform::zone::read_zone(path)
         }
         #[cfg(not(windows))]
         {
