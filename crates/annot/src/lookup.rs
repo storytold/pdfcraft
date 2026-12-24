@@ -69,6 +69,52 @@ impl Iterator for PageWalk<'_> {
     }
 }
 
+/// The clockwise rotation (0, 90, 180 or 270) pages are displayed with, as the renderer reads it:
+/// a page's own `/Rotate` if that is an integer (a null or other value counts as missing), else
+/// the nearest ancestor's (ISO 32000-2 §7.7.3.4); one that isn't a multiple of 90 counts as 0. The
+/// `/Parent` chain is followed to any depth and stops at a loop; each node is read once across
+/// all the pages asked about, so the work stays linear in the page tree.
+pub(crate) struct PageRotations<'a> {
+    doc: &'a Document,
+    /// The `/Rotate` each node already visited has, own or inherited.
+    known: std::collections::HashMap<ObjRef, Option<i64>>,
+}
+
+impl<'a> PageRotations<'a> {
+    pub(crate) fn new(doc: &'a Document) -> Self {
+        Self { doc, known: Default::default() }
+    }
+
+    pub(crate) fn of(&mut self, page: ObjRef) -> i64 {
+        let mut chain = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut found = None;
+        let mut at = Some(page);
+        while let Some(node) = at {
+            if let Some(known) = self.known.get(&node) {
+                found = *known;
+                break;
+            }
+            if !seen.insert(node) {
+                break;
+            }
+            let obj = self.doc.get(node);
+            let Some(d) = obj.as_dict() else { break };
+            chain.push(node);
+            if let Some(turn) = d.get(b"Rotate").and_then(|o| self.doc.resolve(o).as_int()) {
+                found = Some(turn);
+                break;
+            }
+            at = d.reference(b"Parent");
+        }
+        for node in chain {
+            self.known.insert(node, found);
+        }
+        let turn = found.unwrap_or(0).rem_euclid(360);
+        if turn % 90 == 0 { turn } else { 0 }
+    }
+}
+
 pub(crate) fn page_ref(doc: &Document, page: usize) -> Result<ObjRef, AnnotError> {
     page_refs(doc)?.get(page).copied().ok_or(AnnotError::NoSuchPage(page))
 }

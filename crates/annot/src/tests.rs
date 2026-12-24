@@ -1044,6 +1044,53 @@ fn a_circle_touching_its_text_box_keeps_following_its_text() {
     assert!(rd(&doc).iter().all(|x| *x >= 0.0), "{:?}", rd(&doc));
 }
 
+/// A page's displayed turn is its own `/Rotate` or the nearest ancestor's, however deep the page
+/// tree: a null (or other non-integer) own `/Rotate` is no turn of its own, one that isn't a
+/// multiple of 90 counts as 0, and a loop in `/Parent` ends the search.
+#[test]
+fn a_pages_turn_is_read_from_its_own_or_an_ancestors_rotate_at_any_depth() {
+    let depth = 200;
+    // 1 catalog, 2 the root (/Rotate 90), 3..3+depth a chain of Pages nodes under it, then pages.
+    let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
+    objs.push("<< /Type /Pages /Kids [3 0 R] /Count 5 /MediaBox [0 0 300 300] /Rotate 90 >>".into());
+    for level in 0..depth {
+        let kids = if level + 1 < depth {
+            format!("{} 0 R", 4 + level)
+        } else {
+            (3 + depth..8 + depth).map(|n| format!("{n} 0 R")).collect::<Vec<_>>().join(" ")
+        };
+        objs.push(format!("<< /Type /Pages /Parent {} 0 R /Kids [{kids}] /Count 5 >>", 2 + level));
+    }
+    let last = 2 + depth;
+    for own in ["", "/Rotate null", "/Rotate 180", "/Rotate 45", "/Rotate /Left"] {
+        objs.push(format!("<< /Type /Page /Parent {last} 0 R {own} >>"));
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let doc = Document::open(Arc::new(out)).expect("opens");
+    let mut turns = lookup::PageRotations::new(&doc);
+    let got: Vec<i64> = page_refs(&doc).unwrap().iter().map(|p| turns.of(*p)).collect();
+    // Inherited from the root 200 levels up; null and a name are no turn of their own; 45 is none.
+    assert_eq!(got, [90, 90, 180, 0, 90]);
+
+    // A loop of parents ends the search, with no turn.
+    let mut looped = fixture();
+    let page = page_refs(&looped).unwrap()[0];
+    let node = ObjRef::new(2, 0);
+    looped.update_dict(node, |d| d.set(b"Parent".to_vec(), Object::Ref(page))).unwrap();
+    assert_eq!(lookup::PageRotations::new(&looped).of(page), 0);
+}
+
 /// On a page turned a quarter, typed text is laid out as the page is shown (`/PCTextRotate`), and a
 /// circle made with it goes around the text as shown: as large as around the same text on an
 /// upright page. (Made before the turn was set, its text wrapped at the box's displayed height and
