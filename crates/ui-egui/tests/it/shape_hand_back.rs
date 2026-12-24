@@ -379,3 +379,31 @@ fn a_shape_taken_right_after_it_is_drawn_is_drawn_where_it_goes_in_every_frame()
         check(&mut h, goes(by), "the page drawn again");
     }
 }
+
+/// The hand-back says the new comment is selected only when it is: a creation applied in a batch with another edit
+/// leaves nothing selected, and the hand-back says only that the tool is Select.
+#[test]
+fn the_hand_back_says_the_new_comment_is_selected_only_when_it_is() {
+    let _gpu = crate::gpu();
+    let mut h = harness(CommentTool::Rectangle, false);
+    let style = h.state().comment_prefs.style(CommentTool::Rectangle);
+    let new = |rect| {
+        let shape = pdfcraft_engine::Shape::Rectangle { rect };
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style: style.clone(),
+            contents: String::new(),
+            author: "Tester".into(),
+        })
+    };
+    h.state_mut().views[0].session.comments.tool_done = true;
+    let batch = pdfcraft_engine::Edit::Batch { label: "Comments".into(), edits: vec![new([20.0, 20.0, 60.0, 60.0]), new([80.0, 20.0, 120.0, 60.0])] };
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, batch));
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "the tool hands back");
+    assert!(h.state().views[0].session.comments.selection().is_empty(), "the batch leaves nothing selected");
+    assert!(h.query_by_label("Back to the Select tool").is_some(), "the hand-back is announced");
+    assert!(h.query_by_label("Back to the Select tool. The new comment is selected").is_none(), "without claiming a selection");
+}

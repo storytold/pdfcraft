@@ -95,7 +95,8 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
 }
 
 /// After a note, text box or shape that hands the tool back (`CommentView::tool_done`), back to Select unless `pinned`
-/// keeps the tool. A shape's hand-back is announced: the tool changes away from where the person is looking.
+/// keeps the tool. A shape's hand-back is announced: the tool changes away from where the person is looking. It runs
+/// after the selection followed the edit, so it says the new comment is selected only when it is.
 fn hand_back(ctx: &egui::Context, view: &mut crate::DocView, tool: &mut crate::QuickTool, pinned: bool) {
     if !std::mem::take(&mut view.session.comments.tool_done) || pinned || *tool == crate::QuickTool::Select {
         return;
@@ -104,7 +105,12 @@ fn hand_back(ctx: &egui::Context, view: &mut crate::DocView, tool: &mut crate::Q
     *tool = crate::QuickTool::Select;
     if shape {
         use craft::ui::runtime::access::{Politeness, announce};
-        announce(ctx, tl!("Back to the Select tool. The new comment is selected").to_owned(), Politeness::Polite);
+        let said = if view.session.comments.primary().is_some() {
+            tl!("Back to the Select tool. The new comment is selected")
+        } else {
+            tl!("Back to the Select tool")
+        };
+        announce(ctx, said.to_owned(), Politeness::Polite);
     }
 }
 

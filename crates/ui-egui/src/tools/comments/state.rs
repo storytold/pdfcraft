@@ -99,8 +99,9 @@ impl Settling {
                     .iter()
                     .fold([first[0], first[1], first[0], first[1]], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
                 let to = [new[0] + inner[0] - old[0], new[1] + inner[1] - old[1], new[2] - (old[2] - inner[2]), new[3] - (old[3] - inner[3])];
+                // An axis with no extent (a straight stroke) is centred, as the engine does (`pdfcraft_annot`).
                 let scale = |v: f64, from: (f64, f64), to: (f64, f64)| {
-                    if from.1 > from.0 { to.0 + (v - from.0) * (to.1 - to.0) / (from.1 - from.0) } else { to.0 }
+                    if from.1 > from.0 { to.0 + (v - from.0) * (to.1 - to.0) / (from.1 - from.0) } else { (to.0 + to.1) / 2.0 }
                 };
                 for p in &mut self.points {
                     *p = [scale(p[0], (inner[0], inner[2]), (to[0], to[2])), scale(p[1], (inner[1], inner[3]), (to[1], to[3]))];
@@ -115,20 +116,6 @@ impl Settling {
             }
             _ => None,
         }
-    }
-
-    /// Where the drawing is once `edit`, which may be a batch of moves, resizes and reshapes, is applied.
-    pub(crate) fn after(&self, edit: &Edit) -> Settling {
-        let mut s = self.clone();
-        match edit {
-            Edit::Batch { edits, .. } => edits.iter().for_each(|e| {
-                s.follow(e);
-            }),
-            e => {
-                s.follow(e);
-            }
-        }
-        s
     }
 }
 
