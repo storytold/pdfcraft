@@ -599,9 +599,11 @@ fn keep_blanks_out_of_words(glyphs: &[&TextGlyph], sc: &mut Scratch) {
     if !drawn_over || sc.placed.iter().any(|&i| glyphs.get(i).is_some_and(|g| g.text.chars().any(is_rtl))) {
         return;
     }
-    // Whether glyph `i` starts less than a word gap from the word that ends with glyph `last` at `right`.
+    // Whether glyph `i` starts less than a word gap from the word that ends with glyph `last` at `right`. The height is
+    // that of the letter `last` rides on: a riding mark's box is no measure of the letter.
+    let anchor = &sc.anchor;
     let near = |last: usize, i: usize, right: f32| {
-        let (Some(p), Some(g)) = (glyphs.get(last), glyphs.get(i)) else { return false };
+        let (Some(p), Some(g)) = (glyphs.get(anchor_of(anchor, last)), glyphs.get(i)) else { return false };
         let h = (p.rect[3] - p.rect[1]).min(g.rect[3] - g.rect[1]).max(0.1);
         g.rect[0] - right <= WORD_GAP * h
     };

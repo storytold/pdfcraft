@@ -4534,5 +4534,5 @@ fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
     assert_eq!(text(next_out), " Age 31");
     let marked = vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("\u{301}", 8.0, 10.0, 13.0), g("b", 6.0, 10.0, 12.0)];
     let marked = text(marked);
-    assert!(marked.contains("a\u{301}"), "{marked:?}");
+    assert_eq!(marked, " a\u{301}b");
 }
