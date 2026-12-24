@@ -521,12 +521,7 @@ impl Preview {
         // raster is drawn with left it. The page under that place must be laid there, or the raster
         // shows the comment there too: until it is rendered, the preview isn't shown, and the
         // comment shows once, where the page has it.
-        let current_revision = (cx.revision)(page);
-        let at = self
-            .later
-            .iter()
-            .rposition(|l| l.revision.is_some() && l.revision == self.seen)
-            .or_else(|| (self.seen == Some(current_revision)).then(|| self.later.len().checked_sub(1)).flatten());
+        let at = self.later.iter().rposition(|l| l.revision.is_some() && l.revision == self.seen);
         let covered = match at {
             Some(n) => self.later[n].under.pixels.is_some(),
             None => self.under.pixels.is_some(),
