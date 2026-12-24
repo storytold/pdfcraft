@@ -494,6 +494,7 @@ pub(crate) struct ClipPath {
     active: bool,
     points: Option<Polygon>,
     pending: bool,
+    closed: bool,
 }
 impl ClipPath {
     /// Accumulate a supported path in user space and apply pending clipping when a path-ending
@@ -514,6 +515,7 @@ impl ClipPath {
                     op.nums::<4>().map(|[x, y, w, h]| rectangle(ctm, [x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]))
                 };
                 self.active = true;
+                self.closed = true; // re closes its subpath.
             }
             b"m" => {
                 self.points = if self.active {
@@ -525,9 +527,20 @@ impl ClipPath {
                     })
                 };
                 self.active = true;
+                self.closed = false;
+            }
+            b"h" => {
+                if !self.active {
+                    self.points = None;
+                }
+                self.closed = true;
             }
             b"l" => {
-                if let Some(p) = &mut self.points {
+                if self.closed {
+                    // After closure the current point returns to the subpath start;
+                    // a continued segment is not the previous open polygon.
+                    self.points = None;
+                } else if let Some(p) = &mut self.points {
                     if p.len() >= 5 {
                         self.points = None;
                     } else if let Some([x, y]) = op.nums::<2>() {
@@ -600,6 +613,27 @@ mod tests {
         assert_eq!(budget.clip_work_left, 0);
         assert!(matches!(budget.clip_tile(tile, &clip), Err(crate::AuditError::Image(reason))
             if reason == "image clipping work bound exceeded"));
+    }
+
+    #[test]
+    fn clipping_path_accepts_terminal_closure_but_not_continuation() {
+        use super::{ClipPath, State};
+        use pdfcraft_content::parse;
+        let observe = |content: &[u8]| {
+            let mut path = ClipPath::default();
+            let mut state = State::default();
+            for op in &parse(content).ops {
+                path.observe(op, Matrix::IDENTITY, &mut state);
+            }
+            state
+        };
+        let closed = observe(b"0 0 m 10 0 l 10 10 l h W n");
+        assert!(!closed.unknown && closed.clip.is_some());
+        // Continued closed subpaths need geometry analysis that the simple
+        // convex clip reader does not support.
+        for content in [b"0 0 m 10 0 l 10 10 l h 0 10 l W n".as_slice(), b"0 0 10 10 re 0 0 l W n"] {
+            assert!(observe(content).unknown);
+        }
     }
 
     #[test]

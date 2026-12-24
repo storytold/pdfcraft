@@ -46,7 +46,13 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
 fn finish_audit(path: &str, incomplete: Option<String>, count: usize, report: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
     let failure =
         incomplete.map(|reason| format!("{path}: {reason}")).or_else(|| (count > 0).then(|| format!("audit: {count} faux redaction(s) found")));
-    super::run::terminal_output(failure, report)
+    // A standalone audit promises a delivered report even when no findings
+    // are present. Do not let the generic CLI BrokenPipe rule turn a missing
+    // audit report into success. Known audit failures retain their diagnostic.
+    super::run::terminal_output(failure, report).map_err(|error| match error {
+        CliError::Stdout(_) => CliError::Message(error.to_string()),
+        error => error,
+    })
 }
 
 #[cfg(test)]
@@ -62,6 +68,14 @@ fn incomplete_audit_keeps_its_diagnostic_when_report_fails() {
     }
     assert!(matches!(finish_audit("example.pdf", None, 1, writer), Err(CliError::Message(_))));
     assert!(matches!(finish_audit("example.pdf", None, 0, renderer), Err(CliError::Message(message)) if message == "injected renderer error"));
+}
+
+#[cfg(test)]
+#[test]
+fn clean_audit_report_delivery_failure_is_not_success() {
+    let writer = || Err(CliError::Stdout(std::io::ErrorKind::BrokenPipe.into()));
+    assert!(matches!(finish_audit("example.pdf", None, 0, writer), Err(CliError::Message(message)) if message.contains("stdout")));
+    assert!(finish_audit("example.pdf", None, 0, || Ok(())).is_ok());
 }
 
 /// Child-process body for `check`: prints one JSON line.

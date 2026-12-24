@@ -2710,3 +2710,21 @@ fn clipping_work_refusal_keeps_existing_cover_and_incomplete_diagnostic() {
     assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
     assert_eq!(error.as_deref(), Some("image clipping work bound exceeded"));
 }
+
+#[test]
+fn later_unreadable_form_keeps_earlier_page_findings() {
+    // A normal two-page fixture; the second has an unsupported form stream
+    // filter. No large data or work exhaustion is needed.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f");
+    b.add(FONT);
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /Fm 8 0 R >> >> >>");
+    b.add_stream(b"/Fm Do");
+    b.add_stream_with(b"0 g 30 30 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter /DCTDecode");
+    let result = audit_redactions(&open(b.build()));
+    assert!(matches!(result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].page == 0));
+}

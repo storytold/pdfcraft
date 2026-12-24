@@ -574,7 +574,7 @@ struct ImageAudit {
     budget: image::Budget,
     seen: bool,
     form_text: bool,
-    form_decode_refused: bool,
+    form_decode_failed: bool,
     error: Option<String>,
 }
 
@@ -1000,10 +1000,9 @@ impl<'a> Walker<'a> {
             return Err(AuditError::TooManyForms);
         }
         // A form stream that cannot be decoded fails the audit: it might hide a cover.
-        let refusals = self.budget.refused();
         let data = self.budget.decode_strict(self.doc, stream).inspect_err(|_| {
             if let Some(images) = &mut self.images {
-                images.form_decode_refused = self.budget.refused() > refusals;
+                images.form_decode_failed = true;
             }
         })?;
         // The XObject matrix maps form space into the user space active at `Do`.
@@ -1534,9 +1533,16 @@ pub(super) fn filled_rects_with_context(
         (reader.skipped() == 0 && reader.ambiguous_images() == 0).then_some(op)
     });
     if let Err(error) = w.walk_ops(prefix, &mut gs, &mut stack, &resources, 0, None) {
-        // A shared decode refusal ends this walk. Preserve the existing diagnostic and the
-        // covers already established, but never attempt traversal beyond the refusal.
-        if w.images.as_ref().is_some_and(|images| images.form_decode_refused && (images.error.is_some() || !w.out.is_empty())) {
+        // A failed Form decode ends this walk. Retain the confirmed prefix and the first
+        // diagnostic, without resuming traversal. If this page established neither, return
+        // the incomplete image-audit error so the caller can still retain earlier pages.
+        // Leave unrelated walk failures unchanged.
+        if let Some(images) = w.images.as_ref()
+            && images.form_decode_failed
+        {
+            if images.error.is_none() && w.out.is_empty() {
+                return Err(AuditError::Image(error.to_string()));
+            }
             w.record_image_error(error.to_string());
         } else {
             return Err(error);
