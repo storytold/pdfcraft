@@ -669,7 +669,11 @@ impl Session {
             }
             used += size;
         }
-        self.split_indexed(&extractor, n, &pdfcraft_organize::SplitBy::Before(cuts))
+        // Estimates consume destination scans. Release their index before giving
+        // the final output its own bounded scan allowance.
+        drop(extractor);
+        let output = pdfcraft_organize::Extractor::new(src)?;
+        self.split_indexed(&output, n, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
     /// The document's object model, for copying its pages out: refused when its page tree is not

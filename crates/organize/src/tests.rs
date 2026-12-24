@@ -1958,6 +1958,20 @@ fn named_destinations_are_resolved_to_the_copies() {
 }
 
 #[test]
+fn copied_local_views_resolve_indirect_mode_and_coordinates() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let mode = source.add(Object::name("FitH"));
+    let top = source.add(Object::Int(123));
+    let mut links = annots(&source, 0);
+    links[0].set(b"Dest".to_vec(), Object::Array(vec![Object::Ref(ps[1].obj), Object::Ref(mode), Object::Ref(top)]));
+    source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    let expected = Object::Array(vec![Object::Ref(pages(&out).unwrap()[1].obj), Object::name("FitH"), Object::Int(123)]);
+    assert_eq!(annots(&out, 0)[0].get(b"Dest"), Some(&expected));
+}
+
+#[test]
 fn legacy_only_local_strings_are_resolved_without_substituting_a_modern_target() {
     let mut source = doc_c();
     let target_page = pages(&source).unwrap()[1].obj;
@@ -2138,13 +2152,13 @@ fn split_and_size_planning_reuse_the_source_destination_scan() {
     assert!(copied_destination(&parts[0], b"chap2", false).is_none());
     assert_eq!(copied_destination(&parts[1], b"chap2", false).unwrap()[0], Object::Ref(pages(&parts[1]).unwrap()[0].obj));
 
-    // The engine first asks for the per-page size estimates and then asks for the planned part.
+    // Reusing an extractor within a phase must not rescan an indexed catalog.
     let extractor = Extractor::new(&source).unwrap();
     assert_eq!(crate::import::take_destination_visits(), 1);
     extractor.extract(&[0]).unwrap();
     extractor.extract(&[1]).unwrap();
     let planned = extractor.extract(&[0, 1]).unwrap();
-    assert_eq!(crate::import::take_destination_visits(), 0, "estimates and final parts use the same source index");
+    assert_eq!(crate::import::take_destination_visits(), 0, "selections on one extractor share its source index");
     assert_eq!(copied_destination(&planned, b"chap2", false).unwrap()[0], Object::Ref(pages(&planned).unwrap()[1].obj));
 }
 

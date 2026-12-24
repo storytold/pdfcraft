@@ -223,13 +223,7 @@ impl<'a> Copier<'a> {
             Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes, false)?, depth + 1),
             Object::Ref(_) => self.map_dest_depth(&self.src.resolve(dest), depth + 1),
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
-            Object::Array(a) => {
-                let page = a.first()?.as_ref()?;
-                let new_page = *self.pages.get(&page)?;
-                let mut a = a.clone();
-                a[0] = Object::Ref(new_page);
-                Some(Object::Array(a))
-            }
+            Object::Array(_) => super::destinations::copied_view(self.src, dest, &self.pages),
             _ => None,
         }
     }
