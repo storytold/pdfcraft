@@ -55,7 +55,7 @@ fn valid_polygon(p: &[Point]) -> bool {
 
 /// Clip `p` against a counterclockwise convex polygon; fewer than three clip vertices is empty.
 fn intersection(mut p: Polygon, clip: &[Point]) -> Polygon {
-    if clip.len() < 3 {
+    if clip.len() < 3 || signed_area(clip) == 0.0 {
         return Vec::new();
     }
     for (&a, &b) in clip.iter().zip(clip.iter().cycle().skip(1)).take(clip.len()) {
@@ -554,7 +554,15 @@ impl ClipPath {
 
 #[cfg(test)]
 mod tests {
-    use super::Samples;
+    use super::{Samples, intersection, rectangle};
+    use pdfcraft_content::Matrix;
+
+    #[test]
+    fn zero_area_clip_does_not_reopen_the_previous_polygon() {
+        let page = rectangle(Matrix::IDENTITY, [0.0, 0.0, 100.0, 100.0]);
+        let point = rectangle(Matrix::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
+        assert!(intersection(page, &point).is_empty());
+    }
 
     #[test]
     fn inverted_decode_preserves_order_even_when_the_range_overflows() {

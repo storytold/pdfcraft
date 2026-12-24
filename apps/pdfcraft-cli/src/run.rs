@@ -103,8 +103,16 @@ fn run_script_report(auto: &mut pdfcraft_automation::Automation, steps: &[serde_
         }
     }
     let document = serde_json::json!({ "ok": failure.is_none(), "steps": report });
-    stdout_line(format_args!("{}", serde_json::to_string_pretty(&document).unwrap_or_default()))?;
-    failure.map_or(Ok(()), |message| Err(CliError::Message(message)))
+    terminal_output(failure, || stdout_line(format_args!("{}", serde_json::to_string_pretty(&document).unwrap_or_default())))
+}
+
+/// A failed tool remains failed even when the result channel cannot receive its output.
+fn terminal_output(failure: Option<String>, write: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
+    let output = write();
+    match failure {
+        Some(message) => Err(CliError::Message(message)),
+        None => output,
+    }
 }
 
 fn report_failure(step: usize, tool: Option<&str>, message: &str, partial: Option<serde_json::Value>) -> serde_json::Value {
@@ -126,15 +134,26 @@ fn script_report_keeps_partial_data_out_of_the_error_field() {
     assert_eq!(entry["partial_result"], result);
 }
 
+#[cfg(test)]
+#[test]
+fn terminal_output_keeps_tool_failure_when_writer_fails() {
+    let closed = || Err(CliError::Stdout(std::io::ErrorKind::BrokenPipe.into()));
+    for message in ["incomplete audit", "step 2 (doc_audit_redactions): incomplete audit"] {
+        assert!(matches!(terminal_output(Some(message.into()), closed), Err(CliError::Message(reason)) if reason == message));
+        assert!(matches!(terminal_output(Some(message.into()), || Ok(())), Err(CliError::Message(reason)) if reason == message));
+    }
+    assert!(matches!(terminal_output(None, closed), Err(CliError::Stdout(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
+}
+
 fn run_tool(auto: &mut pdfcraft_automation::Automation, tool: &str, args: &serde_json::Value, out: Option<&str>) -> Result<(), CliError> {
     match auto.call(tool, args) {
         Ok(content) => print_output(auto, content, out),
-        Err(error) => {
+        Err(error) => terminal_output(Some(error.to_string()), || {
             if let Some(partial) = error.partial_result() {
                 stdout_line(format_args!("{}", serde_json::to_string_pretty(partial).unwrap_or_default()))?;
             }
-            Err(CliError::Message(error.to_string()))
-        }
+            Ok(())
+        }),
     }
 }
 

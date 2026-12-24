@@ -574,6 +574,7 @@ struct ImageAudit {
     budget: image::Budget,
     seen: bool,
     form_text: bool,
+    form_decode_refused: bool,
     error: Option<String>,
 }
 
@@ -999,7 +1000,12 @@ impl<'a> Walker<'a> {
             return Err(AuditError::TooManyForms);
         }
         // A form stream that cannot be decoded fails the audit: it might hide a cover.
-        let data = self.budget.decode_strict(self.doc, stream)?;
+        let refusals = self.budget.refused();
+        let data = self.budget.decode_strict(self.doc, stream).inspect_err(|_| {
+            if let Some(images) = &mut self.images {
+                images.form_decode_refused = self.budget.refused() > refusals;
+            }
+        })?;
         // The XObject matrix maps form space into the user space active at `Do`.
         let mut sub_gs = gs.clone();
         sub_gs.ctm = matrix.then(&gs.ctm);
@@ -1526,7 +1532,15 @@ pub(super) fn filled_rects_with_context(
         let op = reader.next()?;
         (reader.skipped() == 0 && reader.ambiguous_images() == 0).then_some(op)
     });
-    w.walk_ops(prefix, &mut gs, &mut stack, &resources, 0, None)?;
+    if let Err(error) = w.walk_ops(prefix, &mut gs, &mut stack, &resources, 0, None) {
+        // A shared decode refusal ends this walk. Preserve the existing diagnostic and the
+        // covers already established, but never attempt traversal beyond the refusal.
+        if w.images.as_ref().is_some_and(|images| images.form_decode_refused && (images.error.is_some() || !w.out.is_empty())) {
+            w.record_image_error(error.to_string());
+        } else {
+            return Err(error);
+        }
+    }
     if reader.skipped() > 0 || reader.ambiguous_images() > 0 {
         w.record_image_error("incomplete page content parse".into());
     }

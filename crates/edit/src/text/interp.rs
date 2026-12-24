@@ -504,6 +504,8 @@ impl GsSelection {
 /// The text-showing operators of one stream with their text, font, box and baseline.
 pub(super) struct Shown {
     pub(super) op: usize,
+    /// Last contributing text-show operation, excluding marked-content delimiters.
+    pub(super) last_op: usize,
     pub(super) extra_ops: Vec<usize>,
     /// Encoded glyphs, not bytes or Unicode characters (a ligature can represent several).
     pub(super) glyph_count: usize,
@@ -809,6 +811,7 @@ impl MarkedContent {
                 if let Some(mut first) = items.next() {
                     for item in items {
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
+                        first.last_op = first.last_op.max(item.last_op);
                         first.extra_ops.push(item.op);
                         first.extra_ops.extend(item.extra_ops);
                         first.rect = [
@@ -1041,6 +1044,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     }
     out.push(Shown {
         op: i,
+        last_op: i,
         extra_ops: Vec::new(),
         glyph_count,
         may_draw_outline,

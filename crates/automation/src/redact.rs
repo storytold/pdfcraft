@@ -241,7 +241,8 @@ impl Automation {
         let d = self.doc(a)?;
         let (findings, incomplete) = match d.audit_redactions_detailed() {
             Ok(findings) => (findings, None),
-            Err(pdfcraft_engine::AuditError::PartialImages { reason, findings }) => (findings, Some(reason)),
+            Err(pdfcraft_engine::AuditError::PartialImages { reason, findings }) => (findings, Some(format!("image audit incomplete: {reason}"))),
+            Err(pdfcraft_engine::AuditError::PartialOutput { findings }) => (findings, Some(pdfcraft_engine::AuditError::TooMuchOutput.to_string())),
             Err(error) => return Err(ToolError::Failed(error.to_string())),
         };
         let items: Vec<Value> = findings
@@ -258,7 +259,7 @@ impl Automation {
             .collect();
         let report = json!({ "findings": items, "count": items.len() });
         if let Some(reason) = incomplete {
-            return Err(ToolError::FailedWithPartial { message: format!("image audit incomplete: {reason}"), result: report });
+            return Err(ToolError::FailedWithPartial { message: reason, result: report });
         }
         Ok(report)
     }

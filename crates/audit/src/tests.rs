@@ -1215,7 +1215,7 @@ fn covered_text_across_findings_is_bounded() {
         content.extend_from_slice(format!("-{i} 690 50000 20 re f\n").as_bytes());
     }
     let result = audit_redactions(&open(one_page(&content, "")));
-    assert!(matches!(result, Err(crate::AuditError::TooMuchOutput)), "{:?}", result.map(|f| f.len()));
+    assert!(matches!(result, Err(crate::AuditError::PartialOutput { findings }) if !findings.is_empty()));
 }
 
 /// #10677: distant page decoration must leave room to report a genuine cover.
@@ -1854,7 +1854,7 @@ fn every_finding_record_counts_against_the_output_bound() {
     let exact = crate::Limits { comparisons: usize::MAX, covered_text: 3 * one };
     assert_eq!(crate::audit(&doc, exact).expect("within the budget").len(), 3);
     let short = crate::Limits { covered_text: 3 * one - 1, ..exact };
-    assert!(matches!(crate::audit(&doc, short), Err(crate::AuditError::TooMuchOutput)));
+    assert!(matches!(crate::audit(&doc, short), Err(crate::AuditError::PartialOutput { findings }) if findings.len() == 2));
 }
 
 #[test]
@@ -2648,4 +2648,41 @@ fn insufficient_decode_allowance_keeps_the_readable_prefix() {
     .expect("walk decoded prefix");
     assert!(error.is_some(), "unread suffix must not give a clean audit");
     assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn report_limit_retains_only_admitted_findings_and_diagnostic_omits_text() {
+    // A small internal allowance, not a document that exhausts the production budget.
+    let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f 94 689 122 42 re f", ""));
+    let expected = audit_redactions(&doc).unwrap();
+    assert_eq!(expected.len(), 2);
+    let one = std::mem::size_of::<AuditFinding>() + expected[0].covered_text.len();
+    let result = crate::audit(&doc, crate::Limits { comparisons: usize::MAX, covered_text: one });
+    let error = result.unwrap_err();
+    assert!(!format!("{error:?}").contains("example"));
+    assert!(matches!(error, crate::AuditError::PartialOutput { findings } if findings == expected[..1]));
+    let error = crate::AuditError::PartialImages { reason: "injected read error".into(), findings: expected };
+    assert!(!format!("{error:?}").contains("example"));
+}
+
+#[test]
+fn shared_form_decode_refusal_keeps_confirmed_covers() {
+    let path = b"0 g 30 30 20 20 re f";
+    let content = joined(&[path, b" /Im Do /Fm Do 100 100 20 20 re f"]);
+    let form = "/Subtype /Form /BBox [0 0 612 792]";
+    let bytes = image_page(&content, &[0], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[(b"0 g 60 60 20 20 re f", form)]);
+    let doc = open(bytes);
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(content.len(), 2),
+    )
+    .expect("readable prefix");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+    assert!(error.is_some());
 }

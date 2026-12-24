@@ -87,7 +87,7 @@ pub struct AuditFinding {
     pub covered_text: String,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum AuditError {
     #[error("image audit incomplete: {0}")]
     Image(String),
@@ -112,10 +112,21 @@ pub enum AuditError {
     TooManyComparisons,
     #[error("covered text exceeds the audit's report budget")]
     TooMuchOutput,
+    /// Report limit reached after collecting established findings within that limit.
+    #[error("covered text exceeds the audit's report budget")]
+    PartialOutput { findings: Vec<AuditFinding> },
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
     #[error(transparent)]
     Edit(#[from] pdfcraft_edit::EditError),
+}
+
+// Diagnostics never include the document text in partial results. The findings remain
+// available explicitly to callers of the detailed API.
+impl std::fmt::Debug for AuditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 /// Fraction of a text line's ink (the area of its words), or of its box, that must lie under a
@@ -139,7 +150,8 @@ const BOXES_PER_COMPARISON: usize = 16;
 /// Audit every page for faux redactions and unapplied redaction marks. Fails closed: any
 /// content that cannot be decoded, or that needs more work or report than the audit's bounds, is
 /// returned as an error, never as an empty finding list. An incomplete image audit can
-/// carry established findings (see [`AuditError::PartialImages`]).
+/// carry established findings (see [`AuditError::PartialImages`]); report exhaustion can also
+/// carry findings already admitted within the report budget ([`AuditError::PartialOutput`]).
 ///
 /// When the document's permissions withhold copying (ISO 32000-2 Table 22, bit 5), findings are
 /// still reported but their `covered_text` is empty: the audit hands out no text that copying
@@ -266,11 +278,15 @@ impl Budget {
     /// The text a finding reports for `covered`: none when copying is withheld. Charges what it
     /// reports, and the finding's own record, against the output bound: a finding with no text
     /// (copying withheld, or a shared annotation list on many pages) still takes memory.
-    fn report_text(&mut self, covered: String, copying: bool) -> Result<String, AuditError> {
+    fn report_text(&mut self, covered: String, copying: bool, findings: &mut Vec<AuditFinding>) -> Result<String, AuditError> {
         let reported = if copying { covered } else { String::new() };
         self.covered_text = self.covered_text.saturating_add(reported.len()).saturating_add(std::mem::size_of::<AuditFinding>());
         if self.covered_text > self.limits.covered_text {
-            return Err(AuditError::TooMuchOutput);
+            return Err(if findings.is_empty() {
+                AuditError::TooMuchOutput
+            } else {
+                AuditError::PartialOutput { findings: std::mem::take(findings) }
+            });
         }
         Ok(reported)
     }
@@ -341,7 +357,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 )
                 .map_err(|error| comparison_error(error, image_work, &mut out))?;
             if let Some(covered) = covered {
-                let covered_text = budget.report_text(covered, copying)?;
+                let covered_text = budget.report_text(covered, copying, &mut out)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
         }
@@ -364,7 +380,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 )
                 .map_err(|error| comparison_error(error, image_work, &mut out))?
             {
-                let covered_text = budget.report_text(covered, copying)?;
+                let covered_text = budget.report_text(covered, copying, &mut out)?;
                 out.push(AuditFinding { page: n, kind, rect: mark.rect, covered_text });
             }
         }

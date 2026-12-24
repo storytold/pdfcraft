@@ -45,8 +45,11 @@ Unsupported image codecs/colour spaces (including Default colour-space overrides
 optional content, transparency groups, graphics-state soft masks/blend/overprint/transfer effects and
 soft masks requiring resampling or matte removal return an **incomplete audit error**. The error carries established findings, including findings from earlier pages when a later
 page returns an image-audit error. A sample decoder failure skips its image while the
-audit keeps checking the remaining covers. The CLI prints established findings before
-exiting with an error. Automation preserves the failure status but keeps established findings out of diagnostics: the CLI writes them to standard output (to the step's
+audit keeps checking the remaining covers unless a shared decode refusal stops traversal. If the
+report budget is reached, the incomplete report contains only findings admitted within that budget.
+The CLI attempts to print established findings before
+exiting with an error, even if delivering its partial output fails. Error debugging does not print
+the partial document text. Automation preserves the failure status but keeps established findings out of diagnostics: the CLI writes them to standard output (to the step's
 `partial_result` with `run --report`), and MCP puts them in `structuredContent` with `isError: true`. Reordered
 text whose operators straddle an image also errors when run order cannot be established. Pages
 combining images with form text also error: the text extractor does not audit form text. A page

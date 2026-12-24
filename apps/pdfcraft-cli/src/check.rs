@@ -14,7 +14,8 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
     let (findings, incomplete) = match pdfcraft_audit::audit_redactions(&doc) {
         Ok(findings) => (findings, None),
-        Err(pdfcraft_audit::AuditError::PartialImages { reason, findings }) => (findings, Some(reason)),
+        Err(pdfcraft_audit::AuditError::PartialImages { reason, findings }) => (findings, Some(format!("image audit incomplete: {reason}"))),
+        Err(pdfcraft_audit::AuditError::PartialOutput { findings }) => (findings, Some(pdfcraft_audit::AuditError::TooMuchOutput.to_string())),
         Err(error) => return Err(format!("{path}: {error}").into()),
     };
     // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
@@ -39,7 +40,7 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
         .collect();
     println!("{}", serde_json::json!({ "file": path, "findings": items, "count": items.len() }));
     if let Some(reason) = incomplete {
-        return Err(format!("{path}: image audit incomplete: {reason}").into());
+        return Err(format!("{path}: {reason}").into());
     }
     if items.is_empty() { Ok(()) } else { Err(format!("audit: {} faux redaction(s) found", items.len()).into()) }
 }
