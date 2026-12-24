@@ -13,9 +13,10 @@
 //! ([`crate::text_style`]), and draw Thai from the craft-fonts Thai face as Type 3 glyphs
 //! (`pdfcraft_fonts::shaped_text`, the writer Add text uses); lines break at that face's
 //! standard-14 widths and the Thai face's shaped advances (no other font program is bundled).
+//! A stamp's text line draws Latin, Greek and Cyrillic that Helvetica lacks from the Inter face too.
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
-use pdfcraft_fonts::shaped_text;
+use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
 
 /// The width of `text` at `size` as appearances draw it: Helvetica, with Thai shaped in the Thai
@@ -27,6 +28,88 @@ pub fn text_width(text: &str, size: f64) -> f64 {
 /// [`text_width`] in the standard `face` a text box draws its other text in.
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
     shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+}
+
+/// A stamp's text line shrinks to this share of its usual size, or to this size in points if that
+/// is smaller, before it is cut: a line that is still legible is shown whole.
+const SMALLEST_STAMP_LINE: (f64, f64) = (1.0 / 3.0, 2.2);
+
+/// Letters a cut line keeps at least, however narrow the stamp: half of them hold the longest
+/// " at 10:37 pm, Dec 24, 2026" that ends a dynamic stamp's line.
+const SHORTEST_CUT_LINE: usize = 52;
+
+/// Characters of a stamp's cut line kept at most, which bounds the work on an absurdly long one.
+const MAX_CUT_LINE: usize = 1024;
+
+/// Whether a stamp draws the Thai of `line` from the Thai face: it has some, and this build can.
+fn stamp_line_thai(line: &str) -> bool {
+    line.chars().any(shaped_text::is_thai) && shaped_text::thai_refusal(line).is_none()
+}
+
+/// The width of a stamp's text `line` at `size`, as [`stamp_line_pieces`] draws it.
+pub(crate) fn stamp_line_width(line: &str, size: f64) -> f64 {
+    shaped_text::fallback_width(line, size, stamp_line_thai(line), true, pdfcraft_fonts::helvetica_width)
+}
+
+/// A stamp's text `line` as it is drawn: in Helvetica, with what that lacks from the Thai face and
+/// the bundled Inter face, whose fonts go into `fonts`.
+fn stamp_line_pieces(line: &str, fonts: &mut Dict) -> (Vec<Piece>, ShapedFonts) {
+    let (mut lines, shaped) = shaped_text::fallback_appearance_lines(&[line.to_string()], stamp_line_thai(line), true, fonts);
+    (lines.pop().unwrap_or_default(), shaped)
+}
+
+/// The first character of a stamp's text `line` that is drawn as `?`.
+fn first_undrawable_in_stamp_line(line: &str) -> Option<char> {
+    let (pieces, _) = stamp_line_pieces(line, &mut Dict::new());
+    pieces.iter().find_map(|p| match p {
+        Piece::Latin(s) => first_undrawable(s),
+        Piece::Shaped(_) => None,
+    })
+}
+
+/// `line`, or if wider than `room` at `size`, what fits of its start and end around an ellipsis (at
+/// least [`SHORTEST_CUT_LINE`] letters). The end starts at a word, so no time is cut into another.
+fn cut_stamp_line(line: &str, size: f64, room: f64) -> String {
+    if stamp_line_width(line, size) <= room {
+        return line.to_string();
+    }
+    // Where each letter starts (its marks stay on it), and the end of the line.
+    let joins = |c: char| shaped_text::joins_previous(c) || matches!(c, '\u{300}'..='\u{36F}');
+    let starts: Vec<usize> = line.char_indices().filter(|(_, c)| !joins(*c)).map(|(at, _)| at).chain([line.len()]).collect();
+    let letters = starts.len() - 1;
+    if letters <= SHORTEST_CUT_LINE {
+        return line.to_string();
+    }
+    let keeping = |kept: usize| {
+        let (head, end) = (&line[..starts[kept.div_ceil(2)]], &line[starts[letters - kept / 2]..]);
+        format!("{}…{}", head.trim_end(), &end[end.find(' ').unwrap_or(0)..])
+    };
+    let (mut fits, mut too_long) = (SHORTEST_CUT_LINE, letters.min(MAX_CUT_LINE) + 1);
+    while too_long - fits > 1 {
+        let kept = fits.midpoint(too_long);
+        if stamp_line_width(&keeping(kept), size) <= room { fits = kept } else { too_long = kept }
+    }
+    keeping(fits)
+}
+
+/// Show a stamp's text `line` inside `BT … ET`, centred between `left` and `right` on the baseline `y`
+/// gives for its size: `usual`, or smaller to fit. A stamp with no room for a line gets none.
+fn show_stamp_line(out: &mut Vec<u8>, fonts: &mut Dict, line: &str, [left, right]: [f64; 2], usual: f64, y: impl Fn(f64) -> f64) {
+    let helvetica = pdfcraft_fonts::helvetica_width;
+    let room = right - left - 4.0;
+    let smallest = (usual * SMALLEST_STAMP_LINE.0).min(SMALLEST_STAMP_LINE.1);
+    let (pieces, shaped) = stamp_line_pieces(&cut_stamp_line(line, smallest, room), fonts);
+    let mut size = usual;
+    let width = shaped_text::pieces_width(&pieces, size, 0.0, helvetica);
+    if width > room && width > 0.0 {
+        size *= (room / width).max(0.0);
+    }
+    if n(size) == "0" {
+        return;
+    }
+    let x = left + (right - left - shaped_text::pieces_width(&pieces, size, 0.0, helvetica)) / 2.0;
+    out.extend(format!("/Helv {} Tf\n", n(size)).bytes());
+    shaped.show_line(out, &pieces, x, y(size), size, "Helv", win_ansi, |s| helvetica(s, size), &mut None);
 }
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
@@ -567,9 +650,9 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 /// The first text [`build`] would draw in the standard fonts (Helvetica, WinAnsiEncoding) that
 /// they can't, which would come out as `?`: what it is (for the message) and the character. The
 /// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
-/// build has one), a line's caption, a measurement's label, a
-/// dynamic stamp's "By …" line, and a redaction mark's overlay text (drawn when it is applied). `None` when all of
-/// it can be drawn.
+/// build has one), a line's caption, a measurement's label, a dynamic or custom stamp's text line
+/// (for what neither the Thai nor the Inter face draws), and a redaction mark's overlay text (drawn
+/// when it is applied). `None` when all of it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
@@ -578,7 +661,7 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
-            ("the stamp's \"By\" line", text(b"PCByLine")?)
+            return Some(("the stamp's \"By\" line", first_undrawable_in_stamp_line(&text(b"PCByLine")?)?));
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
@@ -1381,27 +1464,14 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             _ => picture_place([x0, y0 + band, x1, y1], image, size)?,
         };
         c.push_str(&format!("q {place} /Pic Do Q\n"));
-        // Bytes from here: the line is WinAnsi, not UTF-8.
+        // Bytes from here: the line's Helvetica is WinAnsi, not UTF-8.
         let mut content = std::mem::take(c).into_bytes();
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
-            let mut size = band * crate::CUSTOM_LINE_TEXT;
-            let tw = text_width(l, size);
-            if tw > w - 4.0 && tw > 0.0 {
-                size *= ((w - 4.0) / tw).max(0.0);
-            }
-            let tw = text_width(l, size);
-            let ty = y0 + (band - size * 0.72) / 2.0;
-            content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
-            content.extend(literal(&win_ansi(l)));
-            content.extend_from_slice(b" Tj\nET\n");
-            let mut f = Dict::new();
-            f.set(b"Type".to_vec(), Object::name("Font"));
-            f.set(b"Subtype".to_vec(), Object::name("Type1"));
-            f.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
-            f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-            let mut fonts = Dict::new();
-            fonts.set(b"Helv".to_vec(), Object::Dict(f));
+            let mut fonts = font_resources(pdfcraft_fonts::Std14::Helvetica);
+            content.extend_from_slice(b"BT\n0.2 0.2 0.2 rg\n");
+            show_stamp_line(&mut content, &mut fonts, l, [x0, x1], band * crate::CUSTOM_LINE_TEXT, |size| y0 + (band - size * 0.72) / 2.0);
+            content.extend_from_slice(b"ET\n");
             res.set(b"Font".to_vec(), Object::Dict(fonts));
         }
         let mut xo = Dict::new();
