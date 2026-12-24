@@ -34,6 +34,10 @@ pub struct TextBlock {
     /// pixels show the words. A rewrite draws the new text visibly, on top of the page when
     /// the scan is drawn after it (see [`BlockStyle::cover`]).
     pub invisible: bool,
+    /// Some of its text draws in a clipping mode (`4 Tr` to `7 Tr`): its glyphs mask artwork
+    /// behind them, so it can't be rewritten, cleared or moved (#3447) and the editor doesn't
+    /// offer it (#4786).
+    pub clips: bool,
 }
 
 impl TextBlock {
@@ -582,4 +586,7 @@ pub struct RangeStyle {
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// Text rise (`Ts`, §9.3.7) in points, positive up: the range draws on a raised or lowered
+    /// baseline, as superscript or subscript, with its characters and font unchanged.
+    pub rise: Option<f64>,
 }

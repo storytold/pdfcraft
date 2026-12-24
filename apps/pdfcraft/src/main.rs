@@ -59,6 +59,8 @@ mod startup;
 mod window_frame;
 #[cfg(target_os = "windows")]
 mod window_placement;
+#[cfg(target_os = "windows")]
+mod window_raise;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -259,8 +261,10 @@ fn migrate_legacy_folders() {
         if !old.is_dir() || new.exists() {
             continue;
         }
-        if let Some(parent) = new.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = new.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            log::warn!("could not create {}: {error}", parent.display());
         }
         match std::fs::rename(&old, &new) {
             Ok(()) => log::info!("moved {} to {}", old.display(), new.display()),
@@ -798,6 +802,9 @@ fn app_creator<'a>(
                 app.window_frame = window_frame::guard(window);
             }
             set_taskbar_icon(window);
+            // Files from another launch bring the window forward without the Left Alt press
+            // winit's focus sends to the whole system (#10340).
+            app.raise_window = window_raise::raiser(window);
         }
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
@@ -930,13 +937,8 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
             error.to_owned()
         };
         log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
+        // Queue the update failure without replacing any earlier startup notices.
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
     }
 }
 
@@ -1160,7 +1162,15 @@ fn is_internal_panel(connector: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
     let read_hex = |p: std::path::PathBuf| -> Option<u32> {
-        let s = std::fs::read_to_string(p).ok()?;
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("could not read {}: {error}", p.display());
+                }
+                return None;
+            }
+        };
         u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
     };
     let mut gpus: Vec<DisplayGpu> = Vec::new();
