@@ -2432,8 +2432,3 @@ animation effects	Off	オフ
 	Make properties default	プロパティをデフォルトに設定
 	Pages selected	選択したページ
 	Page properties	ページのプロパティ
-
-# Document scrollbar width (#2056).
-	Document scrollbar width	文書のスクロールバーの幅
-document scrollbar width	Standard	標準
-document scrollbar width	Wide	太い
