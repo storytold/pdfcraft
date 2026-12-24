@@ -689,19 +689,24 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
 }
 
 /// Detect the image format from its bytes; a TIFF may hold several pages, of which the first
-/// `wanted` are read. WebP is read only with `webp`, for the pages of a comic.
-fn embed(name: &str, bytes: &[u8], wanted: usize, webp: bool) -> Result<Vec<Embedded>, CreateError> {
+/// `wanted` are read. For the pages of a comic (`comic`), WebP is read too, and a TIFF whose pages
+/// can't all be listed is refused.
+fn embed(name: &str, bytes: &[u8], wanted: usize, comic: bool) -> Result<Vec<Embedded>, CreateError> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         Ok(vec![jpeg(name, &upright_image::upright(bytes))?])
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Ok(vec![png_image(name, bytes)?])
     } else if is_tiff(bytes) {
-        tiff_pages(name, bytes, wanted)
+        let pages = tiff_pages(name, bytes, wanted)?;
+        if comic && (pages.is_empty() || !craft_image_codecs::tiff_info(bytes).is_ok_and(|info| info.complete)) {
+            return Err(CreateError::Image(name.into(), "the TIFF is damaged: some of its pages can't be read".into()));
+        }
+        Ok(pages)
     } else if bytes.starts_with(b"BM") {
         Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), craft_image_codecs::Format::Bmp)?])
     } else if is_gif(bytes) {
         Ok(vec![decoded(name, bytes, craft_image_codecs::Format::Gif)?])
-    } else if webp && is_webp(bytes) {
+    } else if comic && is_webp(bytes) {
         Ok(vec![decoded(name, bytes, craft_image_codecs::Format::WebP)?])
     } else if is_pcx(bytes) {
         Ok(vec![pcx(name, bytes)?])
@@ -804,8 +809,8 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
     image_pages(images, resolution, page, false)
 }
 
-/// [`from_images_with`], reading WebP images too with `webp`.
-fn image_pages(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage, webp: bool) -> Result<Document, CreateError> {
+/// [`from_images_with`], for the pages of a comic with `comic` (see [`embed`]).
+fn image_pages(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage, comic: bool) -> Result<Document, CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
@@ -820,7 +825,7 @@ fn image_pages(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: 
     let mut profiles = Vec::new();
     // One file at a time: a comic's decoded pages would not all fit in memory together.
     for (name, bytes) in images {
-        for img in embed(name, bytes, usize::MAX, webp)? {
+        for img in embed(name, bytes, usize::MAX, comic)? {
             let dpi = match resolution {
                 ImageResolution::Embedded => img.dpi,
                 ImageResolution::Dpi(dpi) => (dpi, dpi),

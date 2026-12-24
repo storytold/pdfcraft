@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SourceKind, source_kind};
+use crate::{SourceKind, from_images, from_images_with, source_kind};
 use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use craft_zip::{Compression, Writer};
 use rars::{ArchiveVersion, Builder};
@@ -159,7 +159,96 @@ fn a_comic_that_starts_with_a_file_about_pdfs_is_still_a_comic() {
 #[test]
 fn webp_is_read_in_comics_only() {
     let webp = [("1.webp".to_string(), picture(12, Format::WebP))];
-    assert!(crate::from_images_with(&webp, ImageResolution::Embedded, ImagePage::Image).is_err());
+    assert!(from_images_with(&webp, ImageResolution::Embedded, ImagePage::Image).is_err());
+}
+
+/// `./2.png` is `2.png`: not hidden, and sorted by its name.
+#[test]
+fn a_name_that_starts_at_the_current_folder_is_not_hidden() {
+    let entries = [("./2.png", png(20)), ("1.png", png(10)), ("./Extra/./3.png", png(30)), (".cache/4.png", png(40)), ("./._2.png", png(50))];
+    for comic in [cbz(&entries), write(&builder(ArchiveVersion::Rar50, &entries))] {
+        assert_eq!(open("a.cbz", &comic).unwrap(), [10.0, 20.0, 30.0]);
+    }
+}
+
+#[test]
+fn a_page_whose_name_leaves_the_archive_is_not_skipped() {
+    let mut zip = cbz(&[("1.png", png(10)), ("xx/2.png", png(20))]);
+    while let Some(at) = zip.windows(8).position(|w| w == b"xx/2.png") {
+        zip[at..at + 2].copy_from_slice(b"..");
+    }
+    assert!(open("a.cbz", &zip).unwrap_err().contains("../2.png"));
+}
+
+/// WinRAR can save identical files as references, and links have no data of their own.
+#[test]
+fn a_rar_page_that_is_only_a_link_is_refused() {
+    let mut rar = builder(ArchiveVersion::Rar50, &[("1.png", png(10))]);
+    rar.add_unix_symlink(b"notes.txt".to_vec(), b"1.png".to_vec(), false, None, None).unwrap();
+    assert_eq!(open("a.cbr", &write(&rar)).unwrap(), [10.0], "a link that isn't a page is left out");
+    rar.add_unix_symlink(b"2.png".to_vec(), b"1.png".to_vec(), false, None, None).unwrap();
+    let error = open("a.cbr", &write(&rar)).unwrap_err();
+    assert!(error.contains("2.png") && error.contains("link"), "{error}");
+}
+
+/// A TIFF with `pages` pages 8 pixels wide; `kind` is each one's NewSubfileType (1: a thumbnail).
+fn tiff(pages: usize, kind: u32) -> Vec<u8> {
+    use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value, tags};
+    let ifds: Vec<_> = (0..pages)
+        .map(|_| {
+            let mut ifd = IfdBuilder::new()
+                .with(tags::NEW_SUBFILE_TYPE, Value::Long(vec![kind]))
+                .with(tags::IMAGE_WIDTH, Value::Long(vec![8]))
+                .with(tags::IMAGE_LENGTH, Value::Long(vec![1]))
+                .with(tags::BITS_PER_SAMPLE, Value::Short(vec![8]))
+                .with(tags::COMPRESSION, Value::Short(vec![1]))
+                .with(tags::PHOTOMETRIC, Value::Short(vec![1]))
+                .with(tags::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
+            ifd.set_image(ImageData::Strips { rows_per_strip: 1, strips: vec![vec![9; 8]] });
+            ifd
+        })
+        .collect();
+    TiffWriter::new(ByteOrder::Little, false).write(&ifds).unwrap()
+}
+
+/// The last page of `tiff` points on to a directory past the end of the file.
+fn with_a_lost_page(mut tiff: Vec<u8>) -> Vec<u8> {
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+    let mut next = 4;
+    while u32_at(&tiff, next) != 0 {
+        let ifd = u32_at(&tiff, next);
+        next = ifd + 2 + 12 * usize::from(u16::from_le_bytes([tiff[ifd], tiff[ifd + 1]]));
+    }
+    tiff[next..next + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    tiff
+}
+
+#[test]
+fn a_tiff_with_pages_that_cannot_be_read_refuses_the_comic() {
+    assert_eq!(open("a.cbz", &cbz(&[("1.tif", tiff(2, 0))])).unwrap(), [8.0, 8.0]);
+    for broken in [with_a_lost_page(tiff(1, 0)), with_a_lost_page(tiff(2, 0)), tiff(1, 1)] {
+        assert!(open("a.cbz", &cbz(&[("1.png", png(10)), ("2.tif", broken)])).unwrap_err().contains("2.tif"));
+    }
+    let alone = [("2.tif".to_string(), with_a_lost_page(tiff(2, 0)))];
+    assert!(from_images(&alone).is_ok(), "a TIFF by itself opens with the pages it has, as before");
+}
+
+#[test]
+fn jpegs_open_under_their_other_extensions() {
+    let entries = [("1.jpg", picture(10, Format::Jpeg)), ("2.jfif", picture(20, Format::Jpeg)), ("3.JPE", picture(30, Format::Jpeg))];
+    assert_eq!(open("a.cbz", &cbz(&entries)).unwrap().len(), 3);
+}
+
+/// The encryption bit is set by hand: `craft-zip` writes no protected archives.
+#[test]
+fn a_zip_with_a_password_says_so() {
+    let mut zip = cbz(&[("1.png", png(10))]);
+    for (header, flags) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
+        let at = zip.windows(4).position(|w| w == header).unwrap();
+        zip[at + flags] |= 1;
+    }
+    let error = open("a.cbz", &zip).unwrap_err();
+    assert!(error.contains("Password required"), "{error}");
 }
 
 /// With its file names encrypted, a RAR ends in noise after one readable header.

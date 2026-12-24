@@ -25,6 +25,8 @@ const MAX_TOTAL_BYTES: u64 = 1 << 30;
 /// Most memory the RAR decoder may work in: its dictionary, or a RAR 3 PPMd model (up to 256 MiB).
 const MAX_RAR_WORKSPACE: u64 = 512 << 20;
 
+/// Page images Create reads in a comic besides [`IMAGE_EXTENSIONS`]: WebP, and other names of JPEG.
+const MORE_IMAGES: [&str; 4] = ["webp", "jfif", "jpe", "jif"];
 /// Page images some comics hold that Create can't read. They count as pages, so a comic with one
 /// is refused with its name rather than opened with pages missing.
 const UNREADABLE_IMAGES: [&str; 5] = ["avif", "heic", "heif", "jxl", "svg"];
@@ -55,17 +57,21 @@ pub(crate) fn is_comic(name: &str, bytes: &[u8]) -> bool {
     extension(name).is_some_and(|e| COMIC_EXTENSIONS.contains(&e.as_str())) && container(bytes).is_some()
 }
 
+/// The folders and the file name of an entry, without the `.` some archivers start names with.
+fn parts(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".")
+}
+
 /// Whether an entry is a page: an image by its extension, not in a macOS resource folder and not
-/// hidden (`._001.jpg` is a resource fork, not a picture).
+/// hidden (`._001.jpg` is a resource fork, not a picture). `..` hides nothing: such a page is refused.
 fn is_page(path: &str) -> bool {
-    let mut parts = path.split(['/', '\\']);
-    !parts.any(|p| p.starts_with('.') || p == "__MACOSX")
-        && extension(path).is_some_and(|e| e == "webp" || IMAGE_EXTENSIONS.contains(&e.as_str()) || UNREADABLE_IMAGES.contains(&e.as_str()))
+    !parts(path).any(|p| (p.starts_with('.') && p != "..") || p == "__MACOSX")
+        && extension(path).is_some_and(|e| [&IMAGE_EXTENSIONS[..], &MORE_IMAGES, &UNREADABLE_IMAGES].iter().any(|known| known.contains(&e.as_str())))
 }
 
 /// Reading order: folder by folder, each name as people sort it (`2.jpg` before `10.jpg`).
 fn reading_order(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.split(['/', '\\']), b.split(['/', '\\']));
+    let (mut x, mut y) = (parts(a), parts(b));
     loop {
         match (x.next(), y.next()) {
             (Some(p), Some(q)) => match natural_cmp(p, q) {
@@ -138,8 +144,11 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
     let mut names = std::collections::BTreeMap::new();
     for (index, member) in archive.members().enumerate() {
         let page = member.meta.name_lossy();
-        if !is_page(&page) || !member.meta.has_payload() {
+        if !is_page(&page) || member.meta.is_directory {
             continue;
+        }
+        if !member.meta.has_payload() {
+            return Err(CreateError::Invalid(format!("{name}: the page {page} is only a link to another file, which PdfCraft can't follow")));
         }
         if member.meta.is_encrypted {
             return Err(protected());
@@ -162,7 +171,8 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
 }
 
 /// A PDF with one page per image of the comic book archive `bytes`, in reading order, titled after
-/// the file. A page that can't be read refuses the whole comic, naming the page.
+/// the file. A page that can't be read refuses the whole comic, naming the page. The picture data of
+/// a JPEG or JPEG 2000 is embedded as it is, not decoded, so damage inside it isn't noticed here.
 pub fn from_comic(name: &str, bytes: &[u8], page: ImagePage) -> Result<Document, CreateError> {
     let mut doc = image_pages(&pages(name, bytes)?, ImageResolution::Embedded, page, true)?;
     set_title(&mut doc, name.rsplit_once('.').map_or(name, |(stem, _)| stem));
