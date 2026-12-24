@@ -211,7 +211,8 @@ impl Automation {
             self.listed.clear();
         }
         let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
-        self.listed.insert((doc, page), (page_object, blocks.iter().map(BlockKey::of).collect()));
+        let save_generation = self.session.get(doc).map_or(0, |d| d.save_generation());
+        self.listed.insert((doc, page), (page_object, save_generation, blocks.iter().map(BlockKey::of).collect()));
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -229,7 +230,7 @@ impl Automation {
                 page + 1
             )));
         }
-        let keys = entry.map(|(_, keys)| keys.as_slice());
+        let keys = entry.map(|(_, _, keys)| keys.as_slice());
         let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
@@ -238,7 +239,8 @@ impl Automation {
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
         let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
-        let same_page = entry.is_some_and(|(listed, _)| listed.is_none() || *listed == current_page);
+        let current_save = self.session.get(doc).map_or(0, |d| d.save_generation());
+        let same_page = entry.is_some_and(|(listed, listed_save, _)| *listed_save == current_save && (listed.is_none() || *listed == current_page));
         if same_page && keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
             return Ok(i);
         }
@@ -271,21 +273,25 @@ impl Automation {
         for page in pages {
             let blocks = current.text_blocks(page);
             let current_page = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
-            let same_page = self.listed.get(&(doc, page)).is_some_and(|(listed, _)| listed.is_some() && *listed == current_page);
+            let current_save = current.save_generation();
+            let same_page = self
+                .listed
+                .get(&(doc, page))
+                .is_some_and(|(listed, listed_save, _)| *listed_save == current_save && listed.is_some() && *listed == current_page);
             if !same_page {
                 continue;
             }
-            if self.listed.get(&(doc, page)).is_some_and(|(_, keys)| keys.len() == blocks.len()) {
+            if self.listed.get(&(doc, page)).is_some_and(|(_, _, keys)| keys.len() == blocks.len()) {
                 // Refresh by position only when no saved key already names a restored block at
                 // another position: after an undo that reordered the page, restamping the keys
                 // by position would replace the listed paragraph's identity with its neighbour.
-                let order_kept = self.listed.get(&(doc, page)).is_some_and(|(_, keys)| {
+                let order_kept = self.listed.get(&(doc, page)).is_some_and(|(_, _, keys)| {
                     keys.iter().enumerate().all(|(i, key)| match key.find_unique(&blocks) {
                         Some(at) => at == i,
                         None => true,
                     })
                 });
-                if order_kept && let Some((_, keys)) = self.listed.get_mut(&(doc, page)) {
+                if order_kept && let Some((_, _, keys)) = self.listed.get_mut(&(doc, page)) {
                     for (key, block) in keys.iter_mut().zip(&blocks) {
                         *key = BlockKey::of(block);
                     }
@@ -299,7 +305,7 @@ impl Automation {
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let Some((_, _, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
             *key = BlockKey::of(edited);
         }

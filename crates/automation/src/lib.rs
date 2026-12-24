@@ -100,7 +100,7 @@ pub struct Automation {
     /// keeps naming that paragraph after edits regroup the page (#2516), with the page object
     /// each listing was taken from, so a restore that puts a different physical page at the same
     /// position keeps the old keys and refuses the number instead of rebinding it.
-    listed: HashMap<(DocId, usize), (Option<pdfcraft_cos::ObjRef>, Vec<BlockKey>)>,
+    listed: HashMap<(DocId, usize), (Option<pdfcraft_cos::ObjRef>, u64, Vec<BlockKey>)>,
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,

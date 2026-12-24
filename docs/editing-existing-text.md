@@ -166,12 +166,15 @@ paragraph's own joined text still keeps its `editor_text` rows, so ranges use th
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
 visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
 same contract applies to `text_edit`, except for a whole-paragraph `bold` or `font` change
-without `width`, `ranges` or `font_resource`: that selects the single-style rewrite path,
-which does not restore `editor_text` row breaks; pass the paragraph's `editor_text` as `text`
-to preserve its visual rows with those overrides. For a single-style paragraph with no `text`, `width` or
-`ranges`, `text_edit_layout` selects `editor_text` while `text_edit` selects the joined text,
-which can rewrap its rows; pass the measured `draft_text` as `text` to `text_edit` to preserve
-the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
+without `width`, `ranges` or `font_resource`, and for turned or Hebrew text: those also select
+the single-style rewrite path, which does not restore `editor_text` row breaks; pass the
+paragraph's `editor_text` as `text` to preserve its visual rows (including for a no-width colour
+edit of turned or Hebrew text). For a single-style paragraph with no `text`, `width` or `ranges`,
+`text_edit_layout` selects `editor_text` unless `align` is given (then it selects the joined
+text), while `text_edit` selects the joined text unless `aligns` is given (then it selects
+`editor_text`); the joined text can rewrap the rows, so callers who need the original rows with
+`align` can pass `editor_text` explicitly as `text`, and can pass the measured `draft_text` as
+`text` to `text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
 `text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
 that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
 alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the

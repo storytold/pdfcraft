@@ -32,6 +32,9 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Bumped when a save or reload renumbers the object graph, and restored by undo/redo:
+    /// identifies states whose object references an earlier listing must not reuse.
+    pub(crate) save_generation: u64,
     pub(crate) xfa_removal_epoch: u64,
     pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
@@ -462,6 +465,12 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Identifies the object-numbering epoch: a full save that renumbers objects, or a reload,
+    /// bumps it. Undo restores the value of the state it brings back.
+    pub fn save_generation(&self) -> u64 {
+        self.save_generation
     }
 
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
