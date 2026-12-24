@@ -409,6 +409,7 @@ impl PdfCraftApp {
             Some(result) => {
                 if let Some(d) = self.stamp_dialog.take() {
                     self.save_custom_stamp(d, &result.fields);
+                    self.stamp_editor = None;
                 }
             }
             None => self.stamp_dialog = None,
@@ -434,4 +435,104 @@ pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
     v.as_array()
         .map(|a| a.iter().filter_map(|x| serde_json::from_value::<CustomStamp>(x.clone()).ok()).filter(|s| s.data.len() <= MAX_STAMP_BYTES).collect())
         .unwrap_or_default()
+}
+
+/// Keep the rendered page until a field changes. The library stores the same PDF.
+pub(crate) struct StampEditor {
+    label: String,
+    arrow: bool,
+    ink: String,
+    preview: Option<(Vec<u8>, egui::TextureHandle)>,
+    focus: bool,
+}
+
+fn ink_hex(kind: StampKind) -> String {
+    let [r, g, b] = kind.color().map(|v| (v * 255.).round() as u8);
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+impl StampEditor {
+    fn render(&self, ctx: &egui::Context) -> Result<(Vec<u8>, egui::TextureHandle), String> {
+        let color = egui::Color32::from_hex(&self.ink)
+            .ok()
+            .filter(|_| self.ink.len() == 7 && self.ink.starts_with('#'))
+            .ok_or_else(|| tl!("Enter a color as #RRGGBB").to_string())?;
+        let rgb = [color.r(), color.g(), color.b()].map(|v| f64::from(v) / 255.);
+        let pdf = pdfcraft_engine::text_stamp_pdf(&self.label, self.arrow, rgb)
+            .map_err(|_| tl!("Use up to 48 Windows-1252 characters on one line.").to_string())?;
+        let page = pdfcraft_render::PageRenderer::new(Arc::new(pdf.clone()), Default::default()).render(pdfcraft_render::RenderRequest {
+            page: 0,
+            scale: 3.,
+            ..Default::default()
+        });
+        if let Some(reason) = page.error {
+            return Err(reason);
+        }
+        let image = egui::ColorImage::from_rgba_premultiplied([page.width as usize, page.height as usize], &page.rgba);
+        Ok((pdf, ctx.load_texture("text-stamp", image, egui::TextureOptions::LINEAR)))
+    }
+}
+
+/// Show the editor above the palette, leaving the built-in choices available when closed.
+pub(crate) fn text_editor(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
+    use craft::ui::buttons::Button;
+    use craft::ui::choice::{Radio, RadioGroup};
+    let Some(editor) = app.stamp_editor.as_mut() else {
+        if Button::new(tl!("Create text stamp…")).show(ui).clicked() {
+            app.stamp_editor = Some(StampEditor { label: String::new(), arrow: false, ink: ink_hex(StampKind::Draft), preview: None, focus: true });
+        }
+        return false;
+    };
+    ui.heading(tl!("Text stamp"));
+    ui.label(tl!("Text"));
+    let field = TextField::new(tl!("Stamp text"), Bind::bound(&mut editor.label)).id(ui.make_persistent_id("stamp-label")).limit(48);
+    let field = if std::mem::take(&mut editor.focus) { field.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { field };
+    let mut changed = !field.show(ui).events.is_empty();
+    let previous_shape = editor.arrow;
+    RadioGroup::new(tl!("Shape"), Bind::bound(&mut editor.arrow)).show(ui, |ui, _| {
+        Radio::new(false).label(tl!("Frame")).show(ui);
+        Radio::new(true).label(tl!("Left arrow")).show(ui);
+    });
+    changed |= previous_shape != editor.arrow;
+    ui.label(tl!("Color"));
+    ui.horizontal_wrapped(|ui| {
+        for (kind, name) in [
+            (StampKind::Draft, tl!("Blue")),
+            (StampKind::Approved, tl!("Green")),
+            (StampKind::Rejected, tl!("Red")),
+            (StampKind::Witness, tl!("Orange")),
+        ] {
+            changed |= ui.selectable_value(&mut editor.ink, ink_hex(kind), name).changed();
+        }
+    });
+    changed |= !TextField::new(tl!("Color (#RRGGBB)"), Bind::bound(&mut editor.ink))
+        .id(ui.make_persistent_id("stamp-ink"))
+        .limit(7)
+        .show(ui)
+        .events
+        .is_empty();
+    if changed {
+        editor.preview = None;
+    }
+    if !editor.label.trim().is_empty() && editor.preview.is_none() {
+        match editor.render(ui.ctx()) {
+            Ok(preview) => editor.preview = Some(preview),
+            Err(message) => {
+                ui.label(message);
+            }
+        }
+    }
+    if let Some((_, texture)) = &editor.preview {
+        let width = ui.available_width();
+        ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(width, width / 6.)).alt_text(format!("{} {}", tl!("Preview"), editor.label)));
+    }
+    if ui.add_enabled(editor.preview.is_some(), egui::Button::new(tl!("Continue…"))).clicked()
+        && let Some((pdf, _)) = editor.preview.take()
+    {
+        let file = format!("{}.pdf", editor.label.trim());
+        app.start_custom_stamp(ui.ctx(), file, pdf);
+    } else if Button::new(tl!("Cancel")).show(ui).clicked() {
+        app.stamp_editor = None;
+    }
+    true
 }
