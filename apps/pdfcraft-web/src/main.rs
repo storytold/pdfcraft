@@ -206,7 +206,7 @@ mod host {
     /// The app id in the host messages (`pdfcraft:ready`).
     const APP: &str = "pdfcraft";
 
-    /// The name a file gets when the host sent none (the crate says `document` for a blank name).
+    /// The name a file gets when the host sent no usable name.
     const DEFAULT_NAME: &str = "document.pdf";
 
     /// The largest file the host may hand over to open, checked before it is copied (the app's own readers have their own limits).
@@ -239,7 +239,7 @@ mod host {
         pub fn listen(&self, opens: IntakeSender) {
             self.host.listen(move |message| {
                 if let Message::Open { name, data } = message {
-                    queue_open(&name, &data, &opens);
+                    queue_open(name.as_deref().unwrap_or(DEFAULT_NAME), &data, &opens);
                 }
             });
         }
@@ -263,10 +263,8 @@ mod host {
     }
 
     /// The `pdfcraft:open` payload, `{ name, bytes }` where `bytes` holds a PDF: hand it to the
-    /// intake, which wakes the app. The crate has cleaned the name (and cut it to 255
-    /// characters); a blank one comes as `document` and becomes `document.pdf`.
+    /// intake, which wakes the app. The host bridge has already cleaned the supplied name.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
-        let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
         let FileData::Bytes(view) = data else {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
             return;
@@ -278,7 +276,7 @@ mod host {
             );
             return;
         }
-        opens.open_bytes(name, Arc::from(view.to_vec()));
+        opens.open_bytes(name.to_owned(), Arc::from(view.to_vec()));
     }
 }
 

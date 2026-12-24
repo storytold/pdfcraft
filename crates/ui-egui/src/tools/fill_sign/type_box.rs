@@ -4,7 +4,9 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
@@ -115,12 +117,13 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
         let count = self.text.chars().count();
         let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
         let (a, b) = (self.byte_of(start), self.byte_of(end));
         self.text.replace_range(a..b, text);
-        Some(text.chars().count())
+        let inserted = start..start + text.chars().count();
+        Some(TextReplacement::new(inserted.clone(), TextSelection::caret_at(inserted.end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -130,8 +133,10 @@ impl TextEditorHost for TypeBoxHost<'_> {
         (self.nearest(line, at.x as f32 - self.origin.x), line)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
-        let line = line.unwrap_or_else(|| self.line_of(offset));
+    // The box breaks lines only at its line breaks, never at a soft wrap, so a caret's affinity
+    // never names another line here.
+    fn caret(&mut self, offset: usize, _affinity: CaretAffinity) -> Option<CaretLine> {
+        let line = self.line_of(offset);
         let x = self.x_of(offset, line);
         let top = self.point(x, line);
         Some(CaretLine::new(top, Point::new(top.x, top.y + f64::from(self.line_height()))))
@@ -182,17 +187,17 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.line_ranges().get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, _affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let from = self.line_of(offset);
         let last = self.line_ranges().len().saturating_sub(1) as i64;
         let to = (from as i64 + i64::from(lines)).clamp(0, last) as usize;
         let x = self.x_of(offset, from);
-        self.nearest(to, x)
+        (self.nearest(to, x), CaretAffinity::Downstream)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, _affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
         let range = self.line_range(self.line_of(offset));
-        if end { range.end } else { range.start }
+        (if end { range.end } else { range.start }, CaretAffinity::Downstream)
     }
 }
 
@@ -210,13 +215,17 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let page = info.pages.get(tb.page)?;
     let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
     let corner = placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)));
-    let zoom = placed.scale as f32;
+    // Screen pixels per unit of the page's own space, which `/UserUnit` scales: the placed text's size and border are in
+    // those units.
+    let [from, to] = [0.0, 1.0].map(|x| page.user_to_view_f64(x, 0.0));
+    let unit = (to[0] - from[0]).hypot(to[1] - from[1]) as f32;
+    let zoom = placed.scale as f32 * unit;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
     let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
-    let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).clamp(60.0, 600.0);
+    let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).min(600.0 * unit).max(60.0);
     let height = host.line_ranges().len() as f32 * host.line_height() + 2.0 * MARGIN_Y;
     let rect = Rect::from_min_size(corner, vec2(width, height));
     // A scrolled editor belongs to the page viewport, including its pointer hit area.
