@@ -1244,6 +1244,67 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
     }
 }
 
+/// Windows: what Split, Extract, an Office export and Print ▸ Save as PDF write from a downloaded
+/// document carries its Mark-of-the-Web, and what they write from a local document stays local
+/// (#9118).
+#[cfg(windows)]
+#[test]
+fn files_made_from_a_downloaded_document_carry_its_zone() {
+    let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/report.pdf\r\n";
+    for (name, expected) in [("downloaded", Some(zone.as_bytes())), ("local", None)] {
+        let source = dir.0.join(format!("{name}.pdf"));
+        std::fs::write(&source, fixture(2)).unwrap();
+        if expected.is_some() {
+            std::fs::write(format!("{}:Zone.Identifier", source.display()), zone).unwrap();
+        }
+        let files = Arc::new(ScriptedFiles::held());
+        let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, &format!("{name}.pdf"), Some(source.to_string_lossy().into_owned()), fixture(2)).unwrap();
+        h.steps(2);
+
+        for writer in ["split", "extract"] {
+            let folder = dir.0.join(format!("{name} {writer}"));
+            std::fs::create_dir(&folder).unwrap();
+            if writer == "split" {
+                h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+            } else {
+                open_extract(&mut h, Extract { separate: true, ..Default::default() });
+                confirm_extract(&mut h);
+            }
+            h.answer(Picked::Paths(vec![folder.clone()]));
+            let written = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+            assert!(!written.is_empty(), "{name}: {writer} wrote nothing");
+            for file in &written {
+                assert_eq!(zone_of(file).as_deref(), expected, "{name}: {writer} wrote {file:?}");
+            }
+        }
+
+        let word = dir.0.join(format!("{name}.docx"));
+        h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Docx);
+        h.answer(Picked::Paths(vec![word.clone()]));
+        assert!(word.is_file(), "{name}: the export is written");
+        assert_eq!(zone_of(&word).as_deref(), expected, "{name}: Export to Word");
+
+        let printed = dir.0.join(format!("{name} (print).pdf"));
+        assert!(h.state_mut().print_now(&ctx).is_ok(), "{name}: Save as PDF asks where");
+        h.answer(Picked::Paths(vec![printed.clone()]));
+        assert!(printed.is_file(), "{name}: the print-ready PDF is written");
+        assert_eq!(zone_of(&printed).as_deref(), expected, "{name}: Print to PDF");
+
+        // Pages extracted into a tab have no file until the tab is saved.
+        h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions::default());
+        h.steps(2);
+        assert_eq!(h.state().views.len(), 2, "{name}: the extract opens as a tab");
+        let saved = dir.0.join(format!("{name} (extract).pdf"));
+        assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "{name}: Save As awaits the picker");
+        h.answer(Picked::Saved { path: saved.clone(), file_type: None });
+        assert!(saved.is_file(), "{name}: Save As wrote the extract");
+        assert_eq!(zone_of(&saved).as_deref(), expected, "{name}: the extract's tab");
+    }
+}
+
 /// Windows: the zone an attachment's tab recorded goes when the tab closes its document, so the
 /// record doesn't outlive it (#7888).
 #[cfg(windows)]

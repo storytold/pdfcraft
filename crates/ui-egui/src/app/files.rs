@@ -672,13 +672,31 @@ impl PdfCraftApp {
         }
     }
 
-    /// Windows: give `path`, just written from an attachment's tab, the zone that tab recorded
-    /// (#7888). Best effort, as for a saved attachment (#3990): a volume without alternate data
-    /// streams can't carry it.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Windows: the Mark-of-the-Web for files made from document `id` (#9118): the zone it recorded
+    /// (#7888), or the one its own file has now. `None` for a local document, whose files stay
+    /// local, and off Windows. Read it before asking where to write: the picker doesn't stop the
+    /// app, and the document may close or be saved elsewhere before the answer comes.
+    pub(crate) fn output_zone(&self, id: DocId) -> Option<Vec<u8>> {
+        if let Some(zone) = self.attachment_zones.get(&id) {
+            return Some(zone.clone());
+        }
+        #[cfg(windows)]
+        {
+            let path = self.session.get(id)?.path.as_deref()?;
+            pdfcraft_platform::zone::read_zone(std::path::Path::new(path))
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Windows: give `path`, just written from a document, that document's zone (#7888, #9118).
+    /// Best effort, as for a saved attachment (#3990): a volume without alternate data streams
+    /// can't carry it.
     pub(crate) fn mark_written(path: &std::path::Path, zone: &[u8]) {
         if let Err(e) = pdfcraft_platform::zone::mark_with(path, zone) {
-            log::warn!("a file written from an attachment's tab was not given its zone: {e}");
+            log::warn!("a file written from a document was not given its zone: {e}");
         }
     }
 

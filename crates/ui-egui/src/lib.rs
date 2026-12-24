@@ -766,8 +766,9 @@ pub struct PdfCraftApp {
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
     /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
-    /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
-    /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
+    /// attachment opened in a tab records its parent's zone, or the Internet zone (#7888), and
+    /// pages extracted into a tab record their document's (#9118). The files written from the tab
+    /// carry that zone. Empty off Windows.
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
     /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
