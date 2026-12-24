@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Fitting cubic Béziers to a polyline within a tolerance: Schneider's least-squares fit
 //! ("An Algorithm for Automatically Fitting Digitized Curves", Graphics Gems, 1990) with Newton
 //! reparameterisation, accepted only when the two-way deviation between the polyline and the

@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Fit curves to line runs: a run of straight `l` segments tracing a curve, as CAD
 //! exporters write arcs and splines, becomes fitted cubic `c` segments (ISO 32000-2 §8.5.2.2,
 //! Table 58), or one `l` where it is straight, within a tolerance measured on the page.
