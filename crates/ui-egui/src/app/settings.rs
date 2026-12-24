@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::persist::window_files::WindowFiles;
+
 /// Window chrome, reopening, theme and the grids' zoom.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -376,7 +379,8 @@ pub fn open() -> Store {
             Some(dir) => craft::settings::Location::Dir(dir.clone()),
             None => craft::settings::Location::Memory,
         };
-        if is_nightly() { craft::settings::OpenOptions::new(location) } else { craft::settings::OpenOptions::new(location).legacy(legacy_files()) }
+        let options = craft::settings::OpenOptions::new(location).files(std::sync::Arc::new(WindowFiles::default()));
+        if is_nightly() { options } else { options.legacy(legacy_files()) }
     };
     #[cfg(target_arch = "wasm32")]
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))

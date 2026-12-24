@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use craft::settings::SaveStatus;
+use craft::settings::{SaveStatus, SettingsError};
 use web_time::Instant;
 
 use crate::PdfCraftApp;
@@ -21,7 +21,8 @@ pub(crate) struct SettingsSave {
     /// When the preferences are looked at next; `None` when no pass ran since the last look.
     check_at: Option<Instant>,
     /// The preferences as this window last gave them to the store. The store's own value can also hold what another
-    /// window saved, which this window must not take for its own change and write back.
+    /// window saved, which this window must not take for its own change and write back. It is not adopted here
+    /// (`SettingsStore::take_merged_change`): that would switch the theme and move the panels of a window in use.
     handed: Option<PdfCraftSettings>,
     /// The custom stamps as last encoded, with the text: each holds up to 4 MB, too much to encode at every look.
     stamps: RefCell<(Vec<CustomStamp>, Option<String>)>,
@@ -52,7 +53,7 @@ impl PdfCraftApp {
         let Some(store) = self.settings.as_mut() else { return };
         let tick = store.tick(now);
         if let SaveStatus::Failed(e) = tick.status {
-            log::warn!("the preferences could not be written: {e}");
+            report(&e);
         }
         if let Some(next) = self.settings_save.check_at.into_iter().chain(tick.next_deadline).min() {
             ctx.request_repaint_after(next.saturating_duration_since(now));
@@ -66,7 +67,17 @@ impl PdfCraftApp {
         if let Some(store) = self.settings.as_mut()
             && let Err(e) = store.flush()
         {
-            log::warn!("the preferences could not be written: {e}");
+            report(&e);
+        }
+    }
+
+    /// Writes what the last save left because another window was saving. Runs as the app ends, when there is no
+    /// later pass to try again in; [`WindowFiles`](crate::settings::WindowFiles) bounds the wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_settings(&mut self) {
+        let Some(store) = self.settings.as_mut() else { return };
+        while store.is_dirty() && store.flush().is_err_and(|e| another_window_saves(&e)) {
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -77,22 +88,41 @@ impl PdfCraftApp {
         if self.settings.is_none() {
             return;
         }
-        let next = self.settings_snapshot();
+        let mut next = self.settings_snapshot();
         let Some(store) = self.settings.as_mut() else { return };
-        let value = match &self.settings_save.handed {
+        let value = match &mut self.settings_save.handed {
             None => next.clone(),
-            Some(before) if *before == next || (!places && only_places_differ(before, &next)) => return,
-            Some(before) => carry_changes(before, &next, store.get()),
+            Some(before) => {
+                if unchanged(before, &mut next, places) {
+                    return;
+                }
+                carry_changes(before, &next, store.get())
+            }
         };
         store.update_at(now, |settings| *settings = value);
         self.settings_save.handed = Some(next);
     }
 }
 
-/// Whether nothing but the places in the open documents differs.
-fn only_places_differ(before: &PdfCraftSettings, next: &PdfCraftSettings) -> bool {
-    let mut next = next.clone();
-    next.layout.last_views.clone_from(&before.layout.last_views);
-    next.session.last_session.clone_from(&before.session.last_session);
-    next == *before
+/// Whether `before` and `next` are the same; without `places`, wherever the open documents are scrolled to. Compared
+/// in place, as the settings can hold megabytes of stamps: both are as they were afterwards.
+fn unchanged(before: &mut PdfCraftSettings, next: &mut PdfCraftSettings, places: bool) -> bool {
+    let take = |s: &mut PdfCraftSettings| (s.layout.last_views.take(), s.session.last_session.take());
+    let (was, is) = (take(before), take(next));
+    let same = before == next && (!places || was == is);
+    (before.layout.last_views, before.session.last_session) = was;
+    (next.layout.last_views, next.session.last_session) = is;
+    same
+}
+
+/// Whether a save only waits for its turn.
+fn another_window_saves(e: &SettingsError) -> bool {
+    matches!(e, SettingsError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+/// Logs a write that failed. One that waits for another window's is tried again and is no failure.
+fn report(e: &SettingsError) {
+    if !another_window_saves(e) {
+        log::warn!("the preferences could not be written: {e}");
+    }
 }

@@ -1,6 +1,7 @@
 //! A changed preference reaches `config.toml` without a clean quit: ending the app any time later keeps it.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use craft::settings::{Location, OpenOptions};
@@ -9,14 +10,14 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::{PdfCraftSettings, Store};
+use pdfcraft_ui_egui::settings::{PdfCraftSettings, Store, WindowFiles};
 use pdfcraft_ui_egui::units::Unit;
 
 type H = Harness<'static, PdfCraftApp>;
 
 /// A window whose settings are in `dir`, as a launch opens it, once it has nothing left to do.
 fn window(dir: &Path) -> H {
-    let store = Store::open_with(OpenOptions::new(Location::Dir(dir.into()))).0;
+    let store = Store::open_with(OpenOptions::new(Location::Dir(dir.into())).files(Arc::new(WindowFiles::default()))).0;
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -132,6 +133,68 @@ fn a_save_that_failed_is_tried_again() {
     std::fs::remove_dir(&file).unwrap();
     leave_alone(&mut h, dir.path());
     assert_eq!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark));
+}
+
+/// Holds the lock a save takes, as another PdfCraft does while it saves.
+fn hold_lock(dir: &Path) -> std::fs::File {
+    let lock = std::fs::File::create(dir.join(".config.toml.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+#[test]
+fn a_window_does_not_wait_for_another_that_is_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(dir.path());
+    let lock = hold_lock(dir.path());
+    set(&mut h, "theme", "dark");
+    h.state_mut().open_preferences();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_ne!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark), "the save went ahead of the other window's");
+    drop(lock);
+    leave_alone(&mut h, dir.path());
+    assert_eq!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark), "and is made up for");
+}
+
+#[test]
+fn a_lock_that_is_never_let_go_does_not_stop_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(dir.path());
+    let _lock = hold_lock(dir.path());
+    set(&mut h, "theme", "dark");
+    leave_alone(&mut h, dir.path());
+    assert_eq!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark));
+}
+
+#[test]
+fn quitting_while_another_window_saves_keeps_the_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(dir.path());
+    let lock = hold_lock(dir.path());
+    set(&mut h, "theme", "dark");
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(lock);
+    });
+    let app = h.state_mut();
+    eframe::App::save(app, &mut NoStorage);
+    eframe::App::on_exit(app, None);
+    holder.join().unwrap();
+    assert_eq!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark));
+}
+
+/// The storage eframe hands to a save; the preferences do not go there.
+struct NoStorage;
+
+impl eframe::Storage for NoStorage {
+    fn get_string(&self, _key: &str) -> Option<String> {
+        None
+    }
+    fn set_string(&mut self, _key: &str, _value: String) {}
+    fn remove_string(&mut self, _key: &str) {}
+    fn flush(&mut self) {}
 }
 
 #[test]
