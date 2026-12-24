@@ -770,6 +770,11 @@ pub struct PdfCraftApp {
     /// pages extracted into a tab record their document's (#9118). The files written from the tab
     /// carry that zone. Empty off Windows.
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
+    /// The Mark-of-the-Web (#3990) the file of a document had when the document was read from it:
+    /// at opening and at each reload. The files Split, Extract, the Office exports and Print ▸
+    /// Save as PDF write from the document carry it (#9118), whatever happens to the file
+    /// afterwards. A document recovered from a copy records none. Empty off Windows.
+    pub(crate) source_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
     /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
     pub(crate) attachment_tabs: std::collections::HashSet<DocId>,

@@ -496,6 +496,11 @@ impl PdfCraftApp {
                 self.set_left_open(left_open);
             }
         }
+        // Windows: the document keeps the Mark-of-the-Web its file had as it was read (#9118).
+        #[cfg(windows)]
+        if let Some(p) = path.as_deref() {
+            self.record_source_zone(id, p);
+        }
         if let Some(p) = path {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(std::path::Path::new(&p));
@@ -673,25 +678,28 @@ impl PdfCraftApp {
     }
 
     /// Windows: the Mark-of-the-Web for files made from document `id` (#9118): the zone it recorded
-    /// (#7888), or the one its own file has now. `None` for a local document, whose files stay
-    /// local, off Windows, and when an agent's folders refuse a read of the file. Read it before asking where to write: the picker doesn't stop the
-    /// app, and the document may close or be saved elsewhere before the answer comes.
+    /// (#7888), or the one its file had when it was opened or last reloaded from it
+    /// ([`Self::record_source_zone`]), so a file another program replaced, or saved over, since
+    /// doesn't change it. `None` for a local document, whose files stay local, and off Windows.
+    /// Read it before asking where to write: the picker doesn't stop the app, and the document may
+    /// close or be saved elsewhere before the answer comes.
     pub(crate) fn output_zone(&self, id: DocId) -> Option<Vec<u8>> {
-        if let Some(zone) = self.attachment_zones.get(&id) {
-            return Some(zone.clone());
-        }
-        #[cfg(windows)]
-        {
-            let path = std::path::Path::new(self.session.get(id)?.path.as_deref()?);
-            // Reading the file's stream is a fresh read of it: an agent in the open window may
-            // make files from a tab whose file lies outside its read folder, but not read that
-            // file's zone, so a refused read gives no zone.
-            crate::agent_scope::check(path, crate::agent_scope::FileUse::Read).ok()?;
-            pdfcraft_platform::zone::read_zone(path)
-        }
-        #[cfg(not(windows))]
-        {
-            None
+        self.attachment_zones.get(&id).or_else(|| self.source_zones.get(&id)).cloned()
+    }
+
+    /// Windows: record the Mark-of-the-Web of `path`, the file document `id` was just read from, or
+    /// forget the one recorded when it has none now: the record belongs to the version the
+    /// document holds. A document recovered from a copy has no file of its own to read, and the
+    /// path a recovery sidecar suggests is not vouched for, so it records nothing.
+    #[cfg(windows)]
+    pub(crate) fn record_source_zone(&mut self, id: DocId, path: &str) {
+        match pdfcraft_platform::zone::read_zone(std::path::Path::new(path)) {
+            Some(zone) => {
+                self.source_zones.insert(id, zone);
+            }
+            None => {
+                self.source_zones.remove(&id);
+            }
         }
     }
 
@@ -1283,6 +1291,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.source_zones.remove(&id);
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);

@@ -1263,6 +1263,12 @@ fn files_made_from_a_downloaded_document_carry_its_zone() {
         let ctx = h.ctx.clone();
         h.state_mut().open_bytes(&ctx, &format!("{name}.pdf"), Some(source.to_string_lossy().into_owned()), fixture(2)).unwrap();
         h.steps(2);
+        // Another program replaces the file after it opened, and the replacement has no mark: the
+        // files still carry the zone the opened version had.
+        if expected.is_some() {
+            std::fs::remove_file(format!("{}:Zone.Identifier", source.display())).unwrap();
+            assert!(zone_of(&source).is_none(), "the file lost its mark");
+        }
 
         for writer in ["split", "extract"] {
             let folder = dir.0.join(format!("{name} {writer}"));

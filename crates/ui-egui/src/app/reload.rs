@@ -135,6 +135,14 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
+                // The new version's file may carry another zone than the old one's did (#9118). The
+                // path a recovery sidecar suggested is not vouched for until a save confirms it.
+                #[cfg(windows)]
+                if !self.recovered_paths.contains(&id)
+                    && let Some(path) = self.session.get(id).and_then(|d| d.path.clone())
+                {
+                    self.record_source_zone(id, &path);
+                }
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
