@@ -761,6 +761,13 @@ impl PdfCraftApp {
         let applied = own && !scroll_refused;
         let opened = !modal && self.modal_open();
         self.active = Some(i);
+        if generation(self) != before {
+            for j in 0..self.views.len() {
+                if j != k && self.views.get(j).is_some_and(|v| v.id == id) {
+                    self.follow_text_box(j, id);
+                }
+            }
+        }
         // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
         // may have queued an edit or opened a field): the next frame replaces only the tab that
         // isn't active, as if this change had come through the active one.
@@ -1782,10 +1789,37 @@ impl PdfCraftApp {
         self.is_active_document(id) && self.apply_edit(ctx, edit)
     }
 
+    /// Points tab `i`'s open text box at its item again after another view of document `id` changed
+    /// the page (#10971). False, having told the user, when that view deleted or retyped the item:
+    /// what was typed is still in the box, and goes in the next time it is applied.
+    fn follow_text_box(&mut self, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let Some(doc) = self.session.get(id) else { return true };
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let Some(lost) = view.session.content.follow_item(doc.added()) else { return true };
+        self.notify_item_lost(lost);
+        false
+    }
+
+    /// Says why the text typed in a box was not applied, and what applying it again does.
+    pub(crate) fn notify_item_lost(&mut self, lost: crate::content_ui::ItemLost) {
+        use crate::content_ui::ItemLost;
+        match lost {
+            ItemLost::Deleted => self.notify_tr(
+                "The text you were editing was removed in another view of this document. What you typed is still in its box: try again to add it as new text, or discard it.",
+            ),
+            ItemLost::Retyped => self.notify_tr(
+                "The text you were editing was changed in another view of this document. What you typed is still in its box: try again to replace that change, or discard it.",
+            ),
+        }
+    }
+
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
     /// click-away. Save does that first, so the typed text is in the file instead of being left
     /// open on the screen (#3496).
     fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        if !self.follow_text_box(i, id) {
+            return false;
+        }
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
         // Both are taken out of the view before either edit runs, so keep what is needed to put

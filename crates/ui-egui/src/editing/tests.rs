@@ -704,3 +704,118 @@ fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
         assert!(!app.session.get(app.views[1].id).unwrap().dirty);
     }
 }
+
+/// A page with the added texts "A", "B" and "C", open in two views: the app and the tabs, in the
+/// order their typing is committed.
+fn three_texts_in_two_views(ctx: &egui::Context) -> (crate::PdfCraftApp, usize, usize) {
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "a.pdf", None, one_page_pdf()).unwrap();
+    for (text, y) in [("A", 200.0), ("B", 150.0), ("C", 100.0)] {
+        let text = pdfcraft_engine::AddedText { rect: [20.0, y, 180.0, y + 20.0], text: text.into(), ..crate::content_ui::default_style() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    }
+    app.split_tab(ctx, 0, false);
+    assert_eq!((app.views.len(), app.views[0].id), (2, app.views[1].id));
+    (app, 0, 1)
+}
+
+/// Opens added text `index` of page 1 in tab `tab` and types `text` over it.
+fn retype(app: &mut crate::PdfCraftApp, tab: usize, index: usize, text: &str) {
+    let item = app.session.get(app.views[tab].id).unwrap().added()[index].clone();
+    let pdfcraft_engine::AddedContent::Text(old) = &item.content else { panic!("{item:?}") };
+    let mut draft = crate::content_ui::TextDraft::of_item(0, index, item.obj, old);
+    draft.text = text.into();
+    app.views[tab].session.content.draft = Some(draft);
+}
+
+fn added_texts(app: &crate::PdfCraftApp) -> Vec<String> {
+    let text = |a: &pdfcraft_engine::Added| match &a.content {
+        pdfcraft_engine::AddedContent::Text(t) => t.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    app.session.get(app.views[0].id).unwrap().added().iter().map(text).collect()
+}
+
+/// #10971: one view's commit deletes an item, which moves the items after it. The text typed in the
+/// other view still goes in its own item, not in the one that took its index.
+#[test]
+fn a_text_box_follows_its_item_when_another_view_deletes_an_earlier_one() {
+    let ctx = egui::Context::default();
+    for (index, expected) in [(1, ["B typed", "C"]), (2, ["B", "C typed"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 0, "");
+        retype(&mut app, second, index, if index == 1 { "B typed" } else { "C typed" });
+        let id = app.views[first].id;
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), expected);
+        assert!(app.views.iter().all(|v| v.session.content.draft.is_none()), "both boxes are applied");
+    }
+}
+
+/// #10971: the other view's commit deleted or retyped the very text a box holds. The commit stops,
+/// the typing stays in its box and the user is told; trying again applies it.
+#[test]
+fn a_text_box_is_kept_when_another_view_deleted_or_retyped_its_text() {
+    let ctx = egui::Context::default();
+    for (other, stopped, retried) in [("", vec!["A", "C"], vec!["A", "C", "Mine"]), ("Theirs", vec!["A", "Theirs", "C"], vec!["A", "Mine", "C"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 1, other);
+        retype(&mut app, second, 1, "Mine");
+        let id = app.views[first].id;
+        assert!(!app.commit_typing_in(&ctx, id), "the caller stops: the text is not in the document");
+        assert_eq!(added_texts(&app), stopped);
+        assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"), "the typing stays in its box");
+        assert_eq!(app.active, Some(second), "the box is shown");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), retried);
+    }
+}
+
+/// A box opened on the same text with nothing typed in it does not put the old text back.
+#[test]
+fn an_untouched_text_box_does_not_undo_another_views_typing() {
+    let ctx = egui::Context::default();
+    for (other, expected) in [("", vec!["A", "C"]), ("Theirs", vec!["A", "Theirs", "C"])] {
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        retype(&mut app, first, 1, other);
+        retype(&mut app, second, 1, "B");
+        let id = app.views[first].id;
+        assert!(app.commit_typing_in(&ctx, id), "there is no typing to lose");
+        assert_eq!(added_texts(&app), expected);
+    }
+}
+
+/// An edit made through one view starts the other afresh: the text typed in a box open there stays
+/// in the box, which still names its own item. Revert discards it, as it does all typing.
+#[test]
+fn text_typed_in_the_other_view_outlives_an_edit_made_in_this_one() {
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    retype(&mut app, other, 2, "C typed");
+    app.active = Some(tab);
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::DeleteContent { page: 0, index: 0 }));
+    app.settle_panes(&ctx);
+    let draft = app.views[other].session.content.draft.as_ref().expect("the box stays open");
+    assert_eq!((draft.index, draft.text.as_str()), (Some(1), "C typed"));
+
+    app.revert_active(&ctx);
+    app.settle_panes(&ctx);
+    assert_eq!(app.views[other].session.content.draft, None);
+}
+
+/// The other pane's queued edit goes in while a box is open in this one: the box follows its item.
+#[test]
+fn an_open_text_box_follows_its_item_past_the_other_panes_queued_delete() {
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    app.active = Some(tab);
+    retype(&mut app, tab, 2, "C typed");
+    app.views[other].session.pending_edit = Some(pdfcraft_engine::Edit::DeleteContent { page: 0, index: 0 });
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(added_texts(&app), ["B", "C"]);
+    let draft = app.views[tab].session.content.draft.as_ref().unwrap();
+    assert_eq!((draft.index, draft.text.as_str()), (Some(1), "C typed"));
+}

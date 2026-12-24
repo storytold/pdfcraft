@@ -100,6 +100,7 @@ impl PdfCraftApp {
                     view.session.fill_signature = None;
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
+                    view.session.content.draft = None;
                 }
                 if let Some(i) = self.active
                     && let Some(d) = self.session.get(id)
