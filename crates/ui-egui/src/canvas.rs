@@ -1619,7 +1619,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         // The keys of a field that takes typing are its editor's: it takes the focus over from the field's part.
         focus::request(ui.ctx(), FocusTarget::Id(editor));
     }
-    if let Some(e) = crate::fill_sign::type_box::show(ui, body, session, cx.info, &cx.prefs.author) {
+    if let Some(e) = crate::fill_sign::type_box::show(ui, body, session, cx.info, &cx.prefs.author, cx.geometry(body)) {
         session.pending_edit = Some(e);
     }
     if cx.tool == QuickTool::Link {

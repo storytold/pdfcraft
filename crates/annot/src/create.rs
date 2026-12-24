@@ -1,8 +1,10 @@
 use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
-use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
+use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, set_shape, shaped_rect};
+use super::text_style::TextStyle;
 use super::types::{
-    FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
+    BorderShape, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup,
+    Style,
 };
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
@@ -480,7 +482,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             if matches!(new.shape, Shape::Typewriter { .. }) {
                 d.set(b"IT".to_vec(), Object::name("FreeTextTypeWriter"));
             }
-            let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
+            let size = text_size(*font_size);
             d.set(b"DA".to_vec(), free_text_da(style.color, style.border_color, size));
             d.set(b"Q".to_vec(), Object::Int(0));
             if let Some(f) = style.fill {
@@ -494,11 +496,9 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 if matches!(turn, 90 | 180 | 270) {
                     d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
                 }
-                let rect = fit_thai_ink(rect, turn, &new.contents, size, 2.0 + appearance::border_width(&d));
-                // An oval or a circle goes around the text box, its text wrapped as displayed:
-                // after `/PCTextRotate`, which swaps the box's sides on a quarter-turned page.
                 let text_style = circle_text_style(doc, &d, style.border_shape);
-                shape_text_box(&mut d, rect, style.border_shape, style.width, text_style);
+                let (tb, outer) = placed_text_rects(rect, turn, &new.contents, size, style.border_shape, style.width, text_style);
+                set_shape(&mut d, tb, outer, style.border_shape);
             }
         }
         _ => {}
@@ -556,6 +556,43 @@ fn attached_file(doc: &mut Document, name: &str, data: &[u8], meta: &Meta) -> Ob
 /// until the ink of `text`'s Thai (stacked marks above its first line, descenders below its last)
 /// fits inside the padding `pad`, as the appearance lays it out at `size`. Other text, and a box
 /// tall enough already, keep the box they were given.
+/// The font size of new text box, typewriter or callout text asking for `font_size`.
+fn text_size(font_size: f64) -> f64 {
+    if font_size.is_finite() && font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 }
+}
+
+/// The text box and `/Rect` new text box or typewriter text takes: its box `rect` grown for the
+/// ink of Thai in `text` (`size` points, laid out turned by `turn`), and the border `shape`,
+/// `width` wide, around that, as `style` lays the text out ([`shaped_rect`]).
+fn placed_text_rects(
+    rect: [f64; 4],
+    turn: i64,
+    text: &str,
+    size: f64,
+    shape: BorderShape,
+    width: f64,
+    style: Option<TextStyle>,
+) -> ([f64; 4], [f64; 4]) {
+    let tb = fit_thai_ink(rect, turn, text, size, 2.0 + width.max(0.0));
+    // An oval or a circle goes around the text box, its text wrapped as displayed: after
+    // `/PCTextRotate`, which swaps the box's sides on a quarter-turned page.
+    (tb, shaped_rect(tb, shape, width, text, turn, style))
+}
+
+/// The `/Rect` [`add_annotation`] gives text box or typewriter text `text` with the box `rect`
+/// (its shape's), `font_size` points in the face new text gets, on a page turned by `rotation`
+/// (its `/Rotate`) and with the border `shape` `width` wide: what a preview of it draws.
+pub fn placed_text_rect(rect: [f64; 4], rotation: i64, text: &str, font_size: f64, shape: BorderShape, width: f64) -> [f64; 4] {
+    let size = text_size(font_size);
+    let turn = rotation.rem_euclid(360);
+    let turn = if turn % 90 == 0 { turn } else { 0 };
+    // `free_text_da` names Helvetica, which a circle measures the text in, at the size it
+    // records (rounded to three decimals); Thai ink is fitted at the size asked for, as placing does.
+    let recorded = n(size).parse().unwrap_or(size);
+    let style = (shape == BorderShape::Circle).then_some(TextStyle { face: pdfcraft_fonts::Std14::Helvetica, size: recorded, color: [0.0; 3] });
+    placed_text_rects(normalize(rect), turn, text, size, shape, width.max(0.0), style).1
+}
+
 fn fit_thai_ink(tb: [f64; 4], turn: i64, text: &str, size: f64, pad: f64) -> [f64; 4] {
     if !text.chars().any(pdfcraft_fonts::shaped_text::is_thai) {
         return tb;

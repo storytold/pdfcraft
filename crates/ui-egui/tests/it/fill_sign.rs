@@ -699,6 +699,151 @@ fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
     assert_eq!(restored.fill_text_border_shape, BorderShape::Oval, "an unknown shape keeps the setting");
 }
 
+/// The circles painted as a line alone: their centre and how far out their line reaches.
+fn stroked_circles(h: &Harness<'static, PdfCraftApp>) -> Vec<(Pos2, f32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(Pos2, f32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Circle(c) if c.fill == egui::Color32::TRANSPARENT && c.stroke.width > 0.0 => {
+                out.push((c.center, c.radius + c.stroke.width / 2.0));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+    out
+}
+
+/// #7723: the circle shown around text while it is typed is the one placing it draws, including
+/// wrapping, the PDF's page rotation and UserUnit, and the independent View ▸ Rotate View setting.
+#[test]
+fn the_circle_shown_while_typing_is_where_the_placed_circle_goes() {
+    use pdfcraft_engine::BorderShape;
+    let wrapping = "A line of text far too long for the widest box a circle can go around, so it wraps";
+    let mut mismatches = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for degrees in [0, 90] {
+            for view_rotation in [0, 90, 180, 270] {
+                for text in ["12", "First line\nSecond line", wrapping] {
+                    let mut h = harness_bytes(fixture.as_bytes());
+                    {
+                        let s = h.state_mut();
+                        let id = s.views[0].id;
+                        s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                        s.views[0].view.rotation = view_rotation;
+                        (s.fill_text_border, s.fill_text_border_shape) = (1.0, BorderShape::Circle);
+                    }
+                    // Keep the displayed page size the same, so every case's typing point stays on screen.
+                    h.set_option("zoom", if unit == 2 { "75" } else { "150" }).unwrap();
+                    h.run_steps(4);
+                    h.execute("sign.fill.text");
+                    click(&mut h, 40.0, 250.0);
+                    h.state_mut().views[0].session.fill_text.as_mut().expect("an open type box").text = text.into();
+                    h.run_steps(2);
+                    let shown = stroked_circles(&h);
+                    commit_typed_text(&mut h);
+                    let r = {
+                        let s = h.state();
+                        let info = &s.session.get(s.views[0].id).unwrap().info;
+                        info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed").rect
+                    };
+                    // Map the actual placed annotation, not a second preview sizing formula. `at` includes UserUnit
+                    // through PageInfo and the independent view rotation through PageXform.
+                    let placed = egui::Rect::from_two_pos(at(&h, r[0], r[1]), at(&h, r[2], r[3]));
+                    let (centre, reach) = (placed.center(), placed.width() / 2.0);
+                    if !shown.iter().any(|(c, out)| c.distance(centre) < 0.5 && (out - reach).abs() < 0.5) {
+                        mismatches.push(format!(
+                            "UserUnit {unit}, page {degrees}°, view {view_rotation}°, {text:?}: placed around {centre:?}, {reach} px out; shown {shown:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "preview differs from placed circles:\n{}", mismatches.join("\n"));
+}
+
+/// The text being typed stays upright while View ▸ Rotate View turns the page, and is typed where it
+/// will go: inside the circle that goes around it, or over the box it gets. An unturned view starts
+/// it at the top left it is placed from.
+#[test]
+fn the_type_box_stays_where_the_text_goes_in_a_turned_view() {
+    use pdfcraft_engine::BorderShape;
+    /// Where the lines painted as `text`'s own are on screen.
+    fn drawn_lines(h: &Harness<'static, PdfCraftApp>, text: &str) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, text: &str, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, text, out)),
+                egui::Shape::Text(t) if text.lines().any(|line| line == t.galley.text()) => out.push(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, text, &mut out));
+        out
+    }
+    let mut astray = Vec::new();
+    for degrees in [0, 90] {
+        for view_rotation in [0, 90, 180, 270] {
+            for (width, shape) in [(0.0, BorderShape::Rectangle), (1.0, BorderShape::Circle)] {
+                for text in ["12", "First line\nSecond line"] {
+                    let mut h = harness();
+                    {
+                        let s = h.state_mut();
+                        let id = s.views[0].id;
+                        s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                        s.views[0].view.rotation = view_rotation;
+                        (s.fill_text_border, s.fill_text_border_shape) = (width, shape);
+                    }
+                    h.run_steps(4);
+                    h.execute("sign.fill.text");
+                    click(&mut h, 120.0, 220.0);
+                    let from = {
+                        let typing = h.state_mut().views[0].session.fill_text.as_mut().expect("an open type box");
+                        typing.text = text.into();
+                        typing.at
+                    };
+                    h.run_steps(2);
+                    let (editor, lines) = (type_box_rect(&h), drawn_lines(&h, text));
+                    let corner = at(&h, from[0] as f32, from[1] as f32);
+                    commit_typed_text(&mut h);
+                    let r = {
+                        let s = h.state();
+                        let info = &s.session.get(s.views[0].id).unwrap().info;
+                        info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed").rect
+                    };
+                    let placed = egui::Rect::from_two_pos(at(&h, r[0], r[1]), at(&h, r[2], r[3]));
+                    let case = format!("page {degrees}°, view {view_rotation}°, {shape:?} {width} pt, {text:?}");
+                    assert_eq!(lines.len(), text.lines().count(), "{case}: every line is drawn");
+                    if !lines.iter().all(|line| editor.expand(1.0).contains_rect(*line)) {
+                        astray.push(format!("{case}: the lines {lines:?} leave the editor {editor:?}"));
+                    }
+                    if !editor.contains(placed.center()) {
+                        astray.push(format!("{case}: the editor {editor:?} is not over the placed text {placed:?}"));
+                    }
+                    let (centre, reach) = (placed.center(), placed.width() / 2.0);
+                    // Every corner where the text is centred on the circle. An unturned view starts it at the
+                    // typing point instead, a little above and left of the centre, so there its lines' ends.
+                    let inside = |line: &egui::Rect| {
+                        let corners = [line.left_top(), line.right_top(), line.right_bottom(), line.left_bottom()];
+                        let ends = [line.left_center(), line.right_center()];
+                        if view_rotation == 0 { &ends[..] } else { &corners[..] }.iter().all(|p| p.distance(centre) < reach)
+                    };
+                    if shape == BorderShape::Circle && !lines.iter().all(inside) {
+                        astray.push(format!("{case}: the lines {lines:?} leave the circle around {centre:?}, {reach} px out"));
+                    }
+                    if view_rotation == 0 && editor.left_top().distance(corner) > 1.0 {
+                        astray.push(format!("{case}: the editor {editor:?} does not start at {corner:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(astray.is_empty(), "typed away from where the text goes:\n{}", astray.join("\n"));
+}
+
 /// Border ▸ None takes an oval or a circle away with its line, from the selected text and for new
 /// text: without one, the text's box stayed grown around a shape that isn't drawn.
 #[test]

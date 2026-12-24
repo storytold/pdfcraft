@@ -15,7 +15,7 @@ use pdfcraft_render::DocInfo;
 
 use super::submit_text;
 
-use crate::canvas::PageSession;
+use crate::canvas::{PageGeometry, PageSession};
 
 /// Line height over font size, as the typewriter annotation lays its text out.
 const LINE: f32 = 1.2;
@@ -203,7 +203,14 @@ impl TextEditorHost for TypeBoxHost<'_> {
 
 /// The type box's editor over its page. Returns the edit once it is committed (Cmd+Enter, Tab,
 /// or a press elsewhere on the canvas); Escape or an empty box drops it.
-pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, info: &DocInfo, author: &str) -> Option<Edit> {
+pub(crate) fn show(
+    ui: &mut egui::Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    info: &DocInfo,
+    author: &str,
+    geometry: PageGeometry<'_>,
+) -> Option<Edit> {
     let PageSession { fill_text, fill_text_placement, fill_selection, .. } = session;
     // The page may already have submitted this box while handling the same click. Its lost
     // focus must not queue it again or discard the next box requested by that click.
@@ -213,16 +220,29 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let tb = fill_text.as_mut()?;
     let placed = body.pages.iter().find(|p| p.page == tb.page)?;
     let page = info.pages.get(tb.page)?;
-    let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
-    let corner = placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)));
     let zoom = placed.scale as f32;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
-    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
+    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: Pos2::ZERO, size };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
     let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).clamp(60.0, 600.0);
     let height = host.line_ranges().len() as f32 * host.line_height() + 2.0 * MARGIN_Y;
+    // Where placing the text puts it, mapped once: UserUnit, the page's own rotation and the view's independent one.
+    let rotation = crate::comments::page_rotation(info, tb.page);
+    let user_rect = super::typed_rect(tb.at, host.text, tb.size, rotation, tb.border);
+    let shown = geometry.xform_of(placed).user_rect_f64(info, tb.page, user_rect);
+    let corner = if geometry.rotation == 0 {
+        let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
+        placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)))
+    } else {
+        // The placed text turns with the view but the text being typed stays upright, so the two share a centre, not
+        // a corner. Around a circle it is the text that is centred: a short one leaves most of the editor empty.
+        let circle = tb.border.width > 0.0 && tb.border.shape == BorderShape::Circle;
+        let across = if circle { natural.min(width - 2.0 * MARGIN_X) + 2.0 * MARGIN_X } else { width };
+        shown.center() - vec2(across, height) / 2.0
+    };
+    host.origin = corner + vec2(MARGIN_X, MARGIN_Y);
     let rect = Rect::from_min_size(corner, vec2(width, height));
     // A scrolled editor belongs to the page viewport, including its pointer hit area.
     let clip = ui.clip_rect();
@@ -245,16 +265,12 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
             BorderShape::Rectangle => {
                 painter.rect_stroke(rect, 0.0, Stroke::new(w, color), egui::StrokeKind::Outside);
             }
-            // A circle around the text typed so far, as `typed` will draw it: the box sized to the
-            // text, the border around that.
+            // A circle around the text typed so far, where placing it puts it (half the line inside).
             BorderShape::Circle => {
-                let (bw, size) = (tb.border.width, tb.size);
-                let longest = pdfcraft_engine::annot_text::text_width(host.text.trim(), size);
-                let (tw, th) = (longest + 8.0 + 2.0 * bw, size * 1.2 + 6.0 + 2.0 * bw);
-                let o = BorderShape::Circle.around([0.0, 0.0, tw, th], bw, Some([longest, size * 1.2]));
-                let centre = corner + vec2((tw / 2.0 - bw) as f32, (th / 2.0 - bw) as f32) * zoom;
-                let radius = (o[2] - o[0]) as f32 / 2.0 * zoom - w / 2.0;
-                painter.add(egui::Shape::circle_stroke(centre, radius, Stroke::new(w, color)));
+                let scale = shown.width() / ((user_rect[2] - user_rect[0]) as f32).max(f32::EPSILON);
+                let w = (tb.border.width as f32 * scale).max(1.0);
+                let radius = (shown.width() - w).max(0.0) / 2.0;
+                painter.add(egui::Shape::circle_stroke(shown.center(), radius, Stroke::new(w, color)));
             }
             // An oval around it, as it will be drawn (half the line outside).
             shape => {

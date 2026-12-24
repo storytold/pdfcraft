@@ -220,22 +220,41 @@ pub struct TypedLook {
 /// [`typed`] in `look`: the colour applies to the annotation's appearance and survives saving; a
 /// border goes around the box sized to the text, so the text sits where it would without one.
 pub fn typed_with(page: usize, at: [f64; 2], text: &str, size: f64, rotation: i64, author: &str, look: TypedLook) -> Edit {
-    let width = valid_text_border(look.border.width).unwrap_or(0.0);
-    // A circle goes around the text, so its box is no wider than the text needs.
-    let [x0, y0, x1, y1] = if width > 0.0 && look.border.shape == BorderShape::Circle {
-        crate::comments::snug_text_box_rect(at, text, size, rotation)
-    } else {
-        crate::comments::text_box_rect(at, text, size, rotation)
-    };
-    let shape = Shape::Typewriter { rect: [x0 - width, y0 - width, x1 + width, y1 + width], font_size: size };
+    let (width, border_shape) = typed_border(look.border);
+    let shape = Shape::Typewriter { rect: typed_box(at, text, size, rotation, look.border), font_size: size };
     let style = Style {
         color: valid_text_color(look.color).unwrap_or([0.0; 3]),
         width,
         border_color: look.border.color.filter(|_| width > 0.0),
-        border_shape: if width > 0.0 { look.border.shape } else { BorderShape::Rectangle },
+        border_shape,
         ..Style::default_for(&shape)
     };
     Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: text.to_string(), author: author.to_string() })
+}
+
+/// The `/Rect` text placed by [`typed_with`] takes: its box with the border's shape around it, as
+/// the annotation lays out its text. The type box's preview of the border draws this.
+pub fn typed_rect(at: [f64; 2], text: &str, size: f64, rotation: i64, border: TextBorder) -> [f64; 4] {
+    let (width, shape) = typed_border(border);
+    pdfcraft_engine::placed_text_rect(typed_box(at, text, size, rotation, border), rotation, text, size, shape, width)
+}
+
+/// The width and shape of typed text's border: no shape but a rectangle without one.
+fn typed_border(border: TextBorder) -> (f64, BorderShape) {
+    let width = valid_text_border(border.width).unwrap_or(0.0);
+    (width, if width > 0.0 { border.shape } else { BorderShape::Rectangle })
+}
+
+/// The box of typed text with the border inside it.
+fn typed_box(at: [f64; 2], text: &str, size: f64, rotation: i64, border: TextBorder) -> [f64; 4] {
+    let (width, shape) = typed_border(border);
+    // A circle goes around the text, so its box is no wider than the text needs.
+    let [x0, y0, x1, y1] = if shape == BorderShape::Circle {
+        crate::comments::snug_text_box_rect(at, text, size, rotation)
+    } else {
+        crate::comments::text_box_rect(at, text, size, rotation)
+    };
+    [x0 - width, y0 - width, x1 + width, y1 + width]
 }
 
 /// Place a saved signature (strokes from the screen-space signature pad) with its left edge at `at`,
