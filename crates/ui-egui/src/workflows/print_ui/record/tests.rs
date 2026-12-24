@@ -228,3 +228,49 @@ fn recording_app() -> (egui_kittest::Harness<'static, PdfCraftApp>, Arc<Scripted
     h.run_steps(2);
     (h, files, host_jobs, print_jobs)
 }
+
+/// The card's Cancel stops the recording it shows, the oldest, and no other: a second recording
+/// behind it still finishes and opens its window.
+#[test]
+fn cancelling_the_card_stops_only_the_recording_it_shows() {
+    use egui_kittest::kittest::Queryable as _;
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let tasks = jobs.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(tasks.clone(), Wake::none());
+        app
+    });
+    h.run_steps(2);
+    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0), (842.0, 595.0)]), job()).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().print_tasks.running.len(), 1, "only the shown recording is cancelled");
+    assert!(h.state().progress_cards.contains_key(&crate::notices::ProgressKey::Print), "the card stays for the one left");
+
+    jobs.run_all();
+    h.run_steps(3);
+    let pages = h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| match &d.recording.pages {
+        Pages::Read(pages) => (d.number, pages.len()),
+        _ => (d.number, 0),
+    });
+    assert_eq!(pages, Some((1, 2)), "the second recording, and only it, opens");
+}
+
+/// A recording never reaches the spooler, so it does not hold the PrintTicket lock the driver's
+/// Properties dialog waits on; a job to a real printer does.
+#[test]
+fn a_recording_does_not_hold_the_spooler_but_a_print_job_does() {
+    let tasks_jobs = Arc::new(ManualJobs::new());
+    let mut tasks = PrintTasks::new(tasks_jobs, Wake::none());
+    let running = |ticket, printer: &str| super::super::RunningPrint { ticket, printer: printer.into(), count: Arc::new(crate::JobCount::default()) };
+    tasks.running.push(running(0, RECORDING_PRINTER));
+    assert!(!tasks.holds_spooler("Office"), "a recording alone holds nothing");
+    tasks.running.push(running(1, "Office"));
+    assert!(tasks.holds_spooler("Office"), "a job to a printer does");
+}

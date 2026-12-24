@@ -295,32 +295,26 @@ impl PdfCraftApp {
             .unwrap_or_else(|_| Err(tl!("the print job stopped unexpectedly").to_string()))
         });
         self.print_tasks.running.push(super::RunningPrint { ticket, printer: RECORDING_PRINTER.to_string(), count });
-        self.show_print_progress(RECORDING_PRINTER, None);
+        self.show_oldest_print_progress();
         Ok(super::PrintStart::Sent)
     }
 
-    /// Cancels every recording under way: each stops at its next step and keeps nothing, and its
-    /// answer is ignored. Print jobs to real printers go on.
+    /// Cancels the recording the progress card shows, the oldest job running: it stops at its next
+    /// step and keeps nothing, and its answer is ignored. Other recordings and print jobs go on.
     pub(crate) fn cancel_recordings(&mut self) {
-        let (cancelled, running): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.print_tasks.running).into_iter().partition(|r| r.printer == RECORDING_PRINTER);
-        self.print_tasks.running = running;
-        if cancelled.is_empty() {
+        if !self.print_tasks.running.first().is_some_and(|r| !super::prints(&r.printer)) {
             return;
         }
-        for job in &cancelled {
-            job.count.cancel();
-        }
+        let cancelled = self.print_tasks.running.remove(0);
+        cancelled.count.cancel();
         if let Ok(mut done) = self.print_tasks.recordings.finished.lock() {
-            done.retain(|(ticket, _)| cancelled.iter().all(|c| c.ticket != *ticket));
+            done.retain(|(ticket, _)| *ticket != cancelled.ticket);
         }
         self.notify(tl!("Recording cancelled; nothing was recorded").to_string());
-        match self.print_tasks.running.first() {
-            Some(oldest) => {
-                let (printer, sheets) = (oldest.printer.clone(), oldest.count.read());
-                self.show_print_progress(&printer, Some(sheets));
-            }
-            None => crate::notices::end_progress(self, crate::notices::ProgressKey::Print),
+        if self.print_tasks.running.is_empty() {
+            crate::notices::end_progress(self, crate::notices::ProgressKey::Print);
+        } else {
+            self.show_oldest_print_progress();
         }
     }
 

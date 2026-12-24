@@ -171,10 +171,11 @@ impl PrintTasks {
     /// Whether a print job is still being sent, `printer`'s papers are still being read, or a two-sided
     /// read is outstanding for any printer: all hold the spooler's PrintTicket provider lock (a two-sided
     /// read is process-wide, so it counts whichever printer it is for), so the driver's dialog must wait for them.
+    /// A recording never reaches the spooler, so it holds nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn holds_spooler(&self, printer: &str) -> bool {
         let two_sided = self.two_sided.counts();
-        !self.running.is_empty() || self.papers.contains(&printer.to_owned()) || two_sided.queued + two_sided.running > 0
+        self.running.iter().any(|r| prints(&r.printer)) || self.papers.contains(&printer.to_owned()) || two_sided.queued + two_sided.running > 0
     }
 }
 
@@ -524,6 +525,15 @@ impl PdfCraftApp {
         }
     }
 
+    /// The progress card, on the oldest job still running: the one its Cancel stops.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn show_oldest_print_progress(&mut self) {
+        if let Some(oldest) = self.print_tasks.running.first() {
+            let (printer, sheets) = (oldest.printer.clone(), oldest.count.read());
+            self.show_print_progress(&printer, Some(sheets));
+        }
+    }
+
     /// The progress card for a job to `printer`, counting its sheets as they reach the spooler.
     #[cfg(not(target_arch = "wasm32"))]
     fn show_print_progress(&mut self, printer: &str, sheets: Option<(usize, usize)>) {
@@ -682,7 +692,7 @@ impl PdfCraftApp {
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
         self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
-        self.show_print_progress(&printer, None);
+        self.show_oldest_print_progress();
         Ok(PrintStart::Sent)
     }
 
