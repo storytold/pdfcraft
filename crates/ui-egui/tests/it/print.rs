@@ -2280,7 +2280,48 @@ fn print_shortcuts_focus_paper_and_size_without_changing_settings() {
     print_access_key(&mut h, Modifiers::NONE, Key::Tab);
     assert!(!h.get_by_role_and_label(Role::RadioButton, "Size").is_focused(), "the focus can leave the row");
     print_access_key(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused(), "reverse traversal returns to Size");
+    assert_eq!(h.state().print_draft, before, "Tab and Shift+Tab did not activate a control");
     assert!(h.is_open(), "reverse traversal stays within Print");
+}
+
+/// Enter goes to the control reached by the access key, not the dialog's default Print action.
+#[test]
+fn print_shortcuts_enter_activates_only_the_focused_control() {
+    use egui::{Key, Modifiers};
+    use pdfcraft_ui_egui::PrintHandling;
+    let mut h = harness();
+    h.open();
+    h.settle();
+    h.set("paper", json!("A4"));
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::P);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Paper").is_focused());
+    assert_eq!(h.state().print_draft, before, "focusing Paper does not pick a size");
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(h.is_open());
+    assert!(!craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "Enter opens Paper's options");
+    assert_eq!(h.state().print_draft, before, "opening Paper does not pick a different size");
+    // Arrow keys choose provisionally; Enter confirms the chosen row rather than printing.
+    print_access_key(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(h.state().print_draft.paper, paper("A5"));
+    let chosen = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty());
+    assert!(h.is_open(), "confirming Paper does not print");
+    assert_eq!(h.state().print_draft, chosen);
+
+    h.get_by_role_and_label(Role::RadioButton, "Multiple").click();
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.handling, PrintHandling::Multiple);
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    assert_eq!(h.state().print_draft, before, "focusing Size does not activate it");
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().print_draft.handling, PrintHandling::Size, "Enter activates Size");
+    assert_eq!(h.state().print_draft.paper, chosen.paper, "switching handling keeps the chosen paper");
+    assert!(h.is_open(), "activating Size does not print");
 }
 
 #[test]
