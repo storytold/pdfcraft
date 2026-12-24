@@ -223,16 +223,32 @@ fn an_xfa_form_not_laid_out_yet_leaves_its_fallback_scripts_behind() {
     assert_eq!((said.carried, said.left_behind), (0, 1));
 }
 
-/// Remove Hidden Information later in the same step takes the scripts out again: nothing is left
-/// that could run, and nothing says so.
+/// Remove Hidden Information later in the same step takes the scripts out again, and nothing says
+/// they came. What it had no part in is still told: scripts that a file inserted after it brought,
+/// and scripts that stayed behind.
 #[test]
 fn scripts_removed_again_in_the_same_step_are_not_told_as_brought() {
-    let mut s = Session::new().with_clock(|| 1_700_000_000);
-    let id = s.open("plain.pdf", None, plain(), None).unwrap();
-    let remove = Edit::RemoveHidden { which: vec![pdfcraft_engine::Hidden::LinksActionsScripts] };
-    s.apply(id, Edit::Batch { label: "Insert and clean".into(), edits: vec![insert("b.pdf", form("Weight", "mass", "KG")), remove] }).unwrap();
-    let doc = s.get(id).unwrap();
-    assert!(doc.document_scripts().is_empty());
-    let told = doc.edit_notices.iter().any(|n| matches!(n, EditNotice::DocumentScripts { .. }));
-    assert!(!told, "{:?}", doc.edit_notices);
+    let remove = || Edit::RemoveHidden { which: vec![pdfcraft_engine::Hidden::LinksActionsScripts] };
+    let removed = || insert("removed.pdf", form("Weight", "mass", "KG"));
+    let mut left = insert("left.pdf", form_and_plain_page());
+    if let Edit::InsertPagesFrom { pages, .. } = &mut left {
+        *pages = Some(vec![1]);
+    }
+    let later = insert("later.pdf", form("Total", "money", "USD"));
+    for (edits, expected) in [(vec![removed(), remove()], vec![]), (vec![left, removed(), remove(), later], vec!["left.pdf", "later.pdf"])] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("plain.pdf", None, plain(), None).unwrap();
+        s.apply(id, Edit::Batch { label: "Insert and clean".into(), edits }).unwrap();
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.document_scripts().is_empty(), expected.is_empty());
+        let told: Vec<&str> = doc
+            .edit_notices
+            .iter()
+            .filter_map(|n| match n {
+                EditNotice::DocumentScripts { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, expected);
+    }
 }

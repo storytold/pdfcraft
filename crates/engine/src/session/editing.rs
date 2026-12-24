@@ -504,11 +504,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
-        // Code that came along with inserted pages is told, whatever else is (#8731), unless the
-        // same step took it out again.
-        let stayed = || !pdfcraft_forms::document_script_entries(&next).0.is_empty();
-        let files = std::mem::take(&mut cx.document_scripts);
-        let files = files.into_iter().filter(|(_, scripts)| if scripts.carried > 0 { stayed() } else { scripts.left_behind > 0 });
+        // Code that came along with inserted pages is told, whatever else is (#8731).
+        let files = std::mem::take(&mut cx.document_scripts).into_iter().filter(|(_, scripts)| !scripts.is_empty());
         notices.extend(files.map(|(name, scripts)| EditNotice::DocumentScripts { name, scripts }));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());

@@ -1414,6 +1414,10 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;
+        // Scripts that came along are gone once an edit after them took the document's out.
+        if cx.document_scripts.iter().any(|(_, scripts)| scripts.carried > 0) && pdfcraft_forms::document_script_entries(doc).0.is_empty() {
+            cx.document_scripts.retain(|(_, scripts)| scripts.carried == 0);
+        }
         if let Some(js) = cx.js.as_mut() {
             if js.refused.is_some() {
                 break;
