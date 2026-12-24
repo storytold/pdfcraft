@@ -2728,3 +2728,23 @@ fn later_unreadable_form_keeps_earlier_page_findings() {
     assert!(matches!(result, Err(crate::AuditError::PartialImages { reason, findings })
         if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].page == 0));
 }
+
+#[test]
+fn later_undecodable_page_keeps_earlier_findings() {
+    for contents in ["7 0 R", "[7 0 R]"] {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f");
+        b.add(FONT);
+        b.add(&format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>"));
+        b.add_stream_with(b"unreadable", "/Filter /DCTDecode");
+        let result = audit_redactions(&open(b.build()));
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+            if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].page == 0),
+            "{result:?}"
+        );
+    }
+}

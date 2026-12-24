@@ -1492,7 +1492,7 @@ pub(super) fn filled_rects_with_context(
     let budget_refusals = budget.refused();
     let (streams, decode_error) = match contents.as_deref() {
         None | Some(Object::Null) => (Vec::new(), None),
-        Some(Object::Stream(stream)) => (vec![budget.decode_strict(doc, stream)?], None),
+        Some(Object::Stream(stream)) => decode_prefix([budget.decode_strict(doc, stream).map_err(AuditError::from)]),
         Some(Object::Array(entries)) => decode_prefix(entries.iter().map(|entry| match &*resolve_content(doc, entry)? {
             Object::Stream(stream) => Ok(budget.decode_strict(doc, stream)?),
             // Text extraction leaves an empty piece here. Keep the same piece indices.
@@ -1502,11 +1502,6 @@ pub(super) fn filled_rects_with_context(
         Some(_) => return Err(AuditError::Image("unreadable page content entry".into())),
     };
     let decode_refused = budget.refused() > budget_refusals;
-    if streams.is_empty()
-        && let Some(error) = decode_error
-    {
-        return Err(error);
-    }
     let pieces = Pieces::join(&streams);
     let view_visibility_unknown = view_error.is_some();
     let mut w = Walker {
