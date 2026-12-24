@@ -592,7 +592,7 @@ impl Preview {
         // Both pictures, or neither: the comment shows once, where it goes or where it was.
         let Some(going) = &self.going else { return };
         let current = going.picture.as_ref().is_some_and(|(_, had)| *had == going.change);
-        if (self.changing || self.settling)
+        if self.paints()
             && covered
             && current
             && let Some((_, laid)) = tile_for(ctx, p, from, placed)
@@ -657,11 +657,17 @@ impl Preview {
     }
 
     /// The comment drawn here while it is changed, which the drag layers leave alone.
-    /// Not once a picture of the page under it couldn't be made: nothing is laid then.
     fn drawing(&self) -> Option<(usize, usize)> {
         let (_, page, index) = self.key?;
+        self.paints().then_some((page, index))
+    }
+
+    /// Whether it paints the comment, which the drag layers then leave alone: while it is changed
+    /// or settling, and not once a picture of the page under any of its places couldn't be made,
+    /// whichever place's picture the page's raster calls for.
+    fn paints(&self) -> bool {
         let lost = self.under.failed || self.later.iter().any(|l| l.under.failed);
-        (self.going.is_some() && (self.changing || self.settling) && !lost).then_some((page, index))
+        self.going.is_some() && (self.changing || self.settling) && !lost
     }
 
     /// Lays the pictures over the page `placed`: the page under the old box, then the comment as
@@ -914,5 +920,13 @@ mod tests {
         let queue: TileQueue = JobQueue::new(jobs, Wake::none(), QueueOptions::default());
         preview.under.ask(tile(2.0), key, &queue, Priority::VISIBLE);
         assert_eq!(preview.drawing(), None, "asked for at another zoom");
+        assert!(!preview.paints(), "nor laid by it");
+        // The page under where it was is in, the page under a place it was put at failed: neither
+        // painted here nor named, whichever of them the page's raster calls for.
+        let mut preview = changing_one(tile(1.0));
+        preview.under.failed = false;
+        let later = Rendered { failed: true, ..Rendered::default() };
+        preview.later.push(Place { rect: [120.0, 50.0, 170.0, 100.0], revision: None, under: later });
+        assert!(!preview.paints() && preview.drawing().is_none(), "a picture of the page under a later place failed");
     }
 }
