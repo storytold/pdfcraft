@@ -1093,6 +1093,35 @@ fn an_edit_keeps_the_longest_part_that_fits_across_a_change_of_font() {
     }
 }
 
+/// A paste into a full field keeps as many whole syllables as fit, whichever of its jamo and
+/// syllables the field's own font holds: a syllable can be narrower than the jamo it is typed as.
+#[test]
+fn an_edit_keeps_whole_syllables_typed_as_jamo() {
+    let (ga, gan) = ("\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11AB}");
+    for held in ["/A /B", "/uni1100 /uniAC00", "/uni1100 /uni1161", "/uni1161 /uniAC04"] {
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Own 5 0 R >> >> >>".into(),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 66 /Widths [1000 500] /Encoding << /Differences [65 {held}] >> >>"
+            ),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /DA (/Own 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        ];
+        let doc = document(&objs);
+        let f = field(&fields(&doc), "one").clone();
+        let tb = appearance::text_box(&doc, &f, &f.widgets[0]);
+        for pattern in [&[ga][..], &[gan], &[ga, gan], &["가", ga], &["A", ga, "B"], &[ga, "?"], &["\u{1100}", ga]] {
+            let syllables: Vec<&str> = pattern.iter().copied().cycle().take(40).collect();
+            let (kept, caret) = tb.fitted_edit("", &syllables.concat());
+            let longest = (0..40).rev().map(|n| syllables[..n].concat()).find(|text| tb.fits(text));
+            assert_eq!(Some(&kept), longest.as_ref(), "{held}: {pattern:?}");
+            assert_eq!(caret, kept.chars().count());
+        }
+    }
+}
+
 /// A check box laid out for a round XFA check button (`/PCXfaRound true`) draws its background
 /// and border as a circle inside the widget, inset by half the border so the stroke stays in,
 /// or a disc when the border is as wide as the circle (an underline stays one); one without the
@@ -1640,7 +1669,7 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
 /// A build without a Korean face keeps the value, draws `?` and marks the field.
 #[test]
 fn korean_a_field_font_cannot_hold_is_drawn_from_the_korean_face() {
-    // 12 pt text in a box with a 1 pt border: 15 pt high, or 35 pt for the two rows of the list.
+    // 12 pt text in a box with a 1 pt border, high enough for its rows.
     let widget = |i: usize, name: &str, height: usize, rest: &str| {
         let y = 700 - 40 * i;
         format!(
@@ -1656,7 +1685,7 @@ fn korean_a_field_font_cannot_hold_is_drawn_from_the_korean_face() {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         "<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium /Encoding /UniKS-UCS2-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> >>] >>".into(),
         widget(0, "text", 15, "/FT /Tx"),
-        widget(1, "note", 15, &format!("/FT /Tx /Ff {}", flags::MULTILINE)),
+        widget(1, "note", 18, &format!("/FT /Tx /Ff {}", flags::MULTILINE)),
         widget(2, "comb", 15, &format!("/FT /Tx /Ff {} /MaxLen 8", flags::COMB)),
         widget(3, "combo", 15, &format!("/FT /Ch /Ff {} /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]", flags::COMBO)),
         widget(4, "list", 35, "/FT /Ch /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]"),
@@ -1703,23 +1732,28 @@ fn korean_a_field_font_cannot_hold_is_drawn_from_the_korean_face() {
         assert!(hex(hangul).iter().all(|h| cmap.contains(h)), "{name}: each syllable copies as one character: {cmap}");
         assert_eq!(font.get(b"CharProcs").and_then(|c| c.as_dict()).unwrap().iter().count(), hangul.chars().count(), "{name}: one glyph a syllable");
     }
-    // The tallest syllable of the line stays below the border.
-    let ap = String::from_utf8_lossy(&drawn("text").0).into_owned();
-    let y: f64 = ap.split(" Tm").next().and_then(|s| s.rsplit(' ').next()).and_then(|s| s.parse().ok()).unwrap();
-    let [lo, hi] = pdfcraft_fonts::shaped_text::korean_reach("Kim 홍길동").unwrap();
-    assert!(y + lo * 12.0 >= 1.0 && y + hi * 12.0 <= 14.0, "{y} {lo} {hi}");
+    assert_eq!(field(&all, "comb").value, [typed[2].1], "the jamo are kept as typed");
+    // The ink of every row stays inside the border.
+    for (name, height) in [("text", 15.0), ("note", 18.0), ("comb", 15.0), ("combo", 15.0), ("list", 35.0)] {
+        let ap = String::from_utf8_lossy(&drawn(name).0).into_owned();
+        let rows: Vec<f64> = ap.split(" Tm").filter_map(|s| s.rsplit(' ').next()?.parse().ok()).collect();
+        let [lo, hi] = pdfcraft_fonts::shaped_text::korean_reach("홍길동남여").unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|y| y + lo * 12.0 >= 1.0 && y + hi * 12.0 <= height - 1.0), "{name}: {rows:?} {lo} {hi}");
+    }
     // The font that has Hangul draws it alone, by its own codes.
     let (ap, fonts) = drawn("own");
     assert_eq!(fonts.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [b"KR".to_vec()]);
     let own = pdfcraft_fonts::literal(&"홍길동".encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
     assert!(ap.windows(own.len()).any(|w| w == own), "{ap:?}");
     // Typing stops where the drawn value stops fitting.
-    let text = field(&all, "text");
-    let room = appearance::text_box(&doc, text, &text.widgets[0]);
-    for n in 1..30 {
-        let value = "가".repeat(n);
-        let cut = appearance::value_overflow(&doc, &Field { value: vec![value.clone()], ..text.clone() }, &text.widgets[0]).is_some();
-        assert_eq!(room.fits(&value), !cut, "{n} syllables");
+    for name in ["text", "note"] {
+        let text = field(&all, name);
+        let room = appearance::text_box(&doc, text, &text.widgets[0]);
+        for n in 1..30 {
+            let value = "가".repeat(n);
+            let cut = appearance::value_overflow(&doc, &Field { value: vec![value.clone()], ..text.clone() }, &text.widgets[0]).is_some();
+            assert_eq!(room.fits(&value), !cut, "{name}: {n} syllables");
+        }
     }
 }
 

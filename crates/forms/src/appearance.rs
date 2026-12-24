@@ -181,12 +181,15 @@ impl TextBox {
         // q <= a.len() - p, so these are in range; `get` keeps it so if that ever changes.
         let end = a.len().saturating_sub(q);
         let (prefix, inserted, suffix) = (a.get(..p).unwrap_or_default(), a.get(p..end).unwrap_or_default(), a.get(end..).unwrap_or_default());
-        let with = |k: usize| prefix.iter().chain(inserted.get(..k).unwrap_or_default()).chain(suffix).collect::<String>();
         if self.fits(after) {
             return (after.to_string(), p + inserted.len());
         }
-        // The longest of the insertion's first `from..=to` characters that fits, halving: in one
-        // font a longer text is never narrower. `None` when even `from` doesn't fit.
+        // Where the insertion can be cut, and the pieces between those places.
+        let cuts: Vec<usize> = (0..=inserted.len()).filter(|&at| !splits_syllable(inserted, at)).collect();
+        let pieces: Vec<&[char]> = cuts.iter().zip(cuts.iter().skip(1)).filter_map(|(from, to)| inserted.get(*from..*to)).collect();
+        let with = |n: usize| prefix.iter().chain(pieces.iter().take(n).copied().flatten()).chain(suffix).collect::<String>();
+        // The longest of the insertion's first `from..=to` pieces that fits, halving: in one font a
+        // longer text is never narrower. `None` when even `from` doesn't fit.
         let longest = |from: usize, to: usize| -> Option<usize> {
             if from > to || !self.fits(&with(from)) {
                 return None;
@@ -201,28 +204,45 @@ impl TextBox {
         // The stretches between the points where the font changes are searched each on its own.
         let mut from = 0;
         let mut kept = None;
-        for to in self.font_switches(prefix, inserted, suffix).into_iter().chain([inserted.len()]) {
+        for to in self.font_switches(prefix, &pieces, suffix).into_iter().chain([pieces.len()]) {
             kept = kept.max(longest(from, to));
             from = to + 1;
         }
         let kept = kept.unwrap_or(0);
-        (with(kept), p + kept)
+        (with(kept), p + cuts.get(kept).copied().unwrap_or(0))
     }
 
-    /// Where an insertion changes the fonts [`Self::fits`] measures in, as how much of `inserted`
-    /// (between `prefix` and `suffix`) comes before a character the form's own font can't show: from
-    /// there this build's faces draw beside it, and from the first one they can't show either,
-    /// Helvetica replaces it. The text around it can have changed the font already.
-    fn font_switches(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Vec<usize> {
+    /// Where an insertion changes the fonts [`Self::fits`] measures in, as how many of its `pieces`
+    /// (between `prefix` and `suffix`) come before one the form's own font can't show, as typed or as
+    /// drawn: from there this build's faces draw beside it, and from the first one they can't show
+    /// either, Helvetica replaces it. The text around it can have changed the font already.
+    fn font_switches(&self, prefix: &[char], pieces: &[&[char]], suffix: &[char]) -> Vec<usize> {
         let Some(enc) = self.font.as_ref().filter(|_| !self.password) else { return Vec::new() };
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
         let own = |c: char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
-        let first_not = |shows: &dyn Fn(char) -> bool| {
-            let around = prefix.iter().chain(suffix).all(|c| shows(*c));
-            inserted.iter().position(|c| !shows(*c)).filter(|_| around)
+        let drawn = |piece: &[char]| shaped_text::compose_hangul(&piece.iter().collect::<String>());
+        let first_not = |shows: &dyn Fn(&[char]) -> bool| {
+            let around = shows(prefix) && shows(suffix);
+            pieces.iter().position(|piece| !shows(piece)).filter(|_| around)
         };
-        [first_not(&own), first_not(&|c| own(c) || shaped_text::face_fallback(c))].into_iter().flatten().collect()
+        let mut switches: Vec<usize> = [
+            first_not(&|piece| piece.iter().all(|c| own(*c))),
+            first_not(&|piece| drawn(piece).chars().all(own)),
+            first_not(&|piece| drawn(piece).chars().all(|c| own(c) || shaped_text::face_fallback(c))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        switches.sort_unstable();
+        switches
     }
+}
+
+/// Whether a cut of `text` before its character `at` parts jamo that are drawn as one syllable, which
+/// takes the two characters before it at most.
+fn splits_syllable(text: &[char], at: usize) -> bool {
+    let drawn = |to: usize| shaped_text::compose_hangul(&text.get(at.saturating_sub(2)..to).unwrap_or_default().iter().collect::<String>());
+    at > 0 && at < text.len() && drawn(at).chars().count() == drawn(at + 1).chars().count()
 }
 
 /// `/MK /R` as a quadrant, or 0 when it is missing or not a multiple of 90.
