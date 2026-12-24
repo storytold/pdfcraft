@@ -255,7 +255,7 @@ fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<Obj
 /// patterns, its Type 3 fonts' glyph procedures and its soft masks' groups. Then the /Resources
 /// of those Type 3 fonts, which their glyphs look names up in first. An object that holds only a
 /// reference stands for what it names, as the renderer reads it.
-pub(super) fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
+fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
     let is_stream = |r: &ObjRef| matches!(&*doc.resolve(&Object::Ref(*r)), Object::Stream(_));
     let mut found: Vec<ObjRef> = Vec::new();
     let mut fonts: Vec<Dict> = Vec::new();

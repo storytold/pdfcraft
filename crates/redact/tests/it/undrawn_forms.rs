@@ -16,6 +16,8 @@ const CATALOG: &str = "<< /Type /Catalog /Pages 2 0 R >>";
 const FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
 /// The grouped text: a line to keep, and the word to redact, under [`AREA`].
 const GROUP: &[u8] = b"BT /F1 20 Tf 40 250 Td (KEEPTOP) Tj ET\nBT /F1 20 Tf 40 120 Td (SECRETWORD) Tj ET";
+/// An image of 11 bytes.
+const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 11 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
 const AREA: [f64; 4] = [30.0, 105.0, 215.0, 150.0];
 
 fn open(objs: Vec<Vec<u8>>) -> Document {
@@ -105,7 +107,7 @@ fn what_a_nested_group_held_leaves_with_the_outer_form() {
             [GROUP, b"\nq 50 0 0 20 150 115 cm /Im0 Do Q"].concat(),
         ),
         FONT.into(),
-        stream_obj("/Type /XObject /Subtype /Image /Width 11 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"IMAGESECRET"),
+        stream_obj(IMAGE, b"IMAGESECRET"),
     ]);
     assert_eq!(prepare(&mut doc, 0).unwrap().expanded, 2);
     redact(&mut doc).unwrap();
@@ -219,4 +221,205 @@ fn a_form_that_may_still_be_drawn_refuses_the_redaction() {
         redact(&mut doc).unwrap_or_else(|e| panic!("{what}: nothing is left over, so nothing is refused: {e}"));
         assert!(!saved_holds(&doc, SECRET), "{what}");
     }
+}
+
+/// Two pages sharing the resources `/Font /F1` and `listed`: the first shows the text, already out
+/// of its group `/Fm0` (object 8), with `first` in its dictionary; the second shows `second`.
+/// `more` are the objects from 10 on.
+fn opened(listed: &str, first: &str, second: Vec<u8>, more: Vec<Vec<u8>>) -> Document {
+    let mut objs = vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(5, &format!("/Resources 7 0 R {first}")),
+        page(6, "/Resources 7 0 R"),
+        stream_obj("", GROUP),
+        second,
+        format!("<< /Font << /F1 9 0 R >> {listed} >>").into_bytes(),
+        stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+        FONT.into(),
+    ];
+    objs.extend(more);
+    open(objs)
+}
+
+/// The dictionary of a stamp clear of the mark, showing the object `look`.
+fn stamp(look: u32) -> Vec<u8> {
+    format!("<< /Type /Annot /Subtype /Stamp /Rect [250 250 290 290] /AP << /N {look} 0 R >> >>").into_bytes()
+}
+
+/// Apply refuses over page `page` (1-based) and changes nothing.
+#[track_caller]
+fn assert_refused(doc: &mut Document, page: usize, what: &str) {
+    match redact(doc) {
+        Err(RedactError::PageRefused { page: refused, .. }) => assert_eq!(refused, page, "{what}"),
+        other => panic!("{what}: whether the form is drawn can't be told: {other:?}"),
+    }
+    assert_eq!(pdfcraft_redact::marks(doc).len(), 1, "{what}: nothing was changed");
+}
+
+/// Type 3 fonts often share the page's own resources, which list all of them: each is looked at
+/// once, not once for every order they can be reached in, which would never end. The same for
+/// fonts written in place, which have no object to know them by.
+#[test]
+fn fonts_that_share_the_pages_resources_are_looked_at_once() {
+    const TYPE3: &str = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 65 /Widths [1] /Encoding << /Differences [65 /A] >> /CharProcs << /A 6 0 R >> /Resources 5 0 R >>";
+    for direct in [false, true] {
+        let fonts: String = (0..14).map(|i| if direct { format!("/T{i} {TYPE3} ") } else { format!("/T{i} {} 0 R ", 9 + i) }).collect();
+        let shown: String = (0..14).map(|i| format!("BT /T{i} 5 Tf {} 270 Td (A) Tj ET ", 10 + 10 * i)).collect();
+        let mut objs = vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            page(4, "/Resources 5 0 R"),
+            stream_obj("", [GROUP, format!("\nq 9 0 0 9 9 9 cm /Im0 Do Q {shown}").as_bytes()].concat()),
+            format!("<< /Font << /F1 8 0 R {fonts} >> /XObject << /Im0 7 0 R >> >>").into_bytes(),
+            stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+            stream_obj(IMAGE, b"DRAWNIMAGE!"),
+            FONT.into(),
+        ];
+        objs.extend((0..14).map(|_| TYPE3.into()));
+        let mut doc = open(objs);
+        redact(&mut doc).unwrap();
+        assert!(!saved_holds(&doc, SECRET) && saved_holds(&doc, b"DRAWNIMAGE!"), "direct fonts: {direct}");
+    }
+}
+
+/// A page without marks shares the resources and still draws the form, but past something that
+/// can't be read: a string without an end, an inline image without one, or the damage in a
+/// compressed form. What is read of it isn't all it draws, so the form isn't taken from it.
+#[test]
+fn content_read_only_in_part_does_not_make_a_form_undrawn() {
+    let mut noise = b"0 0 1 1 re f\n".repeat(400);
+    noise.extend_from_slice(b"q /Fm0 Do Q");
+    let whole = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), &noise);
+    let cut = &whole.raw[..whole.raw.len() / 2];
+    let cases = [
+        ("a string without an end", stream_obj("", b"(no end q /Fm0 Do Q")),
+        ("an inline image without an end", stream_obj("", b"BI /W 4 /H 4 /BPC 8 /CS /G ID abc q /Fm0 Do Q")),
+        ("a damaged form", stream_obj("", b"/Fm1 Do")),
+    ];
+    for (what, second) in cases {
+        let mut doc = opened("/XObject << /Fm0 8 0 R /Fm1 10 0 R >>", "", second, vec![stream_obj(&form("/Filter /FlateDecode"), cut)]);
+        assert_refused(&mut doc, 2, what);
+    }
+}
+
+/// An image drawn only by the glyph of a Type 3 font that a graphics state sets, clear of the
+/// mark: it is still drawn, so it stays.
+#[test]
+fn what_a_font_set_by_a_graphics_state_draws_stays() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page(4, "/Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> /ExtGState << /G << /Font [7 0 R 10] >> >> >>"),
+        stream_obj("", [GROUP, b"\nBT /G gs 200 270 Td (A) Tj ET"].concat()),
+        FONT.into(),
+        stream_obj(IMAGE, b"DRAWNIMAGE!"),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 65 /Widths [1] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> >>".to_vec(),
+        stream_obj("", b"1 0 d0 /Im0 Do"),
+    ]);
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the glyph still draws the image");
+}
+
+/// A stamp that can't be read lists the group's form in resources of its own: it may draw it, or
+/// only list it, so Apply can't say the word is gone.
+#[test]
+fn an_unreadable_stamp_that_lists_the_form_refuses_the_redaction() {
+    let look = stream_obj(&form("/Resources 7 0 R /Filter /NoSuchFilter"), b"0 0 10 10 re f");
+    let mut doc = opened("/XObject << /Fm0 8 0 R >>", "/Annots [10 0 R]", stream_obj("", b""), vec![stamp(11), look]);
+    assert_refused(&mut doc, 1, "the stamp");
+}
+
+/// A stamp's appearance shares the page's old resources and draws none of what they list: it
+/// loses the form as the pages do. One that draws the form keeps it.
+#[test]
+fn a_form_only_a_stamps_resources_still_list_leaves() {
+    for (draws, content) in [(false, b"0 0 10 10 re f".as_slice()), (true, b"q /Fm0 Do Q")] {
+        let look = stream_obj(&form("/Resources 7 0 R"), content);
+        let mut doc = opened("/XObject << /Fm0 8 0 R >>", "/Annots [10 0 R]", stream_obj("", b""), vec![stamp(11), look]);
+        redact(&mut doc).unwrap();
+        assert_eq!(saved_holds(&doc, SECRET), draws, "the stamp draws the form: {draws}");
+    }
+}
+
+/// A tiling pattern's resources share the page's XObject resources and its cell draws nothing from
+/// them: the form leaves those too, and the pattern stays.
+#[test]
+fn a_form_only_a_patterns_resources_still_list_leaves() {
+    let cell = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << /XObject 11 0 R >>";
+    let mut doc = opened(
+        "/XObject 11 0 R /Pattern << /P0 10 0 R >>",
+        "",
+        stream_obj("", b"/Pattern cs /P0 scn 200 200 50 50 re f"),
+        vec![stream_obj(cell, b"0 0 5 5 re f"), b"<< /Fm0 8 0 R >>".to_vec()],
+    );
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, SECRET), "the pattern keeps the form");
+    assert!(saved_holds(&doc, b"0 0 5 5 re f"), "the other page still paints with the pattern");
+}
+
+/// The marked page has a stamp that can't be read, but the other page draws the form: it stays in
+/// the file whatever the stamp does, so there is nothing to refuse over.
+#[test]
+fn a_form_another_page_draws_is_not_in_doubt() {
+    let look = stream_obj(&form("/Filter /NoSuchFilter"), b"");
+    let mut doc = opened("/XObject << /Fm0 8 0 R >>", "/Annots [10 0 R]", stream_obj("", b"q /Fm0 Do Q"), vec![stamp(11), look]);
+    redact(&mut doc).unwrap();
+    assert_eq!(listed(&doc, 1), 1, "the other page keeps the form it draws");
+}
+
+/// An image whose `/Subtype` is given by reference is an image: its data isn't content that can't
+/// be read.
+#[test]
+fn an_image_with_its_subtype_by_reference_refuses_nothing() {
+    let image = "/Type /XObject /Subtype 11 0 R /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+    let mut doc = opened(
+        "/XObject << /Fm0 8 0 R /Im0 10 0 R >>",
+        "",
+        stream_obj("", b"q 9 0 0 9 9 9 cm /Im0 Do Q"),
+        vec![stream_obj(image, b"NOTCONTENT"), b"/Image".to_vec()],
+    );
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, SECRET));
+    assert_eq!(listed(&doc, 1), 1, "the other page keeps the image it draws");
+}
+
+/// The other page reaches the form only through a form of its own: one that draws it keeps it,
+/// one that doesn't, or that nothing draws, loses it, and one that can't be read refuses, naming
+/// that page.
+#[test]
+fn a_form_another_pages_form_lists_is_judged_by_what_that_form_draws() {
+    let build = |shown: &[u8], filter: &str, content: &[u8]| {
+        open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(5, "/Resources << /Font << /F1 9 0 R >> /XObject << /Fm0 8 0 R >> >>"),
+            page(6, "/Resources << /XObject << /Fm1 7 0 R >> >>"),
+            stream_obj("", GROUP),
+            stream_obj("", shown),
+            stream_obj(&form(&format!("/Resources << /XObject << /Fm0 8 0 R >> >> {filter}")), content),
+            stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+            FONT.into(),
+        ])
+    };
+    const SHOWN: &[u8] = b"/Fm1 Do";
+    for (what, shown, content, stays) in [
+        ("draws it", SHOWN, b"/Fm0 Do".as_slice(), true),
+        ("only lists it", SHOWN, b"0 0 1 1 re f", false),
+        ("draws it, but nothing draws that form", b"", b"/Fm0 Do", false),
+    ] {
+        let mut doc = build(shown, "", content);
+        redact(&mut doc).unwrap();
+        assert_eq!(saved_holds(&doc, SECRET), stays, "the other page's form {what}");
+    }
+    assert_refused(&mut build(SHOWN, "/Filter /NoSuchFilter", b""), 2, "the other page's form");
+}
+
+/// A form on the page draws `/Fm0`, which its own resources don't have and the page's do. Readers
+/// disagree on whether that draws the page's, so it is neither removed nor left without a word.
+#[test]
+fn a_name_only_the_pages_resources_have_refuses_the_redaction() {
+    let mut doc =
+        opened("/XObject << /Fm0 8 0 R /Fm1 10 0 R >>", "", stream_obj("", b"/Fm1 Do"), vec![stream_obj(&form("/Resources << >>"), b"/Fm0 Do")]);
+    assert_refused(&mut doc, 2, "the form's name");
 }

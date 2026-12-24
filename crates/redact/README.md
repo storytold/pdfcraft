@@ -201,12 +201,13 @@ redacted are left untouched, but for the leftovers below.
 
 A redacted page also loses the XObjects it lists and doesn't draw: opening grouped text for editing
 and ungrouping it copy a form's content into the page and leave the form named there, with what the
-redaction then removes from the copy. One that no page listing it draws leaves the resources of the
-other pages, the page tree and the surviving forms as well; one another page draws stays there. What
-only pages without marks list is left alone. Other pages' content is read for this only when they
-list something a redacted page left over. If what such a page draws can't all be read, `apply` fails
-with `RedactError::PageRefused` rather than report success. A form that something other
-than resources names (a private key, say) isn't found.
+redaction then removes from the copy. One that no page draws leaves every resource dictionary the
+pages reach: other pages', the page tree's, and those of forms, annotation appearances, patterns and
+Type 3 fonts. One another page draws stays there. What only pages without marks list is left alone.
+Other pages' content is read for this only when it leads to something a redacted page left over. If
+something that may draw such a leftover can't be read to its end, `apply` fails with
+`RedactError::PageRefused`, naming the page, rather than report success. A leftover that something
+other than resources names (a private key, say) isn't found.
 
 ## Remove hidden information / Sanitize
 

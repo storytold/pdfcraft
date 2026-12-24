@@ -3,78 +3,79 @@
 //! which the page's resources still name. The redaction cleans the copy and never meets the
 //! original, so a full save would keep what was removed.
 
-use super::prune::{drawn_through, resource_holders, with_aliases};
-use super::{DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, ObjRef, Object, Pieces, Rc, RedactError, page_streams, res_dict};
+use super::prune::{resource_holders, with_aliases};
+use super::{DecodeBudget, Dict, Document, HashMap, HashSet, ObjRef, Object, Pieces, Rc, RedactError, page_streams, res_dict};
 
-/// The most streams drawing XObjects one run follows, over all the pages it reads.
-const MAX_VISITS: usize = 2_000_000;
+/// The most steps one run takes to find what pages draw: each entry of a resource dictionary,
+/// stream and name it looks at is one.
+const MAX_STEPS: usize = 10_000_000;
 
 /// Unlink the XObjects that a page of `redacted` (0-based, already rewritten) lists and doesn't
-/// draw from that page and, when no page that lists them draws them, from every page-tree node
-/// that names them: a page that shared or inherited its resources before the edit leaves the
-/// original named there. Returns those no page draws, for [`super::unlink_doomed`] to take out of
-/// the resources of forms. What only other pages list is left alone.
+/// draw: from that page and, when no page draws them, from every resource dictionary that pages
+/// reach. What only other pages list is left alone.
 ///
-/// Other pages are read only when they list something a redacted page left over, until all of it
-/// is found drawn. Fails when what a page draws can't all be read and something may be left over:
-/// it may hold what was removed, or still be drawn.
-pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<Vec<ObjRef>, RedactError> {
+/// Other pages are read only when they lead to something a redacted page left over, until all of
+/// it is found drawn. Fails when what may draw something left over can't all be read: it may hold
+/// what was removed, or still be drawn.
+pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<(), RedactError> {
     let pages = pdfcraft_model::pages(doc);
     let mut reader = Reader::default();
+    let mut read = Vec::new();
+    let mut undrawn = Vec::new();
     let mut left: HashSet<ObjRef> = HashSet::new();
-    let mut drawn: HashSet<ObjRef> = HashSet::new();
     for (i, page) in redacted.iter().filter_map(|&i| Some((i, pages.get(i)?))) {
-        let mut undrawn = reader.look_in(doc, resources_of(&page.dict)).xobjects.objects.clone();
-        if undrawn.is_empty() {
+        let mut listed: HashSet<ObjRef> = reader.scope(doc, &resources_of(&page.dict)).xobjects.iter().filter_map(|(_, v)| v.as_ref()).collect();
+        if listed.is_empty() {
             continue;
         }
-        let (here, whole) = reader.drawn_by(doc, &page.dict, i);
-        undrawn.retain(|r| !here.contains(r));
-        drawn.extend(here);
-        if undrawn.is_empty() {
-            continue;
-        }
-        if !whole {
-            return Err(cannot_tell(i));
-        }
-        unlink(doc, page.obj, &undrawn, &mut HashMap::new())?;
-        left.extend(undrawn);
+        let drawn = reader.drawn_by(doc, &page.dict, i);
+        listed.retain(|r| !drawn.surely.contains(r));
+        left.extend(&listed);
+        undrawn.push((page.obj, listed));
+        read.push((i, drawn));
     }
-    left.retain(|r| !drawn.contains(r));
+    for r in read.iter().flat_map(|(_, drawn)| &drawn.surely) {
+        left.remove(r);
+    }
+    let leading = leading_to(doc, &pages, &left);
     let done: HashSet<ObjRef> = redacted.iter().filter_map(|&i| pages.get(i)).map(|p| p.obj).collect();
-    let mut unread = Vec::new();
-    for (i, page) in pages.iter().enumerate().filter(|(_, p)| !done.contains(&p.obj)) {
+    for (i, page) in pages.iter().enumerate().filter(|(_, p)| !done.contains(&p.obj) && leading.objects.contains(&p.obj)) {
         if left.is_empty() {
             break;
         }
-        let here = reader.look_in(doc, resources_of(&page.dict));
-        if here.xobjects.objects.is_disjoint(&left) {
-            continue;
-        }
-        let (drawn, whole) = reader.drawn_by(doc, &page.dict, i);
-        for r in &drawn {
+        let drawn = reader.drawn_by(doc, &page.dict, i);
+        for r in &drawn.surely {
             left.remove(r);
         }
-        if !whole {
-            unread.push((i, here));
-        }
+        read.push((i, drawn));
     }
-    // Of a page that can't all be read, only what no other page is known to draw is in doubt.
-    if let Some((i, _)) = unread.iter().find(|(_, here)| !here.xobjects.objects.is_disjoint(&left)) {
-        return Err(cannot_tell(*i));
+    // What one page may draw is in doubt only while no other page is known to draw it.
+    if let Some((i, _)) = read.iter().find(|(_, drawn)| !left.is_empty() && !drawn.whole || drawn.maybe.iter().any(|r| left.contains(r))) {
+        let reason = "what it draws can't all be read, so an image or form it only lists may still hold what was removed".to_string();
+        return Err(RedactError::PageRefused { page: i + 1, reason });
     }
-    if !left.is_empty() {
-        let mut copies = HashMap::new();
-        for (node, _) in resource_holders(doc).0 {
-            unlink(doc, node, &left, &mut copies)?;
-        }
-    }
-    Ok(left.into_iter().collect())
-}
 
-fn cannot_tell(page: usize) -> RedactError {
-    let reason = "what it draws can't all be read, so an image or form it only lists may still hold what was removed".to_string();
-    RedactError::PageRefused { page: page + 1, reason }
+    let gone = with_aliases(doc, &left.iter().copied().collect::<Vec<_>>());
+    if !gone.is_empty() {
+        for r in leading.objects {
+            let table = leading.tables.contains(&r);
+            let pruned = doc.get(r).as_dict().and_then(|d| Some(without(d, &gone, table)).filter(|new| new != d));
+            if let Some(pruned) = pruned {
+                doc.update_dict(r, |d| *d = pruned)?;
+            }
+        }
+    }
+    // What another page draws stays in the file, but the redacted page no longer lists it.
+    for ((page, mut listed), (_, drawn)) in undrawn.into_iter().zip(read) {
+        listed.retain(|r| drawn.whole && !drawn.maybe.contains(r) && !left.contains(r));
+        let resources = doc.get(page).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned());
+        if let Some(mut res) = resources.filter(|_| !listed.is_empty()) {
+            let table = without(&res_dict(doc, &res, b"XObject"), &listed, true);
+            res.set(b"XObject".to_vec(), Object::Dict(table));
+            doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+        }
+    }
+    Ok(())
 }
 
 /// The `/Resources` of a page, as written.
@@ -82,272 +83,305 @@ fn resources_of(page: &Dict) -> Object {
     page.get(b"Resources").cloned().unwrap_or(Object::Null)
 }
 
-/// Take the names of `gone` out of the XObject resources of the page-tree node `node`. A
-/// dictionary other nodes may share is replaced by a copy, itself shared (`copies`, by the
-/// original) by the nodes that named the original.
-fn unlink(doc: &mut Document, node: ObjRef, gone: &HashSet<ObjRef>, copies: &mut HashMap<ObjRef, Object>) -> Result<(), RedactError> {
-    let Some(value) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources").cloned()) else { return Ok(()) };
-    let new = match value.as_ref().and_then(|r| copies.get(&r)) {
-        Some(copy) => copy.clone(),
-        None => {
-            let Some(mut res) = doc.resolve(&value).as_dict().cloned() else { return Ok(()) };
-            let Some(table) = res.get(b"XObject").cloned() else { return Ok(()) };
-            let pruned = match table.as_ref().and_then(|r| copies.get(&r)) {
-                Some(copy) => copy.clone(),
-                None => {
-                    let old = res_dict(doc, &res, b"XObject");
-                    let kept: Dict =
-                        old.iter().filter(|(_, v)| !v.as_ref().is_some_and(|r| gone.contains(&r))).map(|(n, v)| (n.clone(), v.clone())).collect();
-                    if kept.iter().count() == old.iter().count() {
-                        return Ok(());
+/// The streams the annotations of `page` can show; `None` when they are too many.
+fn appearances(doc: &Document, page: &Dict) -> Option<Vec<ObjRef>> {
+    let mut found = Vec::new();
+    for annotation in crate::annots_of(doc, page) {
+        if let Some(d) = doc.resolve(&annotation).as_dict() {
+            found.extend(crate::appearance_refs(doc, d)?);
+        }
+    }
+    Some(found)
+}
+
+/// `d` without the entries of XObject resources that name one of `gone`, in the dictionaries
+/// written inside it too. `table` says that `d` is itself XObject resources.
+fn without(d: &Dict, gone: &HashSet<ObjRef>, table: bool) -> Dict {
+    fn value(v: &Object, gone: &HashSet<ObjRef>, table: bool) -> Object {
+        match v {
+            Object::Dict(d) => Object::Dict(without(d, gone, table)),
+            Object::Array(a) => Object::Array(a.iter().map(|v| value(v, gone, false)).collect()),
+            other => other.clone(),
+        }
+    }
+    d.iter()
+        .filter(|(_, v)| !(table && v.as_ref().is_some_and(|r| gone.contains(&r))))
+        .map(|(name, v)| (name.clone(), value(v, gone, &**name == b"XObject")))
+        .collect()
+}
+
+/// What leads to some objects: see [`leading_to`].
+#[derive(Default)]
+struct Leading {
+    objects: HashSet<ObjRef>,
+    /// Those among all objects walked that are XObject resources.
+    tables: HashSet<ObjRef>,
+}
+
+/// The pages, page-tree nodes, and objects their resources and annotations' appearances refer to,
+/// from which one of `left` is reached. Every object is walked once, by any reference.
+fn leading_to(doc: &Document, pages: &[pdfcraft_model::Page], left: &HashSet<ObjRef>) -> Leading {
+    let mut leading = Leading::default();
+    if left.is_empty() {
+        return leading;
+    }
+    let mut named_by: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    let mut todo: Vec<ObjRef> = Vec::new();
+    let mut note = |from: ObjRef, object: &Object, todo: &mut Vec<ObjRef>| {
+        let mut values = vec![(object, false)];
+        while let Some((value, table)) = values.pop() {
+            match value {
+                Object::Ref(r) => {
+                    if table {
+                        leading.tables.insert(*r);
                     }
-                    share(doc, &table, kept, copies)
+                    named_by
+                        .entry(*r)
+                        .or_insert_with(|| {
+                            todo.push(*r);
+                            Vec::new()
+                        })
+                        .push(from);
                 }
-            };
-            res.set(b"XObject".to_vec(), pruned);
-            share(doc, &value, res, copies)
+                Object::Array(a) => values.extend(a.iter().map(|v| (v, false))),
+                other => values.extend(other.as_dict().into_iter().flat_map(Dict::iter).map(|(name, v)| (v, &**name == b"XObject"))),
+            }
         }
     };
-    doc.update_dict(node, |d| d.set(b"Resources".to_vec(), new))?;
-    Ok(())
+    for page in pages {
+        note(page.obj, &resources_of(&page.dict), &mut todo);
+        for annotation in crate::annots_of(doc, &page.dict) {
+            if let Some(look) = doc.resolve(&annotation).as_dict().and_then(|d| d.get(b"AP")) {
+                note(page.obj, look, &mut todo);
+            }
+        }
+    }
+    for (node, _) in resource_holders(doc).0 {
+        if let Some(resources) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")) {
+            note(node, resources, &mut todo);
+        }
+    }
+    while let Some(r) = todo.pop() {
+        note(r, &doc.get(r), &mut todo);
+    }
+    let mut up: Vec<ObjRef> = with_aliases(doc, &left.iter().copied().collect::<Vec<_>>()).into_iter().collect();
+    while let Some(r) = up.pop() {
+        for from in named_by.remove(&r).unwrap_or_default() {
+            if leading.objects.insert(from) {
+                up.push(from);
+            }
+        }
+    }
+    leading
 }
 
-/// `new` as what replaces `old`: an object of its own, noted in `copies`, where `old` is a
-/// reference, and written in place where `old` is.
-fn share(doc: &mut Document, old: &Object, new: Dict, copies: &mut HashMap<ObjRef, Object>) -> Object {
-    let Some(r) = old.as_ref() else { return Object::Dict(new) };
-    let copy = Object::Ref(doc.add(Object::Dict(new)));
-    copies.insert(r, copy.clone());
-    copy
-}
-
-/// An XObject resource dictionary, and the objects it names.
-struct Table {
-    names: Dict,
-    objects: HashSet<ObjRef>,
-}
-
-/// What a resource dictionary holds that can draw.
-struct Found {
-    xobjects: Rc<Table>,
-    /// Its tiling patterns, its soft masks' groups, and the glyphs of its Type 3 fonts without
-    /// resources of their own.
+/// What a resource dictionary holds that can draw. What draws through it looks names up here and
+/// nowhere else (ISO 32000-2, 7.8.3).
+struct Scope {
+    id: usize,
+    xobjects: Rc<Dict>,
+    /// Its tiling patterns and its soft masks' groups.
     streams: Vec<ObjRef>,
-    /// Its other Type 3 fonts: the font, its resources and its glyphs, which look there first.
-    fonts: Vec<(Option<ObjRef>, Object, Vec<ObjRef>)>,
+    /// Its Type 3 fonts, those its graphics states set too: their own resources, and their glyphs.
+    fonts: Vec<(Option<Object>, Vec<ObjRef>)>,
 }
 
-/// Where a stream's names are looked up: its XObject resources, then those of what draws it
-/// (`up`), and so on to the page's.
-struct Lookup {
-    xobjects: Rc<Table>,
-    up: Option<usize>,
-    /// The form or font whose resources these are, to stop where it draws itself.
-    of: Option<ObjRef>,
-    depth: usize,
+/// What a stream draws: the names it draws with `Do`, or `None` when it can't all be read, and its
+/// own resources.
+#[derive(Clone)]
+struct Content {
+    names: Option<Rc<HashSet<Vec<u8>>>>,
+    own: Option<Rc<Scope>>,
 }
 
-/// Resources still to look through: whose they are, and what looks its names up in them.
-struct Pending {
-    resources: Object,
-    up: Option<usize>,
-    of: Option<ObjRef>,
-    names: Rc<Vec<Vec<u8>>>,
-    streams: Vec<ObjRef>,
+/// The XObjects a page draws.
+struct Drawn {
+    surely: HashSet<ObjRef>,
+    /// What it may draw besides, by something that can't be read.
+    maybe: HashSet<ObjRef>,
+    /// Whether these are all there are.
+    whole: bool,
 }
 
-/// Finds what pages draw. The names each stream draws and what each resource dictionary holds are
-/// kept, so what many pages share is read once. Nothing kept goes stale: [`unlink`] replaces the
-/// dictionaries it prunes and changes none.
+/// Finds what pages draw. What each stream draws and each resource dictionary holds is kept, so
+/// what many pages share is read once.
 #[derive(Default)]
 struct Reader {
-    names: HashMap<ObjRef, Option<Rc<Vec<Vec<u8>>>>>,
-    tables: HashMap<ObjRef, Rc<Table>>,
-    found: HashMap<ObjRef, Rc<Found>>,
-    visits: usize,
+    /// By the dictionary, or the reference to it, as written.
+    scopes: HashMap<Vec<u8>, Rc<Scope>>,
+    tables: HashMap<ObjRef, Rc<Dict>>,
+    contents: HashMap<ObjRef, Content>,
+    steps: usize,
 }
 
 impl Reader {
     /// The XObjects `page` (0-based `index`) draws: from its content, its annotations'
     /// appearances, the tiling patterns, Type 3 glyphs and soft masks its resources list, and the
-    /// forms any of those draw. Unlike `names_drawn` it reads only forms that are
-    /// drawn, each name looked up where it is drawn, so a form left over that draws a form of the
-    /// same name of its own isn't taken for drawn. The flag says whether all of it could be read.
-    fn drawn_by(&mut self, doc: &Document, page: &Dict, index: usize) -> (HashSet<ObjRef>, bool) {
-        // One stream may end with a name its `Do` begins the next with: read them as one.
-        let (content, mut whole) = match page_streams(doc, page, index) {
-            Ok((_, data)) => (xobject_names(Pieces::join(&data).data()), true),
-            Err(_) => (Vec::new(), false),
-        };
-        let mut appearances = Vec::new();
-        for annotation in crate::annots_of(doc, page) {
-            let Some(refs) = doc.resolve(&annotation).as_dict().map(|d| crate::appearance_refs(doc, d)) else { continue };
-            whole &= refs.is_some();
-            appearances.extend(refs.into_iter().flatten());
-        }
-
+    /// forms any of those draw. Each stream is looked at once for each resource dictionary it
+    /// draws through, however many ways lead there.
+    ///
+    /// Something that can't be read to its end may draw all that its resources list. A name that a
+    /// stream's own resources don't have may be what some reader takes from the resources around
+    /// them, so it may draw what any on the page have under it.
+    fn drawn_by(&mut self, doc: &Document, page: &Dict, index: usize) -> Drawn {
         let mut budget = DecodeBudget::page();
-        let mut drawn = HashSet::new();
-        let mut lookups: Vec<Lookup> = Vec::new();
+        let top = self.scope(doc, &resources_of(page));
+        // One stream may end with a name its `Do` begins the next with: read them as one.
+        let names = page_streams(doc, page, index).ok().and_then(|(_, data)| xobject_names(Pieces::join(&data).data()));
+        let looks = appearances(doc, page);
+        let mut whole = looks.is_some();
+        let mut streams: Vec<(ObjRef, Rc<Scope>)> = looks.into_iter().flatten().map(|r| (r, top.clone())).collect();
+        let mut next = Some((Content { names, own: None }, top.clone()));
+        let mut surely = None;
+        let mut drawn: HashSet<ObjRef> = HashSet::new();
         let mut seen: HashSet<(ObjRef, usize)> = HashSet::new();
-        let mut streams: Vec<(ObjRef, usize)> = Vec::new();
-        let mut pending = vec![Pending { resources: resources_of(page), up: None, of: None, names: Rc::new(content), streams: appearances }];
+        let mut entered: HashMap<usize, Rc<Scope>> = HashMap::new();
+        let mut unread: Vec<Rc<Scope>> = Vec::new();
+        let mut missing: HashSet<Vec<u8>> = HashSet::new();
         loop {
-            // The names to look up now, and where.
-            let (names, at) = if let Some(next) = pending.pop() {
-                let depth = next.up.and_then(|up| lookups.get(up)).map_or(0, |up| up.depth + 1);
-                if depth > MAX_DEPTH {
-                    whole = false;
-                    continue;
-                }
-                let at = lookups.len();
-                let found = self.look_in(doc, next.resources);
-                lookups.push(Lookup { xobjects: found.xobjects.clone(), up: next.up, of: next.of, depth });
-                streams.extend(next.streams.into_iter().chain(found.streams.iter().copied()).map(|r| (r, at)));
-                for (font, resources, glyphs) in found.fonts.iter().filter(|(font, ..)| !draws_itself(&lookups, at, *font)) {
-                    let (resources, streams) = (resources.clone(), glyphs.clone());
-                    pending.push(Pending { resources, up: Some(at), of: *font, names: Rc::default(), streams });
-                }
-                (next.names, at)
-            } else if let Some((r, at)) = streams.pop() {
-                if !seen.insert((r, at)) {
-                    continue;
-                }
-                let object = doc.resolve(&Object::Ref(r));
-                let Object::Stream(s) = &*object else { continue };
-                if s.dict.name(b"Subtype") == Some(b"Image") {
-                    continue;
-                }
-                let own = s.dict.get(b"Resources").filter(|o| doc.resolve(o).as_dict().is_some());
-                let names = match (self.names_in(doc, r, s, &mut budget), own) {
-                    (Some(names), _) => names,
-                    // It can't be read. With resources of its own it is taken to draw all they
-                    // list, and nothing of the page's, as `names_content_draws` takes it.
-                    (None, Some(own)) if budget.refused() == 0 => {
-                        Rc::new(self.look_in(doc, own.clone()).xobjects.names.iter().map(|(n, _)| n.to_vec()).collect())
-                    }
-                    (None, _) => {
-                        whole = false;
-                        continue;
-                    }
-                };
-                if names.is_empty() && own.is_none() {
-                    continue;
-                }
-                self.visits += 1;
-                if self.visits > MAX_VISITS {
-                    return (drawn, false);
-                }
-                if let Some(resources) = own {
-                    if !draws_itself(&lookups, at, Some(r)) {
-                        pending.push(Pending { resources: resources.clone(), up: Some(at), of: Some(r), names, streams: Vec::new() });
-                    }
-                    continue;
-                }
-                (names, at)
-            } else {
+            if self.steps > MAX_STEPS {
+                whole = false;
                 break;
-            };
-            for name in names.iter() {
-                if let Some(r) = find(&lookups, at, name) {
-                    drawn.insert(r);
-                    streams.push((r, at));
+            }
+            if let Some((content, at)) = next.take() {
+                let at = content.own.unwrap_or(at);
+                self.enter(doc, &at, &mut entered, &mut streams);
+                let Some(names) = content.names else {
+                    unread.push(at);
+                    continue;
+                };
+                self.steps += names.len();
+                for name in names.iter() {
+                    let Some(object) = at.xobjects.get(name) else {
+                        if at.id != top.id {
+                            missing.insert(name.clone());
+                        }
+                        continue;
+                    };
+                    if let Some(r) = object.as_ref() {
+                        drawn.insert(r);
+                        streams.push((r, at.clone()));
+                    }
+                }
+            } else if let Some((r, at)) = streams.pop() {
+                self.steps += 1;
+                if seen.insert((r, at.id)) {
+                    let content = self.content(doc, r, &mut budget);
+                    if content.own.is_some() || content.names.as_ref().is_none_or(|names| !names.is_empty()) {
+                        next = Some((content, at));
+                    }
+                }
+            } else {
+                // All that is read to its end was followed. What follows from here only may be drawn.
+                surely.get_or_insert_with(|| drawn.clone());
+                for at in unread.drain(..) {
+                    self.steps += at.xobjects.len();
+                    streams.extend(at.xobjects.iter().filter_map(|(_, v)| Some((v.as_ref()?, at.clone()))));
+                }
+                self.steps += entered.len().saturating_mul(missing.len());
+                if self.steps <= MAX_STEPS {
+                    for at in entered.values() {
+                        streams.extend(missing.iter().filter_map(|name| Some((at.xobjects.get(name)?.as_ref()?, at.clone()))));
+                    }
+                }
+                drawn.extend(streams.iter().map(|(r, _)| *r));
+                streams.retain(|(r, at)| !seen.contains(&(*r, at.id)));
+                if streams.is_empty() && self.steps <= MAX_STEPS {
+                    break;
                 }
             }
         }
         // A repaired file may name one object under two generations.
-        let drawn: Vec<ObjRef> = drawn.into_iter().collect();
-        (with_aliases(doc, &drawn), whole)
+        let all = |found: HashSet<ObjRef>| with_aliases(doc, &found.into_iter().collect::<Vec<_>>());
+        let surely = all(surely.unwrap_or_else(|| drawn.clone()));
+        let mut maybe = all(drawn);
+        maybe.retain(|r| !surely.contains(r));
+        Drawn { surely, maybe, whole }
+    }
+
+    /// Add to `streams` what the resources `scope` can draw by themselves, and those of their Type
+    /// 3 fonts, unless they are in `entered` already.
+    fn enter(&mut self, doc: &Document, scope: &Rc<Scope>, entered: &mut HashMap<usize, Rc<Scope>>, streams: &mut Vec<(ObjRef, Rc<Scope>)>) {
+        let mut todo = vec![scope.clone()];
+        while let Some(at) = todo.pop() {
+            self.steps += 1;
+            if self.steps > MAX_STEPS || entered.insert(at.id, at.clone()).is_some() {
+                continue;
+            }
+            streams.extend(at.streams.iter().map(|r| (*r, at.clone())));
+            for (own, glyphs) in &at.fonts {
+                let own = own.as_ref().map_or_else(|| at.clone(), |resources| self.scope(doc, resources));
+                self.steps += glyphs.len();
+                streams.extend(glyphs.iter().map(|r| (*r, own.clone())));
+                todo.push(own);
+            }
+        }
     }
 
     /// What the resource dictionary `resources`, or the one it refers to, holds that can draw.
-    fn look_in(&mut self, doc: &Document, resources: Object) -> Rc<Found> {
-        let r = resources.as_ref();
-        if let Some(known) = r.and_then(|r| self.found.get(&r)) {
+    fn scope(&mut self, doc: &Document, resources: &Object) -> Rc<Scope> {
+        let mut key = Vec::new();
+        pdfcraft_cos::serialize(resources, &mut key);
+        if let Some(known) = self.scopes.get(&key) {
             return known.clone();
         }
-        let resolved = doc.resolve(&resources);
+        let resolved = doc.resolve(resources);
         let none = Dict::new();
         let res = resolved.as_dict().unwrap_or(&none);
-        let mut found = Found { xobjects: self.table(doc, res), streams: Vec::new(), fonts: Vec::new() };
-        for kind in [b"Pattern".as_slice(), b"ExtGState"] {
-            if let Some(entries) = res.get(kind) {
-                found.streams.extend(drawn_through(doc, &Dict::from_iter([(kind.to_vec(), entries.clone())])).0);
+        let mut streams: Vec<ObjRef> = res_dict(doc, res, b"Pattern").iter().filter_map(|(_, p)| p.as_ref()).collect();
+        let mut listed: Vec<Object> = res_dict(doc, res, b"Font").iter().map(|(_, font)| font.clone()).collect();
+        for (_, state) in res_dict(doc, res, b"ExtGState").iter() {
+            listed.extend(crate::type3::gs_font_object(doc, state));
+            if let Some(state) = doc.resolve(state).as_dict() {
+                streams.extend(res_dict(doc, state, b"SMask").reference(b"G"));
             }
         }
-        // A Type 3 font at a time, to tell which glyphs look in which font's resources.
-        for (name, font) in res_dict(doc, res, b"Font").iter() {
-            let only = Dict::from_iter([(name.clone(), font.clone())]);
-            let (glyphs, mut own) = drawn_through(doc, &Dict::from_iter([(b"Font".to_vec(), Object::Dict(only))]));
-            match own.pop() {
-                Some(resources) => found.fonts.push((font.as_ref(), Object::Dict(resources), glyphs)),
-                None => found.streams.extend(glyphs),
-            }
+        let mut fonts = Vec::new();
+        for font in &listed {
+            let font = doc.resolve(font);
+            // Only a Type 3 font has glyphs that draw.
+            let Some(font) = font.as_dict().filter(|f| f.contains(b"CharProcs")) else { continue };
+            let own = font.get(b"Resources").filter(|r| doc.resolve(r).as_dict().is_some()).cloned();
+            fonts.push((own, res_dict(doc, font, b"CharProcs").iter().filter_map(|(_, glyph)| glyph.as_ref()).collect()));
         }
-        let found = Rc::new(found);
-        if let Some(r) = r {
-            self.found.insert(r, found.clone());
-        }
-        found
+        self.steps += streams.len() + listed.len();
+        let scope = Rc::new(Scope { id: self.scopes.len(), xobjects: self.table(doc, res), streams, fonts });
+        self.scopes.insert(key, scope.clone());
+        scope
     }
 
     /// The XObject resources of `res`.
-    fn table(&mut self, doc: &Document, res: &Dict) -> Rc<Table> {
-        let r = res.get(b"XObject").and_then(Object::as_ref);
-        if let Some(known) = r.and_then(|r| self.tables.get(&r)) {
-            return known.clone();
+    fn table(&mut self, doc: &Document, res: &Dict) -> Rc<Dict> {
+        match res.get(b"XObject").and_then(Object::as_ref) {
+            Some(r) => self.tables.entry(r).or_insert_with(|| Rc::new(res_dict(doc, res, b"XObject"))).clone(),
+            None => Rc::new(res_dict(doc, res, b"XObject")),
         }
-        let names = res_dict(doc, res, b"XObject");
-        let objects = names.iter().filter_map(|(_, v)| v.as_ref()).collect();
-        let table = Rc::new(Table { names, objects });
-        if let Some(r) = r {
-            self.tables.insert(r, table.clone());
-        }
-        table
     }
 
-    /// The names the stream `s`, object `r`, draws; `None` when it doesn't decode.
-    fn names_in(&mut self, doc: &Document, r: ObjRef, s: &pdfcraft_cos::Stream, budget: &mut DecodeBudget) -> Option<Rc<Vec<Vec<u8>>>> {
-        if let Some(known) = self.names.get(&r) {
+    /// What the object `r` draws: nothing when it is an image, or no stream.
+    fn content(&mut self, doc: &Document, r: ObjRef, budget: &mut DecodeBudget) -> Content {
+        if let Some(known) = self.contents.get(&r) {
             return known.clone();
         }
         let refused = budget.refused();
-        let names = budget.decode(&doc.with_direct_parms(s)).ok().map(|data| Rc::new(xobject_names(&data)));
-        // Refused for what this page read before it, it may still read for the next.
+        let content = match &*doc.resolve(&Object::Ref(r)) {
+            Object::Stream(s) if crate::subtype(doc, &s.dict).as_deref() != Some(b"Image") => Content {
+                names: budget.decode_strict(doc, s).ok().and_then(|data| xobject_names(&data)),
+                own: s.dict.get(b"Resources").filter(|o| doc.resolve(o).as_dict().is_some()).map(|o| self.scope(doc, o)),
+            },
+            _ => Content { names: Some(Rc::default()), own: None },
+        };
+        // Refused for what this page read before it, it may still be read for the next.
         if budget.refused() == refused {
-            self.names.insert(r, names.clone());
+            self.contents.insert(r, content.clone());
         }
-        names
+        content
     }
 }
 
-/// The names `content` draws with `Do`, each once.
-fn xobject_names(content: &[u8]) -> Vec<Vec<u8>> {
-    let names: HashSet<Vec<u8>> =
-        pdfcraft_content::ops(content).filter(|op| op.is("Do")).filter_map(|op| op.last_name().map(<[u8]>::to_vec)).collect();
-    names.into_iter().collect()
-}
-
-/// The object `name` stands for in the lookup `at`: its own entry, else the nearest one up.
-fn find(lookups: &[Lookup], at: usize, name: &[u8]) -> Option<ObjRef> {
-    let mut next = Some(at);
-    while let Some(l) = next.and_then(|i| lookups.get(i)) {
-        if let Some(v) = l.xobjects.names.get(name) {
-            return v.as_ref();
-        }
-        next = l.up;
-    }
-    None
-}
-
-/// Whether the lookup `at` is already inside `r`: what it draws there was looked at.
-fn draws_itself(lookups: &[Lookup], at: usize, r: Option<ObjRef>) -> bool {
-    let mut next = r.and(Some(at));
-    while let Some(l) = next.and_then(|i| lookups.get(i)) {
-        if l.of == r {
-            return true;
-        }
-        next = l.up;
-    }
-    false
+/// The names `content` draws with `Do`; `None` when some of it can't be read, so there may be more.
+fn xobject_names(content: &[u8]) -> Option<Rc<HashSet<Vec<u8>>>> {
+    let mut ops = pdfcraft_content::ops(content);
+    let names = ops.by_ref().filter(|op| op.is("Do")).filter_map(|op| op.last_name().map(<[u8]>::to_vec)).collect();
+    (ops.skipped() == 0 && ops.ambiguous_images() == 0).then(|| Rc::new(names))
 }

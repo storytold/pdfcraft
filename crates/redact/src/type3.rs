@@ -546,7 +546,7 @@ fn scan_stream_object(
 }
 
 /// The font object an ExtGState's `/Font` entry names (its first element), if any.
-fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
+pub(crate) fn gs_font_object(doc: &Document, state_obj: &Object) -> Option<Object> {
     let state = doc.resolve(state_obj).as_dict()?.clone();
     let font_entry = doc.resolve(state.get(b"Font")?).as_array()?.clone();
     font_entry.into_iter().next()
