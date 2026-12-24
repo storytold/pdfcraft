@@ -247,6 +247,7 @@ impl Session {
                             time_scale: context.xfa_time_scale,
                             answers: Default::default(),
                             relaid: false,
+                            instances_removed: &mut Vec::new(),
                         };
                         let changes = xfa::on_open(&mut work, &tpl, &mut run);
                         if run.ran_away {
@@ -340,6 +341,8 @@ impl Session {
                         unsaved_file: false,
                         undo: Vec::new(),
                         redo: Vec::new(),
+                        redaction_lineage: Arc::new(Vec::new()),
+                        saved_redaction_lineage: Arc::new(Vec::new()),
                         keys,
                         appearances: AppearanceCache::default(),
                         field_appearances: pdfcraft_forms::FieldAppearanceCache::default(),
@@ -403,7 +406,10 @@ impl Session {
             password: render_password,
             dirty: false,
             generation: 0,
+            xfa_removal_epoch: 0,
+            xfa_recent_removals: Default::default(),
             content_generation: 0,
+            reload_generation: 0,
             read_only_reason,
             form: Arc::new(form),
             marker_scan: OnceLock::new(),
