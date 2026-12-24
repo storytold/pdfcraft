@@ -43,13 +43,17 @@ pub fn find_models() -> Option<Models> {
     Models::find_with_extra(&[extra])
 }
 
-/// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the
-/// vectors along its bottom edge (`across`, left → right as read) and its left edge (`up`).
+/// A word placed on a page, in PDF user space: where its baseline starts (`origin`), the
+/// vector along the baseline (`across`) and the vector to the letters' tops (`up`). The last
+/// two span the word's box, whichever way the word is turned ([`WordDirection`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedWord {
     pub text: String,
+    /// The corner of the box where the baseline starts.
     pub origin: [f64; 2],
+    /// From `origin` along the baseline to the box's next corner.
     pub across: [f64; 2],
+    /// From `origin` toward the letters' tops, to the box's other neighbouring corner.
     pub up: [f64; 2],
     /// Confidence 0–100, when the engine reported one.
     pub confidence: Option<f32>,
@@ -326,6 +330,20 @@ mod tests {
         let p = PlacedWord::place(&w, to_user);
         assert_eq!(p.confidence, Some(87.5));
         assert_eq!(p.source, "tesseract");
+    }
+
+    /// #7254: a word read sideways runs along its box's long edge, its letters' tops on the
+    /// side the turn puts them; an upright word is placed as before.
+    #[test]
+    fn sideways_words_run_along_their_long_edge() {
+        let to_user = |x: f32, y: f32| [x as f64, y as f64];
+        let down = Word::new("ALPHA", [10.0, 20.0, 22.0, 100.0], "tesseract").with_direction(WordDirection::Down);
+        let w = PlacedWord::place(&down, to_user);
+        assert_eq!((w.origin, w.across, w.up), ([10.0, 20.0], [0.0, 80.0], [12.0, 0.0]));
+        let w = PlacedWord::place(&down.with_direction(WordDirection::Up), to_user);
+        assert_eq!((w.origin, w.across, w.up), ([22.0, 100.0], [0.0, -80.0], [-12.0, 0.0]));
+        let w = PlacedWord::place(&Word::new("ALPHA", [10.0, 20.0, 90.0, 32.0], "ocrs"), to_user);
+        assert_eq!((w.origin, w.across, w.up), ([10.0, 32.0], [80.0, 0.0], [0.0, -12.0]));
     }
 
     /// The text layer is Helvetica in WinAnsiEncoding: every character the model can recognise

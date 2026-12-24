@@ -1519,7 +1519,7 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "md-5 0.10.6",
  "rayon",
@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "md-5 0.10.6",
  "rayon",
@@ -1542,7 +1542,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940
 [[package]]
 name = "craft-color"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "serde",
 ]
@@ -1550,7 +1550,7 @@ dependencies = [
 [[package]]
 name = "craft-color"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "serde",
 ]
@@ -1558,10 +1558,10 @@ dependencies = [
 [[package]]
 name = "craft-color-transform"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
- "craft-cms 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
+ "craft-cms 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
  "serde",
 ]
 
@@ -1622,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "craft-dds"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "rayon",
 ]
@@ -1630,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "craft-dds"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "rayon",
 ]
@@ -1877,6 +1877,37 @@ dependencies = [
 [[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "bytemuck",
+ "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-color-transform",
+ "craft-dds 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-jpeg 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-metadata 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "crc32fast",
+ "exr",
+ "flate2",
+ "half",
+ "hayro-jpeg2000",
+ "image",
+ "image-webp",
+ "jpeg-encoder",
+ "png 0.18.1",
+ "rayon",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tiff",
+ "zune-core",
+ "zune-jpeg",
+ "zune-jpegxl",
+]
+
+[[package]]
+name = "craft-image-codecs"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "craft-dds 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
@@ -1894,37 +1925,6 @@ dependencies = [
  "png 0.18.1",
  "rayon",
  "serde_json",
- "thiserror 2.0.21",
- "tiff",
- "zune-core",
- "zune-jpeg",
- "zune-jpegxl",
-]
-
-[[package]]
-name = "craft-image-codecs"
-version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
-dependencies = [
- "bytemuck",
- "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "craft-color-transform",
- "craft-dds 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "craft-jpeg 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "craft-metadata 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
- "crc32fast",
- "exr",
- "flate2",
- "half",
- "hayro-jpeg2000",
- "image",
- "image-webp",
- "jpeg-encoder",
- "png 0.18.1",
- "rayon",
- "serde_json",
- "sha2 0.10.9",
  "thiserror 2.0.21",
  "tiff",
  "zune-core",
@@ -1954,7 +1954,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1962,7 +1962,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2044,11 +2044,11 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "brotli-decompressor 6.3.2",
  "chrono",
- "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
  "quick-xml 0.41.0",
  "serde",
 ]
@@ -2056,11 +2056,11 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "brotli-decompressor 6.3.2",
  "chrono",
- "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
+ "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "quick-xml 0.41.0",
  "serde",
 ]
@@ -2099,9 +2099,9 @@ dependencies = [
 [[package]]
 name = "craft-ocr"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
- "craft-image-codecs 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6)",
+ "craft-image-codecs 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
  "ocrs",
  "rten",
  "rten-imageproc",
@@ -2492,7 +2492,7 @@ dependencies = [
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2502,7 +2502,7 @@ dependencies = [
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=63941d6134175c6ff08b14a5600970e59c6518e6#63941d6134175c6ff08b14a5600970e59c6518e6"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
