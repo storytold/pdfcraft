@@ -140,3 +140,36 @@ fn a_style_only_change_with_the_paragraphs_own_text_keeps_its_rows() {
     text::rewrite_block(&mut doc, 0, 0, Some(&block.text), &style).unwrap();
     assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, block.editor_text);
 }
+
+/// An align-only edit of a one-row mixed paragraph keeps its own editor rows when the joined
+/// paragraph text differs from them (here a trailing space the joined text trims):
+/// the alignment width added for layout must not switch the draft to the joined text.
+#[test]
+fn an_align_only_edit_of_a_one_row_mixed_paragraph_keeps_its_editor_text() {
+    let mut doc = times_f5(text_page(
+        "BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello ) Tj /F5 9 Tf (world ) Tj ET          BT /F1 10 Tf 12 TL 1 0 0 1 72 650 Tm (A body row that sets a lazy column wide enough) Tj T* (More body text here.) Tj ET",
+    ));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let index = blocks.iter().position(|b| b.text == "Hello world").expect("the title is a block");
+    let block = blocks[index].clone();
+    assert_eq!(block.rows.len(), 1, "one visual row: {block:?}");
+    assert_ne!(block.text, block.editor_text, "the joined text differs from the editor text: {block:?}");
+    let style = text::BlockStyle { align: Some(added::Align::Right), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, index, Some(&block.text), &style).unwrap();
+    let after = text::text_blocks(&reopen(&doc), 0).unwrap();
+    let edited = after.iter().find(|b| b.text.starts_with("Hello world")).expect("the edited title is listed");
+    assert_eq!(edited.editor_text, block.editor_text, "the editor text draft is kept, not the joined text");
+}
+
+/// A row of a marked rewrite that starts with a smaller run stays in its paragraph even when its
+/// vertical gap is smaller than the usual size-based row gap.
+#[test]
+fn a_marked_rewrite_row_starting_with_a_smaller_run_stays_one_paragraph() {
+    let doc = times_f5(text_page(
+        "/P BMC BT /F1 12 Tf 1 0 0 1 72 700 Tm (Big row) Tj ET /PCHard BMC EMC \
+         BT /F5 9 Tf 1 0 0 1 72 693 Tm (tiny) Tj /F1 12 Tf ( row) Tj ET EMC",
+    ));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "the marked rewrite rows stay one paragraph: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 2, "both rows are kept: {blocks:?}");
+}
