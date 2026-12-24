@@ -164,6 +164,19 @@ impl ObjectClipboard {
         }
         Ok(Edit::PasteObjects { page, clip: Arc::clone(&self.clip), offset })
     }
+
+    /// The edit that pastes the copy centred on the user-space point `at` of `page`. Uses the
+    /// same paste count as [`Self::paste`] and keeps the copy's resources valid on `doc`.
+    pub fn paste_at(&mut self, doc: &Document, page: usize, at: [f64; 2]) -> Result<Edit, String> {
+        let r = self.clip.rect();
+        let offset = [at[0] - (r[0] + r[2]) / 2.0, at[1] - (r[1] + r[3]) / 2.0];
+        let position = self.pastes.iter().position(|(d, p, _)| *d == doc.id && *p == page);
+        match position.and_then(|i| self.pastes.get_mut(i)) {
+            Some(entry) => entry.2 = entry.2.saturating_add(1),
+            None => self.pastes.push((doc.id, page, 1)),
+        }
+        Ok(Edit::PasteObjects { page, clip: Arc::clone(&self.clip), offset })
+    }
 }
 
 impl Edit {

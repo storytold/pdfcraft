@@ -474,7 +474,7 @@ impl PdfCraftApp {
             && self.object_clipboard.is_some()
             && self.pastes_objects(text.as_deref(), image.as_ref(), object_marker.as_deref(), ctx.cumulative_pass_nr())
         {
-            self.paste_objects(ctx, i, page);
+            self.paste_objects(ctx, i, page, target.map(|(_, at)| at));
             return;
         }
         if let Some(image) = image {
@@ -581,6 +581,8 @@ impl PdfCraftApp {
         };
         let previous_bundle = self.object_clipboard.clone();
         let previous_mark = self.object_clip_mark.clone();
+        let previous_last_image = self.last_copied_image.clone();
+        let previous_last_file = self.last_copied_file.clone();
         let text = clip.text();
         let has_graphics = clip.objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
         // Graphics carried beside text need a transfer marker that survives on the system clipboard:
@@ -790,6 +792,8 @@ impl PdfCraftApp {
             let cut_mark = self.object_clip_mark.clone();
             let deleted = pdfcraft_engine::Edit::delete_objects(page, targets).is_some_and(|delete| self.apply_edit(ctx, delete));
             if !deleted {
+                self.last_copied_image = previous_last_image;
+                self.last_copied_file = previous_last_file;
                 // A refused deletion must not leave the new transfer on either clipboard, but the
                 // compensating write can only touch the clipboard if the failed Cut still owns it:
                 // another application may have copied something newer while the edit was refused.
@@ -1180,7 +1184,7 @@ impl PdfCraftApp {
 
     /// Paste in Edit a PDF: the copied objects onto `page` of tab `i`, as page content
     /// that draws the same (one undo step), and selected.
-    pub(crate) fn paste_objects(&mut self, ctx: &egui::Context, i: usize, page: usize) -> bool {
+    pub(crate) fn paste_objects(&mut self, ctx: &egui::Context, i: usize, page: usize, at: Option<[f64; 2]>) -> bool {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         let (Some(doc), Some(clipboard)) = (self.session.get(id), self.object_clipboard.as_mut()) else { return false };
         if !doc.allows_modification() {
@@ -1195,7 +1199,8 @@ impl PdfCraftApp {
         let page_crop = doc.info.pages.get(page).map(|p| p.crop.map(f64::from));
         let before = doc.editable_objects(page).unwrap_or_default();
         let backup = clipboard.clone();
-        let edit = match clipboard.paste(doc, page) {
+        let pasted = if let Some(at) = at { clipboard.paste_at(doc, page, at) } else { clipboard.paste(doc, page) };
+        let edit = match pasted {
             Ok(edit) => edit,
             Err(e) => {
                 self.notify_error(e);
