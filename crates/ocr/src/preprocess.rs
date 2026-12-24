@@ -459,17 +459,18 @@ fn deskew_rotate(image: &OcrImage, angle_deg: f64) -> (OcrImage, InverseTransfor
 /// (within an eighth of the range) or lies on the edge between the two, touching both. Rendering
 /// a 1-bit scan blends such edges. The other greys, a pale stroke for instance, may be at most
 /// one for every 20 black pixels (blended hairlines); counting them against the ink and not the
-/// page keeps wide margins from hiding them. The last row and column, where a render can blend
-/// with nothing, are not counted.
+/// page keeps wide margins from hiding them. In the last row and column a render blends ink with
+/// the white outside the page, so there touching black is enough.
 fn is_bilevel(gray: &[u8], w: usize, h: usize) -> bool {
     let (mut black, mut stray) = (0usize, 0usize);
     for (y, row) in gray.chunks_exact(w.max(1)).enumerate() {
         for (x, &g) in row.iter().enumerate() {
             if g < 32 {
                 black += 1;
-            } else if g < 224 && x + 1 < w && y + 1 < h {
+            } else if g < 224 {
+                let last = x + 1 == w || y + 1 == h;
                 let near = |ink: bool| neighbours(gray, w, h, x, y).any(|v| if ink { v < 32 } else { v >= 224 });
-                stray += usize::from(!(near(true) && near(false)));
+                stray += usize::from(!(near(true) && (last || near(false))));
             }
         }
     }
@@ -1123,6 +1124,35 @@ mod tests {
         }
         let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
         assert!((100..144).all(|x| p.image.byte(f64::from(x), 150.0, 0) == 0));
+    }
+
+    /// A grey stroke in the last column or row, as a region crop can leave one, is inked like any
+    /// other.
+    #[test]
+    fn binarize_inks_a_grey_stroke_on_the_last_column_or_row() {
+        for down in [true, false] {
+            let at = |i: u32| if down { (63, i) } else { (i, 63) };
+            let mut src = white(64, 64);
+            for (x, y) in (10..54).map(at) {
+                gray_at(&mut src, x, y, 70);
+            }
+            let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+            assert!((10..54).map(at).all(|(x, y)| p.image.byte(f64::from(x), f64::from(y), 0) == 0), "down: {down}");
+        }
+    }
+
+    /// Black running off the right and bottom of the page, its last column and row blended with the
+    /// white outside, is still black and white.
+    #[test]
+    fn binarize_leaves_black_blended_with_the_outside_of_the_page_alone() {
+        let mut src = white(64, 64);
+        for y in 40..64 {
+            for x in 40..64 {
+                gray_at(&mut src, x, y, if x == 63 || y == 63 { 128 } else { 0 });
+            }
+        }
+        let p = preprocess(src.clone(), 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
+        assert!(p.image.rgba == src.rgba);
     }
 
     /// Binarizing clean grey type keeps the gap between two strokes open.

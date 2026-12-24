@@ -62,7 +62,8 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   below 0.1° is a no-op), denoise (3×3 median on a page with grain or salt-and-pepper noise;
   on a clean one isolated one-pixel specks only, and none under 300 dpi, where a decimal point
   can be one pixel) and binarization (Sauvola, window 8, k 0.34; a page already in black and
-  white, blended edges included, is left alone, and not enlarged for it).
+  white, blended edges included, is left alone, and not enlarged for it, unless many of its
+  strokes are so thin that the render left them no black pixel).
   Every geometric step composes one exact affine `InverseTransform`, and callers map every
   word box back to the original raster before placing it. The heuristics are conservative and
   panic-free: too small to judge, blank, or no clear winner is a no-op, never a guess.
