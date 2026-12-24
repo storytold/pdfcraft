@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Helpers of [`Layouter::split_block`]: where a block's break falls, keeping a tall draw's
 //! orphans and widows (XFA 3.3, "para"), and what goes on either side of it.
 
