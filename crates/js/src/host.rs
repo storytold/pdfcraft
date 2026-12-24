@@ -272,6 +272,24 @@ pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut Fie
 pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
     let i = write_index(ctx, name, |f| f.value = vals)?;
     host(ctx)?.borrow_mut().formatted.insert(i);
+    share_check_box_value(ctx, name)
+}
+
+/// Give the check boxes sharing the name of check box `name` its value: they are one field (ISO
+/// 32000-2 §12.7.4.2), and the change written to this one reaches them all.
+pub(crate) fn share_check_box_value(ctx: &Context, name: &FieldKey) -> JsResult<()> {
+    let field = read(ctx, name)?;
+    if field.kind != FieldType::CheckBox {
+        return Ok(());
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    let same = |f: &FieldState| f.kind == field.kind && f.name == field.name && f.value != field.value;
+    let (freed, copies) =
+        h.fields.iter().filter(|f| same(f)).fold((0usize, 0usize), |(freed, n), f| (freed.saturating_add(text_bytes(&f.value)), n + 1));
+    retain(&mut h, freed, text_bytes(&field.value).saturating_mul(copies))?;
+    for f in Arc::make_mut(&mut h.fields).iter_mut().filter(|f| same(f)) {
+        f.value.clone_from(&field.value);
+    }
     Ok(())
 }
 
@@ -310,6 +328,11 @@ pub(crate) fn charge(ctx: &Context, name: &FieldKey, old: impl FnOnce(&FieldStat
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let freed = old(&h.fields[i]);
+    retain(&mut h, freed, new_bytes)
+}
+
+/// Count `new_bytes` of text in the place of `freed` ones in the run's retained-text budget.
+fn retain(h: &mut Host, freed: usize, new_bytes: usize) -> JsResult<()> {
     let total = h.retained.saturating_sub(freed).saturating_add(new_bytes);
     if total > xfa::MAX_PAYLOAD {
         return Err(error(format!("the fields' values and colours hold more than {} bytes of text", xfa::MAX_PAYLOAD)));

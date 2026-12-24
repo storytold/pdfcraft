@@ -92,9 +92,9 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
     let mut same = named.iter().filter_map(|&i| all.get(i));
     let first = same.clone().next().ok_or_else(|| FormError::NoSuchField(name.into()))?;
     if first.kind == FieldKind::CheckBox {
-        let boxes: Vec<&Field> = same.clone().filter(|f| f.kind == first.kind).collect();
-        if let Some(joined) = joined_fields(boxes.iter().copied()).first().filter(|f| f.is_joined()) {
-            fill_check_boxes(doc, joined, &boxes, value, scripts)?;
+        let boxes = joined_fields(same.clone().filter(|f| f.kind == first.kind));
+        if let Some(joined) = boxes.first().filter(|f| f.is_joined()) {
+            fill_check_boxes(doc, joined, value, scripts)?;
             return author::form_fonts_as_objects(doc, all);
         }
     }
@@ -140,26 +140,14 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
     Ok(())
 }
 
-/// Fill the check box fields `boxes`, which share a name, as the one field `joined`. Read-only ones
-/// follow the value, but a state that only they have can't be picked.
-fn fill_check_boxes(
-    doc: &mut Document,
-    joined: &JoinedField<'_>,
-    boxes: &[&Field],
-    value: &FieldValue,
-    scripts: &mut dyn Scripts,
-) -> Result<(), FormError> {
-    let read_only = || Err(FormError::ReadOnly(joined.name.clone()));
-    if joined.read_only() {
-        return read_only();
-    }
+/// Fill the check boxes that share a name as the one field `joined`. Read-only ones follow the
+/// value, but a state that only they have can't be picked.
+fn fill_check_boxes(doc: &mut Document, joined: &JoinedField<'_>, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
     // A widget picked by its number is checked as it is written.
     let picked = if matches!(value, FieldValue::Widget(_)) { None } else { check_box_state(joined, value)? };
-    let has = |f: &Field, state: &str| f.widgets.iter().any(|w| w.on_state.as_deref().unwrap_or(check_boxes::DEFAULT_ON) == state);
-    if let Some(state) = picked.filter(|s| joined.value.first() != Some(s))
-        && !boxes.iter().any(|f| !f.read_only() && has(f, &state))
-    {
-        return read_only();
+    let picked = picked.as_ref().filter(|s| joined.value.first() != Some(s));
+    if joined.read_only() || !joined.can_change(picked.map(String::as_str)) {
+        return Err(FormError::ReadOnly(joined.name.clone()));
     }
     write_value(doc, joined, value, scripts)?;
     joined.share_value(doc)
@@ -970,14 +958,19 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, FormError> {
 
 /// Whether `field`'s `key` (`/V` or `/DV`, its own or inherited) is a stream with data, which
 /// [`fields`] reads as empty once its value budget is spent.
-fn unread_stream(doc: &Document, field: ObjRef, key: &[u8]) -> bool {
+pub(crate) fn unread_stream(doc: &Document, field: ObjRef, key: &[u8]) -> bool {
+    holds(doc, field, key, |value| matches!(value, Object::Stream(s) if !s.raw.is_empty()))
+}
+
+/// Whether `field` has a `key`, its own or inherited, that passes `test`.
+pub(crate) fn holds(doc: &Document, field: ObjRef, key: &[u8], test: impl Fn(&Object) -> bool) -> bool {
     let mut node = Some(field);
     for _ in 0..64 {
         let Some(r) = node else { break };
         let obj = doc.get(r);
         let Some(d) = obj.as_dict() else { break };
         if let Some(value) = d.get(key) {
-            return matches!(&*doc.resolve(value), Object::Stream(s) if !s.raw.is_empty());
+            return test(&doc.resolve(value));
         }
         node = d.reference(b"Parent");
     }
@@ -1033,7 +1026,7 @@ pub fn reset_with_formatting(
         // the field to nothing would lose the value it should go back to. A value it didn't decode
         // isn't known to be the default, so it is reset.
         let unread = |key: &[u8], read: &[String]| read.is_empty() && unread_stream(doc, f.obj, key);
-        if !default_value_known(doc, f) || (f.value == f.default && joined.shows_value() && !unread(b"V", &f.value)) {
+        if !joined.default_known(doc) || (f.value == f.default && joined.is_settled(doc) && !unread(b"V", &f.value)) {
             continue;
         }
         let v = match f.kind {

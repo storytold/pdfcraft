@@ -2924,6 +2924,47 @@ fn check_boxes_sharing_a_name_export_the_value_of_the_box_ticked() {
     assert_eq!(data_values(export_xfdf(&src, false, true, "form.pdf").as_bytes()).unwrap(), [("cap".into(), vec!["2".into()])]);
 }
 
+/// Imported data ticks a check box whose widget is read-only on its own among those sharing a name,
+/// as it does one whose field is, and leaves it read-only. The last box has no appearances: it
+/// exports its `/Opt` value. The first two share an on state, so they are one choice, ticked
+/// together whichever of them the data names (ISO 32000-2 §12.7.5.2.3, EXAMPLE 2).
+#[test]
+fn check_boxes_sharing_a_name_go_out_and_back_in_as_the_same_choice() {
+    let form = |ticked: &str, on: [&str; 2]| {
+        doc_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 7 0 R 8 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [20 100 35 115] /P 3 0 R /AS /Off /Opt [(1)] /AP << /N << /0 9 0 R /Off 9 0 R >> >> >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [50 100 65 115] /P 3 0 R /AS /{} /Opt [(2)] /AP << /N << /0 9 0 R /Off 9 0 R >> >> >>", on[0]),
+            "<< /FT /Btn /T (cap) /Kids [7 0 R] /Opt [(3)] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Ff 1 /Rect [80 100 95 115] /P 3 0 R /AS /{} /AP << /N << /B 9 0 R /Off 9 0 R >> >> >>", on[1]),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [110 100 125 115] /P 3 0 R /Opt [(4)] {ticked} >>"),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+        ])
+    };
+    let blank = || form("", ["Off", "Off"]);
+    for (src, export, want) in [
+        (form("", ["0", "Off"]), "2", [true, true, false, false]),
+        (form("", ["Off", "B"]), "3", [false, false, true, false]),
+        (form("/V /Yes", ["Off", "Off"]), "4", [false, false, false, true]),
+    ] {
+        for data in [
+            export_xfdf(&src, false, true, "form.pdf").into_bytes(),
+            export_fdf(&src, false, true, "form.pdf").unwrap(),
+            export_data(&src, Format::Csv).into_bytes(),
+            export_data(&src, Format::Xml).into_bytes(),
+        ] {
+            let mut dst = blank();
+            let report = import(&mut dst, &data).unwrap();
+            let on: Vec<bool> = fields(&dst).iter().map(|f| f.widget_on(0)).collect();
+            assert_eq!((on, report.rejected), (want.to_vec(), vec![]), "{export}: {}", String::from_utf8_lossy(&data));
+            assert!(fields(&dst)[2].widgets[0].read_only, "read-only again");
+        }
+        assert_eq!(data_values(export_xfdf(&src, false, true, "form.pdf").as_bytes()).unwrap(), [("cap".into(), vec![export.into()])]);
+    }
+}
+
 /// Copy: the chosen comments travel with their replies and nothing else.
 #[test]
 fn exporting_selected_comments_takes_them_and_their_replies() {

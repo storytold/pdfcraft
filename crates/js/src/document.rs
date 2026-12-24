@@ -284,6 +284,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
                 f.value.clear();
             }
         })?;
+        crate::host::share_check_box_value(c, name)?;
         Ok(JsValue::undefined())
     }
     fn set_focus(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -453,8 +454,12 @@ pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     // Keep the live shadow and the bounded host request in agreement, including clipped names.
     let Some(Request::Reset(names)) = h.requests.get(queued).cloned() else { return Ok(JsValue::undefined()) };
     let super::host::Host { fields, changed, .. } = &mut *h;
+    // Check boxes sharing a name are one field: one unknown default leaves them all as they are.
+    let unknown: std::collections::HashSet<String> =
+        fields.iter().filter(|f| f.kind == FieldType::CheckBox && !f.default_known).map(|f| f.name.clone()).collect();
     for (i, field) in std::sync::Arc::make_mut(fields).iter_mut().enumerate() {
         if field.default_known
+            && !(field.kind == FieldType::CheckBox && unknown.contains(&field.name))
             && !matches!(field.kind, FieldType::Button | FieldType::Signature)
             && (names.is_empty() || names.iter().any(|n| field.name == *n || field.name.strip_prefix(n).is_some_and(|rest| rest.starts_with('.'))))
         {

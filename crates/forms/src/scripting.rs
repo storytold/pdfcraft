@@ -313,6 +313,8 @@ pub(crate) fn apply_changes(
         }
     }
 
+    // The value given to check boxes, by name: a script can change each of those sharing one.
+    let mut ticked: std::collections::HashMap<&str, &[String]> = std::collections::HashMap::new();
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
         // New items go first, so a value among them is written against them.
@@ -330,6 +332,7 @@ pub(crate) fn apply_changes(
         }
         if let Some(v) = &c.value
             && !except_object.map_or(c.name == except, |obj| f.obj == obj)
+            && (f.kind != FieldKind::CheckBox || ticked.insert(&c.name, v) != Some(v))
             && write_script_value(doc, &all, f, v)?
             && c.formatted
         {

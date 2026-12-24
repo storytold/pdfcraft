@@ -829,20 +829,29 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     let all = pdfcraft_forms::fields(doc);
     let joined = pdfcraft_forms::joined_fields(&all);
     // The first field of a name, as the scan it replaces found it.
-    let mut by_name: std::collections::HashMap<&str, &pdfcraft_forms::Field> = std::collections::HashMap::new();
+    let mut by_name: std::collections::HashMap<&str, &pdfcraft_forms::JoinedField<'_>> = std::collections::HashMap::new();
     for f in &joined {
         by_name.entry(f.name.as_str()).or_insert(f);
     }
-    // Check boxes sharing a name are written together, so all of them are unlocked for it.
-    let written = |f: &pdfcraft_forms::Field| {
-        by_name.get(f.name.as_str()).is_some_and(|first| f.obj == first.obj || (f.kind == FieldKind::CheckBox && first.kind == f.kind))
-    };
-    let mut read_only: std::collections::HashMap<&str, Vec<&pdfcraft_forms::Field>> = std::collections::HashMap::new();
-    for f in all.iter().filter(|f| f.read_only() && written(f)) {
-        read_only.entry(f.name.as_str()).or_default().push(f);
+    // What is read-only, unlocked while the data is written. Check boxes sharing a name are written
+    // together: all of them, and the widgets of theirs that are read-only on their own.
+    let mut read_only: std::collections::HashMap<&str, Vec<(ObjRef, i64)>> = std::collections::HashMap::new();
+    for f in &all {
+        let Some(first) = by_name.get(f.name.as_str()) else { continue };
+        let boxes = first.is_joined() && f.kind == first.kind;
+        let locked = read_only.entry(f.name.as_str()).or_default();
+        if f.read_only() && (boxes || f.obj == first.obj) {
+            locked.push((f.obj, f.flags.into()));
+        }
+        for w in f.widgets.iter().filter(|w| boxes && w.obj != f.obj) {
+            let own = doc.get(w.obj).as_dict().and_then(|d| d.int(b"Ff")).unwrap_or(0);
+            if own & i64::from(pdfcraft_forms::flags::READ_ONLY) != 0 {
+                locked.push((w.obj, own));
+            }
+        }
     }
     for (name, vals) in values {
-        let Some(&f) = by_name.get(name.as_str()) else { continue };
+        let Some(f) = by_name.get(name.as_str()) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
         // Form data names a button by its export value, its `/Opt` entry where the field has one
         // per button, as export writes it; an on-state name is read only where no export value
@@ -873,15 +882,15 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
         };
         // Read-only fields still take imported data, as in Acrobat.
         let locked = read_only.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-        for f in locked {
-            let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int((f.flags & !pdfcraft_forms::flags::READ_ONLY) as i64)));
+        for &(obj, flags) in locked {
+            let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags & !i64::from(pdfcraft_forms::flags::READ_ONLY))));
         }
         match pdfcraft_forms::set_value(doc, name, &v) {
             Ok(()) => report.fields += 1,
             Err(_) => report.rejected.push(name.clone()),
         }
-        for f in locked {
-            let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(f.flags as i64)));
+        for &(obj, flags) in locked {
+            let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags)));
         }
     }
 }
