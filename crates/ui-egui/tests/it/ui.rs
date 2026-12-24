@@ -35,6 +35,38 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// The floating toolbar's own fill must follow the frame's rounded lower edge (#10267).
+#[test]
+fn floating_toolbar_keeps_its_rounded_lower_corners() {
+    fn surfaces(shape: &egui::Shape, bar: egui::Rect, radii: &mut Vec<egui::CornerRadius>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    surfaces(child, bar, radii);
+                }
+            }
+            egui::Shape::Rect(r) if r.rect == bar && r.fill.a() == 255 => radii.push(r.corner_radius),
+            _ => {}
+        }
+    }
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+    });
+    for tool in ["view.select_tool", "comment.highlight"] {
+        assert!(h.execute(tool), "{tool}");
+        h.run_steps(4);
+        let bar = h.get_by_role_and_label(egui::accesskit::Role::Toolbar, "Toolbar").rect();
+        let mut radii = Vec::new();
+        for shape in &h.output().shapes {
+            surfaces(&shape.shape, bar, &mut radii);
+        }
+        assert!(!radii.is_empty(), "no toolbar fill at {bar:?} for {tool}");
+        assert!(radii.iter().all(|r| r.sw > 0 && r.se > 0), "square lower corners for {tool}: {radii:?}");
+    }
+}
+
 /// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
 #[test]
 fn toolbar_undo_redo_follow_document_history() {
