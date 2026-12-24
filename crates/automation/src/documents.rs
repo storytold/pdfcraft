@@ -239,10 +239,8 @@ impl Automation {
         let Some(keys) = keys else { return Ok(i) };
         let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let same_page = entry.is_some_and(|(listed, _)| listed.is_none() || *listed == current_page);
-        if keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
-            if same_page {
-                return Ok(i);
-            }
+        if same_page && keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
+            return Ok(i);
         }
         let found = same_page.then_some(()).and_then(|()| keys.get(i)).and_then(|key| key.find_unique(blocks));
         found.ok_or_else(|| {
