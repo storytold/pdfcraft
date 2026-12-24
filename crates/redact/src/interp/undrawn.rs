@@ -5,6 +5,7 @@
 
 use super::prune::{resource_holders, with_aliases};
 use super::{DecodeBudget, Dict, Document, HashMap, HashSet, ObjRef, Object, Pieces, Rc, RedactError, page_streams, res_dict};
+use pdfcraft_model::Page;
 
 /// The most steps one run takes to find what pages draw: each entry of a resource dictionary,
 /// stream and name it looks at is one.
@@ -14,11 +15,13 @@ const MAX_STEPS: usize = 10_000_000;
 /// draw: from that page and, when no page draws them, from every resource dictionary that pages
 /// reach. What only other pages list is left alone.
 ///
-/// Other pages are read only when they lead to something a redacted page left over, until all of
-/// it is found drawn. Fails when what may draw something left over can't all be read: it may hold
-/// what was removed, or still be drawn.
+/// Other pages, page templates included ([`named_pages`]), are read only when they lead to something
+/// a redacted page left over, until all of it is found drawn. Fails when what may draw something
+/// left over can't all be read: it may hold what was removed, or still be drawn.
 pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<(), RedactError> {
-    let pages = pdfcraft_model::pages(doc);
+    let mut pages = pdfcraft_model::pages(doc);
+    let numbered = pages.len();
+    pages.extend(named_pages(doc, &pages));
     let mut reader = Reader::default();
     let mut read = Vec::new();
     let mut undrawn = Vec::new();
@@ -51,8 +54,12 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
     }
     // What one page may draw is in doubt only while no other page is known to draw it.
     if let Some((i, _)) = read.iter().find(|(_, drawn)| !left.is_empty() && !drawn.whole || drawn.maybe.iter().any(|r| left.contains(r))) {
-        let reason = "what it draws can't all be read, so an image or form it only lists may still hold what was removed".to_string();
-        return Err(RedactError::PageRefused { page: i + 1, reason });
+        let reason = "what it draws can't all be read, so an image or form it only lists may still hold what was removed";
+        return Err(if *i < numbered {
+            RedactError::PageRefused { page: i + 1, reason: reason.to_string() }
+        } else {
+            RedactError::Refused(format!("a page template shares resources with a redacted page: {reason}"))
+        });
     }
 
     let gone = with_aliases(doc, &left.iter().copied().collect::<Vec<_>>());
@@ -76,6 +83,29 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
         }
     }
     Ok(())
+}
+
+/// The pages that the name dictionary's `/Templates` and `/Pages` trees name and that `pages`
+/// doesn't have (ISO 32000-2, 7.7.4): forms add pages from them, so what they draw is drawn.
+fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
+    let names = doc.root().and_then(|root| doc.get(root).as_dict().map(|d| res_dict(doc, d, b"Names"))).unwrap_or_default();
+    let mut seen: HashSet<ObjRef> = pages.iter().map(|p| p.obj).collect();
+    let mut nodes: Vec<Object> = [b"Templates".as_slice(), b"Pages"].iter().filter_map(|tree| names.get(tree).cloned()).collect();
+    let mut found = Vec::new();
+    while let Some(node) = nodes.pop() {
+        if node.as_ref().is_some_and(|r| !seen.insert(r)) {
+            continue;
+        }
+        let node = doc.resolve(&node);
+        let list = |key: &[u8]| node.as_dict().and_then(|d| doc.resolve(d.get(key)?).as_array().cloned()).unwrap_or_default();
+        nodes.extend(list(b"Kids"));
+        for obj in list(b"Names").chunks(2).filter_map(|pair| pair.get(1)?.as_ref()) {
+            if let Some(dict) = doc.get(obj).as_dict().filter(|_| seen.insert(obj)) {
+                found.push(Page { obj, dict: dict.clone() });
+            }
+        }
+    }
+    found
 }
 
 /// The `/Resources` of a page, as written.
@@ -120,7 +150,7 @@ struct Leading {
 
 /// The pages, page-tree nodes, and objects their resources and annotations' appearances refer to,
 /// from which one of `left` is reached. Every object is walked once, by any reference.
-fn leading_to(doc: &Document, pages: &[pdfcraft_model::Page], left: &HashSet<ObjRef>) -> Leading {
+fn leading_to(doc: &Document, pages: &[Page], left: &HashSet<ObjRef>) -> Leading {
     let mut leading = Leading::default();
     if left.is_empty() {
         return leading;
@@ -330,7 +360,12 @@ impl Reader {
         let res = resolved.as_dict().unwrap_or(&none);
         let mut streams: Vec<ObjRef> = res_dict(doc, res, b"Pattern").iter().filter_map(|(_, p)| p.as_ref()).collect();
         let mut listed: Vec<Object> = res_dict(doc, res, b"Font").iter().map(|(_, font)| font.clone()).collect();
-        for (_, state) in res_dict(doc, res, b"ExtGState").iter() {
+        let mut states: Vec<Object> = res_dict(doc, res, b"ExtGState").iter().map(|(_, state)| state.clone()).collect();
+        // A shading pattern sets a graphics state of its own.
+        for (_, pattern) in res_dict(doc, res, b"Pattern").iter() {
+            states.extend(doc.resolve(pattern).as_dict().and_then(|p| p.get(b"ExtGState").cloned()));
+        }
+        for state in &states {
             listed.extend(crate::type3::gs_font_object(doc, state));
             if let Some(state) = doc.resolve(state).as_dict() {
                 streams.extend(res_dict(doc, state, b"SMask").reference(b"G"));

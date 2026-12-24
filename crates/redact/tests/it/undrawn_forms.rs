@@ -423,3 +423,73 @@ fn a_name_only_the_pages_resources_have_refuses_the_redaction() {
         opened("/XObject << /Fm0 8 0 R /Fm1 10 0 R >>", "", stream_obj("", b"/Fm1 Do"), vec![stream_obj(&form("/Resources << >>"), b"/Fm0 Do")]);
     assert_refused(&mut doc, 2, "the form's name");
 }
+
+/// The group shows its text in a Type 3 font, each glyph with a program of its own: the program of
+/// the redacted glyph leaves too, although the form that is left over shows it.
+#[test]
+fn a_redacted_glyphs_program_leaves_with_the_form_that_showed_it() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page(4, "/Resources << /Font << /T0 6 0 R >> /XObject << /Fm0 5 0 R >> >>"),
+        stream_obj("", b"q /Fm0 Do Q"),
+        stream_obj(&form("/Resources << /Font << /T0 6 0 R >> >>"), b"BT /T0 20 Tf 40 250 Td (K) Tj ET BT /T0 20 Tf 40 120 Td (S) Tj ET"),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 75 /LastChar 83 /Widths [1 0 0 0 0 0 0 0 1] /Encoding << /Differences [75 /K 83 /S] >> /CharProcs << /K 7 0 R /S 8 0 R >> /Resources << >> >>".to_vec(),
+        stream_obj("", b"1 0 d0 0 0 0.71 0.72 re f"),
+        stream_obj("", b"1 0 d0 0 0 0.81 0.82 re f"),
+    ]);
+    change_image(&mut doc, 0, 0, &ImageChange::Ungroup).unwrap();
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, b"0.81 0.82"), "the redacted glyph's program is still in the font");
+    assert!(saved_holds(&doc, b"0.71 0.72"), "the other glyph is still shown");
+}
+
+/// A hidden page template, which forms add pages from, shares the resources of both pages: it keeps the
+/// image it draws, and doesn't keep the form it only lists. One that can't be read refuses.
+#[test]
+fn a_page_template_keeps_what_it_draws() {
+    let build = |filter: &str| {
+        open(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [10 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 >>".to_vec(),
+            page(4, "/Resources 7 0 R"),
+            stream_obj("", GROUP),
+            b"<< /Type /Template /MediaBox [0 0 300 300] /Contents 6 0 R /Resources 7 0 R >>".to_vec(),
+            stream_obj(filter, b"q 9 0 0 9 9 9 cm /Im0 Do Q"),
+            b"<< /Font << /F1 9 0 R >> /XObject << /Fm0 8 0 R /Im0 11 0 R >> >>".to_vec(),
+            stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+            FONT.into(),
+            b"<< /Limits [(More) (More)] /Names [(More) 5 0 R] >>".to_vec(),
+            stream_obj(IMAGE, b"DRAWNIMAGE!"),
+            page(13, "/Resources 7 0 R"),
+            stream_obj("", b""),
+        ])
+    };
+    let mut doc = build("");
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the template still draws the image");
+    assert!(!saved_holds(&doc, SECRET), "the template doesn't draw the form");
+
+    let mut doc = build("/Filter /NoSuchFilter");
+    let refused = redact(&mut doc);
+    assert!(matches!(refused, Err(RedactError::Refused(_))), "whether the template draws the form can't be told: {refused:?}");
+}
+
+/// A shading pattern can set a graphics state of its own, whose soft mask draws: here a form that
+/// nothing else draws.
+#[test]
+fn what_a_shading_patterns_soft_mask_draws_stays() {
+    let pattern = "/P0 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> /ExtGState << /SMask << /S /Luminosity /G 10 0 R >> >> >>";
+    let mut doc = opened(
+        &format!("/XObject 12 0 R /Pattern << {pattern} >>"),
+        "",
+        stream_obj("", b"/Pattern cs /P0 scn 200 200 50 50 re f"),
+        vec![
+            stream_obj(&form("/Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject 12 0 R >>"), b"/Fm1 Do"),
+            stream_obj(&form("/Resources << >>"), b"0 0 71 72 re f"),
+            b"<< /Fm1 11 0 R >>".to_vec(),
+        ],
+    );
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"0 0 71 72 re f"), "the pattern's soft mask still draws the form");
+}
