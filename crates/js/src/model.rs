@@ -175,6 +175,8 @@ pub struct DocInfo {
     pub icon_versions: std::sync::Arc<std::collections::BTreeMap<u64, u64>>,
     pub file_name: String,
     pub num_pages: usize,
+    /// Inactive 3D annotation placement in page order, if available.
+    pub models: Option<crate::ModelSource>,
     /// The current page, 0-based.
     pub page: usize,
     /// Document information (`this.info.title` etc.): lower-case key, value.

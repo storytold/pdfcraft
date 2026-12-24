@@ -39,6 +39,8 @@ use boa_engine::property::Attribute;
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
+mod annot3d;
+pub use annot3d::{Annot3d, ModelSource};
 mod document;
 mod format;
 mod globals;
