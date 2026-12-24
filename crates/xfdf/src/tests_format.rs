@@ -795,6 +795,43 @@ fn a_scale_leaves_entries_that_are_not_its_own_behind() {
     assert_eq!(named(&dst, "wall").get(b"Measure"), Some(&parsed(SCALE)));
 }
 
+/// A file may be shared: only the keys PdfCraft gives a measurement are written, and only on one.
+#[test]
+fn a_file_carries_only_the_keys_of_a_measurement() {
+    let note = || PdfString::text("private note");
+    let mut src = pages(1);
+    let mut line = measured_line("wall", parsed(SCALE));
+    line.set(b"PCMeasureLabel".to_vec(), PdfString::text("Wall"));
+    line.set(b"PCMeasureMemo".to_vec(), note());
+    put(&mut src, line);
+    let mut plain = formatted_line();
+    plain.remove(b"IT");
+    plain.set(b"NM".to_vec(), PdfString::text("plain"));
+    plain.set(b"PCMeasureLabel".to_vec(), note());
+    put(&mut src, plain);
+    let mut square = annot("Square", "box", [10.0, 10.0, 50.0, 50.0]);
+    square.set(b"PCMeasureLabel".to_vec(), note());
+    put(&mut src, square);
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(!xml.contains("PCMeasureMemo") && !xml.contains("private note"), "{xml}");
+    assert_eq!(text(&dst, &named(&dst, "wall"), b"PCMeasureLabel").as_deref(), Some("Wall"));
+    for name in ["plain", "box"] {
+        assert!(!named(&dst, name).contains(b"PCMeasureLabel"), "{name}");
+    }
+}
+
+/// A scale's origin is two numbers: anything else in its place is left out, the scale is not.
+#[test]
+fn a_scale_origin_that_is_not_two_numbers_stays_behind() {
+    let with_origin = |origin: &str| parsed(&SCALE.replace("/Subtype /RL", &format!("/Subtype /RL /O {origin}")));
+    let mut src = pages(1);
+    put(&mut src, measured_line("good", with_origin("[3 4]")));
+    put(&mut src, measured_line("long", with_origin("[3 4 (more)]")));
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(f64s(&dst, sub_dict(&dst, &named(&dst, "good"), b"Measure").get(b"O")), [3.0, 4.0]);
+    assert_eq!(named(&dst, "long").get(b"Measure"), Some(&parsed(SCALE)));
+}
+
 /// A measurement with a label too long for the attribute import reads loses the label, not its
 /// kind or its scale.
 #[test]

@@ -116,9 +116,11 @@ fn scale_copy(doc: &Document, o: &Object) -> Option<Object> {
             out.set(key.to_vec(), units);
         }
     }
-    let origin = nums_of(doc, d.get(b"O"));
-    if origin.len() == 2 {
-        out.set(b"O".to_vec(), arr(&origin));
+    let origin = d.get(b"O").map(|o| doc.resolve(o));
+    if let Some([x, y]) = origin.as_deref().and_then(Object::as_array).map(Vec::as_slice)
+        && let (Some(x), Some(y)) = (doc.resolve(x).as_f64(), doc.resolve(y).as_f64())
+    {
+        out.set(b"O".to_vec(), arr(&[x, y]));
     }
     Some(Object::Dict(out))
 }
@@ -127,6 +129,21 @@ fn scale_copy(doc: &Document, o: &Object) -> Option<Object> {
 /// and 181).
 fn can_measure(subtype: Option<&[u8]>) -> bool {
     matches!(subtype, Some(b"Line" | b"PolyLine" | b"Polygon"))
+}
+
+/// Whether an intent (`/IT`) is a measurement's (ISO 32000-2 Tables 178 and 181).
+fn is_dimension(intent: Option<&[u8]>) -> bool {
+    matches!(intent, Some(b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension"))
+}
+
+/// The keys PdfCraft keeps in its measurements: an angle's mark, the label the user gave, the
+/// value drawn, and the points a radius or diameter was fitted to.
+const MEASURE_KEYS: [&[u8]; 4] = [b"PCMeasureKind", b"PCMeasureLabel", b"PCMeasureValue", b"PCMeasurePoints"];
+
+/// Whether `d` is a measurement: by its intent or, an angle having none, by PdfCraft's mark.
+fn is_measurement(doc: &Document, d: &Dict) -> bool {
+    let name = |key: &[u8]| d.get(key).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec));
+    can_measure(d.name(b"Subtype")) && (is_dimension(name(b"IT").as_deref()) || name(b"PCMeasureKind").as_deref() == Some(b"Angle".as_slice()))
 }
 
 /// Whether `o`, which holds no references, is a rectilinear measure dictionary (ISO 32000-2
@@ -145,12 +162,14 @@ fn is_scale(o: &Object) -> bool {
 
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
 /// angle, …) as one PDF dictionary, for a copy that is what the original was; without `all`, only
-/// what a measurement needs (`/PCMeasure…`). A measurement's scale (`/Measure`) goes with them:
-/// it has no attribute this writer knows, and without it the comment measures nothing. Other
-/// values that point into this document stay behind, and so does what would make the text longer
-/// than import reads: the longest entries, so that one of them doesn't lose the comment the rest.
+/// a measurement's (see [`MEASURE_KEYS`]), as the file may be shared. A measurement's scale
+/// (`/Measure`) goes with them: it has no attribute this writer knows, and without it the comment
+/// measures nothing. Other values that point into this document stay behind, and so does what
+/// would make the text longer than import reads: the longest entries, so that one of them doesn't
+/// lose the comment the rest.
 fn own_keys(doc: &Document, d: &Dict, all: bool) -> Option<String> {
-    let prefix: &[u8] = if all { b"PC" } else { b"PCMeasure" };
+    let measures = !all && is_measurement(doc, d);
+    let wanted = |k: &[u8]| if all { k.starts_with(b"PC") } else { measures && MEASURE_KEYS.contains(&k) };
     // Each entry must write as text: XML can't hold raw bytes.
     let written = |k: &[u8], v: &Object| {
         let mut out = Vec::new();
@@ -159,7 +178,7 @@ fn own_keys(doc: &Document, d: &Dict, all: bool) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         String::from_utf8(out).ok()
     };
-    let mut entries: Vec<String> = d.iter().filter(|(k, v)| k.starts_with(prefix) && portable(v, 0)).filter_map(|(k, v)| written(k, v)).collect();
+    let mut entries: Vec<String> = d.iter().filter(|(k, v)| wanted(k) && portable(v, 0)).filter_map(|(k, v)| written(k, v)).collect();
     if can_measure(d.name(b"Subtype")) {
         let scale = d.get(b"Measure").and_then(|m| scale_copy(doc, m)).filter(is_scale);
         entries.extend(scale.and_then(|scale| written(b"Measure", &scale)).filter(|text| text.len() <= MAX_SCALE_SIZE));
@@ -1403,8 +1422,10 @@ pub(crate) fn import_xfdf_with(
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
-            let dimension = matches!(d.name(b"IT"), Some(b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension"));
+            let dimension = is_dimension(d.name(b"IT"));
             let has_scale = d.contains(b"Measure");
+            // An angle needs no scale, but one that has a scale PdfCraft can't read isn't read.
+            let scaled_angle = has_scale && d.name(b"PCMeasureKind") == Some(b"Angle".as_slice());
             // Another program's measurement (no `/PCMeasureValue`) is not redrawn once it has a
             // scale, so one that comes without its appearance is drawn before it gets the scale.
             let scale_after = if d.contains(b"PCMeasureValue") || d.contains(b"AP") { None } else { d.remove(b"Measure") };
@@ -1416,7 +1437,7 @@ pub(crate) fn import_xfdf_with(
             // is said of its scale.
             later.remove(&r);
             measurements.remove(&r);
-            if dimension {
+            if dimension || scaled_angle {
                 measurements.insert(r, (n, node.attr("name").unwrap_or(&tag).to_string(), has_scale));
             }
             // By the name the file gives it, which is what a reply's `inreplyto` holds.

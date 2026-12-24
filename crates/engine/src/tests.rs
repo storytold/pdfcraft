@@ -18168,6 +18168,28 @@ fn a_measurement_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
     assert!(said.len() == 1 && said[0].contains("\"tilted\"") && !said[0].contains("\"fine\""), "{log:?}");
 }
 
+/// An angle needs no scale, but one that comes with a scale the measuring tools refuse isn't
+/// measured: it is said in the repair log, and an angle without a scale is not.
+#[test]
+fn an_angle_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
+    let unit = "[&lt;&lt; /U (m) /C 1 &gt;&gt;]";
+    let angle = |name: &str, more: &str| {
+        let keys = format!("&lt;&lt; /PCMeasureKind /Angle {more} &gt;&gt;");
+        format!(r#"<polyline page="0" name="{name}" rect="9,9,110,110" pdfcraft:keys="{keys}"><vertices>20,100;20,20;100,20</vertices></polyline>"#)
+    };
+    let refused = format!("/Measure &lt;&lt; /X {unit} /Y {unit} /D {unit} /A {unit} &gt;&gt;");
+    let angles = [angle("fine", ""), angle("tilted", &refused)].concat();
+    let ns = r#"xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="https://github.com/storytold/pdfcraft#xfdf""#;
+    let xfdf = format!("<xfdf {ns}><annots>{angles}</annots></xfdf>");
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "plan.xfdf".into(), bytes: Arc::new(xfdf.into_bytes()) }).unwrap();
+    let listing = s.get(id).unwrap().measurements().unwrap();
+    assert_eq!((listing.measurements.len(), listing.unsupported.len()), (1, 1), "{listing:?}");
+    let log = s.get(id).unwrap().repair_log();
+    let said: Vec<_> = log.iter().filter(|l| l.contains("1 measurement without a scale")).collect();
+    assert!(said.len() == 1 && said[0].contains("\"tilted\"") && !said[0].contains("\"fine\""), "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]
