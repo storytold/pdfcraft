@@ -54,6 +54,7 @@ pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, pin_button, popov
 pub(crate) use overlay::{Hover, show};
 pub(crate) use popups::note_popups;
 pub(crate) use state::PageCx;
+pub(crate) use state::PostedComposer;
 #[cfg(test)]
 use state::after_delete;
 use state::login_name;

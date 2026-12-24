@@ -391,11 +391,13 @@ impl PdfCraftApp {
                         view.session.content.draft = Some(TextDraft { focus: true, ..draft });
                         view.session.content.select_added = select_added;
                     }
-                    // A failed batch keeps the posted comment in its composer for retry.
-                    if let Some(composer) = view.session.applied_composer.take()
+                    // A failed batch keeps the posted comment in its composer for retry, with the
+                    // replacement quads that Post consumed.
+                    if let Some(posted) = view.session.applied_composer.take()
                         && view.session.comments.composer.is_none()
                     {
-                        view.session.comments.composer = Some(composer);
+                        view.session.comments.composer = Some(posted.composer);
+                        view.session.comments.replace = posted.replace;
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
@@ -1297,10 +1299,11 @@ impl PdfCraftApp {
                 .any(|edit| matches!(edit, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }))
         });
         let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
-        if let Some(composer) = view.session.applied_composer.take()
+        if let Some(posted) = view.session.applied_composer.take()
             && view.session.comments.composer.is_none()
         {
-            view.session.comments.composer = Some(composer);
+            view.session.comments.composer = Some(posted.composer);
+            view.session.comments.replace = posted.replace;
         }
         view.session.pending_text_open = None;
         view.session.pending_edit = None;

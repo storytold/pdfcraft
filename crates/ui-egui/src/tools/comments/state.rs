@@ -59,6 +59,13 @@ pub struct Composer {
     pub focus: bool,
 }
 
+/// A composer whose Post was queued: its draft and, for Replace Text, the quads its Post consumed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PostedComposer {
+    pub composer: Composer,
+    pub replace: Option<Vec<[f64; 8]>>,
+}
+
 /// A released drawing gesture waiting for the page raster to show its annotation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settling {
