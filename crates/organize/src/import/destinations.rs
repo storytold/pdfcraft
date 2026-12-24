@@ -22,6 +22,7 @@ pub(super) struct Destinations {
     tree: BTreeMap<Vec<u8>, Object>,
     legacy: BTreeMap<Vec<u8>, Object>,
     tree_bytes: usize,
+    legacy_bytes: usize,
     over_limit: bool,
 }
 
@@ -95,16 +96,18 @@ impl Destinations {
         if self.entries(table).contains_key(key) {
             return Ok(());
         }
-        if table == Table::Tree {
-            // The reader charges each raw tree key once. Refuse before writing rather
-            // than silently exceeding the reader's catalog index budget.
-            let bytes = self.tree_bytes.saturating_add(key.len());
-            if bytes > budget {
-                self.over_limit = true;
-                return Err(name_limit_error());
-            }
-            self.tree_bytes = bytes;
+        // The reader bounds the raw-key work independently for both catalog
+        // tables. Refuse before writing a catalog it cannot completely scan.
+        let counter = match table {
+            Table::Tree => &mut self.tree_bytes,
+            Table::Legacy => &mut self.legacy_bytes,
+        };
+        let bytes = counter.saturating_add(key.len());
+        if bytes > budget {
+            self.over_limit = true;
+            return Err(name_limit_error());
         }
+        *counter = bytes;
         self.entries_mut(table).insert(key.to_vec(), value);
         Ok(())
     }
@@ -427,18 +430,27 @@ mod tests {
     }
 
     #[test]
-    fn named_destination_budget_counts_unique_written_tree_keys() {
+    fn named_destination_budget_counts_unique_written_keys_in_both_tables() {
         let mut named = Destinations::default();
         // These are normal names tested with a small allowance, not a huge PDF.
         let value = || Object::Array(vec![Object::Ref(ObjRef::new(9, 0)), Object::name("Fit")]);
         named.insert(Table::Tree, b"start", value(), 9).unwrap();
         named.insert(Table::Tree, b"start", value(), 9).unwrap();
         named.insert(Table::Legacy, b"appendix", value(), 9).unwrap();
+        named.insert(Table::Legacy, b"appendix", value(), 9).unwrap();
+        named.insert(Table::Legacy, b"x", value(), 9).unwrap();
         named.insert(Table::Tree, b"last", value(), 9).unwrap();
         assert_eq!(named.tree_bytes, 9);
+        assert_eq!(named.legacy_bytes, 9);
         let error = named.insert(Table::Tree, b"next", value(), 9).unwrap_err();
         assert!(matches!(error, OrganizeError::Invalid(_)));
         assert!(!named.tree.contains_key(b"next".as_slice()));
         assert!(named.write(&mut Document::new_empty()).is_err(), "a refused catalog cannot be written partially");
+
+        let mut legacy = Destinations::default();
+        legacy.insert(Table::Legacy, b"start", value(), 5).unwrap();
+        assert!(matches!(legacy.insert(Table::Legacy, b"next", value(), 5), Err(OrganizeError::Invalid(_))));
+        assert!(!legacy.legacy.contains_key(b"next".as_slice()));
+        assert!(legacy.write(&mut Document::new_empty()).is_err(), "a refused legacy catalog cannot be written partially");
     }
 }

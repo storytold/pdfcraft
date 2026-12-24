@@ -477,12 +477,16 @@ fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> 
         let dests = src.resolve(catalog.get(b"Dests")?);
         Some(src.resolve(dests.as_dict()?.get(name)?).as_ref().clone())
     };
-    let tree = || {
-        let names = src.resolve(catalog.get(b"Names")?);
-        let tree = names.as_dict()?.get(b"Dests")?;
-        name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
-    };
-    if legacy_name { legacy() } else { tree() }
+    if legacy_name {
+        return legacy();
+    }
+    // A legacy-only source can use a string to name its local destination.
+    // Once a modern table exists, stay within that namespace even when a key
+    // is absent; the other table might name an independent target.
+    let Some(names) = catalog.get(b"Names") else { return legacy() };
+    let names = src.resolve(names);
+    let Some(tree) = names.as_dict()?.get(b"Dests") else { return legacy() };
+    name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
 }
 
 /// Name trees are read once per node: a node listed twice (or a cycle) is skipped.

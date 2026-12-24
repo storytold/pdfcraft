@@ -1957,6 +1957,39 @@ fn named_destinations_are_resolved_to_the_copies() {
     assert!(!annots(&alone, 0)[0].contains(b"Dest"));
 }
 
+#[test]
+fn legacy_only_local_strings_are_resolved_without_substituting_a_modern_target() {
+    let mut source = doc_c();
+    let target_page = pages(&source).unwrap()[1].obj;
+    let root = source.root().unwrap();
+    // The string link in doc_c is retained, but this older source has only a legacy table.
+    source
+        .update_dict(root, |catalog| {
+            catalog.remove(b"Names");
+            let mut dests = Dict::new();
+            dests.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")]));
+            catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        })
+        .unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert_eq!(annots(&out, 0)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(pages(&out).unwrap()[1].obj));
+    let alone = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    assert!(!annots(&alone, 0)[0].contains(b"Dest"));
+
+    // A current source with a separate modern namespace must not fall through
+    // to the legacy key just because the modern key is absent.
+    let mut tree = Dict::new();
+    tree.set(
+        b"Names".to_vec(),
+        Object::Array(vec![Object::String(PdfString::text("other")), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")])]),
+    );
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(tree));
+    source.update_dict(root, |catalog| catalog.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert!(!annots(&out, 0)[0].contains(b"Dest"));
+}
+
 /// Read a saved destination from the relevant catalog table.
 fn copied_destination(doc: &Document, key: &[u8], legacy: bool) -> Option<Vec<Object>> {
     let catalog = catalog(doc);

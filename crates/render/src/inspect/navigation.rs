@@ -47,6 +47,10 @@ impl<'a> Inspector<'a> {
     /// The page and view of a destination: an explicit array (`[page /XYZ left top zoom]`, …),
     /// a dictionary with `/D`, or a named destination that resolves to one.
     pub(super) fn dest(&self, dest: &Object, depth: u32) -> Option<(usize, DestView)> {
+        self.dest_in_context(dest, depth, true)
+    }
+
+    fn dest_in_context(&self, dest: &Object, depth: u32, local_string: bool) -> Option<(usize, DestView)> {
         if depth > 8 {
             return None;
         }
@@ -57,53 +61,72 @@ impl<'a> Inspector<'a> {
                 let operands: Vec<Option<f32>> = a.iter().skip(2).take(4).map(|o| self.resolve(o).as_float().ok()).collect();
                 Some((page, DestView::from_operands(kind, &operands)))
             }
-            Object::Dictionary(d) => d.get(b"D").ok().and_then(|d| self.dest(d, depth + 1)),
-            Object::String(key, _) => self.raw_named_target(key, false).and_then(|dest| self.dest(dest, depth + 1)),
-            Object::Name(key) => self.raw_named_target(key, true).and_then(|dest| self.dest(dest, depth + 1)),
+            Object::Dictionary(d) => d.get(b"D").ok().and_then(|d| self.dest_in_context(d, depth + 1, local_string)),
+            Object::String(key, _) => {
+                let found = if local_string { self.local_string_target(key) } else { self.raw_named_target(key, false) };
+                found.and_then(|dest| self.dest_in_context(dest, depth + 1, local_string))
+            }
+            Object::Name(key) => self.raw_named_target(key, true).and_then(|dest| self.dest_in_context(dest, depth + 1, local_string)),
             _ => None,
         }
     }
 
-    /// Untyped open parameters have no namespace. Pick each table's best text match
-    /// independently and apply it only if both complete tables can agree.
+    /// Untyped open parameters match exact UTF-8 bytes first, then exact
+    /// PDFDocEncoding bytes, then decoded text. Equal-priority matches in the two
+    /// complete tables must agree; a lower-priority encoding cannot displace an
+    /// exact match.
     fn untyped_named_dest(&self, name: &str) -> Option<(usize, DestView)> {
         if !self.named_complete {
             return None;
         }
         let legacy = self.doc.legacy_destinations().ok()?;
         let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
-        let tree_exact = self.named.get(name.as_bytes()).or_else(|| pdfdoc.as_deref().and_then(|key| self.named.get(key))).copied();
-        let legacy_exact = legacy.and_then(|d| d.get(name.as_bytes()).or_else(|| pdfdoc.as_deref().and_then(|key| d.get(key))));
         let resolve = |dest| self.destination_page(dest);
-        let tree = if let Some(exact) = tree_exact {
-            Some(resolve(exact)?)
-        } else {
-            Self::decoded_text_target(name, self.named.iter().map(|(key, value)| (key.as_slice(), *value)), resolve).ok()?
-        };
-        let older = if let Some(exact) = legacy_exact {
-            Some(resolve(exact)?)
-        } else {
-            Self::decoded_text_target(name, legacy.into_iter().flat_map(|table| table.iter()), resolve).ok()?
-        };
-        if let (Some(a), Some(b)) = (tree, older)
+        for key in std::iter::once(name.as_bytes()).chain(pdfdoc.as_deref()) {
+            let tree = self.named.get(key).copied();
+            let older = legacy.and_then(|table| table.get(key));
+            if tree.is_some() || older.is_some() {
+                let tree = match tree {
+                    Some(value) => Some(resolve(value)?),
+                    None => None,
+                };
+                let older = match older {
+                    Some(value) => Some(resolve(value)?),
+                    None => None,
+                };
+                return Self::agreed_target(tree, older);
+            }
+        }
+        let budget = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
+        let tree = Self::decoded_text_target(name, self.named.iter().map(|(key, value)| (key.as_slice(), *value)), resolve, budget).ok()?;
+        let older = Self::decoded_text_target(name, legacy.into_iter().flat_map(|table| table.iter()), resolve, budget).ok()?;
+        Self::agreed_target(tree, older)
+    }
+
+    fn agreed_target(a: Option<(usize, DestView)>, b: Option<(usize, DestView)>) -> Option<(usize, DestView)> {
+        if let (Some(a), Some(b)) = (a, b)
             && a != b
         {
             return None;
         }
-        tree.or(older)
+        a.or(b)
     }
 
-    /// The existing index bounds tree allocation. Bound decoding work for either table too,
-    /// including visits to empty names, and never decide from a truncated set of matches.
+    /// Keep decoding within the raw-key allowance the writer and index use.
+    /// Each indexed table has unique keys, so at most one empty key can occur.
+    /// Bound visits separately without charging that empty key a fictional byte.
     fn decoded_text_target<'key>(
         text: &str,
         entries: impl Iterator<Item = (&'key [u8], &'a Object)>,
         resolve: impl Fn(&'a Object) -> Option<(usize, DestView)>,
+        budget: usize,
     ) -> Result<Option<(usize, DestView)>, ()> {
-        let mut left = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
+        let mut left = budget;
+        let mut visits = budget.saturating_add(1);
         let mut found = None;
         for (key, value) in entries {
-            left = left.checked_sub(key.len().max(1)).ok_or(())?;
+            visits = visits.checked_sub(1).ok_or(())?;
+            left = left.checked_sub(key.len()).ok_or(())?;
             if text_string(key) == text {
                 let target = resolve(value).ok_or(())?;
                 if found.is_some_and(|found| found != target) {
@@ -116,13 +139,30 @@ impl<'a> Inspector<'a> {
     }
 
     fn destination_page(&self, dest: &Object) -> Option<(usize, DestView)> {
-        self.dest(dest, 1).filter(|(page, _)| *page < self.page_ids.len())
+        // A remote or untyped target never inherits the local legacy-only
+        // string exception, including through a dictionary or named alias.
+        self.dest_in_context(dest, 1, false).filter(|(page, _)| *page < self.page_ids.len())
     }
 
     /// Keep a typed link bound to its own table and raw key. Extracting pages can remove
     /// that key while leaving another encoding or table's independent target intact.
     fn raw_named_target(&self, key: &[u8], is_name: bool) -> Option<&'a Object> {
         if is_name { self.doc.legacy_destinations().ok()??.get(key) } else { self.named.get(key).copied() }
+    }
+
+    /// Older documents sometimes use a string for a local legacy destination.
+    /// Preserve this only when no modern destination table is present. Remote
+    /// typed jumps remain strict and do not substitute another namespace.
+    fn local_string_target(&self, key: &[u8]) -> Option<&'a Object> {
+        if let Some(target) = self.raw_named_target(key, false) {
+            return Some(target);
+        }
+        if let Ok(names) = self.doc.catalog().ok()?.get(b"Names")
+            && self.dict(names)?.has(b"Dests")
+        {
+            return None;
+        }
+        self.raw_named_target(key, true)
     }
 
     fn typed_named_dest(&self, key: &[u8], is_name: bool) -> Option<(usize, DestView)> {
@@ -542,8 +582,8 @@ fn label_work(left: &mut usize, count: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Look up an untyped name from an open parameter. If the matching name denotes different
-/// page/views in the two catalog tables, no named destination is applied.
+/// Look up an untyped name from an open parameter in exact-byte, then decoded-text
+/// order. Equal-priority matches denoting different page/views remain unapplied.
 pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str) -> Option<(usize, DestView)> {
     read_destination(bytes, password, |insp| insp.untyped_named_dest(name))
 }
@@ -690,11 +730,44 @@ mod open_dest_tests {
     }
 
     #[test]
-    fn untyped_text_requires_agreement_after_each_table_matches_its_own_encoding() {
+    fn untyped_text_prefers_exact_bytes_to_decoded_matches_but_refuses_equal_priority_conflicts() {
         let two = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [<FEFF00740068006500720065> [5 0 R /Fit]] >> >>";
-        assert_eq!(named(two, &[], "there"), None);
+        assert_eq!(named(two, &[], "there"), Some((1, DestView::Fit)));
         let one = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [<FEFF00740068006500720065> [4 0 R /Fit]] >> >>";
         assert_eq!(named(one, &[], "there"), Some((1, DestView::Fit)));
+        let tree_exact = "/Dests << /th#E9 [4 0 R /Fit] >> /Names << /Dests << /Names [<7468C3A9> [5 0 R /Fit]] >> >>";
+        assert_eq!(named(tree_exact, &[], "thé"), Some((2, DestView::Fit)));
+        let decoded_conflict =
+            "/Dests << /#FE#FF#00t#00h#00e#00r#00e [4 0 R /Fit] >> /Names << /Dests << /Names [<FEFF00740068006500720065> [5 0 R /Fit]] >> >>";
+        assert_eq!(named(decoded_conflict, &[], "there"), None);
+    }
+
+    #[test]
+    fn decoded_key_budget_does_not_count_an_empty_key_as_a_byte() {
+        use super::{Inspector, Object};
+        let destination = Object::Null;
+        // An ordinary empty key and a two-byte name exactly fit a small raw-byte allowance.
+        let entries = [(b"".as_slice(), &destination), (b"xy".as_slice(), &destination)];
+        let resolve = |_| Some((1, DestView::Fit));
+        assert_eq!(Inspector::decoded_text_target("xy", entries.into_iter(), resolve, 2), Ok(Some((1, DestView::Fit))));
+        assert_eq!(Inspector::decoded_text_target("xy", entries.into_iter(), resolve, 1), Err(()));
+    }
+
+    #[test]
+    fn a_local_legacy_string_without_a_modern_table_still_opens() {
+        let legacy = "/Dests << /there [4 0 R /Fit] >>";
+        assert_eq!(open_dest(&format!("/OpenAction (there) {legacy}"), &[]), Some((1, DestView::Fit)));
+        let modern = "/Names << /Dests << /Names [(other) [5 0 R /Fit]] >> >>";
+        assert_eq!(open_dest(&format!("/OpenAction (there) {legacy} {modern}"), &[]), None);
+
+        // A destination can itself name another destination in a tolerant source.
+        // The local compatibility exception must not leak into remote or untyped
+        // lookup via that alias.
+        let alias = "/Dests << /outer (there) /there [4 0 R /Fit] >>";
+        assert_eq!(open_dest(&format!("/OpenAction /outer {alias}"), &[]), Some((1, DestView::Fit)));
+        let bytes = Arc::new(pdf(alias, &[]));
+        assert_eq!(super::lookup_destination(bytes, None, &super::DestinationName::PdfName(b"outer".to_vec())), None);
+        assert_eq!(named(alias, &[], "outer"), None);
     }
 
     #[test]
