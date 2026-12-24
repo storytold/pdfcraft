@@ -14,6 +14,23 @@ use super::{
 
 // ── app, util, console ──────────────────────────────────────────────────────────────────────
 
+/// The Collab methods in the JavaScript for Acrobat API Reference. A script can fall
+/// back without handing the host review settings or the document to serialize.
+pub(crate) fn install_collab(ctx: &mut Context) -> JsResult<()> {
+    let mut collab = ObjectInitializer::new(ctx);
+    for (method, arity) in [("addStateModel", 3), ("removeStateModel", 1), ("documentToStream", 1)] {
+        let refuse = NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let message = format!("PdfCraft does not support Collab.{method}");
+            let err = super::JsNativeError::error().with_message(message).into_opaque(ctx);
+            err.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(err.into()))
+        });
+        collab.function(refuse, JsString::from(method), arity);
+    }
+    let object = collab.build();
+    ctx.register_global_property(js_string!("Collab"), object, Attribute::WRITABLE | Attribute::CONFIGURABLE)
+}
+
 /// A message argument: a string, or an object with `cMsg`, cut to a message's length.
 fn message(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<String> {
     match named_params(v, key, ctx)? {
@@ -656,6 +673,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("display"), display, rw)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
+    install_collab(ctx)?;
     crate::source::install(ctx)?;
     Ok(())
 }
