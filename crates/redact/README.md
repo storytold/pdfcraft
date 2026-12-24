@@ -202,15 +202,17 @@ redacted are left untouched, but for the leftovers below.
 A redacted page also loses the XObjects it lists and doesn't draw: opening grouped text for editing
 and ungrouping it copy a form's content into the page and leave the form named there, with what the
 redaction then removes from the copy. One that no page draws leaves every resource dictionary the
-pages reach: other pages', the page tree's, and those of forms, annotation appearances, patterns and
-Type 3 fonts. One another page draws stays there. What only pages without marks list is left alone.
-Page templates (pages that `/Names` lists and the page tree doesn't) count as pages here; one without
-resources is given the first page's, as it would be when a form shows it. Other pages' content is
-read for this only when it leads to something a redacted page left over. If something that may draw
-such a leftover can't be read to its end, `apply` fails with `RedactError::PageRefused`, naming the
-page (`Refused` for a template), rather than report success. Two kinds of leftover aren't found: one
-that something other than resources names (a private key, say), and one drawn only by a pattern or
-soft mask that the page lists and doesn't use.
+pages reach, with the ones inside it: other pages', the page tree's, and those of forms, annotation
+appearances, patterns and Type 3 fonts. One another page draws stays there. What only pages without
+marks list is left alone. Page templates (pages that `/Names` lists and the page tree doesn't) count
+as pages here; what one without resources draws counts as drawn by the first page, whose resources
+it draws through. Other pages' content is read for this only when it leads to something a redacted
+page left over. If something that may draw such a leftover can't be read to its end, `apply` fails
+with `RedactError::PageRefused`, naming the page (`Refused` for a template with resources of its
+own), rather than report success. Two kinds of leftover aren't found: one that something other than
+resources names (a private key, say), and one drawn only by a pattern or soft mask that the page
+lists and doesn't use. The Type 3 font cleanup doesn't read page templates: a glyph that only a
+template shows leaves, and so does a leftover that only that glyph draws.
 
 ## Remove hidden information / Sanitize
 

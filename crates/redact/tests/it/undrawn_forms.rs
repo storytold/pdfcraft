@@ -36,10 +36,13 @@ fn form(more: &str) -> String {
 
 /// Marks [`AREA`] on the first page and applies.
 fn redact(doc: &mut Document) -> Result<(), RedactError> {
+    redact_on(doc, 0)
+}
+
+fn redact_on(doc: &mut Document, page: usize) -> Result<(), RedactError> {
     let shape = Shape::Redact { quads: vec![rect_quad(AREA)], overlay: String::new(), look: Default::default() };
     let style = Style::default_for(&shape);
-    add_annotation(doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Synthetic test".into() }, &Meta::default())
-        .unwrap();
+    add_annotation(doc, &NewAnnotation { page, shape, style, contents: String::new(), author: "Synthetic test".into() }, &Meta::default()).unwrap();
     apply(doc, None).map(|_| ())
 }
 
@@ -518,5 +521,103 @@ fn a_form_only_unshown_glyphs_draw_leaves() {
         ]);
         redact(&mut doc).unwrap();
         assert!(!saved_holds(&doc, SECRET), "{what} keeps the form");
+    }
+}
+
+/// A Type 3 font of the glyphs A, the program `a`, and B, the program `b`, that draws through the
+/// resources around it.
+fn type3(a: u32, b: u32) -> Vec<u8> {
+    format!("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 66 /Widths [1 1] /Encoding << /Differences [65 /A /B] >> /CharProcs << /A {a} 0 R /B {b} 0 R >> >>").into_bytes()
+}
+
+/// A glyph on another page is all that draws the form: it leaves when that page doesn't show the
+/// glyph, and stays when it does.
+#[test]
+fn a_form_another_pages_glyph_draws_stays_only_while_the_glyph_is_shown() {
+    for (shown, stays) in [("A", false), ("AB", true)] {
+        let mut doc = open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(5, "/Resources << /Font << /F1 8 0 R >> /XObject << /Fm0 7 0 R >> >>"),
+            page(6, "/Resources << /Font << /T0 9 0 R >> /XObject << /Fm0 7 0 R >> >>"),
+            stream_obj("", GROUP),
+            stream_obj("", format!("BT /T0 9 Tf 20 20 Td ({shown}) Tj ET")),
+            stream_obj(&form("/Resources << /Font << /F1 8 0 R >> >>"), GROUP),
+            FONT.into(),
+            type3(10, 11),
+            stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+            stream_obj("", b"1 0 d0 /Fm0 Do"),
+        ]);
+        redact(&mut doc).unwrap();
+        assert_eq!(saved_holds(&doc, SECRET), stays, "the other page shows {shown}");
+        assert_eq!(listed(&doc, 0), 0, "the redacted page draws no form any more");
+    }
+}
+
+/// An unshown glyph is all that draws `/Fm1`, which is all that shows the glyph that draws
+/// `/Fm0`: each leaves once what comes before it has.
+#[test]
+fn a_form_that_only_other_leftovers_lead_to_leaves() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page(4, "/Resources << /Font << /F1 5 0 R /T0 6 0 R /T1 7 0 R >> /XObject << /Fm0 8 0 R /Fm1 9 0 R >> >>"),
+        stream_obj("", [GROUP, b"\nBT /T0 9 Tf 200 270 Td (A) Tj /T1 9 Tf (A) Tj ET"].concat()),
+        FONT.into(),
+        type3(10, 11),
+        type3(10, 12),
+        stream_obj(&form("/Resources << /Font << /F1 5 0 R >> >>"), GROUP),
+        stream_obj(&form("/Resources << /Font << /T1 7 0 R >> >>"), b"BT /T1 9 Tf 20 20 Td (B) Tj ET"),
+        stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+        stream_obj("", b"1 0 d0 /Fm1 Do"),
+        stream_obj("", b"1 0 d0 /Fm0 Do"),
+    ]);
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, SECRET));
+}
+
+/// The leftover draws a form that another page lists and doesn't draw: that leaves with it.
+#[test]
+fn a_form_inside_the_leftover_leaves_other_pages_too() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(5, "/Resources << /Font << /F1 9 0 R >> /XObject << /Fm0 7 0 R >> >>"),
+        page(6, "/Resources << /XObject << /Fm5 8 0 R >> >>"),
+        stream_obj("", GROUP),
+        stream_obj("", b""),
+        stream_obj(&form("/Resources << /XObject << /Fm1 8 0 R >> >>"), b"/Fm1 Do"),
+        stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+        FONT.into(),
+    ]);
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, SECRET), "the other page keeps the inner form");
+}
+
+/// Redacting the second page takes an image off it that the first page lists too, and leaves a form
+/// over. A template without resources draws through the first page's: neither stays in the file for
+/// it, even if it names the image, and the form it draws does.
+#[test]
+fn a_template_without_resources_keeps_nothing_that_was_removed() {
+    for content in [b"/Fm1 Do".as_slice(), b"/Fm1 Do /Im0 Do"] {
+        let mut doc = open(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(More) 10 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(5, "/Resources 7 0 R"),
+            page(6, "/Resources 7 0 R"),
+            stream_obj("", b""),
+            stream_obj("", [GROUP, b"\nq 100 0 0 30 40 110 cm /Im0 Do Q"].concat()),
+            b"<< /Font << /F1 9 0 R >> /XObject << /Fm0 8 0 R /Fm1 12 0 R /Im0 13 0 R >> >>".to_vec(),
+            stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+            FONT.into(),
+            b"<< /Type /Template /MediaBox [0 0 300 300] /Contents 11 0 R >>".to_vec(),
+            stream_obj("", content),
+            stream_obj(&form("/Resources << >>"), b"0 0 71 72 re f"),
+            stream_obj(IMAGE, b"IMAGESECRET"),
+        ]);
+        redact_on(&mut doc, 1).unwrap();
+        assert!(!saved_holds(&doc, b"IMAGESECRET"), "the removed image is still in the file");
+        assert!(!saved_holds(&doc, SECRET), "the form left over is still in the file");
+        assert!(saved_holds(&doc, b"0 0 71 72 re f"), "the template still draws its form");
     }
 }

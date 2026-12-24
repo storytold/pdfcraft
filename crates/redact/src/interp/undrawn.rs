@@ -4,38 +4,64 @@
 //! original, so a full save would keep what was removed.
 
 use super::prune::{resource_holders, with_aliases};
-use super::{DecodeBudget, Dict, Document, HashMap, HashSet, ObjRef, Object, Pieces, Rc, RedactError, page_streams, res_dict};
+use super::{DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, ObjRef, Object, Pieces, Rc, RedactError, page_streams, res_dict};
 use pdfcraft_model::Page;
 
 /// The most steps one run takes to find what pages draw: each entry of a resource dictionary,
 /// stream and name it looks at is one. [`leading_to`] isn't counted: it walks each object once.
 const MAX_STEPS: usize = 10_000_000;
 
+/// What [`unlink_leftovers`] did.
+pub(crate) struct Leftovers {
+    /// Whether it took out anything.
+    unlinked: bool,
+    /// Whether it met Type 3 fonts, all of whose glyphs it takes as drawn.
+    type3: bool,
+    /// The redacted pages, each with what it lists and only others draw.
+    elsewhere: Vec<(ObjRef, HashSet<ObjRef>)>,
+}
+
 /// Unlink the XObjects that a page of `redacted` (0-based, already rewritten) lists and doesn't
-/// draw: from that page and, when no page draws them, from every resource dictionary that pages
-/// reach. What only other pages list is left alone.
+/// draw, and those inside them, from every resource dictionary that pages reach, when no page draws
+/// them. What only other pages list is left alone.
 ///
 /// Other pages, page templates included ([`named_pages`]), are read only when they lead to something
 /// a redacted page left over, until all of it is found drawn. Fails when what may draw something
-/// left over can't all be read: it may hold what was removed, or still be drawn. Returns whether
-/// it met Type 3 fonts, all of whose glyphs it takes as drawn.
-pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<bool, RedactError> {
+/// left over can't all be read: it may hold what was removed, or still be drawn.
+pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<Leftovers, RedactError> {
     let mut pages = pdfcraft_model::pages(doc);
     let numbered = pages.len();
     pages.extend(named_pages(doc, &pages));
     let mut reader = Reader::default();
     let mut read = Vec::new();
-    let mut undrawn = Vec::new();
+    let mut elsewhere = Vec::new();
     let mut left: HashSet<ObjRef> = HashSet::new();
     for (i, page) in redacted.iter().filter_map(|&i| Some((i, pages.get(i)?))) {
         let mut listed: HashSet<ObjRef> = reader.scope(doc, &resources_of(&page.dict)).xobjects.iter().filter_map(|(_, v)| v.as_ref()).collect();
         if listed.is_empty() {
             continue;
         }
-        let drawn = reader.drawn_by(doc, &page.dict, i);
+        let mut drawn = reader.drawn_by(doc, &page.dict, i);
+        // A template without resources draws through the first page's.
+        for template in pages.iter().skip(numbered).filter(|t| i == 0 && doc.get(t.obj).as_dict().is_some_and(|d| !d.contains(b"Resources"))) {
+            let more = reader.drawn_by(doc, &template.dict, i);
+            drawn.surely.extend(more.surely);
+            drawn.maybe.extend(more.maybe);
+            drawn.whole &= more.whole;
+        }
+        drawn.maybe.retain(|r| !drawn.surely.contains(r));
         listed.retain(|r| !drawn.surely.contains(r));
+        let mut inside: Vec<ObjRef> = listed.iter().copied().collect();
+        while let Some(r) = inside.pop().filter(|_| drawn.whole) {
+            let object = doc.resolve(&Object::Ref(r));
+            let Some(own) = object.as_dict().and_then(|d| d.get(b"Resources")) else { continue };
+            let held = reader.scope(doc, own).xobjects.clone();
+            reader.steps += held.len();
+            drawn.whole = reader.steps <= MAX_STEPS;
+            inside.extend(held.iter().filter_map(|(_, v)| v.as_ref()).filter(|r| !drawn.surely.contains(r) && listed.insert(*r)));
+        }
         left.extend(&listed);
-        undrawn.push((page.obj, listed));
+        elsewhere.push((page.obj, listed));
         read.push((i, drawn));
     }
     for r in read.iter().flat_map(|(_, drawn)| &drawn.surely) {
@@ -63,12 +89,6 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
         });
     }
 
-    // A template without resources would later get the first page's: give it them before they change.
-    for page in pages.iter().skip(numbered).filter(|_| undrawn.iter().any(|(_, listed)| !listed.is_empty())) {
-        if doc.get(page.obj).as_dict().is_some_and(|d| !d.contains(b"Resources")) {
-            doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), resources_of(&page.dict)))?;
-        }
-    }
     let gone = with_aliases(doc, &left.iter().copied().collect::<Vec<_>>());
     if !gone.is_empty() {
         for r in leading.objects {
@@ -79,22 +99,42 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
             }
         }
     }
-    // What another page draws stays in the file, but the redacted page no longer lists it.
-    for ((page, mut listed), (_, drawn)) in undrawn.into_iter().zip(read) {
+    for ((_, listed), (_, drawn)) in elsewhere.iter_mut().zip(read) {
         listed.retain(|r| drawn.whole && !drawn.maybe.contains(r) && !left.contains(r));
+    }
+    Ok(Leftovers { unlinked: !left.is_empty(), type3: reader.scopes.values().any(|scope| !scope.fonts.is_empty()), elsewhere })
+}
+
+/// Finish what [`unlink_leftovers`] found, once the Type 3 glyphs that no page shows are gone. Such
+/// a glyph can have been all that drew a form, and that form all that showed another: look again
+/// until nothing more leaves. Then the redacted pages stop listing what only other pages draw.
+pub(crate) fn finish_leftovers(doc: &mut Document, redacted: &[usize], mut found: Leftovers) -> Result<(), RedactError> {
+    let mut rounds = 0;
+    while found.type3 {
+        rounds += 1;
+        if rounds > MAX_DEPTH {
+            return Err(RedactError::Refused("Type 3 glyphs and forms that only draw each other are nested deeper than can be followed".into()));
+        }
+        found = unlink_leftovers(doc, redacted)?;
+        found.type3 &= found.unlinked;
+        if found.type3 {
+            crate::type3::unlink_type3(doc)?;
+        }
+    }
+    for (page, listed) in found.elsewhere.into_iter().filter(|(_, listed)| !listed.is_empty()) {
         let resources = doc.get(page).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned());
-        if let Some(mut res) = resources.filter(|_| !listed.is_empty()) {
+        if let Some(mut res) = resources {
             let table = without(&res_dict(doc, &res, b"XObject"), &listed, true);
             res.set(b"XObject".to_vec(), Object::Dict(table));
             doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
     }
-    Ok(reader.scopes.values().any(|scope| !scope.fonts.is_empty()))
+    Ok(())
 }
 
 /// The pages that the name dictionary's `/Templates` and `/Pages` trees name and that `pages`
 /// doesn't have (ISO 32000-2, 7.7.4): forms add pages from them, so what they draw is drawn. One
-/// without resources has the first page's, which `pdfcraft-organize` gives it then.
+/// without resources has the first page's here, as `pdfcraft-organize` gives it when a form shows it.
 fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
     let names = doc.root().and_then(|root| doc.get(root).as_dict().map(|d| res_dict(doc, d, b"Names"))).unwrap_or_default();
     let mut seen: HashSet<ObjRef> = pages.iter().map(|p| p.obj).collect();
@@ -169,7 +209,8 @@ fn leading_to(doc: &Document, pages: &[Page], left: &HashSet<ObjRef>) -> Leading
     let mut named_by: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     let mut todo: Vec<ObjRef> = Vec::new();
     let mut note = |from: ObjRef, object: &Object, todo: &mut Vec<ObjRef>| {
-        let mut values = vec![(object, false)];
+        // An object that is only a reference stands for what it names.
+        let mut values = vec![(object, leading.tables.contains(&from))];
         while let Some((value, table)) = values.pop() {
             match value {
                 Object::Ref(r) => {
