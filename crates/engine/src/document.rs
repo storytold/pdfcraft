@@ -530,6 +530,15 @@ impl Document {
         crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
     }
 
+    /// XML signatures present in XFA packets. A count says nothing about validity.
+    pub fn xml_signature_count(&self) -> Result<usize, pdfcraft_xfa::XfaError> {
+        match &self.editor {
+            Some(editor) => pdfcraft_xfa::xml_signature_count(&editor.cos),
+            None if self.info.xfa.is_some() => Err(pdfcraft_xfa::XfaError::Malformed("XFA packets unavailable".into())),
+            None => Ok(0),
+        }
+    }
+
     /// Generated XFA fields indexed by their current SOM paths. Instance removals can renumber the paths.
     pub fn xfa_field_objects(&self) -> std::collections::HashMap<String, (String, pdfcraft_cos::ObjRef)> {
         self.editor.as_ref().filter(|_| self.xfa.is_some()).map(|editor| pdfcraft_xfa::field_objects_by_som(&editor.cos)).unwrap_or_default()
