@@ -399,7 +399,13 @@ impl Document {
 
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
-        self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
+        self.text_blocks_checked(page).unwrap_or_default()
+    }
+
+    /// Edit text: distinguish an unreadable page from one with no editable paragraphs.
+    pub fn text_blocks_checked(&self, page: usize) -> Result<Vec<pdfcraft_edit::TextBlock>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        editor.text_blocks(page).map(|blocks| blocks.as_ref().clone()).map_err(|error| error.to_string())
     }
 
     /// Saved measurement annotations, calculated from their geometry and PDF scales, plus

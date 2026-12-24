@@ -44,7 +44,7 @@ impl Limits {
 
 // A direct property dictionary or array may be large. Resolving it would clone it;
 // only hold an owned Arc when following an indirect reference.
-fn resolve_in_place<'a>(doc: &Document, value: &'a Object, held: &'a mut Option<Arc<Object>>) -> &'a Object {
+pub(crate) fn resolve_in_place<'a>(doc: &Document, value: &'a Object, held: &'a mut Option<Arc<Object>>) -> &'a Object {
     match value {
         Object::Ref(_) => held.insert(doc.resolve(value)),
         _ => value,
@@ -238,8 +238,8 @@ impl Visibility {
     /// Evaluate an XObject's own OC membership without entering or decoding its stream.
     pub(crate) fn xobject_visible(&self, doc: &Document, xobjects: Option<&Dict>, name: &[u8]) -> bool {
         xobjects.and_then(|d| d.get(name)).is_none_or(|o| {
-            let object = doc.resolve(o);
-            match &*object {
+            let mut held = None;
+            match resolve_in_place(doc, o, &mut held) {
                 Object::Stream(stream) => stream.dict.get(b"OC"),
                 Object::Dict(dict) => dict.get(b"OC"),
                 _ => None,
@@ -477,6 +477,27 @@ mod tests {
             }
             assert!(v.check_budget().is_ok());
         }
+    }
+
+    /// The visibility path must borrow a direct XObject, while indirect objects are resolved.
+    #[test]
+    fn direct_xobjects_are_borrowed_and_visibility_is_unchanged() {
+        let mut doc = Document::new_empty();
+        let direct = Object::Dict(Dict::new());
+        let mut held = None;
+        assert!(std::ptr::eq(resolve_in_place(&doc, &direct, &mut held), &direct));
+        assert!(held.is_none());
+        let reference = doc.add(direct.clone());
+        let mut objects = Dict::new();
+        objects.set(b"Direct".to_vec(), direct);
+        objects.set(b"Indirect".to_vec(), Object::Ref(reference));
+        let v = Visibility::with_limits(&doc, Limits { work: 1, ..Limits::DEFAULT });
+        for name in [b"Direct".as_slice(), b"Indirect".as_slice()] {
+            for _ in 0..3 {
+                assert!(v.xobject_visible(&doc, Some(&objects), name));
+            }
+        }
+        assert!(v.check_budget().is_ok());
     }
 
     /// Direct membership dictionaries and form scopes consume the same bounded allowance.

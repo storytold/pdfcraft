@@ -270,3 +270,10 @@ of layer visibility. The visibility checks are bounded across each page and its
 forms; a page whose text cannot be read within the configuration or membership
 limits or the work budget is reported as truncated. Desktop export names incomplete
 pages in the save notice, and automation lists them in its truncation metadata.
+Edit Text also distinguishes a refused page read from a page with no editable
+paragraphs, and names newly refused pages to the user. Configuration limits are
+document-wide: the usage-application cap is checked before interpreting a page,
+including applications for non-View events. The reader does not scan past that
+cap just to recover ordinary text. ActualText enclosing a form invocation is
+conservatively ignored because the form may contain hidden text; retaining the
+replacement would require proving the visibility of the form's nested content.

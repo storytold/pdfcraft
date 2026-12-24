@@ -797,7 +797,10 @@ impl MarkedContent {
             && op
                 .name(0)
                 .and_then(|name| xobjects.and_then(|objects| objects.get(name)))
-                .is_some_and(|object| matches!(&*doc.resolve(object), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")));
+                .is_some_and(|object| {
+                    let mut held = None;
+                    matches!(crate::optional_content::resolve_in_place(doc, object, &mut held), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form"))
+                });
         visibility.apply(doc, resources, op);
         let visible = visibility.visible() && (!draw || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
         visibility.check_budget()?;
