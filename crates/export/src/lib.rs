@@ -22,6 +22,7 @@ mod as_markdown;
 mod as_rtf;
 mod as_word;
 mod clip;
+pub mod dxf;
 mod flow;
 mod layout;
 
