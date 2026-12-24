@@ -327,6 +327,20 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),
         _ => f.options.clone(),
     };
+    if f.kind == FieldKind::PushButton {
+        let mode = |w: &pdfcraft_forms::Widget| {
+            let widget = doc.get(w.obj);
+            let h = widget.as_dict().and_then(|d| d.get(b"H")).map(|v| doc.resolve(v));
+            match h.as_ref().and_then(|v| v.as_name()) {
+                Some(b"N") => "none",
+                Some(b"O") => "outline",
+                Some(b"P" | b"T") => "push",
+                _ => "invert",
+            }
+        };
+        s.highlight = f.widgets.first().map_or("invert", mode);
+        s.highlight_mixed = f.widgets.iter().skip(1).any(|w| mode(w) != s.highlight);
+    }
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
@@ -425,6 +439,7 @@ fn changes(
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
+                highlight: (a.highlight != b.highlight || a.highlight_mixed != b.highlight_mixed).then_some(a.highlight),
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
@@ -433,6 +448,7 @@ fn changes(
                 || c.read_only.is_some()
                 || c.required.is_some()
                 || c.display.is_some()
+                || c.highlight.is_some()
                 || c.caption.is_some()
                 || c.text_color.is_some()
                 || c.fill_color.is_some()
@@ -1269,6 +1285,7 @@ impl Session {
                 icon,
                 text_color,
                 fill_color,
+                highlight,
                 caption,
                 options,
                 actions,
@@ -1285,6 +1302,7 @@ impl Session {
                 || icon.is_some()
                 || text_color.is_some()
                 || fill_color.is_some()
+                || highlight.is_some()
                 || caption.is_some()
                 || options.is_some()
                 || !actions.is_empty()

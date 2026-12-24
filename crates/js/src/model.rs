@@ -71,6 +71,9 @@ pub struct FieldState {
     pub border_style: String,
     pub user_name: String,
     pub icon: Option<u64>,
+    /// Push-button feedback on the first widget, and whether other widgets differ.
+    pub highlight: &'static str,
+    pub highlight_mixed: bool,
     pub caption_mixed: bool,
     pub icon_mixed: bool,
     pub icon_written: bool,
@@ -110,6 +113,8 @@ impl FieldState {
             border_style: "solid".into(),
             user_name: String::new(),
             icon: None,
+            highlight: "invert",
+            highlight_mixed: false,
             caption_mixed: false,
             icon_mixed: false,
             icon_written: false,
