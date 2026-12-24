@@ -51,6 +51,7 @@ pub use content_ui::TextDraft;
 pub use create_ui::Clip;
 pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
+mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
 mod editing;
 mod home;
@@ -59,8 +60,8 @@ mod panels;
 pub mod panes;
 pub mod tab_group;
 pub use print_ui::{
-    DefaultPaperSource, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource, Spooler,
-    TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
+    DefaultPaperSource, DriverDialog, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource,
+    Spooler, TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
 };
 pub use redact_ui::{HiddenDraft, RedactPrefs, SearchDraft as RedactSearchDraft, SearchMode as RedactSearchMode};
 pub use tab_group::{TabGroup, TabGroupColor, TabGroupId};
@@ -85,11 +86,18 @@ pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
 pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
+pub use workflows::js_ui::ScriptFailure;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
+pub mod agent_scope;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 mod app;
 pub(crate) mod brand;
 pub(crate) mod colour_picker;
+pub mod confined_files;
 pub(crate) mod credits_data;
 pub mod fonts;
 mod frame_guard;
@@ -122,12 +130,13 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::HostDirtyFn;
+pub use hooks::{HostDirtyFn, HostSaveFn};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
 use panels::format_text_ui;
 use panels::organize_panel;
+use panels::properties_panel;
 pub use panels::side_panels;
 pub use persist::last_session;
 pub use persist::last_view;
@@ -206,7 +215,7 @@ struct PendingOpen {
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
-    target_group: Option<(tab_group::TabGroupId, panes::Place)>,
+    target_group: Option<last_session::OpenGroup>,
 }
 
 /// A named destination being looked up in a document.
@@ -227,6 +236,7 @@ pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
+    ui_font_language: Option<&'static str>,
     /// Asks for a frame from any thread; every queue calls it when a job finishes.
     pub(crate) wake: craft::host::Wake,
     /// Files the operating system, another launch, a drop or the embedding page asked to open.
@@ -257,6 +267,8 @@ pub struct PdfCraftApp {
     pub(crate) dock_shown: craft::ui::contract::Tracked<std::collections::BTreeSet<craft::ui::docking::PanelKey>>,
     /// The side the rail of panel buttons sits on.
     pub rail_side: craft::behavior::DockSide,
+    /// Whether the rail's view controls sit in a bar above the document instead of in the rail (#5240).
+    pub rail_controls_top: bool,
     pub session: Session,
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
@@ -293,6 +305,8 @@ pub struct PdfCraftApp {
     pub(crate) highlight_fields: bool,
     /// The unit page sizes and margins are shown in (Preferences ▸ Documents and view).
     pub units: units::Unit,
+    /// Whether page-defined art, trim and bleed boxes are shown.
+    pub show_page_boxes: bool,
     /// The paper Create ▸ Blank page makes (#5644): the system region's.
     pub blank_paper: paper::Paper,
     /// Explicit CLI/control mode lasts for this session and is never persisted.
@@ -306,9 +320,21 @@ pub struct PdfCraftApp {
     /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
     /// left edge as the pane closes and opens.
     pub(crate) toolbar_tools_open: bool,
-    /// Whether the window was narrow (under [`panels::side_panels::NARROW_WINDOW`]) when the Tools pane's width was last set: a
-    /// narrow window keeps the pane at production's width, a wide one gives it the width Format text needs.
-    pub(crate) window_narrow: bool,
+    /// Whether the Tools pane was at the start edge the last time it was open: closing it moves the page area's left edge,
+    /// and so the toolbar, only then.
+    pub(crate) toolbar_tools_at_start: bool,
+    /// The page area's left edge and the floating toolbar's left edge as the last pass that showed the toolbar placed
+    /// them: the toolbar follows that edge as the rail and its panel move it. `None` until the toolbar has shown floating.
+    pub(crate) toolbar_margin: Option<(f32, f32)>,
+    /// The layout is the one the app started with or the settings restored, and no pass has measured the page edge a
+    /// document's panels set since: that pass puts a floating toolbar the layout left over those panels beside the edge
+    /// (`settle_a_restored_toolbar`).
+    pub(crate) toolbar_restored: bool,
+    /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
+    /// only once it has placed its columns with the toolbar shown.
+    pub(crate) place_toolbar: bool,
+    /// The last automatic Tools width, for preserving a user-resized dock.
+    pub(crate) default_tools_width: f32,
     /// The right panel that was open when the user switched to Read mode, which starts with the
     /// panes closed; leaving Read mode brings it back unless the user opened or closed a pane in
     /// Read mode meanwhile.
@@ -329,6 +355,8 @@ pub struct PdfCraftApp {
     /// closed), given back when its tab is left.
     portfolio_panel: Option<Option<RightPanel>>,
     pub quick_tool: QuickTool,
+    /// Add text or Edit text as last seen up, for [`Self::apply_text_of_put_down_tool`].
+    text_tool_up: Option<QuickTool>,
     /// The tool before full screen, given back on leaving it (see [`Self::apply_full_screen`]).
     full_screen_tool: Option<QuickTool>,
     /// Comment author, per-tool colours and widths, pin.
@@ -346,8 +374,13 @@ pub struct PdfCraftApp {
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
     pub reading_colors: pdfcraft_render::ReadingColors,
+    /// The last custom reading colours (Preferences ▸ Reading colours ▸ Custom), kept while a
+    /// preset or Off is chosen, so choosing Custom again brings them back.
+    pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
+    /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.
+    pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.
     pub scroll_speed: scroll_speed::ScrollSpeed,
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
@@ -365,6 +398,8 @@ pub struct PdfCraftApp {
     pub language: String,
     /// Preferences ▸ Interface size as a factor, or `None` for the usual size.
     pub ui_scale: Option<f32>,
+    /// The current graphics driver requires native decorations to keep pointer and paint coordinates aligned.
+    pub requires_native_frame: bool,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
     /// The title-bar choice last handed to the window host, so the frame policy runs only when the
@@ -416,6 +451,8 @@ pub struct PdfCraftApp {
     pub printer_papers_source: Option<PrinterPapersSource>,
     /// What print jobs go to: the system spooler unless a test stands in ([`Spooler`]).
     pub spooler: Option<Spooler>,
+    /// Driver dialog override for hosts and tests.
+    pub driver_dialog: Option<DriverDialog>,
     /// Reads the picked printer's two-sided support in the background (the desktop app sets it;
     /// see [`TwoSidedSource`]). Without one the dialog goes by the printer list alone.
     pub two_sided_source: Option<TwoSidedSource>,
@@ -454,16 +491,37 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Local calendar day on which an available update was last shown.
+    pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
+    /// Preserve the normal Win32 placement if eframe saved a minimized window.
+    #[cfg(target_os = "windows")]
+    pub save_window_placement: Option<Box<WindowPlacementSaver>>,
+    /// Keeps the undecorated window's OS frame from offsetting its content and pointer (Windows,
+    /// integrated title bar). Called once per frame, before the frame's input is read.
+    #[cfg(target_os = "windows")]
+    pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Brings the window forward for files from another launch, or flashes its taskbar button,
+    /// and says whether it found the window. If unavailable, request attention instead of
+    /// `ViewportCommand::Focus`, which presses Left Alt system-wide (#10340). Called on the UI thread.
+    #[cfg(target_os = "windows")]
+    pub raise_window: Option<Box<dyn FnMut() -> bool>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
+    #[cfg(target_os = "macos")]
+    metal_fullscreen: app::MetalFullscreen,
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
+    /// Preferences: draw the validation outline and mark over signed signature widgets. Off
+    /// leaves the signer's own appearance uncovered; validation and the Signatures panel are
+    /// unchanged (#4221). Kept in the settings.
+    pub show_signature_badges: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
     pub text_links: bool,
+    pub(crate) selection_footer_percent: u8,
     /// Preferences: open every document at Default zoom and Default page display, whatever
     /// layout or zoom it asks for (#1618).
     pub always_default_view: bool,
@@ -522,6 +580,11 @@ pub struct PdfCraftApp {
     pub script_messages_dropped: u64,
     /// The form script message a notice shows now, drawn with its title and icon (#4293).
     pub(crate) script_shown: Option<js_ui::ScriptShown>,
+    /// The notice that a form script failed, waiting for the notice on screen: the latest action's first error,
+    /// clipped ([`Self::note_script_failure`]).
+    pub script_failure: Option<ScriptFailure>,
+    /// The error the failure notice on screen quotes: put back to wait if the card limit drops it before its time.
+    pub(crate) script_failure_shown: Option<ScriptFailure>,
     /// The notices posted since the last pass, which `notices::show` hands to the toast service.
     pub(crate) posted_notices: Vec<craft::ui::notices::PostedNotice>,
     /// The text of the last refused edit's notice, for a dialog that shows the refusal in place.
@@ -534,12 +597,20 @@ pub struct PdfCraftApp {
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
-    pub(crate) text_copies: Queue<DocId, String>,
+    pub(crate) text_copies: Queue<DocId, state::CopyStep>,
+    /// `text_copies` has no lanes (the web): the app runs its job itself, a page read per pass
+    /// ([`PdfCraftApp::drain_text_copies`]).
+    pub(crate) text_copies_inline: bool,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.
     pub(crate) reveal_jobs: Queue<std::path::PathBuf, Result<(), String>>,
     pub unlock_prompt: Option<UnlockPrompt>,
     /// Standard, full screen with the menu bar, or full screen.
     pub screen_mode: craft::ui::shell::ScreenMode,
+    /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
+    /// already full screen with its menu bar (F11) stays so.
+    screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
+    /// Saves documents through a connected embedding page instead of the browser picker.
+    pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
     pub host_dirty: Option<HostDirtyFn>,
     /// Requests from the operating system, polled at the start of every frame's logic (macOS Apple
@@ -623,6 +694,8 @@ pub struct PdfCraftApp {
     pub space_audit: std::sync::Arc<std::sync::RwLock<Vec<pdfcraft_engine::optimize::SpaceUse>>>,
     /// The document and edit generation `space_audit` was measured from.
     pub(crate) space_audit_of: Option<(DocId, u64)>,
+    /// A measure is running and `space_audit` holds nothing of the active document's yet: the dialog says it is measuring.
+    pub(crate) space_audit_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) space_audit_jobs: optimize_ui::SpaceAuditJobs,
     /// Combine files: the files staged so far.
     pub combine_draft: Vec<combine_ui::CombineFile>,
@@ -647,6 +720,10 @@ pub struct PdfCraftApp {
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
     /// The running optimization (Optimize PDF ▸ Advanced optimization).
     pub optimize_run: Option<optimize_ui::OptimizeRun>,
+    /// Last confirmed Reduce File Size quality.
+    reduce_quality: pdfcraft_engine::optimize::ReduceQuality,
+    /// The document the quality chooser was opened for.
+    reduce_target: Option<pdfcraft_engine::DocId>,
     pub(crate) optimize_jobs: optimize_ui::OptimizeJobs,
     /// Scan & OCR ▸ Enhance scanned file: the dialog's choices and the running clean-up.
     pub scan_clean_draft: scan_clean_ui::ScanCleanDraft,
@@ -688,6 +765,13 @@ pub struct PdfCraftApp {
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
+    /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
+    /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
+    /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
+    pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
+    /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
+    /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
+    pub(crate) attachment_tabs: std::collections::HashSet<DocId>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
@@ -704,6 +788,17 @@ pub struct PdfCraftApp {
     /// Changes whenever what injected input aims at changes, so the control channel withdraws
     /// input aimed at what was there before.
     pub(crate) control_epoch: u64,
+    /// Agents in the open window, while the ArtCraft Launcher's switch may let them in.
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<Box<agents::Agents>>,
+    /// The agent folders the agents link's requests run with (`None`: the control channel is the
+    /// launch options' and runs unconfined, as before).
+    agent_guard: Option<agent_scope::Guard>,
+    /// The agent folders `agent_guard` holds requests to (`agents.call` checks them).
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_folders: Option<craft::control::agents::AgentFolders>,
+    /// The agent folders an agent's request leaves in force while the input it queued is handled.
+    agent_input: Option<app::AgentInput>,
     /// Bookmarks copied or cut in the Bookmarks panel, with their subtrees, ready to paste into
     /// any document. Destinations are page indices.
     pub bookmark_clipboard: Option<Vec<pdfcraft_engine::OutlineNode>>,
@@ -722,8 +817,15 @@ pub struct PdfCraftApp {
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
+    /// The document the Scale pages dialog was opened over.
+    pub(crate) page_scale_doc: Option<DocId>,
+    /// A scaling waiting on the shared-measuring-scale question.
+    pub(crate) page_scale_shared: Option<dialogs::page_scale_shared_ui::Pending>,
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
+    /// Per-document export folders chosen earlier in this run, keyed by document path.
+    /// In-memory only: never persisted across runs (#9214).
+    pub(crate) export_folders: std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,
     /// A running export's progress.
     export_status: Option<std::sync::Arc<JobCount>>,
     pub(crate) export_jobs: export_ui::ExportJobs,
@@ -772,11 +874,28 @@ pub struct PdfCraftApp {
     pub(crate) startup_files: Vec<(String, std::sync::Arc<[u8]>)>,
     /// The home screen's community card was closed; it comes back next launch (not remembered).
     pub community_card_closed: bool,
+    /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).
+    pub embedded: bool,
+    /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host
+    /// sets it once the graphics are up, and a headless run leaves it unknown.
+    pub renderer: Option<String>,
+    /// The commit and the UTC build date (`YYYY-MM-DD`) this build records, for the same button; the host sets
+    /// them (the engine can't read them without being rebuilt on every commit), and a build that records none
+    /// leaves them out.
+    pub build_commit: Option<String>,
+    pub build_date: Option<String>,
+    /// The version the running app gives for itself (a nightly's own version string), for the same button;
+    /// the host sets it, and a host that gives none reads as the release version.
+    pub build_version: Option<String>,
     /// A document asked to open this address; the user hasn't answered yet (#90, #91).
     pub pending_link: Option<PendingLink>,
     /// A document just opened asks for its window to fit its first page or to be centred
     /// (`FitWindow`, `CenterWindow`): done once the page is laid out.
     pub pending_window: Option<viewer_prefs::PendingWindow>,
-    /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
+    /// A local GoToR or Launch target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
 }
+
+/// Host hook invoked immediately after eframe writes its native window settings.
+#[cfg(target_os = "windows")]
+pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);

@@ -79,6 +79,11 @@ pub(crate) struct PageToolCx<'a> {
     /// A pointer button is down this pass, filled from the body each run as `pages` is: a key waits for it to come
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
+    /// Where the Pages panel was in the last pass, when it edits: Delete is the panel's with the pointer on it.
+    pub(crate) pages_panel: Option<egui::Rect>,
+    /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: [`PageTool`] then leaves Delete to
+    /// the panel, whichever tool runs.
+    pub(crate) over_pages_panel: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
@@ -170,6 +175,8 @@ pub(crate) struct PageTool<'a> {
     /// Select with added content selected (Edit a PDF panel open): Delete removes it.
     content_delete: bool,
     button_held: bool,
+    /// The pointer is on the Pages panel, whose Delete removes a page.
+    over_pages_panel: bool,
     delete_content: bool,
 }
 
@@ -177,14 +184,16 @@ pub(crate) struct PageTool<'a> {
 /// session by [`apply`](Self::apply).
 #[derive(Default)]
 pub(crate) struct ToolFinish {
-    /// The running tool is done and the app goes back to the Select tool (a stamp placed, a crop committed).
+    /// The running tool is done and the app goes back to the Select tool (a stamp placed, a crop rectangle drawn).
     pub(crate) back_to_select: bool,
     /// A Snapshot area drawn: (page, view-space rect).
     pub(crate) snapshot: Option<(usize, [f32; 4])>,
     /// The Crop tool's double click: open Set Page Boxes on that page.
     pub(crate) open_boxes: Option<usize>,
-    /// The Crop tool's drawn rectangle, which the page body turns into the crop edit.
-    pub(crate) crop: Option<CropResult>,
+    /// The Crop tool's drawn rectangle, as [`apply`](Self::apply) leaves it: its page and the rectangle in that page's
+    /// user space. Set Page Boxes opens seeded from it; nothing is cropped before OK (#5695).
+    pub(crate) drawn_crop: Option<(usize, [f64; 4])>,
+    crop: Option<CropResult>,
     /// Fill & Sign asked for a signature (`false`) or initials (`true`) before it can place one.
     pub(crate) open_signature: Option<bool>,
     /// Fill & Sign refused a click, and why.
@@ -303,7 +312,8 @@ pub(crate) fn page_tool<'a>(
             Arm::Area(Box::new(PrepareTool::new(None, cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
         QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact => {
-            let texts: &'a DocTexts<'a> = texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes));
+            let texts: &'a DocTexts<'a> =
+                texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes, session.selection_footer_percent));
             let picks = PickSlots::new(&mut session.pending_pick, &mut session.picked_image, &mut session.actions_dismissed);
             let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged).cap_clicks(tool != QuickTool::Select);
             let over_text = {
@@ -331,7 +341,7 @@ pub(crate) fn page_tool<'a>(
                         .and_then(|(page, index)| session.signature_drag.aspect_ratio(page, index).map(|r| (page, index, r)));
                     let view = &mut session.comments;
                     let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
-                    let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
+                    let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                         .image_aspect(aspect)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                         .outcome(&mut session.pending_edit, &mut view.notice);
@@ -382,11 +392,12 @@ pub(crate) fn page_tool<'a>(
                 author: cx.author,
                 date_text: cx.date_text,
                 fill_text: &mut session.fill_text,
+                fill_placement: &mut session.fill_text_placement,
                 member: &mut view.member,
             };
             let place = FillSignTool::new(&cx, input, fill, *press);
             let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
-            let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
+            let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_pressed)
                 .image_aspect(aspect)
                 .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                 .outcome(&mut session.pending_edit, &mut view.notice)
@@ -430,6 +441,7 @@ pub(crate) fn page_tool<'a>(
         presenter_keys: Vec::new(),
         content_delete,
         button_held: cx.button_held,
+        over_pages_panel: cx.over_pages_panel,
         delete_content: false,
     }
 }
@@ -512,10 +524,8 @@ impl ToolFinish {
         if let Some(edit) = self.edit.take() {
             session.pending_edit = Some(edit);
         }
-        if let Some(done) = self.crop.take()
-            && let Some(edit) = super::crop::crop_edit(cx.info, &done)
-        {
-            session.pending_edit = Some(edit);
+        if let Some(done) = self.crop.take() {
+            self.drawn_crop = super::crop::crop_rect(cx.info, &done);
         }
         if let Some(page) = self.camera_page.take()
             && let Some(placed) = cx.pages.iter().find(|placed| placed.page == page)
@@ -655,6 +665,10 @@ impl CanvasTool for PageTool<'_> {
         if self.content_delete {
             claims = claims.deletes();
         }
+        // A claimed key reaches the tool before the Pages grid's hover key can take it, so with the pointer on the panel
+        // Delete would remove what the tool has selected on the page instead of the pages. Held here, not in a tool, so
+        // that no tool can miss it.
+        claims.deletes &= !self.over_pages_panel;
         if self.presenting { claims.keys(presenter::PRESENT_KEYS) } else { claims }
     }
 
@@ -674,6 +688,9 @@ impl CanvasTool for PageTool<'_> {
         {
             self.presenter_keys.push((key.clone(), cx.mods.shift));
             return true;
+        }
+        if self.over_pages_panel && matches!(key, ToolKey::Delete { .. }) {
+            return false;
         }
         if self.tool_mut().key(key, cx) {
             return true;
