@@ -964,7 +964,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
             } else {
-                xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
+                xfa::on_event(doc, &tpl, som, activity, &mut run).map(|dispatched| !dispatched)
             };
             cx.xfa_datasets = run.datasets;
             cx.xfa_ran_away |= run.ran_away;

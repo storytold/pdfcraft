@@ -18534,3 +18534,34 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn xfa_protected_fields_skip_focus_and_click_but_still_calculate() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let template = pdfcraft_xfa::fixtures::focus_template()
+        .replace(r#"name="probe""#, r#"name="probe" access="protected""#)
+        .replace(r#"name="quiet""#, r#"name="quiet" access="readOnly""#)
+        .replace(
+            "</subform>",
+            r#"
+        <field name="locked" access="protected" w="2in" h="0.3in"><ui><button/></ui>
+          <event activity="click"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field>
+        <field name="computed" access="protected" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <calculate><script contentType="application/x-javascript">6 * 7</script></calculate>
+        </field></subform>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("access.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(field_text(&s, id, "computed"), "42");
+    s.take_js_output(id);
+    assert!(!s.field_focus(id, "probe", 0, Enter).unwrap());
+    assert!(!s.field_focus(id, "probe", 0, Exit).unwrap());
+    s.run_javascript(id, "", Some("locked")).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "blocked clicks leave no edit");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+    assert_eq!(field_text(&s, id, "exits"), "0");
+    s.field_focus(id, "quiet", 0, Exit).unwrap();
+    assert!(!s.take_js_output(id).alerts.is_empty(), "readOnly still runs its exit");
+}
