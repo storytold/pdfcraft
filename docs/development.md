@@ -78,8 +78,11 @@ dependencies need it, and the workspace `rust-version` states the same minimum.
 
 The annotation quick bar's **Keep tool selected** pin is a shared preference, stored as the
 boolean `comment_tool_pinned`. It survives application restarts, including when switched off.
-Startup uses Select; the remembered pin applies when an annotation tool is picked. Older settings
-without the key keep the default one-shot behavior. Non-boolean values are ignored, preserving
+Startup uses Select; the remembered pin applies when an annotation tool is picked. Unpinned,
+Note, Text box and the shape tools (Rectangle, Oval, Line, Arrow, Polygon, Connected lines, Cloud)
+are one-shot: after one comment the tool hands back to Select with it selected. The pen, the
+freehand highlighter, the eraser and the text markup tools stay. Older settings without the key
+keep the default one-shot behavior. Non-boolean values are ignored, preserving
 the current choice and the other valid settings.
 
 The existing opt-in UI control channel uses the same preference:
