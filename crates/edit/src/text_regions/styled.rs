@@ -2217,12 +2217,16 @@ pub(crate) fn rewrite_styled_block(
     };
     // A row this app wrote as an item is written again: kept, it keeps the `/PCItem` that opens
     // its sequence but not the `EMC` that closes it, and the rows written after it would read as
-    // that item. Any other row of a list stays only where the list puts it, as the kind of row it
+    // that item. So are the rows an item wraps onto: the item is written after the rows kept, so
+    // they would come before it in the content, and the page would read them as a paragraph of
+    // their own. Any other row of a list stays only where the list puts it, as the kind of row it
     // was.
     for (r, keep) in kept.iter_mut().enumerate().filter(|(_, keep)| **keep) {
         let source = block.rows.get(r);
         let was_item = source.and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.list_item.is_some());
+        let of_an_item = indents.and_then(|indents| indents.get(*row_lines.get(r)?)).is_some_and(|line| line.listed);
         *keep = !was_item
+            && !of_an_item
             && listed_row(r)
                 .is_none_or(|(x, item)| !item && source.and_then(|row| row_rect(row, lines)).is_some_and(|rect| (rect[0] - x).abs() < 0.05));
     }
