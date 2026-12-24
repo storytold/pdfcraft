@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Usage applications (`/AS`) of the default configuration (ISO 32000-2 §8.11.4.4), read within
 //! the limits of the code that applies them.
 
@@ -100,5 +102,35 @@ pub(crate) fn walk_applied(
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn application(groups: &[ObjRef]) -> Object {
+        let mut d = Dict::new();
+        d.set("Event", Object::name("Print"));
+        d.set("Category", Object::Array(vec![Object::name("Print")]));
+        d.set("OCGs", Object::Array(groups.iter().map(|g| Object::Ref(*g)).collect()));
+        Object::Dict(d)
+    }
+
+    #[test]
+    fn the_walk_ends_when_the_visitor_says_so_and_otherwise_reads_every_group() {
+        let mut doc = Document::new_empty();
+        let group = doc.add(Object::Dict(Dict::new()));
+        let list = vec![application(&[group, group]), application(&[group, group])];
+        let (mut all, mut first) = (0, 0);
+        walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
+            all += 1;
+            ControlFlow::Continue(())
+        });
+        walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
+            first += 1;
+            ControlFlow::Break(())
+        });
+        assert_eq!((all, first), (4, 1));
     }
 }

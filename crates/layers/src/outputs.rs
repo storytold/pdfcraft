@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The `/AS` usage applications that make a layer's print or export state apply (§8.11.4.4).
 //!
 //! The engine combines every recommendation a Print-event application makes for a group, one per
