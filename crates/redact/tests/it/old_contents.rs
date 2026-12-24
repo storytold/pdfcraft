@@ -31,7 +31,7 @@ enum Pg {
 }
 
 /// A tagged document of `streams` (dictionary entries and content) and `pages` (the streams each
-/// lists in `/Contents`), with an element for each of `tags`: a page, and the stream and MCID its
+/// lists in `/Contents`; the first stream is their `/Fm` if it is a form), with an element for each of `tags`: a page, and the stream and MCID its
 /// marked-content reference names.
 fn tagged(streams: &[(&str, String)], pages: &[&[usize]], tags: &[(usize, usize, usize)], pg: Pg) -> Document {
     let first_page = FIRST_STREAM + streams.len();
@@ -43,10 +43,11 @@ fn tagged(streams: &[(&str, String)], pages: &[&[usize]], tags: &[(usize, usize,
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
         .obj(format!("<< /Type /StructTreeRoot /K [{}] >>", refs(first_element, tags.len())))
         .objs(streams.iter().map(|(dict, data)| stream_obj(dict, data)));
+    let form = if streams[0].0.contains("/Form") { format!("/XObject << /Fm {FIRST_STREAM} 0 R >>") } else { String::new() };
     for contents in pages {
         let contents: Vec<_> = contents.iter().map(|s| format!("{} 0 R", FIRST_STREAM + s)).collect();
         pdf = pdf.obj(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] /Resources << /Font << /F1 3 0 R >> /XObject << /Fm {FIRST_STREAM} 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{}] /Resources << /Font << /F1 3 0 R >> {form} >> >>",
             contents.join(" ")
         ));
     }
@@ -85,11 +86,12 @@ fn shows(doc: &Document, page: usize, text: &str) -> bool {
     pdfcraft_edit::text_lines(doc, page).unwrap().iter().any(|l| l.text.contains(text))
 }
 
-/// The marked-content reference of each element, in order.
-fn references(doc: &Document) -> Vec<Dict> {
+/// The marked-content reference of each element, in order: none for one whose content a mark took
+/// whole, if Apply dropped it.
+fn references(doc: &Document) -> Vec<Option<Dict>> {
     let root = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"StructTreeRoot").unwrap();
     let elements = doc.get(root).as_dict().unwrap().get(b"K").unwrap().as_array().unwrap().clone();
-    let reference = |e: &Object| doc.resolve(doc.resolve(e).as_dict().unwrap().get(b"K").unwrap()).as_dict().unwrap().clone();
+    let reference = |e: &Object| doc.resolve(doc.resolve(e).as_dict().unwrap().get(b"K")?).as_dict().cloned();
     elements.iter().map(reference).collect()
 }
 
@@ -99,7 +101,7 @@ fn names_old_content(doc: &Document) -> bool {
     let page = pdfcraft_model::pages(doc).swap_remove(0);
     let listed = page.dict.get(b"Contents").unwrap();
     let listed = doc.resolve(listed).as_array().cloned().unwrap_or(vec![listed.clone()]);
-    references(doc).iter().map(|m| m.get(b"Stm").unwrap()).all(|stm| {
+    references(doc).iter().map(|m| m.as_ref().unwrap().get(b"Stm").unwrap()).all(|stm| {
         let holds = matches!(&*doc.resolve(stm), Object::Stream(s) if String::from_utf8_lossy(&s.decoded().unwrap()).contains(SECRET));
         holds && !listed.contains(stm)
     })
@@ -141,11 +143,25 @@ fn a_redacted_word_leaves_the_content_an_earlier_edit_replaced() {
                     continue;
                 }
                 assert!(shows(&saved(&doc), 0, "KEEPEND"), "{case}: the page lost text no mark covers");
-                assert!(references(&doc).iter().all(|m| !m.contains(b"Stm")), "{case}: a reference still names an old stream");
+                assert!(references(&doc).iter().flatten().all(|m| !m.contains(b"Stm")), "{case}: a reference still names an old stream");
             }
         }
     }
     assert!(leaks.is_empty(), "the redacted word is still in the saved file: {leaks:#?}");
+}
+
+/// The tag that says whose content the old stream was may go with the word, and something else can
+/// still name the stream.
+#[test]
+fn an_old_stream_a_private_key_names_too_leaves() {
+    let streams = [("", format!("{}{}", line(0, 700, "KEEPTOP"), line(1, 600, SECRET)))];
+    let mut doc = tagged(&streams, &[&[0]], &[(0, 0, 1)], Pg::Reference);
+    replace(&mut doc, 0, "KEEPNEW");
+    let old = references(&doc)[0].as_ref().unwrap().get(b"Stm").unwrap().clone();
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"Private".to_vec(), old)).unwrap();
+    mark(&mut doc, 0);
+    apply(&mut doc, None).unwrap();
+    assert_eq!(streams_holding(&doc, SECRET), 0);
 }
 
 /// Two streams, each replaced by an edit of its own.
@@ -175,7 +191,7 @@ fn an_unmarked_pages_tags_and_old_stream_are_left_alone() {
         apply(&mut doc, None).unwrap();
         assert_eq!(streams_holding(&doc, SECRET), 0);
         let after = references(&doc);
-        assert!(!after[0].contains(b"Stm"));
+        assert!(after[0].as_ref().is_none_or(|m| !m.contains(b"Stm")));
         assert_eq!(after[1], before[1], "{pg:?}");
         assert_eq!(streams_holding(&doc, "OTHERPAGE"), 1, "{pg:?}: the unmarked page's old stream");
     }
@@ -206,7 +222,7 @@ fn an_old_stream_another_page_still_draws_stays() {
     apply(&mut doc, None).unwrap();
     assert!(!shows(&saved(&doc), 0, SECRET));
     assert!(shows(&saved(&doc), 1, SECRET), "the unmarked page lost text it draws");
-    assert_eq!(references(&doc), before);
+    assert_eq!(references(&doc)[1], before[1], "the unmarked page's tag");
 }
 
 /// `/Stm` is meant for a form, which is no page's old content, drawn or not.
@@ -227,8 +243,8 @@ fn a_form_a_tag_names_stays() {
     }
 }
 
-/// The old stream is also a glyph procedure of a Type 3 font the page selects, and what
-/// a font's glyphs show isn't followed: refused, as for a stream Apply replaces itself, and nothing changes.
+/// The old stream is also a glyph procedure of a Type 3 font the page selects, and what a font's
+/// glyphs show isn't followed: refused, as for a stream Apply replaces itself, and nothing changes.
 #[test]
 fn an_old_stream_that_is_also_a_glyph_refuses_the_redaction() {
     let streams = [("", format!("{}{}", line(0, 700, "KEEPTOP"), line(1, 600, SECRET)))];

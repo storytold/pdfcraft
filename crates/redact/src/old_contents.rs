@@ -10,20 +10,38 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::RedactError;
 use crate::interp::chain;
-use crate::originals::MAX_DIRECT_DEPTH;
+use crate::originals::{MAX_DIRECT_DEPTH, page_contents};
 use crate::tags::{MAX_STRUCT_REFS, inherited_page, kids_of, over_budget, tree_node_entries};
 
-/// The object numbers of the streams that an `/MCR` for one of `pages` (object numbers) names in
-/// `/Stm` though they are not in `known`, the streams pages list in `/Contents` and those the
-/// caller deals with itself; with every object on the way to one that is only a reference to the
-/// next. `reachable` is what a full save writes.
+/// The streams an `/MCR` names in `/Stm` that no page lists in `/Contents`, with the pages whose
+/// content they were ([`find`]).
+#[derive(Default)]
+pub(crate) struct OldContents {
+    /// Each stream, by object number, with its own number and those of the objects on the way to it
+    /// that are only a reference to the next.
+    streams: HashMap<u32, HashSet<u32>>,
+    /// The page (by object number) of each `/MCR` that names the stream: `None` for one that names
+    /// no page and is in no element that has one.
+    pages: HashMap<u32, HashSet<Option<u32>>>,
+}
+
+impl OldContents {
+    /// The object numbers of the streams that were content of one of `pages` (object numbers), and
+    /// of what stands for them. A stream whose page can't be told may have been theirs, so it counts.
+    pub(crate) fn of(&self, pages: &HashSet<u32>) -> HashSet<u32> {
+        let ours = |page: &Option<u32>| page.is_none_or(|p| pages.contains(&p));
+        let old = self.streams.iter().filter(|(stream, _)| self.pages.get(stream).is_none_or(|named| named.iter().any(ours)));
+        old.flat_map(|(_, numbers)| numbers).copied().collect()
+    }
+}
+
+/// Finds the old content streams among `reachable`, what a full save writes. Before a page's tags
+/// are cleaned: that can drop the one `/MCR` that says whose content a stream was, and something
+/// else can still keep the stream.
 ///
 /// A stream that says it is something else than page content is left out: `/Stm` is meant for
 /// those. That is one with a `/Subtype` (a form XObject), or with the `/BBox` every form, pattern
 /// cell and appearance has.
-///
-/// Whose content a stream was is the page of the `/MCR`s naming it. One that names no page, and is
-/// in no element that has one, counts as one of `pages`: its stream can't be told from theirs.
 ///
 /// # Errors
 ///
@@ -31,62 +49,59 @@ use crate::tags::{MAX_STRUCT_REFS, inherited_page, kids_of, over_budget, tree_no
 /// structure tree is too large to walk, or an element's ancestry too deep or a loop. The tree is
 /// walked only when some `/MCR` that names such a stream doesn't give its page itself.
 /// [`RedactError::TooDeep`] for an object nested past [`MAX_DIRECT_DEPTH`].
-pub(crate) fn find(doc: &Document, reachable: &HashSet<u32>, pages: &HashSet<u32>, known: &HashSet<u32>) -> Result<HashSet<u32>, RedactError> {
-    find_within(doc, reachable, pages, known, MAX_STRUCT_REFS)
+pub(crate) fn find(doc: &Document, reachable: &HashSet<u32>) -> Result<OldContents, RedactError> {
+    find_within(doc, reachable, MAX_STRUCT_REFS)
 }
 
 /// [`find`], visiting at most `limit` structure-tree references.
-pub(crate) fn find_within(
-    doc: &Document,
-    reachable: &HashSet<u32>,
-    pages: &HashSet<u32>,
-    known: &HashSet<u32>,
-    limit: usize,
-) -> Result<HashSet<u32>, RedactError> {
-    let mut found = Found { doc, pages, known, named: HashMap::new(), on_pages: HashMap::new(), ours: HashSet::new(), others: HashSet::new() };
+pub(crate) fn find_within(doc: &Document, reachable: &HashSet<u32>, limit: usize) -> Result<OldContents, RedactError> {
+    let mut finding = Finding { doc, drawn: page_contents(doc), named: HashMap::new(), ends: HashMap::new(), found: OldContents::default() };
     let mut unplaced = false;
     for &num in reachable {
-        found.read(&doc.get(ObjRef::new(num, doc.generation(num))), &mut unplaced, 0)?;
+        finding.read(&doc.get(ObjRef::new(num, doc.generation(num))), &mut unplaced, 0)?;
     }
     if unplaced {
-        found.walk(limit)?;
+        finding.walk(limit)?;
     }
-    let Found { named, ours, others, .. } = found;
-    let old = |stream: &u32| ours.contains(stream) || !others.contains(stream);
-    Ok(named.into_iter().filter(|(_, stream)| stream.as_ref().is_some_and(old)).flat_map(|(r, _)| chain(doc, r)).map(|r| r.num).collect())
+    Ok(finding.found)
 }
 
-struct Found<'a> {
+struct Finding<'a> {
     doc: &'a Document,
-    pages: &'a HashSet<u32>,
-    known: &'a HashSet<u32>,
-    /// For each `/Stm` met, the stream it leads to if that is one [`find`] looks for. Many
-    /// references can name one stream, and reading a large one again can parse it again.
+    /// What pages list in `/Contents`.
+    drawn: HashSet<u32>,
+    /// For each `/Stm` met, the old stream it leads to, if it does. Many references can name one
+    /// stream, and reading a large one again can parse it again.
     named: HashMap<ObjRef, Option<u32>>,
-    /// For each `/Pg` met, whether it is one of `pages`.
-    on_pages: HashMap<ObjRef, bool>,
-    /// Streams an `/MCR` for one of `pages` names, and those one for another page names.
-    ours: HashSet<u32>,
-    others: HashSet<u32>,
+    /// The object each `/Pg` met leads to.
+    ends: HashMap<ObjRef, u32>,
+    found: OldContents,
 }
 
-impl Found<'_> {
-    /// The stream `d` names, if `d` is an `/MCR` and the stream one [`find`] looks for.
+impl Finding<'_> {
+    /// The old stream `d` names, if `d` is an `/MCR` that names one.
     fn stream(&mut self, d: &Dict) -> Option<u32> {
         let stm = d.get(b"Stm").and_then(Object::as_ref).filter(|_| d.contains(b"MCID"))?;
-        let (doc, known) = (self.doc, self.known);
-        *self.named.entry(stm).or_insert_with(|| {
-            let end = chain(doc, stm).last().copied()?;
-            let old = matches!(&*doc.get(end), Object::Stream(s) if !s.dict.contains(b"Subtype") && !s.dict.contains(b"BBox"));
-            (old && !known.contains(&end.num)).then_some(end.num)
-        })
+        if let Some(&known) = self.named.get(&stm) {
+            return known;
+        }
+        let chain = chain(self.doc, stm);
+        let old = chain.last().map(|end| end.num).filter(|end| {
+            let content = |s: &Stream| !s.dict.contains(b"Subtype") && !s.dict.contains(b"BBox");
+            !self.drawn.contains(end) && matches!(&*self.doc.resolve(&Object::Ref(stm)), Object::Stream(s) if content(s))
+        });
+        if let Some(old) = old {
+            self.found.streams.entry(old).or_default().extend(chain.iter().map(|r| r.num));
+        }
+        self.named.insert(stm, old);
+        old
     }
 
     /// Notes that an `/MCR` on `page` names `stream`.
     fn place(&mut self, stream: u32, page: Option<ObjRef>) {
-        let (doc, pages) = (self.doc, self.pages);
-        let ours = page.is_none_or(|p| *self.on_pages.entry(p).or_insert_with(|| chain(doc, p).iter().any(|p| pages.contains(&p.num))));
-        if ours { &mut self.ours } else { &mut self.others }.insert(stream);
+        let doc = self.doc;
+        let page = page.map(|p| *self.ends.entry(p).or_insert_with(|| chain(doc, p).last().map_or(p.num, |end| end.num)));
+        self.found.pages.entry(stream).or_default().insert(page);
     }
 
     /// Reads each `/MCR` in `object` that gives its own page; `unplaced` is set for one that

@@ -242,7 +242,8 @@ stream is left as it is. A reference with no page, its own or its element's, cou
 redacted page. A stream with a `/Subtype` or a `/BBox` is taken for the form (or other object) it
 says it is, and stays even when no page draws it. Where an element's page can't be found, or the
 structure tree is too large to walk, `apply` fails with `RedactError::Tags` (#10953). Removing
-hidden text or layers does the same for the pages it rewrites.
+hidden text or layers holds the content of the pages it rewrites, and what an edit replaced there
+before, to the same rules.
 
 ## Remove hidden information / Sanitize
 

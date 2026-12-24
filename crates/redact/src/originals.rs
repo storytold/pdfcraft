@@ -34,9 +34,10 @@ type Copies = HashMap<u32, Option<ObjRef>>;
 /// it was. Every other reference to an original, from any object a full save writes or from the
 /// trailer, is pointed at its copy.
 ///
-/// The older streams that tags for one of `pages` (the pages rewritten) name are held to the same
-/// rule, except that they have no copy: every reference to one is removed, an `/MCR`'s `/StmOwn` with
-/// its `/Stm`. That includes an `/MCR` of another page that names the same stream.
+/// The streams in `old` are what the rewritten pages drew before an earlier edit
+/// ([`crate::old_contents`]); no page lists one. They are held to the same rule, except that they have
+/// no copy: every reference to one is removed, an `/MCR`'s `/StmOwn` with its `/Stm`. That includes
+/// an `/MCR` of another page that names the same stream.
 ///
 /// # Errors
 ///
@@ -47,13 +48,12 @@ type Copies = HashMap<u32, Option<ObjRef>>;
 ///   only through a pattern, soft mask or Type 3 font some content selects.
 /// - [`RedactError::Residue`] if an original is still reachable after its references were pointed
 ///   at the copy.
-/// - What [`crate::old_contents::find`] gives.
-pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)], pages: &[ObjRef]) -> Result<(), RedactError> {
-    if pages.is_empty() {
+pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)], old: &HashSet<u32>) -> Result<(), RedactError> {
+    if replaced.is_empty() && old.is_empty() {
         return Ok(());
     }
     let drawn = page_contents(doc);
-    let mut copies = Copies::new();
+    let mut copies: Copies = old.iter().map(|&num| (num, None)).collect();
     for &(original, copy) in replaced {
         if !drawn.contains(&original.num) {
             // The same original redacted on two pages: either copy holds no more than the page
@@ -61,10 +61,10 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)], pages: 
             copies.entry(original.num).or_insert(Some(copy));
         }
     }
+    if copies.is_empty() {
+        return Ok(());
+    }
     let reachable = pdfcraft_cos::reachable_objects(doc)?;
-    let known: HashSet<u32> = drawn.iter().chain(copies.keys()).copied().collect();
-    let pages: HashSet<u32> = pages.iter().map(|p| p.num).collect();
-    copies.extend(crate::old_contents::find(doc, &reachable, &pages, &known)?.into_iter().map(|old| (old, None)));
     if !copies.keys().any(|num| reachable.contains(num)) {
         return Ok(());
     }
@@ -198,7 +198,7 @@ fn finds(object: &Object, list: bool, originals: &HashSet<u32>, depth: usize) ->
 /// The object numbers every page lists in `/Contents`, an indirect array's elements included,
 /// each with every object along its chain of references: a page whose `/Contents` names an object
 /// that is only a reference to a stream draws that stream.
-fn page_contents(doc: &Document) -> HashSet<u32> {
+pub(crate) fn page_contents(doc: &Document) -> HashSet<u32> {
     let mut drawn = HashSet::new();
     for page in pdfcraft_model::pages(doc) {
         let Some(contents) = page.dict.get(b"Contents") else { continue };
