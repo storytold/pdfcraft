@@ -104,6 +104,7 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("a11y", "preflight"),
     ("prepress", "preflight"),
     ("export", "ocr"),
+    ("optimize", "compare"),
     ("sign", "security"),
     ("ui-egui", "ui-common"),
     ("ui-egui", "platform"),

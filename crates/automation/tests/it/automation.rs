@@ -10328,6 +10328,92 @@ fn image_samples_are_png_predicted_through_tools() {
     assert!(matches!(refused, ToolError::InvalidArgs(_)), "{refused:?}");
 }
 
+#[test]
+fn detail_jpeg_would_smear_stays_under_a_similarity_target_through_tools() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_full};
+    let dir = workdir("optimize-similar");
+    // Fine RGB noise (xorshift), stored with Flate and drawn at 72 ppi: detail JPEG smears, though
+    // it stores it smaller.
+    let side = 128usize;
+    let mut x = 0x9E37_79B9_u32;
+    let px: Vec<u8> = (0..side * side * 3)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x.to_le_bytes()[0]
+        })
+        .collect();
+    let mut doc = Document::new_empty();
+    let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+    let image = doc.add(Object::Stream(Stream::flate(
+        Dict::from_iter([
+            (b"Type".to_vec(), Object::name("XObject")),
+            (b"Subtype".to_vec(), Object::name("Image")),
+            (b"Width".to_vec(), Object::Int(side as i64)),
+            (b"Height".to_vec(), Object::Int(side as i64)),
+            (b"BitsPerComponent".to_vec(), Object::Int(8)),
+            (b"ColorSpace".to_vec(), Object::name("DeviceRGB")),
+        ]),
+        &px,
+    )));
+    let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), format!("q {side} 0 0 {side} 72 72 cm /Im Do Q").into_bytes())));
+    let xobjects = Object::Dict(Dict::from_iter([(b"Im".to_vec(), Object::Ref(image))]));
+    let page = doc.add(Object::Dict(Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Page")),
+        (b"Parent".to_vec(), Object::Ref(pages)),
+        (b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()])),
+        (b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"XObject".to_vec(), xobjects)]))),
+        (b"Contents".to_vec(), Object::Ref(content)),
+    ])));
+    doc.update_dict(pages, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    std::fs::write(dir.join("noise.pdf"), write_full(&doc, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "noise.pdf" }))["doc"].as_u64().unwrap();
+    let jpeg = |name: &str| {
+        let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let filters: Vec<_> = saved
+            .scan_objects()
+            .filter_map(|(_, o)| match &*o {
+                Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => Some(s.dict.name(b"Filter") == Some(b"DCTDecode")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(filters.len(), 1, "{name}");
+        filters[0]
+    };
+    let plain = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "plain.pdf" }));
+    assert!(jpeg("plain.pdf"), "{plain}");
+    let target = json!({ "target": 0.999 });
+    let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf", "jpeg_similarity": target }));
+    assert!(!jpeg("kept.pdf"), "{kept}");
+    assert_eq!((kept["images_dissimilar"].as_u64(), kept["images_recompressed"].as_u64()), (Some(1), Some(0)), "{kept}");
+    let size = |name: &str| std::fs::metadata(dir.join(name)).unwrap().len();
+    let easy = |floor: u64| json!({ "target": 0.01, "min_quality": floor });
+    ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "floor_low.pdf", "jpeg_similarity": easy(1) }));
+    ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "floor_high.pdf", "jpeg_similarity": easy(100) }));
+    assert!(jpeg("floor_low.pdf") && jpeg("floor_high.pdf"));
+    assert!(size("floor_low.pdf") < size("floor_high.pdf"), "a floor of 1 lets the search go lower than a floor of 100");
+    assert_eq!(size("floor_high.pdf"), size("plain.pdf"), "a floor at the ceiling writes the setting's own quality");
+    for bad in [
+        json!(0),
+        json!(null),
+        json!({ "target": 1.5 }),
+        json!({ "target": 0.9, "when_missed": "drop" }),
+        json!({ "target": 0.9, "threshold": 1 }),
+        json!({ "target": 0.9, "min_quality": 0 }),
+        json!({ "target": 0.9, "min_quality": 101 }),
+        json!({ "target": 0.9, "min_quality": 1.5 }),
+    ] {
+        let refused = err(&mut a, "doc_optimize", json!({ "doc": doc, "path": "x.pdf", "jpeg_similarity": bad }));
+        assert!(matches!(refused, ToolError::InvalidArgs(_)), "{bad}: {refused:?}");
+    }
+}
+
 /// A one-page PDF drawing a 1-bit scan of text (glyph strokes with ragged edges, as a scanner
 /// leaves them) of 1000 × 400 samples, stored with Flate.
 fn scanned_page() -> Vec<u8> {

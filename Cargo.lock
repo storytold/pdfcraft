@@ -6754,6 +6754,7 @@ dependencies = [
  "craft-jpeg",
  "image",
  "pdfcraft-annot",
+ "pdfcraft-compare",
  "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-filters",
