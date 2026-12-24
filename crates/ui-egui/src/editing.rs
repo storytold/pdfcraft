@@ -994,9 +994,11 @@ impl PdfCraftApp {
         let at = self.views[i].target_pages().into_iter().max().map_or(0, |p| p + 1);
         let count = pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
-        // its fields keep their names. Pasting into another document renames colliding ones.
-        let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
-        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
+        // its fields keep their names, and the scripts they call are there. Pasting into another
+        // document is an insert from a file: colliding names are renamed, and scripts come along.
+        let other = self.views[i].id != from;
+        let field_conflicts = if other { pdfcraft_engine::FieldConflicts::Rename } else { pdfcraft_engine::FieldConflicts::Merge };
+        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts, document_scripts: other }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
         }
     }

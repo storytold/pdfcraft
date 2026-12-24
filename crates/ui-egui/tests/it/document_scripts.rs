@@ -88,3 +88,46 @@ fn combining_files_tells_of_their_document_scripts() {
     let shown = script_notices(&h);
     assert_eq!(shown.len(), 1, "{shown:?}");
 }
+
+/// Within one document a paste must not add its scripts to it once more. Into another document it
+/// is an insert like any other: the scripts come along, and that is said.
+#[test]
+fn pasted_pages_bring_document_scripts_only_to_another_document() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, scripted()).expect("fixture opens");
+    h.run_steps(4);
+    let doc = |h: &Harness<'static, PdfCraftApp>, i: usize| {
+        let app = h.state();
+        let doc = app.session.get(app.views[i].id).unwrap();
+        (doc.info.pages.len(), doc.document_scripts())
+    };
+    let (pages, scripts) = doc(&h, 1);
+    assert!(!scripts.is_empty());
+    h.state_mut().copy_pages(&ctx, false);
+    h.state_mut().paste_pages(&ctx);
+    h.run_steps(4);
+    assert_eq!(doc(&h, 1), (pages + 1, scripts.clone()), "pasted into the form itself");
+    assert!(script_notices(&h).is_empty(), "{:?}", script_notices(&h));
+    h.state_mut().active = Some(0);
+    h.state_mut().paste_pages(&ctx);
+    h.run_steps(4);
+    assert_eq!(doc(&h, 0).1, scripts, "pasted into the other document");
+    assert_eq!(script_notices(&h).len(), 1, "{:?}", script_notices(&h));
+}
+
+/// A result that can't be opened runs nothing, so nothing is said to have come along.
+#[test]
+fn a_combined_file_that_does_not_open_tells_of_no_document_scripts() {
+    let mut h = harness();
+    let scripts = pdfcraft_engine::DocumentScripts { carried: 2, left_behind: 1, ..Default::default() };
+    let broken = pdfcraft_engine::Combined {
+        bytes: std::sync::Arc::new(b"no PDF".to_vec()),
+        renamed_fields: Vec::new(),
+        document_scripts: vec![("form".into(), scripts)],
+    };
+    assert!(!h.state_mut().open_combined(broken, "Combined 2 files"));
+    h.run_steps(4);
+    assert!(!crate::support::shown_notices(&h).is_empty(), "the failure is told");
+    assert!(script_notices(&h).is_empty(), "{:?}", script_notices(&h));
+}

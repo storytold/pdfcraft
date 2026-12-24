@@ -534,8 +534,7 @@ impl PdfCraftApp {
             Ok(combined) => {
                 self.close_combine_tab(ctx);
                 let message = crate::i18n::fmt(tl!("Combined {n} files"), &[("n", &count.to_string())]);
-                self.open_created("Combined.pdf", combined.bytes, &message);
-                self.notify_combined_scripts(&combined.document_scripts);
+                self.open_combined(combined, &message);
             }
             // The list stays, so the user can fix it.
             Err(e) => self.notify_fmt("Couldn't combine files: {e}", &[("e", &e.to_string())]),

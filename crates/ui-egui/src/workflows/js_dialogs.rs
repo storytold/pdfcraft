@@ -47,8 +47,20 @@ pub(crate) fn inserted_scripts_message(name: &str, scripts: &pdfcraft_engine::Do
 }
 
 impl PdfCraftApp {
+    /// Opens the result of combining files as a new document, saying `message` and what became of
+    /// the files' document JavaScripts. Returns whether it opened.
+    pub fn open_combined(&mut self, combined: pdfcraft_engine::Combined, message: &str) -> bool {
+        let before = self.views.len();
+        self.open_created("Combined.pdf", combined.bytes, message);
+        let opened = self.views.len() > before;
+        if opened {
+            self.notify_combined_scripts(&combined.document_scripts);
+        }
+        opened
+    }
+
     /// Says which document JavaScripts the combined `files` brought, and which they did not.
-    pub(crate) fn notify_combined_scripts(&mut self, files: &[(String, pdfcraft_engine::DocumentScripts)]) {
+    fn notify_combined_scripts(&mut self, files: &[(String, pdfcraft_engine::DocumentScripts)]) {
         let carried: usize = files.iter().map(|(_, s)| s.carried).sum();
         let left: usize = files.iter().map(|(_, s)| s.left_behind).sum();
         let lang = crate::i18n::current();

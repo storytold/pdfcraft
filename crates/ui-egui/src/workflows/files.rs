@@ -467,7 +467,14 @@ impl PdfCraftApp {
                 Ok((pages, bytes)) => {
                     if self.apply_edit(
                         ctx,
-                        Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
+                        Edit::InsertPagesFrom {
+                            name,
+                            bytes,
+                            pages: None,
+                            at,
+                            field_conflicts: pdfcraft_engine::FieldConflicts::Rename,
+                            document_scripts: true,
+                        },
                     ) {
                         at = at.saturating_add(pages);
                     }

@@ -166,11 +166,12 @@ impl Combiner {
 
     /// [`Combiner::new`] resolving colliding field names as `conflicts` says.
     pub fn with_field_conflicts(field_conflicts: FieldConflicts) -> Self {
+        let out = Document::new_empty();
         Self {
-            out: Document::new_empty(),
+            scripts: ScriptMerge::new(&out),
+            out,
             marks: Vec::new(),
             attachments: Vec::new(),
-            scripts: ScriptMerge::default(),
             labels: Vec::new(),
             has_labels: false,
             standard: None,
@@ -300,7 +301,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut out = Document::new_empty();
     let mut marks = Vec::new();
     let mut attachments = Vec::new();
-    let mut scripts = ScriptMerge::default();
+    let mut scripts = ScriptMerge::new(&out);
     let mut copies: Vec<Vec<ObjRef>> = Vec::with_capacity(files.len());
     let mut renamed_fields = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;

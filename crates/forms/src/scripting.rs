@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
+use pdfcraft_cos::{DecodeBudget, Document, ObjRef, Object, PdfString};
 
 use crate::{Field, FieldKind, FieldValue, FormError, fields, flags};
 
@@ -504,11 +504,49 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
 
 /// The entries of the catalog's `/Names /JavaScript` tree as the file holds them, for writing
 /// them to another tree: each name's bytes and its action, not read, in the order listed. Also
-/// whether these are all of them: a tree past the walk's limits is cut short.
+/// whether these are all of them: a tree past the walk's limits is cut short, and what is not
+/// written as a name tree is has to be skipped.
 pub fn document_script_entries(doc: &Document) -> (Vec<(Vec<u8>, Object)>, bool) {
     let mut out = Vec::new();
     let whole = walk_document_scripts(doc, |name, action| out.push((name.bytes.clone(), action.clone())));
     (out, whole)
+}
+
+/// What a document's scripts leave room for. Past any of these limits the document's scripts stop
+/// working, those it had before included.
+#[derive(Clone, Copy, Debug)]
+pub struct ScriptRoom {
+    names: usize,
+    scripts: usize,
+    text: usize,
+    decoded: usize,
+}
+
+/// The room of a document without scripts. `pdfcraft-js` refuses to run any script of a document
+/// that has more scripts, or more text in them, than this.
+impl Default for ScriptRoom {
+    fn default() -> Self {
+        Self { names: MAX_SCRIPT_NAME_BYTES, scripts: 1024, text: 1 << 20, decoded: crate::read::MAX_SCRIPT_BYTES }
+    }
+}
+
+impl ScriptRoom {
+    /// The room left once the `entries` of `doc` ([`document_script_entries`]) are added, or
+    /// `None` when they don't fit.
+    pub fn after(mut self, doc: &Document, entries: &[(Vec<u8>, Object)]) -> Option<Self> {
+        // What numbering a name that is taken may add to it.
+        const NUMBER: usize = 32;
+        let mut budget = DecodeBudget::new(self.decoded, 0);
+        for (name, action) in entries {
+            self.names = self.names.checked_sub(name.len().saturating_add(NUMBER))?;
+            if let Some(js) = crate::script(doc, action, &mut budget) {
+                self.scripts = self.scripts.checked_sub(1)?;
+                self.text = self.text.checked_sub(js.len())?;
+            }
+        }
+        self.decoded = budget.remaining();
+        (budget.refused() == 0).then_some(self)
+    }
 }
 
 /// Calls `entry` with the name and action of each entry of the document JavaScript name tree, in
@@ -519,6 +557,9 @@ fn walk_document_scripts(doc: &Document, mut entry: impl FnMut(&PdfString, &Obje
     let cat = doc.get(root);
     let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return true };
     let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return true };
+    if matches!(&*doc.resolve(&tree), Object::Null) {
+        return true;
+    }
     let mut whole = true;
     let mut name_bytes = 0usize;
     // Kids are indirect references (ISO 32000-2 §7.9.6), queued unresolved, each the first time
@@ -541,35 +582,46 @@ fn walk_document_scripts(doc: &Document, mut entry: impl FnMut(&PdfString, &Obje
             return false;
         }
         let node = doc.resolve(&raw);
-        let Some(d) = node.as_dict() else { continue };
+        let Some(d) = node.as_dict() else {
+            whole = false;
+            continue;
+        };
         if let Some(kids) = d.get(b"Kids") {
+            let mut all_read = false;
             in_array(doc, kids, |kids| {
                 // Past the limit nothing more is read, but the nodes already queued still are.
                 // Pushed in reverse, so the kids are read in the order listed.
                 let room = MAX_QUEUED_KIDS.saturating_sub(queued);
                 queued = queued.saturating_add(kids.len().min(room));
-                // A kid written in place is not read (above), so it is missing from the entries.
-                whole &= kids.len() <= room && kids.iter().all(|k| k.as_dict().is_none());
+                // Only references are followed (above), so any other kid is missing from the entries.
+                all_read = kids.len() <= room && kids.iter().all(|k| k.as_ref().is_some());
                 let new: Vec<ObjRef> = kids.iter().take(room).filter_map(Object::as_ref).filter(|r| seen.insert(r.num)).collect();
                 stack.extend(new.into_iter().rev().map(Object::Ref));
             });
+            whole &= all_read;
         }
         if let Some(pairs) = d.get(b"Names")
             && pairs.as_ref().is_none_or(|r| names_read.insert(r.num))
         {
+            let mut all_read = false;
             in_array(doc, pairs, |pairs| {
+                all_read = pairs.len() % 2 == 0;
                 for pair in pairs.chunks(2) {
                     let [k, v] = pair else { continue };
                     let name = doc.resolve(k);
-                    let Object::String(name) = &*name else { continue };
+                    let Object::String(name) = &*name else {
+                        all_read = false;
+                        continue;
+                    };
                     name_bytes = name_bytes.saturating_add(name.bytes.len());
                     if name_bytes > MAX_SCRIPT_NAME_BYTES {
-                        whole = false;
+                        all_read = false;
                         break;
                     }
                     entry(name, v);
                 }
             });
+            whole &= all_read;
         }
     }
     whole

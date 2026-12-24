@@ -127,10 +127,7 @@ impl PdfCraftApp {
         } else {
             crate::i18n::fmt(tl!("Created a PDF from {n} files"), &[("n", &n)])
         };
-        let before = self.views.len();
-        self.open_created("Combined.pdf", combined.bytes, &message);
-        self.notify_combined_scripts(&combined.document_scripts);
-        if self.views.len() > before
+        if self.open_combined(combined, &message)
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
         {
             view.open_organize();

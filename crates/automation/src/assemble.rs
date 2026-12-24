@@ -271,7 +271,7 @@ impl Automation {
         let pages = a.opt_ints("pages")?.map(|p| one_based(&p)).transpose()?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let field_conflicts = pdfcraft_organize::FieldConflicts::Rename;
-        let mut out = self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts })?;
+        let mut out = self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts, document_scripts: true })?;
         // Also among the warnings, in words.
         for notice in &self.doc(a)?.edit_notices {
             if let pdfcraft_engine::EditNotice::DocumentScripts { scripts, .. } = notice {

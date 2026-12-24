@@ -14,7 +14,7 @@ fn with_names(names: &str, more: &[String]) -> Document {
 }
 
 fn insert(dst: &mut Document, src: &Document) -> crate::DocumentScripts {
-    insert_file_pages(dst, src, "src", &[0], 0, FieldConflicts::Rename).unwrap().document_scripts
+    insert_file_pages(dst, src, "src", &[0], 0, FieldConflicts::Rename, true).unwrap().document_scripts
 }
 
 /// The document-level scripts as another program would read them: name and source.
@@ -33,7 +33,7 @@ fn a_hostile_script_tree_brings_each_entry_once() {
     let mut more = vec![
         format!("<< /Kids [{}] >>", kids.join(" ")),
         format!("[{}]", entries.join(" ")),
-        format!("<< /S /JavaScript /JS (var pad = '{}';) >>", "x".repeat(200_000)),
+        format!("<< /S /JavaScript /JS (var pad = '{}';) >>", "x".repeat(2_000)),
     ];
     more.extend((0..nodes).map(|_| "<< /Names 5 0 R /Kids [4 0 R] >>".to_string()));
     let src = with_names("/JavaScript 4 0 R", &more);
@@ -46,7 +46,7 @@ fn a_hostile_script_tree_brings_each_entry_once() {
             _ => None,
         })
         .sum();
-    assert!((200_000..400_000).contains(&stored), "one copy of the script, not one per name: {stored} bytes");
+    assert!((2_000..4_000).contains(&stored), "one copy of the script, not one per name: {stored} bytes");
 }
 
 /// A document whose own script tree is longer than is read keeps it as it is: writing back only
@@ -93,6 +93,63 @@ fn an_insert_adds_to_the_documents_scripts_without_changing_them() {
     assert!(!has(b"S", b"Launch"), "no action comes along with a script");
     let names = dst.get(dst.root().unwrap()).as_dict().and_then(|c| c.get(b"Names")).map(|n| dst.resolve(n)).unwrap();
     assert!(names.as_dict().is_some_and(|n| n.contains(b"Dests")), "the document's other name trees stay");
+}
+
+/// A tree with something in it that can't be read is kept as the file has it: written again from
+/// what was read, that part would be gone without a word.
+#[test]
+fn a_documents_damaged_script_tree_is_not_rewritten() {
+    let script = "<< /S /JavaScript /JS (own\\(\\);) >>";
+    let src = with_names("/JavaScript << /Names [(lib) << /S /JavaScript /JS (theirs\\(\\);) >>] >>", &[]);
+    for damaged in [
+        format!("<< /Names [(lib) {script} (odd)] >>"),
+        format!("<< /Names [(lib) {script} /NoString {script}] >>"),
+        "<< /Names (no array) /Kids [5 0 R] >>".to_string(),
+        "<< /Kids [5 0 R 99 0 R] >>".to_string(),
+        "<< /Kids [5 0 R (no node)] >>".to_string(),
+        "<< /Kids << /Names [] >> >>".to_string(),
+    ] {
+        let mut dst = with_names("/JavaScript 4 0 R", &[damaged.clone(), format!("<< /Names [(lib) {script}] >>")]);
+        let tree = |doc: &Document| format!("{:?}", doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)));
+        let before = tree(&dst);
+        let said = insert(&mut dst, &src);
+        assert_eq!(tree(&dst), before, "{damaged}");
+        assert_eq!((said.carried, said.left_behind), (0, 1), "said, not silent: {damaged}");
+        let stored = every_dict(&dst).iter().any(|d| matches!(d.get(b"JS"), Some(Object::String(js)) if js.to_text().contains("theirs")));
+        assert!(!stored, "a script told as left behind is not in the file: {damaged}");
+    }
+}
+
+/// The names of a document's scripts are read up to a limit in all. New ones that sort first must
+/// not push the document's own past it.
+#[test]
+fn new_scripts_do_not_push_the_documents_own_past_what_is_read() {
+    let script = "<< /S /JavaScript /JS (1;) >>";
+    let own = 63;
+    let mut dst =
+        with_names(&format!("/JavaScript << /Names [{}] >>", format!("4 0 R {script} ").repeat(own)), &[format!("({})", "z".repeat(256 << 10))]);
+    let src = with_names(&format!("/JavaScript << /Names [({}) {script}] >>", "a".repeat(400 << 10)), &[]);
+    let before = scripts(&dst);
+    assert_eq!(before.len(), own);
+    insert(&mut dst, &src);
+    let after = scripts(&dst);
+    assert_eq!(after.iter().filter(|(name, _)| name.starts_with('z')).count(), own);
+}
+
+/// `/JS` can be the name of a font too. Only a script makes some of a file's pages bring its
+/// document-level scripts.
+#[test]
+fn a_font_called_js_is_no_script() {
+    let mut src = with_names(
+        "/JavaScript << /Names [(lib) << /S /JavaScript /JS (1;) >>] >>",
+        &["<< /Font << /JS << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>".to_string()],
+    );
+    let page = pages(&src).unwrap()[0].obj;
+    src.update_dict(page, |p| p.set(b"Resources".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(4, 0)))).unwrap();
+    insert_blank_page(&mut src, 1, 100.0, 100.0).unwrap();
+    let mut dst = with_names("", &[]);
+    let said = insert(&mut dst, &src);
+    assert_eq!((said.carried, said.left_behind), (0, 1));
 }
 
 /// Every dictionary the document holds, those written inside others included.

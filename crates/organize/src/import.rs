@@ -136,6 +136,7 @@ fn added_objects(dst: &Document, before: &HashSet<u32>) -> Vec<ObjRef> {
 /// attachments are merged with the destination's attachments, with duplicate name-tree keys
 /// renamed, as in Combine Files. So are the document-level scripts, when all of the file's pages
 /// are inserted or one of those that are has a script that could call them; the outcome says so.
+/// Pages of `dst` itself (a paste) are inserted with `document_scripts` off: it has them already.
 pub fn insert_file_pages(
     dst: &mut Document,
     src: &Document,
@@ -143,11 +144,12 @@ pub fn insert_file_pages(
     src_pages: &[usize],
     at: usize,
     conflicts: FieldConflicts,
+    document_scripts: bool,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
-    let mut scripts = ScriptMerge::default();
-    if !imported.pages.is_empty() {
+    let mut scripts = ScriptMerge::new(dst);
+    if document_scripts && !imported.pages.is_empty() {
         scripts.add(dst, title, src, src_pages, &imported)?;
     }
     let created = added_objects(dst, &before);

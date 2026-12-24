@@ -30,7 +30,11 @@ fn form(field: &str, function: &str, prefix: &str) -> Arc<Vec<u8>> {
 
 /// [`form`] with `acroform` added to its form dictionary.
 fn form_with(field: &str, function: &str, prefix: &str, acroform: &str) -> Arc<Vec<u8>> {
-    pdf(&[
+    pdf(&form_objects(field, function, prefix, acroform))
+}
+
+fn form_objects(field: &str, function: &str, prefix: &str, acroform: &str) -> Vec<String> {
+    vec![
         format!(
             "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(helpers) 6 0 R] >> >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> {acroform} >> >>"
         ),
@@ -41,7 +45,7 @@ fn form_with(field: &str, function: &str, prefix: &str, acroform: &str) -> Arc<V
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         format!("<< /S /JavaScript /JS (app.alert\\('ran {function}'\\); function {function}\\(v\\) {{ return '{prefix} ' + v; }}) >>"),
-    ])
+    ]
 }
 
 fn plain() -> Arc<Vec<u8>> {
@@ -67,7 +71,7 @@ fn fill(s: &mut Session, id: DocId, field: &str, value: &str) -> String {
 }
 
 fn insert(name: &str, bytes: Arc<Vec<u8>>) -> Edit {
-    Edit::InsertPagesFrom { name: name.into(), bytes, pages: None, at: 1, field_conflicts: FieldConflicts::Rename }
+    Edit::InsertPagesFrom { name: name.into(), bytes, pages: None, at: 1, field_conflicts: FieldConflicts::Rename, document_scripts: true }
 }
 
 fn sources(files: &[(&str, Arc<Vec<u8>>)]) -> Vec<pdfcraft_engine::CombineSource> {
@@ -146,4 +150,89 @@ fn a_laid_out_xfa_forms_fallback_scripts_stay_behind() {
     let mut s = Session::new();
     let id = s.open("combined.pdf", None, combined.bytes, None).unwrap();
     assert!(s.get(id).unwrap().document_scripts().is_empty());
+}
+
+/// [`form`] with a plain second page.
+fn form_and_plain_page() -> Arc<Vec<u8>> {
+    let mut objects = form_objects("Weight", "mass", "KG", "");
+    objects[1] = "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into();
+    objects.push("<< /Type /Page /Parent 2 0 R >>".into());
+    pdf(&objects)
+}
+
+/// The commonest field, one widget that is its own field, has its Format script moved to a
+/// parent field when its page is copied.
+#[test]
+fn one_page_of_a_form_brings_the_script_its_field_calls() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let file = form_and_plain_page();
+    let combined = s.combine_ranges(&[("plain".into(), plain(), None), ("order".into(), file.clone(), Some("1".into()))]).unwrap();
+    let combined = s.open("combined.pdf", None, combined, None).unwrap();
+    let inserted = s.open("plain.pdf", None, plain(), None).unwrap();
+    let mut edit = insert("b.pdf", file);
+    if let Edit::InsertPagesFrom { pages, .. } = &mut edit {
+        *pages = Some(vec![0]);
+    }
+    s.apply(inserted, edit).unwrap();
+    for id in [combined, inserted] {
+        let shown = fill(&mut s, id, "Weight", "7");
+        assert!(shown.contains("KG 7"), "{shown:?} {:?}", s.take_js_output(id).errors);
+    }
+}
+
+/// The app runs none of a document's scripts, its fields' included, once its document-level
+/// scripts are more than the script runtime takes. A file that would push them past that leaves
+/// its own behind; one that fits comes along.
+#[test]
+fn an_insert_never_brings_more_scripts_than_can_run() {
+    let library = |scripts: usize, padding: usize| {
+        let names: Vec<String> =
+            (0..scripts).map(|i| format!("(s{i:05}) << /S /JavaScript /JS (var v{i} = '{}';) >>", "x".repeat(padding))).collect();
+        pdf(&[
+            format!("<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [{}] >> >> >>", names.join(" ")),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+        ])
+    };
+    for (scripts, padding, comes) in [(1_023, 0, true), (1_024, 0, false), (5, 250_000, false)] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("a.pdf", None, form("Total", "money", "USD"), None).unwrap();
+        s.apply(id, insert("library.pdf", library(scripts, padding))).unwrap();
+        let notices = s.get(id).unwrap().edit_notices.clone();
+        let told = notices.iter().find_map(|n| match n {
+            EditNotice::DocumentScripts { scripts, .. } => Some((scripts.carried, scripts.left_behind)),
+            _ => None,
+        });
+        let shown = fill(&mut s, id, "Total", "2.50");
+        assert!(shown.contains("USD 2.50"), "{scripts} scripts: the document's own still work: {shown:?} {:?}", s.take_js_output(id).errors);
+        assert_eq!(told, Some(if comes { (scripts, 0) } else { (0, scripts) }));
+    }
+}
+
+/// An XFA form that PdfCraft would lay out when opened doesn't run its container's scripts, in a
+/// file it has not laid out yet too.
+#[test]
+fn an_xfa_form_not_laid_out_yet_leaves_its_fallback_scripts_behind() {
+    let shell = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template());
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(shell)).unwrap();
+    pdfcraft_forms::set_document_script(&mut cos, "fallback", Some("app.alert('Use another viewer');")).unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+    let s = Session::new();
+    let combined = s.combine_unlocked_reporting(&sources(&[("xfa", bytes)]), &[], FieldConflicts::Rename).unwrap();
+    let said = &combined.document_scripts[0].1;
+    assert_eq!((said.carried, said.left_behind), (0, 1));
+}
+
+/// Remove Hidden Information later in the same step takes the scripts out again: nothing is left
+/// that could run, and nothing says so.
+#[test]
+fn scripts_removed_again_in_the_same_step_are_not_told_as_brought() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("plain.pdf", None, plain(), None).unwrap();
+    let remove = Edit::RemoveHidden { which: vec![pdfcraft_engine::Hidden::LinksActionsScripts] };
+    s.apply(id, Edit::Batch { label: "Insert and clean".into(), edits: vec![insert("b.pdf", form("Weight", "mass", "KG")), remove] }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(doc.document_scripts().is_empty());
+    let told = doc.edit_notices.iter().any(|n| matches!(n, EditNotice::DocumentScripts { .. }));
+    assert!(!told, "{:?}", doc.edit_notices);
 }
