@@ -8,7 +8,7 @@ use craft::settings::{SaveStatus, SettingsError};
 use web_time::Instant;
 
 use crate::PdfCraftApp;
-use crate::settings::{PdfCraftSettings, carry_changes};
+use crate::settings::{self, PdfCraftSettings, carry_changes, with_defaults};
 use crate::stamps_ui::{self, CustomStamp};
 
 /// How long after a pass the preferences are looked at, however many passes follow: the most a busy window does.
@@ -23,7 +23,7 @@ pub(crate) struct SettingsSave {
     /// The preferences as this window last gave them to the store. The store's own value can also hold what another
     /// window saved, which this window must not take for its own change and write back. It is not adopted here
     /// (`SettingsStore::take_merged_change`): that would switch the theme and move the panels of a window in use.
-    handed: Option<PdfCraftSettings>,
+    handed: PdfCraftSettings,
     /// The custom stamps as last encoded, with the text: each holds up to 4 MB, too much to encode at every look.
     stamps: RefCell<(Vec<CustomStamp>, Option<String>)>,
 }
@@ -40,6 +40,18 @@ impl SettingsSave {
 }
 
 impl PdfCraftApp {
+    /// Hands the app the settings store it saves the preferences to from now on. Call it after
+    /// [`apply_settings`](Self::apply_settings) with the store's settings.
+    ///
+    /// A preference the file does not hold yet has its default in this window. That is no change of this window: taken
+    /// for one, the first save would write it over what another window has set in the meantime.
+    pub fn attach_settings(&mut self, mut store: settings::Store) {
+        let known = with_defaults(store.get(), &self.settings_snapshot());
+        store.update_loaded(|settings| settings.clone_from(&known));
+        self.settings_save.handed = known;
+        self.settings = Some(store);
+    }
+
     /// Saves changed preferences once they have settled. Runs at the end of each pass, after anything in the pass
     /// that could change one, and asks for the next pass only while a look or a write is due.
     pub(crate) fn settings_tick(&mut self, ctx: &egui::Context, now: Instant) {
@@ -76,8 +88,12 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_settings(&mut self) {
         let Some(store) = self.settings.as_mut() else { return };
-        while store.is_dirty() && store.flush().is_err_and(|e| another_window_saves(&e)) {
-            std::thread::sleep(Duration::from_millis(10));
+        while store.is_dirty() {
+            match store.flush() {
+                Err(e) if another_window_saves(&e) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => return report(&e),
+                Ok(()) => return,
+            }
         }
     }
 
@@ -90,17 +106,13 @@ impl PdfCraftApp {
         }
         let mut next = self.settings_snapshot();
         let Some(store) = self.settings.as_mut() else { return };
-        let value = match &mut self.settings_save.handed {
-            None => next.clone(),
-            Some(before) => {
-                if unchanged(before, &mut next, places) {
-                    return;
-                }
-                carry_changes(before, &next, store.get())
-            }
-        };
+        let before = &mut self.settings_save.handed;
+        if unchanged(before, &mut next, places) {
+            return;
+        }
+        let value = carry_changes(before, &next, store.get());
         store.update_at(now, |settings| *settings = value);
-        self.settings_save.handed = Some(next);
+        self.settings_save.handed = next;
     }
 }
 

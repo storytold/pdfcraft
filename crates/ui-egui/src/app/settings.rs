@@ -305,6 +305,23 @@ pub(crate) fn carry_changes(before: &PdfCraftSettings, after: &PdfCraftSettings,
     carried().unwrap_or_else(|_| after.clone())
 }
 
+/// `loaded` with every value it lacks taken from `app`. `pad_coordinates` stays as loaded: it says how the signatures
+/// beside it are stored, so it must be written with them.
+pub(crate) fn with_defaults(loaded: &PdfCraftSettings, app: &PdfCraftSettings) -> PdfCraftSettings {
+    let filled = || -> serde_json::Result<PdfCraftSettings> {
+        let (mut result, app) = (serde_json::to_value(loaded)?, serde_json::to_value(app)?);
+        for (key, section) in result.as_object_mut().into_iter().flatten() {
+            for (name, value) in section.as_object_mut().into_iter().flatten().filter(|(_, value)| value.is_null()) {
+                *value = app[key.as_str()][name.as_str()].clone();
+            }
+        }
+        serde_json::from_value(result)
+    };
+    let mut filled = filled().unwrap_or_else(|_| loaded.clone());
+    filled.signature.pad_coordinates = loaded.signature.pad_coordinates;
+    filled
+}
+
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 
