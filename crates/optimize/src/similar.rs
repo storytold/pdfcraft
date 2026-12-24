@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Keep-if-similar JPEG: the lowest JPEG quality, from the floor up to the one the settings ask
 //! for, whose decoded samples still score at least a structural similarity (SSIM) target against
 //! the samples being written. The score is [`pdfcraft_compare::InkSimilarity::score`]: it counts
