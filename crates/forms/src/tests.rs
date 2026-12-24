@@ -1151,6 +1151,25 @@ fn whitespace_only_text_is_kept_in_a_field_without_a_format() {
 }
 
 #[test]
+fn cleared_text_stays_blank_until_reset_even_with_a_default() {
+    let mut doc = fixture();
+    set_value(&mut doc, "name", &FieldValue::Text(String::new())).unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    let name = field(&all, "name");
+    assert!(name.value.is_empty());
+    assert_eq!(name.default, ["Ada"]);
+    let obj = doc.get(name.obj);
+    let current = obj.as_dict().unwrap().get(b"V").and_then(Object::as_string);
+    assert!(current.is_some_and(|s| s.bytes.is_empty()), "PDFKit falls back to /DV when /V is absent");
+    let (_, lines) = appearance_text(&doc, &name.widgets[0], b"Helv");
+    assert!(lines.iter().all(Vec::is_empty));
+
+    reset(&mut doc, Some(&["name".into()])).unwrap();
+    assert_eq!(field(&fields(&reopen(&doc)), "name").value, ["Ada"]);
+}
+
+#[test]
 fn text_fields_get_new_appearances() {
     let mut doc = fixture();
     set_value(&mut doc, "name", &FieldValue::Text("Grace (Hopper)".into())).unwrap();
