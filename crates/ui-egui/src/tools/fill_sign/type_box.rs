@@ -215,13 +215,17 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let page = info.pages.get(tb.page)?;
     let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
     let corner = placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)));
-    let zoom = placed.scale as f32;
+    // Screen pixels per unit of the page's own space, which `/UserUnit` scales: the placed text's size and border are in
+    // those units.
+    let [from, to] = [0.0, 1.0].map(|x| page.user_to_view_f64(x, 0.0));
+    let unit = (to[0] - from[0]).hypot(to[1] - from[1]) as f32;
+    let zoom = placed.scale as f32 * unit;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
     let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
-    let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).clamp(60.0, 600.0);
+    let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).min(600.0 * unit).max(60.0);
     let height = host.line_ranges().len() as f32 * host.line_height() + 2.0 * MARGIN_Y;
     let rect = Rect::from_min_size(corner, vec2(width, height));
     // A scrolled editor belongs to the page viewport, including its pointer hit area.

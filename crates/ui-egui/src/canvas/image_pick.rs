@@ -1,7 +1,8 @@
 //! Select tool: click a picture on the page to select it, then ⌘C / Ctrl+C (or the right-click
 //! menu) copies it in its original format: a JPEG image as the JPEG file stored in the PDF, any
 //! other image as a lossless PNG (with its transparency). The clipboard gets the file, as when a
-//! file is copied in Finder or Explorer; Copy Image copies the pixels instead.
+//! file is copied in Finder or Explorer; Copy Image copies the pixels instead. A page-sized
+//! picture takes a deliberate ⌘-click (Ctrl-click on other platforms).
 
 use std::sync::Arc;
 
@@ -18,14 +19,24 @@ use crate::PdfCraftApp;
 use crate::canvas::{PageGeometry, PageSession, PageXform};
 use pdfcraft_render::DocInfo;
 
-/// The selected picture: page, index in `page_images` and its box in user space, and the
-/// document's edit generation when it was picked (any later edit may have removed or renumbered it).
+/// The selected picture: page, index in `page_images` (of the artwork, for a picture in page-sized Form artwork) and
+/// its box in user space, and the document's edit generation when it was picked (any later edit may have removed or
+/// renumbered it).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickedImage {
     pub page: usize,
     pub index: usize,
     pub rect: [f64; 4],
     pub generation: u64,
+}
+
+/// Keep the press location and intent even when finding the pictures takes several frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PendingPick {
+    pub page: usize,
+    pub at: [f64; 2],
+    pub generation: u64,
+    pub explicit_picture: bool,
 }
 
 /// The picture a click asked for ([`PageSession::pending_pick`]), once the page's pictures are known: the window stays live
@@ -38,7 +49,7 @@ pub(crate) fn resolve_pending(
     jobs: &Arc<dyn Jobs>,
     wake: &Wake,
 ) {
-    let Some((page, at, clicked_in)) = session.pending_pick else { return };
+    let Some(PendingPick { page, at, generation: clicked_in, explicit_picture }) = session.pending_pick else { return };
     let generation = doc.edit_generation();
     if clicked_in != generation {
         session.pending_pick = None;
@@ -49,14 +60,20 @@ pub(crate) fn resolve_pending(
     let answer = session.pictures.get(jobs, wake, doc, page).map(|pictures| {
         // Where the click was on the page now: the view may have moved while the page was read.
         let point = xf.user_rect_f64(info, page, [at[0], at[1], at[0], at[1]]).center();
-        pdfcraft_engine::picture_at(pictures, at).and_then(|(index, i)| {
-            let screen_rect = crate::canvas::image_screen_rect(i, &xf, info, page);
-            (screen_rect.is_positive() && screen_rect.contains(point)).then(|| PickedImage {
-                page,
-                index: *index,
-                rect: crate::canvas::image_selectable_bounds(i),
-                generation,
-            })
+        pdfcraft_engine::picture_at(pictures, at).and_then(|(index, hit)| {
+            let (_, whole) = pictures.iter().find(|(n, _)| n == index)?;
+            let mut rect = crate::canvas::image_selectable_bounds(whole);
+            // A scan is the reading surface, including its gaps, margins and OCR-free areas.
+            // Ignore printer margins of up to 10% at each edge in page coordinates, not viewport
+            // pixels. Cmd/Ctrl-click can still pick the scan; Copy Image on the menu is independent.
+            let reading_area = xf.rect.shrink2(xf.rect.size() * 0.1);
+            let fills_page = |r: [f64; 4]| xf.user_rect_f64(info, page, r).contains_rect(reading_area);
+            if !explicit_picture && fills_page(rect) {
+                // Form artwork of that size can hold a smaller picture: the click picks that one, not the page.
+                rect = hit.visible_rect.filter(|r| !fills_page(*r))?;
+            }
+            let screen_rect = xf.user_rect_f64(info, page, rect);
+            (screen_rect.is_positive() && screen_rect.contains(point)).then_some(PickedImage { page, index: *index, rect, generation })
         })
     });
     let Some(picked) = answer else { return };
@@ -417,8 +434,7 @@ impl PdfCraftApp {
     /// there was a picked picture to copy.
     pub(crate) fn copy_picked_image(&mut self, i: usize) -> bool {
         let Some((id, picked)) = self.views.get(i).and_then(|v| Some((v.id, v.session.picked_image?))) else { return false };
-        let current = self.session.get(id).and_then(|d| d.page_images(picked.page).get(picked.index).map(crate::canvas::image_selectable_bounds));
-        if current == Some(picked.rect) {
+        if self.session.get(id).is_some_and(|d| d.edit_generation() == picked.generation) {
             self.copy_page_image_file(picked.page, picked.index);
         } else {
             if let Some(view) = self.views.get_mut(i) {
@@ -455,13 +471,18 @@ impl PdfCraftApp {
     }
 
     /// Writes `bytes` to PdfCraft's private clipboard folder ([`clipboard_dir`]), replacing the
-    /// previous copy, and puts that file on the system clipboard.
+    /// previous copy, and puts that file on the system clipboard, where it is newer than any copied
+    /// pages.
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let dir = clipboard_dir().ok_or("there is no folder for the copied file")?;
-        let path = write_clipboard_file(&dir, name, bytes)?;
+        let files = vec![write_clipboard_file(&dir, name, bytes)?];
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(&[path])]).map(|_| ()).map_err(|e| e.to_string())
+        self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(files));
+        }
+        Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]

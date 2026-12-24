@@ -2248,3 +2248,84 @@ fn format_text_size_field_keeps_room_for_its_value() {
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
 }
+
+#[test]
+fn one_control_escape_closes_a_focused_find_query() {
+    let (mut h, c) = harness();
+    h.set_option("quick", "crop").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    assert!(h.ctx.text_edit_focused(), "Find owns keyboard focus");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(4);
+    assert!(
+        h.state().views[0].find.is_none(),
+        "one delivered Escape closes Find; query left: {:?}",
+        h.state().views[0].find.as_ref().map(|f| &f.query)
+    );
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop, "closing Find must not also leave the active tool for Select");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_none());
+}
+
+/// Clearing Find by editing is not the Escape that closes it.
+#[test]
+fn find_query_can_be_deleted_without_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    ok(&mut h, &c, "ui.key", json!({"key": "A", "modifiers": {"command": true}}));
+    ok(&mut h, &c, "ui.key", json!({"key": "Backspace"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some(""));
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_some());
+}
+
+/// The options menu owns its Escape; its opener's typed query is not cancelled.
+#[test]
+fn find_options_escape_keeps_the_typed_query_and_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.get_by_label("Find options").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_some(), "the actual Find options menu opened");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_none(), "Escape dismissed the options menu");
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+}
+
+/// A synthetic IME preedit exercises composition routing, not any OS input method.
+#[test]
+fn find_escape_cancels_composition_before_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: Some(0..2) }));
+    h.run_steps(3);
+    assert!(
+        h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("helloka")),
+        "the focused field shows its composition"
+    );
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    // While composing the IME owns Escape; its native integration reports the cancelled
+    // preedit separately. Supply that report rather than treating ui.key as an OS IME.
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }));
+    h.run_steps(3);
+    assert!(h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("hello")), "only the preedit was cancelled");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
+}
