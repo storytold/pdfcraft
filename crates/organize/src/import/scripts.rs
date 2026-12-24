@@ -19,8 +19,9 @@ pub struct DocumentScripts {
     /// Those among them whose name was taken (old → new). The names only order the scripts.
     pub renamed: Vec<(String, String)>,
     /// How many stayed behind: no copied page has a script that could call them, the file runs
-    /// them only in viewers that can't show its XFA form, or the document can't take them. Its own
-    /// script list is damaged, or with these it would hold more than the app runs.
+    /// them only in viewers that can't show its XFA form, or the document can't take them. It may
+    /// not be changed, its own script list is damaged, or with these it would hold more than the
+    /// app runs.
     pub left_behind: usize,
 }
 
@@ -45,10 +46,11 @@ pub(super) struct ScriptMerge {
 }
 
 impl ScriptMerge {
-    pub(super) fn new(dst: &Document) -> Self {
+    /// For adding to the scripts of `dst`, when it `may` take any.
+    pub(super) fn new(dst: &Document, may: bool) -> Self {
         let (entries, whole) = pdfcraft_forms::document_script_entries(dst);
         // Written again from what was read, a list not read whole would lose the rest.
-        let room = if whole { ScriptRoom::default().after(dst, &entries) } else { None };
+        let room = if may && whole { ScriptRoom::default().after(dst, &entries) } else { None };
         Self { own: entries.len(), entries, room, files: Vec::new() }
     }
 

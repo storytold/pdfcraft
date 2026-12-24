@@ -252,3 +252,41 @@ fn scripts_removed_again_in_the_same_step_are_not_told_as_brought() {
         assert_eq!(told, expected);
     }
 }
+
+/// A password that allows adding pages but not changing the document doesn't allow adding a
+/// document-level script, so an insert is no way round that: the pages come, the scripts stay
+/// behind, and that is told.
+#[test]
+fn a_document_that_may_not_be_changed_takes_pages_without_their_document_scripts() {
+    let mut cos = pdfcraft_cos::Document::open(plain()).unwrap();
+    let changes = pdfcraft_engine::Changes::Pages;
+    let protection = pdfcraft_engine::Protection { permissions_password: Some("boss".into()), changes, ..Default::default() };
+    cos.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: protection.algorithm,
+        user_password: "",
+        owner_password: "boss",
+        permissions: protection.permission_bits(),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let protected = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+    let one = insert("form.pdf", form("Total", "money", "USD"));
+    let batch = Edit::Batch { label: "Insert".into(), edits: vec![one.clone()] };
+    for (password, comes) in [(None, false), (Some("boss"), true)] {
+        for edit in [&one, &batch] {
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            let id = s.open("locked.pdf", None, protected.clone(), password).unwrap();
+            assert_eq!(s.get(id).unwrap().permissions().is_none_or(|p| p.modify()), comes, "the fixture");
+            s.apply(id, edit.clone()).unwrap();
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.info.pages.len(), 2, "the pages come either way");
+            assert_eq!(doc.document_scripts().is_empty(), !comes);
+            let told = doc.edit_notices.iter().find_map(|n| match n {
+                EditNotice::DocumentScripts { scripts, .. } => Some((scripts.carried, scripts.left_behind)),
+                _ => None,
+            });
+            assert_eq!(told, Some(if comes { (1, 0) } else { (0, 1) }));
+        }
+    }
+}

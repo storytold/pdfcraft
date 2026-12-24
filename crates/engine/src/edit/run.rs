@@ -728,7 +728,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             // The file's bookmarks come along under one named after it, as in Combine Files.
             let title = std::path::Path::new(name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts, *document_scripts)?;
+            // Adding a script needs the right to change the document (as `SetDocumentScript` does),
+            // which a password that allows adding pages may withhold.
+            let scripts = document_scripts.then_some(cx.permissions.as_ref().is_none_or(|p| p.modify()));
+            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts, scripts)?;
             cx.renamed_fields = outcome.renamed_fields;
             cx.document_scripts.push((name.clone(), outcome.document_scripts));
             invalidate_form_script_snapshot(cx);

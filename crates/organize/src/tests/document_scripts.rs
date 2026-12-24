@@ -14,7 +14,7 @@ fn with_names(names: &str, more: &[String]) -> Document {
 }
 
 fn insert(dst: &mut Document, src: &Document) -> crate::DocumentScripts {
-    insert_file_pages(dst, src, "src", &[0], 0, FieldConflicts::Rename, true).unwrap().document_scripts
+    insert_file_pages(dst, src, "src", &[0], 0, FieldConflicts::Rename, Some(true)).unwrap().document_scripts
 }
 
 /// The document-level scripts as another program would read them: name and source.

@@ -168,7 +168,7 @@ impl Combiner {
     pub fn with_field_conflicts(field_conflicts: FieldConflicts) -> Self {
         let out = Document::new_empty();
         Self {
-            scripts: ScriptMerge::new(&out),
+            scripts: ScriptMerge::new(&out, true),
             out,
             marks: Vec::new(),
             attachments: Vec::new(),
@@ -301,7 +301,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut out = Document::new_empty();
     let mut marks = Vec::new();
     let mut attachments = Vec::new();
-    let mut scripts = ScriptMerge::new(&out);
+    let mut scripts = ScriptMerge::new(&out, true);
     let mut copies: Vec<Vec<ObjRef>> = Vec::with_capacity(files.len());
     let mut renamed_fields = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;
