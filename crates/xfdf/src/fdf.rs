@@ -1,6 +1,7 @@
-use super::common::{MAX_DEPTH, SUBTYPES, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_by_name, place};
+use super::common::{MAX_DEPTH, rect_strict, text_of};
+use super::xfdf::{add_popup, apply_values, find_on_page, find_other, place};
 use super::*;
+use craft_xfdf::grammar::fdf_annot_skip_key;
 
 fn pdf_string(s: &str) -> Vec<u8> {
     let mut v = Vec::new();
@@ -105,7 +106,7 @@ impl<'a> FdfCopy<'a> {
         let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
-            if matches!(key.as_slice(), b"P" | b"Popup" | b"IRT" | b"Parent" | b"FS" | b"Sound") || (key.as_slice() == b"AP" && !stamp) {
+            if fdf_annot_skip_key(key.as_slice(), stamp) {
                 continue;
             }
             self.dict_entry(&mut out, key, value, 1)?;
@@ -536,7 +537,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     // Comments: parents first, then replies (whose /IRT needs the parent's new reference).
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
-    let mut later: HashMap<ObjRef, (Option<ObjRef>, Option<String>)> = HashMap::new();
+    let mut later: HashMap<ObjRef, (ObjRef, Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
@@ -560,6 +561,16 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // anyway points into the file and is replaced below, so it is not copied (nor what it
         // reaches).
         src.remove(b"P");
+        // An action (/A) or additional-actions dictionary (/AA) is code or a launch target from an
+        // untrusted file, and the XFDF import never carries one: neither is copied. The drop is
+        // recorded so it is not silent.
+        let mut had_action = false;
+        for key in [b"A".as_slice(), b"AA".as_slice()] {
+            had_action |= src.remove(key).is_some();
+        }
+        if had_action {
+            report.actions_dropped.push(text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string()));
+        }
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
@@ -588,13 +599,16 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         if let Some(irt) = irt {
             let parent_name = fdf.resolve(&irt).as_dict().and_then(|p| text_of(&fdf, p, b"NM"));
-            later.insert(r, (irt.as_ref(), parent_name));
+            later.insert(r, (page, irt.as_ref(), parent_name));
         }
         report.comments += 1;
     }
-    for (r, (parent_obj, parent_name)) in later {
-        // The parent imported from this file, else one already in the document with its name.
-        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(|nm| find_by_name(doc, &nm)));
+    for (r, (page, parent_obj, parent_name)) in later {
+        // The parent imported from this file, else one already in the document with its name: on
+        // the reply's page first, as names repeat across pages. The reply may bear that name
+        // too, and is passed over.
+        let named = |nm: String| find_on_page(doc, page, &nm, Some(r)).or_else(|| find_other(doc, &nm, Some(r)));
+        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(named));
         if let Some(parent) = parent.filter(|p| *p != r) {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }

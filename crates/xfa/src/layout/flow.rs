@@ -1,7 +1,7 @@
-use super::common::{WidgetRest, clamp_opt, divide, is_row, moved, solid_extent, split_line, split_widget, splittable, widget_box};
+use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
 };
 
@@ -32,10 +32,11 @@ impl Layouter<'_> {
         let (rect, y, _) = self.cursor();
         let first = self.pages.last().map_or(0, |p| p.items.len());
         // What drawing it changes besides the page, to undo if it then isn't split: only a field that
-        // doesn't fit here can turn out so. The item count goes back with the items taken off the
-        // page; the measurement budget doesn't, as that work was done. (A text field draws no
+        // doesn't fit here can turn out so. The item count and the widget text budget go back with
+        // the items taken off the page; the measurement budget doesn't, as that work was done. (A text field draws no
         // picture, so the picture budget is untouched.)
-        let undo = (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items));
+        let undo =
+            (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items, self.text_bytes));
         self.leaves.clear();
         self.field_border = None;
         self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib)?;
@@ -58,7 +59,7 @@ impl Layouter<'_> {
             return Ok(());
         }
         let Some(som) = (if splits { self.splittable_widget_since(first, rect.bottom() - self.frames_bottom()) } else { None }) else {
-            if let Some((fields, names, taken, items)) = undo {
+            if let Some((fields, names, taken, items, text_bytes)) = undo {
                 // Not split after all (a value, or no room for a line of it here): undone, and
                 // placed as before, moving to the next content area whole.
                 if let Some(p) = self.pages.last_mut() {
@@ -68,6 +69,7 @@ impl Layouter<'_> {
                 self.names = names;
                 self.taken = taken;
                 self.items = items;
+                self.text_bytes = text_bytes;
                 self.leaves.clear();
                 return self.place_block(node, x, (w, h), ctx, depth, sib, false);
             }
@@ -83,7 +85,9 @@ impl Layouter<'_> {
                     && let Some(drawn) = p.items.get(start..end)
                     && !drawn.is_empty()
                 {
-                    p.items.drain(start..end);
+                    // Drawn again round each piece, and counted then: not twice.
+                    let removed = p.items.drain(start..end).count();
+                    self.items = self.items.saturating_sub(removed);
                 }
                 f.common.border.as_ref()
             }
@@ -199,6 +203,7 @@ impl Layouter<'_> {
             };
             let mut here = Vec::new();
             let mut below = Vec::new();
+            let before = rest.len();
             // The rest of the split widget's box: a piece down to this break, closed on every
             // side, and what is left of it goes on.
             if let Some((r, border)) = widget_rest.take() {
@@ -238,6 +243,13 @@ impl Layouter<'_> {
                     }
                     (None, None) => {}
                 }
+            }
+            // Dividing an item adds one, and a widget's box adds its pieces: what a pass adds counts
+            // toward the item limit, as the items laid out directly do, so a block split across
+            // many content areas cannot grow past it unseen.
+            self.items = self.items.saturating_add((here.len() + below.len()).saturating_sub(before));
+            if self.items > MAX_ITEMS {
+                return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
             }
             // The piece of the field being split on this page, where its border goes.
             if let Some(f) = field {
@@ -298,7 +310,7 @@ impl Layouter<'_> {
         }
     }
 
-    fn page_has_flow(&self) -> bool {
+    pub(super) fn page_has_flow(&self) -> bool {
         self.cur.as_ref().is_some_and(|c| c.placed || c.content > 0)
     }
 
@@ -323,9 +335,7 @@ impl Layouter<'_> {
         }
         let Node::Subform(sf) = node else { return Ok(()) };
         self.check_measures()?;
-        if sf.break_before_page && self.page_has_flow() {
-            self.break_frames(0.0, true)?;
-        }
+        let prev_rect = self.cursor().0;
         // Data adds instances of a repeating subform (rows added in another viewer).
         let instances = self.laid_out_instances(node, &ctx.som);
         let ctx_parent = ctx;
@@ -333,54 +343,103 @@ impl Layouter<'_> {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
-            let ctx = ctx_parent.with_som(&sf.common, sib + i);
-            let (rect, _, _) = self.cursor();
-            let (x, w) = avail.unwrap_or((rect.x, rect.w));
-            let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
-            if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() {
-                // Not splittable: one block.
-                let (_, h) = self.size_at(node, w, ctx_parent, depth, sib + i);
-                self.flow_block(node, x, (w, h), ctx_parent, depth, sib + i)?;
-                continue;
+            // Each instance breaks on its own.
+            self.break_before(sf, depth == 0)?;
+            // Overflow steers pages created while this instance (and its descendants) is open.
+            // Putting the previous selection back afterwards keeps a later sibling's untargeted
+            // break off this master. A descendant's explicit break bumps `preferred_epoch` and
+            // stays.
+            let overflow_area = sf.overflow_target.as_deref().and_then(|t| self.find_page_area(t));
+            let preferred_before_overflow = self.preferred_area;
+            let epoch_at_overflow = self.preferred_epoch;
+            if let Some(idx) = overflow_area {
+                self.preferred_area = Some(idx);
             }
-            let m = sf.common.margin;
-            // Its border and fill go round what it takes from here, a part on each content area.
-            let framed = match self.flow_mark() {
-                Some(part) => {
-                    self.frames.push(Frame { x, w, margin: m, border: sf.common.border.clone(), part, parts: Vec::new(), lost: false, held: false });
-                    true
-                }
-                None => false,
-            };
-            self.advance(m.top);
-            let inner_x = x + m.left;
-            let inner_w = (w - m.horizontal()).max(1.0);
-            match sf.layout {
-                Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
-                _ => {
-                    let sibs = SomIndices::of(&sf.children);
-                    for (ci, child) in sf.children.iter().enumerate() {
-                        if !child.common().presence.occupies() {
-                            continue;
-                        }
-                        let csib = sibs.at(ci);
-                        if let Node::Subform(_) = child
-                            && splittable(child)
-                        {
-                            self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
-                            continue;
-                        }
-                        self.flow_instances(child, inner_x, inner_w, &ctx, depth + 1, csib)?;
+            self.flow_instance(node, sf, (avail, prev_rect), ctx_parent, depth, sib + i)?;
+            if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
+                self.preferred_area = preferred_before_overflow;
+            }
+            self.break_after(sf)?;
+        }
+        Ok(())
+    }
+
+    /// One instance of flowed subform `sf` (`node`), at SOM sibling index `sib`. `avail`: the
+    /// room the parent gave, which holds while the flow is still in `prev_rect`.
+    fn flow_instance(
+        &mut self,
+        node: &Node,
+        sf: &Subform,
+        (avail, prev_rect): (Option<(f64, f64)>, Rect),
+        ctx_parent: &Ctx,
+        depth: usize,
+        sib: usize,
+    ) -> Result<(), XfaError> {
+        let ctx = ctx_parent.with_som(&sf.common, sib);
+        let (rect, _, _) = self.cursor();
+        // When a break moved to a content area of a different width (such as switching from a
+        // portrait master to a landscape master), a width from the old content area no longer
+        // bounds this subform.
+        let (x, w) = match avail {
+            Some(av) if rect == prev_rect => av,
+            _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
+        };
+        let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
+        if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() {
+            // Not splittable: one block.
+            let (_, h) = self.size_at(node, w, ctx_parent, depth, sib);
+            return self.flow_block(node, x, (w, h), ctx_parent, depth, sib);
+        }
+        let m = sf.common.margin;
+        // Its border and fill go round what it takes from here, a part on each content area.
+        let framed = match self.flow_mark() {
+            Some(part) => {
+                self.frames.push(Frame {
+                    x,
+                    w,
+                    margin: m,
+                    border: sf.common.border.clone(),
+                    width_limits: sf.common.w.is_none().then_some((sf.common.min_w, sf.common.max_w)),
+                    part,
+                    parts: Vec::new(),
+                    lost: false,
+                    held: false,
+                });
+                true
+            }
+            None => false,
+        };
+        self.advance(m.top);
+        let mut cur_rect = rect;
+        let mut inner_x = x + m.left;
+        let mut inner_w = (w - m.horizontal()).max(1.0);
+        match sf.layout {
+            Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
+            _ => {
+                let sibs = SomIndices::of(&sf.children);
+                for (ci, child) in sf.children.iter().enumerate() {
+                    if !child.common().presence.occupies() {
+                        continue;
                     }
+                    let (r, _, _) = self.cursor();
+                    if r != cur_rect && sf.common.w.is_none() {
+                        cur_rect = r;
+                        if framed && let Some(f) = self.frames.last() {
+                            (inner_x, inner_w) = f.inner_width();
+                        }
+                    }
+                    let csib = sibs.at(ci);
+                    if flows_as_subform(child) {
+                        self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
+                        continue;
+                    }
+                    self.flow_instances(child, inner_x, inner_w, &ctx, depth + 1, csib)?;
                 }
-            }
-            self.advance(m.bottom);
-            if framed && let Some(frame) = self.frames.pop() {
-                self.finish_frame(frame)?;
             }
         }
-        if sf.break_after_page {
-            self.break_frames(0.0, true)?;
+        self.advance(m.bottom);
+        if framed && let Some(frame) = self.frames.pop() {
+            self.finish_frame(frame)?;
         }
         Ok(())
     }
@@ -430,9 +489,7 @@ impl Layouter<'_> {
                 }
                 continue;
             }
-            if splittable(child)
-                && let Node::Subform(_) = child
-            {
+            if flows_as_subform(child) {
                 self.flow_subform(child, Some((x, inner_w)), ctx, depth + 1, csib)?;
                 continue;
             }
