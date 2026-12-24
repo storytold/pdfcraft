@@ -2,9 +2,11 @@
 //! the report.
 
 use crate::support::AppHarness as _;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_engine::Session;
+use pdfcraft_ui_egui::panes::Place;
 use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
 
 #[test]
@@ -390,4 +392,472 @@ fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
     app.run_compare(&ctx);
     let c = app.compare.as_ref().unwrap();
     assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
+}
+
+/// The overlay of the comparison, if it is on: (old page, new page).
+fn overlay_pages(h: &Harness<'_, PdfCraftApp>) -> Option<(usize, usize)> {
+    h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).map(|o| (o.old_page, o.new_page))
+}
+
+/// The size of the overlay's picture on screen, if there is one.
+fn overlay_rendered(h: &Harness<'_, PdfCraftApp>) -> Option<[u32; 2]> {
+    h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.rendered())
+}
+
+/// Run until the overlay's picture arrives: it comes from a thread once the view has settled.
+fn wait_for_overlay(h: &mut Harness<'_, PdfCraftApp>) {
+    for _ in 0..200 {
+        if overlay_rendered(h).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    panic!("no overlay was drawn");
+}
+
+/// Overlay: the Compare panel draws the old page over the new in place of the page area, the
+/// render arrives from its thread, and Side by side takes the overlay away again.
+#[test]
+fn the_overlay_renders_in_place_of_the_page_and_gives_way_to_side_by_side() {
+    let (v1, v2) = text_and_visual_versions();
+    let mut h = compared(v1, v2);
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert!(overlay_pages(&h).is_some(), "the overlay is on");
+    wait_for_overlay(&mut h);
+    assert!(overlay_rendered(&h).is_some_and(|[w, hh]| w > 100 && hh > 100), "a render shows: {:?}", overlay_rendered(&h));
+    let _ = h.get_by_label_contains("Overlay of the old and new drawings");
+
+    h.get_by_label("Side by side").click();
+    h.run_steps(3);
+    assert!(overlay_pages(&h).is_none(), "side by side takes the overlay away");
+}
+
+/// A picture drawn with something left out never shows without saying so: a change that isn't one
+/// would read as real.
+#[test]
+fn an_overlays_first_picture_comes_with_what_it_left_out() {
+    // A colour whose tint transform can't be worked out is painted in a fallback colour.
+    let page = |program: &str| {
+        let content = "/CS1 cs 0.5 0.5 scn 0 0 100 100 re f";
+        format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ColorSpace << /CS1 [/DeviceN [/Spot1 /Spot2] /DeviceRGB 5 0 R] >> >> /Contents 4 0 R >> endobj\n\
+             4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             5 0 obj << /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Length {} >> stream\n{program}\nendstream endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF",
+            content.len(),
+            program.len()
+        )
+        .into_bytes()
+    };
+    let mut h = compared(page("{ pop pop 0 0 0 }"), page("{ pop pop pop }"));
+    h.get_by_label("Overlay").click();
+    h.run_steps(1);
+    wait_for_overlay(&mut h);
+    // (The announcement for screen readers holds the same words, but has no place on screen.)
+    let said = h.query_all_by_label_contains("drawn in a fallback colour").any(|n| n.accesskit_node().bounding_box().is_some());
+    assert!(said, "said over the drawing in the frame that shows the picture");
+}
+
+/// Two six-page versions, compared ("Old page n" against "New page n").
+fn six_page_comparison() -> Harness<'static, PdfCraftApp> {
+    let pages = |prefix: &str| {
+        let mut s = Session::new();
+        let bytes = s.create_blank(300.0, 400.0, 6).unwrap();
+        let id = s.open("p.pdf", None, bytes, None).unwrap();
+        for page in 0..6 {
+            let text = pdfcraft_engine::AddedText { text: format!("{prefix} {}", page + 1), rect: [20.0, 300.0, 280.0, 340.0], ..Default::default() };
+            s.apply(id, pdfcraft_engine::Edit::AddText { page, text }).unwrap();
+        }
+        s.save_bytes(id).unwrap().to_vec()
+    };
+    compared(pages("Old page"), pages("New page"))
+}
+
+/// The overlay turns both pages together: a wheel notch once the sheet's edge is in view (at the
+/// fitted zoom, at once), Page Down and Page Up, and the arrows over the view.
+#[test]
+fn the_overlay_turns_both_pages_with_the_wheel_keys_and_arrows() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)));
+    let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
+    h.hover_at(view.center());
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "the wheel down turns both pages");
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "Page Down");
+    h.key_press(egui::Key::PageUp);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "Page Up");
+    h.get_by_label("Next page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "the arrow over the view");
+    h.get_by_label("Previous page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)));
+    assert!(h.query_by_label_contains("drawings, Page 2 of 6").is_some(), "the view's name says the page");
+}
+
+/// With the view focused, + zooms in and - out, by keyboard alone, the arrows pan without taking
+/// the keyboard away from the view, and Page Down still turns the pages.
+#[test]
+fn the_focused_overlay_zooms_and_pans_by_keyboard() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let zoom = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.zoom()).unwrap();
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    let pan = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).unwrap().pan();
+    let fitted = zoom(&h);
+    // Far enough in for the sheet to be wider and taller than the view.
+    for _ in 0..8 {
+        h.key_press(egui::Key::Plus);
+        h.run_steps(1);
+    }
+    assert!(zoom(&h) > fitted * 4.0, "+ zooms in");
+    let at = pan(&h);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let right = pan(&h);
+    assert!(right.x > at.x && (right.y - at.y).abs() < 0.01, "right pans right: {at:?} {right:?}");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    let down = pan(&h);
+    assert!(down.y > right.y && (down.x - right.x).abs() < 0.01, "down pans down: {right:?} {down:?}");
+    for _ in 0..10 {
+        h.key_press(egui::Key::Minus);
+        h.run_steps(1);
+    }
+    assert!(zoom(&h) < fitted, "- zooms out, the view still focused after the arrows");
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "Page Down turns the pages with the view focused");
+}
+
+/// The overlay and the new file's tab show the same page: a page change on the tab (its page box
+/// and arrows beside the view) turns the overlay, and a turn of the overlay moves the tab.
+#[test]
+fn the_overlay_and_the_page_box_beside_it_follow_each_other() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let new_tab = {
+        let s = h.state();
+        let new = s.compare.as_ref().unwrap().new;
+        s.views.iter().position(|v| v.id == new).unwrap()
+    };
+    h.state_mut().views[new_tab].go_to_page(3);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h).map(|p| p.1), Some(3), "the tab's page turns the overlay");
+    h.get_by_label("Previous page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h).map(|p| p.1), Some(2));
+    assert_eq!(h.state().views[new_tab].view.current, 2, "and the overlay's turn moves the tab");
+}
+
+/// The strip over the overlay holds its controls whole, the floating toolbar in its default place
+/// covers neither the strip's key nor the fitted sheet, and the panel's page boxes say which is
+/// which on screen.
+#[test]
+fn the_overlay_keeps_clear_of_the_toolbar_and_names_its_page_boxes() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(4);
+    let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
+    let toolbar = h.get_by_role_and_label(Role::Button, "Edit toolbar").rect();
+    assert!(toolbar.intersects(view), "the toolbar floats over the view: {toolbar:?} {view:?}");
+    let fit = h.get_by_role_and_label(Role::Button, "Fit").rect();
+    assert!(fit.max.y <= view.min.y, "Fit ends above the view: {fit:?} {view:?}");
+    let key = h.get_by_label("Old: v1.pdf").rect();
+    assert!(key.min.x > toolbar.max.x, "the key starts past the toolbar: {key:?} {toolbar:?}");
+    let (zoom, pan) = {
+        let ov = h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).unwrap();
+        (ov.zoom().unwrap(), ov.pan())
+    };
+    let sheet = view.min.x - pan.x * zoom;
+    assert!(sheet >= toolbar.max.x, "the fitted sheet starts past the toolbar: {sheet} {toolbar:?}");
+    for name in ["Old page", "New page"] {
+        let _ = h.get_by_role_and_label(Role::Label, name);
+    }
+}
+
+/// Full screen shows the overlay too, and there and in the window Page Down and the tab's own
+/// Ctrl+Page Down each turn one page pair.
+#[test]
+fn full_screen_keeps_the_overlay_and_a_page_key_turns_one_pair() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::PageDown);
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "Ctrl+Page Down");
+    assert!(h.execute("view.previous_page"));
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)), "the tab's Previous page button");
+    h.get_by_label("Side by side").click();
+    h.run_steps(3);
+    let current = |h: &Harness<'_, PdfCraftApp>| h.state().views.iter().find(|v| v.id == h.state().compare.as_ref().unwrap().new).unwrap().current();
+    assert_eq!(current(&h), 0, "no page step waits for the page view");
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert!(h.execute("view.full_screen"));
+    h.run_steps(3);
+    assert!(h.state().full_screen());
+    assert!(h.query_by_label_contains("Overlay of the old and new drawings").is_some(), "the overlay fills the screen");
+    let page = overlay_pages(&h).unwrap();
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((page.0 + 1, page.1 + 1)), "Page Down in full screen");
+}
+
+/// With the page keys elsewhere (a dialog open, or split view's other pane active) the overlay
+/// stays on its pages; in split view's second pane it shows as in the first.
+#[test]
+fn the_overlay_leaves_page_keys_to_a_dialog_and_to_the_other_pane() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert!(h.execute("file.properties"));
+    h.run_steps(3);
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)), "a dialog is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let new = h.state().compare.as_ref().unwrap().new;
+    let tab = h.state().views.iter().position(|v| v.id == new).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().split_tab(&ctx, tab, false);
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label_contains("Overlay of the old and new drawings").count(), 1, "one pane of the two showing the new file");
+    // The active second pane shows the page, whose own Next page turns a whole spread there, not the overlay.
+    assert_eq!(h.state().active.map(|i| h.state().views[i].place()), Some(Place::Second));
+    h.state_mut().run_command(&ctx, "view.layout.two_up");
+    h.run_steps(3);
+    h.state_mut().run_command(&ctx, "view.next_page");
+    h.run_steps(4);
+    let second = |h: &Harness<'_, PdfCraftApp>| h.state().views.iter().find(|v| v.id == new && v.place() == Place::Second).unwrap().current();
+    assert_eq!((second(&h), overlay_pages(&h)), (2, Some((0, 0))), "each pane its own page");
+    let twin = h.state().views.iter().position(|v| v.id == new && v.place() == Place::Main).unwrap();
+    h.state_mut().close_tab(twin);
+    h.run_steps(3);
+    let place = |h: &Harness<'_, PdfCraftApp>| h.state().views.iter().find(|v| v.id == new).unwrap().place();
+    assert_eq!(place(&h), Place::Second);
+    assert_eq!(h.query_all_by_label_contains("Overlay of the old and new drawings").count(), 1, "shown in the second pane");
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "on the page its tab was on");
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "the other pane is active");
+}
+
+/// An edit to a compared file is drawn afresh, pages deleted from it leave the page boxes and the
+/// overlay, and closing the old file lets its picture go.
+#[test]
+fn the_overlay_follows_edits_deleted_pages_and_a_closed_file() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    wait_for_overlay(&mut h);
+    let ctx = h.ctx.clone();
+    let text = pdfcraft_engine::AddedText { text: "Added".into(), rect: [20.0, 100.0, 280.0, 140.0], ..Default::default() };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    h.run_steps(1);
+    assert!(overlay_rendered(&h).is_none(), "the picture from before the edit goes");
+    wait_for_overlay(&mut h);
+    let new = h.state().compare.as_ref().unwrap().new;
+    let tab = h.state().views.iter().position(|v| v.id == new).unwrap();
+    h.state_mut().views[tab].go_to_page(5);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((5, 5)));
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![3, 4, 5] }));
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "the new file's last page now");
+    assert!(h.query_by_label_contains("drawings, Page 3 of 3").is_some());
+    wait_for_overlay(&mut h);
+    let old = h.state().compare.as_ref().unwrap().old;
+    let old_tab = h.state().views.iter().position(|v| v.id == old).unwrap();
+    h.state_mut().close_tab(old_tab);
+    assert!(overlay_rendered(&h).is_none(), "nothing of the closed file is kept");
+    h.run_steps(3);
+    assert!(h.query_by_label("The pages to overlay aren't open.").is_some());
+}
+
+/// Picking a difference on the pages shown, with the overlay zoomed in elsewhere, brings the change
+/// into view, also from split view's other pane.
+#[test]
+fn a_picked_difference_out_of_view_is_brought_into_it() {
+    for split in [false, true] {
+        picked_difference_comes_into_view(split);
+    }
+}
+
+fn picked_difference_comes_into_view(split: bool) {
+    let mut h = six_page_comparison();
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    if split {
+        let ctx = h.ctx.clone();
+        let tab = h.state().active.unwrap();
+        h.state_mut().split_tab(&ctx, tab, false);
+        h.run_steps(3);
+    }
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    for key in [egui::Key::Plus; 8].into_iter().chain([egui::Key::ArrowDown; 20]) {
+        h.key_press(key);
+        h.run_steps(1);
+    }
+    // The words stand 60 to 100 points down the page.
+    let seen = |h: &Harness<'_, PdfCraftApp>| {
+        let ov = h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).unwrap();
+        let height = h.get_by_label_contains("Overlay of the old and new drawings").rect().height() / ov.zoom().unwrap();
+        ov.pan().y < 100.0 && ov.pan().y + height > 60.0
+    };
+    assert!(!seen(&h), "panned to the foot of the page");
+    if split {
+        h.state_mut().activate_place(Place::Second);
+        h.run_steps(2);
+    }
+    h.get_all_by_label_contains("\"Old\" → \"New\"").next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)));
+    assert!(seen(&h), "the change is in view (split view: {split})");
+}
+
+/// Picking a difference shows its own two pages, here one apart since the new file has a cover, and
+/// what a render couldn't draw is said over the drawing.
+#[test]
+fn a_picked_difference_shows_its_own_pages_and_a_render_note_is_over_the_drawing() {
+    let sheets = |texts: &[&str]| {
+        let mut s = Session::new();
+        let bytes = s.create_blank(300.0, 400.0, texts.len()).unwrap();
+        let id = s.open("p.pdf", None, bytes, None).unwrap();
+        for (page, text) in texts.iter().enumerate() {
+            let text = pdfcraft_engine::AddedText { text: (*text).into(), rect: [20.0, 300.0, 280.0, 340.0], ..Default::default() };
+            s.apply(id, pdfcraft_engine::Edit::AddText { page, text }).unwrap();
+        }
+        s.save_bytes(id).unwrap().to_vec()
+    };
+    let mut h = compared(
+        sheets(&["Ground floor plan", "Roof plan with chimney", "Cellar plan"]),
+        sheets(&["Cover", "Ground floor plan", "Roof plan with skylight", "Cellar plan"]),
+    );
+    // Tall enough for the list under the overlay's controls.
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)));
+    let row = "\"chimney\" → \"skylight\"";
+    h.get_all_by_label_contains(row).next().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((1, 2)), "the difference's own pages");
+    wait_for_overlay(&mut h);
+    h.state_mut().compare.as_mut().unwrap().overlay.as_mut().unwrap().render_note = Some("The roof couldn't be drawn".into());
+    h.run_steps(3);
+    let note = h.get_by_label("The roof couldn't be drawn").rect();
+    let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
+    assert!(note.max.y <= view.min.y, "over the drawing: {note:?} {view:?}");
+}
+
+/// The overlay's placement of the old sheet.
+fn placement(h: &Harness<'_, PdfCraftApp>) -> pdfcraft_engine::overlay::Placement {
+    h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).map(|o| o.placement).unwrap()
+}
+
+/// Two pairs of points clicked on the view align the sheets: here the new points sit 10 screen
+/// points right of the old, so the old sheet moves right at the same size.
+#[test]
+fn two_pairs_of_clicked_points_align_the_overlay() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    let c = h.get_by_label_contains("Overlay of the old and new drawings").rect().center();
+    for at in [c + egui::vec2(-150.0, -100.0), c + egui::vec2(-140.0, -100.0), c + egui::vec2(150.0, 100.0), c + egui::vec2(160.0, 100.0)] {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    let p = placement(&h);
+    assert!((p.scale - 1.0).abs() < 1e-6 && p.offset[0] > 0.0 && p.offset[1].abs() < 1e-3, "{p:?}");
+    // The render of the aligned sheets comes after; the alignment's result stays said.
+    let note = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.note.clone());
+    let said = note(&h);
+    assert!(said.is_some(), "the alignment says how it went");
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    assert_eq!(note(&h), said, "a render doesn't wipe the alignment's result");
+    h.get_by_label("Reset alignment").click();
+    h.run_steps(2);
+    assert_eq!(placement(&h), pdfcraft_engine::overlay::Placement::default(), "Reset puts the sheets corner on corner");
+}
+
+/// By keyboard alone: with the view focused, Enter picks the point under the cross in its middle
+/// and the arrows move the sheets under it, so each new point is the old one moved right.
+#[test]
+fn the_overlay_aligns_by_keyboard() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let aligning = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).is_some_and(|o| o.is_aligning());
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!aligning(&h), "Esc in the view stops the alignment");
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    h.get_by_label("Cancel alignment").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(aligning(&h), "Esc on a panel control leaves the alignment under way");
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    // Zoomed in, so the arrows have room to pan.
+    for _ in 0..4 {
+        h.key_press(egui::Key::Plus);
+        h.run_steps(1);
+    }
+    for second in [false, true] {
+        if second {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(1);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+    }
+    assert!(!aligning(&h), "four picks finish the alignment");
+    let p = placement(&h);
+    assert!((p.scale - 1.0).abs() < 1e-6 && p.offset[0] > 0.0, "{p:?}");
 }
