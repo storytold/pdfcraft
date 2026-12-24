@@ -264,40 +264,41 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
-    write_index(ctx, name, change).map(|_| ())
-}
-
-/// [`write`] a new value, which the field shows through its Format script, as it shows a
-/// calculated one.
-pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
-    let i = write_index(ctx, name, |f| f.value = vals)?;
-    host(ctx)?.borrow_mut().formatted.insert(i);
-    share_check_box_value(ctx, name)
-}
-
-/// Give the check boxes sharing the name of check box `name` its value: they are one field (ISO
-/// 32000-2 §12.7.4.2), and the change written to this one reaches them all.
-pub(crate) fn share_check_box_value(ctx: &Context, name: &FieldKey) -> JsResult<()> {
-    let field = read(ctx, name)?;
-    if field.kind != FieldType::CheckBox {
-        return Ok(());
-    }
-    let mut h = host(ctx)?.borrow_mut();
-    let same = |f: &FieldState| f.kind == field.kind && f.name == field.name && f.value != field.value;
-    let (freed, copies) =
-        h.fields.iter().filter(|f| same(f)).fold((0usize, 0usize), |(freed, n), f| (freed.saturating_add(text_bytes(&f.value)), n + 1));
-    retain(&mut h, freed, text_bytes(&field.value).saturating_mul(copies))?;
-    for f in Arc::make_mut(&mut h.fields).iter_mut().filter(|f| same(f)) {
-        f.value.clone_from(&field.value);
-    }
-    Ok(())
-}
-
-fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
+    h.changed.insert(i);
+    Ok(())
+}
+
+/// [`assign`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = assign(ctx, name, &vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+/// Give field `name` the value `vals`, and with a check box the others sharing its name: they are
+/// one field (ISO 32000-2 §12.7.4.2). Without room for them all in the text budget none changes.
+pub(crate) fn assign(ctx: &Context, name: &FieldKey, vals: &[String]) -> JsResult<usize> {
+    let i = field_index(ctx, name)?;
+    let mut h = host(ctx)?.borrow_mut();
+    let places: Vec<usize> = match h.fields.get(i) {
+        Some(own) if own.kind == FieldType::CheckBox => {
+            h.fields.iter().enumerate().filter(|(_, f)| f.kind == own.kind && f.name == own.name).map(|(j, _)| j).collect()
+        }
+        _ => vec![i],
+    };
+    let freed = places.iter().filter_map(|&j| h.fields.get(j)).fold(0usize, |n, f| n.saturating_add(text_bytes(&f.value)));
+    retain(&mut h, freed, text_bytes(vals).saturating_mul(places.len()))?;
+    let fields = Arc::make_mut(&mut h.fields);
+    for j in places {
+        if let Some(f) = fields.get_mut(j) {
+            f.value = vals.to_vec();
+        }
+    }
     h.changed.insert(i);
     Ok(i)
 }

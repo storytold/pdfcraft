@@ -546,7 +546,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
     adopt_page_fields(doc, &pages, &base, &page_of, &mut seen, &mut out);
     let adopted = out.len() - listed;
     rank_tabs(doc, &pages, &annot_index, &mut out);
-    share_read_values(&mut out);
+    share_read_values(doc, &mut out);
     (out, adopted)
 }
 

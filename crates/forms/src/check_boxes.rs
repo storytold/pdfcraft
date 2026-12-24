@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use super::values::{holds, unread_stream};
+use super::values::{default_value_known, holds, unread_stream};
 use super::{Document, Field, FieldKind, FormError, ObjRef, Object, Widget, flags, text_of};
 
 /// The on state of a check box without appearances: the one PdfCraft draws it with.
@@ -29,7 +29,7 @@ impl std::ops::Deref for JoinedField<'_> {
 
 impl JoinedField<'_> {
     /// Whether this is more than one check box field.
-    pub fn is_joined(&self) -> bool {
+    pub(crate) fn is_joined(&self) -> bool {
         !self.others.is_empty()
     }
 
@@ -37,23 +37,34 @@ impl JoinedField<'_> {
     /// those the value names can be on, and a box can hold another `/V` than the one that is on.
     pub(crate) fn is_settled(&self, doc: &Document) -> bool {
         let state = self.value.first();
+        // Not text (an unread stream) isn't known to be the value either.
+        let other = |v: &Object| text_of(v).is_none_or(|v| v != "Off" && !v.is_empty() && Some(&v) != state);
         !self.is_joined()
             || self.widgets.iter().enumerate().all(|(i, w)| self.widget_on(i) == (w.on_state.as_ref() == state))
-                && !self.any_box(|obj| holds(doc, obj, b"V", |v| is_other_value(v, state)))
+                && !self.boxes().any(|obj| holds(doc, obj, b"V", other))
     }
 
     /// [`super::default_value_known`], of every check box of the name.
     pub(crate) fn default_known(&self, doc: &Document) -> bool {
-        !self.default.is_empty() || !self.any_box(|obj| unread_stream(doc, obj, b"DV"))
+        !self.default.is_empty() || !self.boxes().any(|obj| unread_stream(doc, obj, b"DV"))
     }
 
-    fn any_box(&self, test: impl Fn(ObjRef) -> bool) -> bool {
-        std::iter::once(&self.obj).chain(&self.others).any(|&obj| test(obj))
+    /// The field objects joined here.
+    fn boxes(&self) -> impl Iterator<Item = ObjRef> + '_ {
+        std::iter::once(self.obj).chain(self.others.iter().copied())
     }
 
-    /// Whether a widget that can be changed is there, one with the on state `state` when it is given.
-    pub(crate) fn can_change(&self, state: Option<&str>) -> bool {
-        self.widgets.iter().any(|w| !w.read_only && (state.is_none() || w.on_state.as_deref() == state))
+    /// The objects whose `/Ff` can refuse a value: the field when it is read-only; every one of
+    /// several check boxes, and each widget of theirs that is read-only.
+    pub fn lockable(&self) -> Vec<ObjRef> {
+        let widgets = self.widgets.iter().filter(|w| self.is_joined() && w.read_only).map(|w| w.obj);
+        self.boxes().filter(|_| self.is_joined() || self.read_only()).chain(widgets).collect()
+    }
+
+    /// Whether every widget, of those with the on state `state` when it is given, is read-only.
+    pub(crate) fn is_locked(&self, state: Option<&str>) -> bool {
+        let mut asked = self.widgets.iter().filter(|w| state.is_none() || w.on_state.as_deref() == state);
+        self.read_only() || (!self.widgets.is_empty() && asked.all(|w| w.read_only))
     }
 
     /// [`Field::export_values`], of several check boxes the one that is on: they can share an on
@@ -73,14 +84,6 @@ impl JoinedField<'_> {
     }
 }
 
-/// Whether a check box's `/V` is set, and to something else than `value`.
-fn is_other_value(v: &Object, value: Option<&String>) -> bool {
-    match v {
-        Object::Stream(s) => !s.raw.is_empty(),
-        v => text_of(v).is_some_and(|v| v != "Off" && !v.is_empty() && Some(&v) != value),
-    }
-}
-
 /// The longest text of a check box joined with others: a state's name is short, and one long text
 /// given to each of many boxes would fill the memory.
 const MAX_SHARED_TEXT: usize = 1024;
@@ -92,8 +95,9 @@ fn shares_its_name(f: &Field) -> bool {
 }
 
 /// Read the check boxes that share a name as one field: each widget with its on state and whether it
-/// is on, then every box with one value, the state that is on, and one default.
-pub(crate) fn share_read_values(fields: &mut [Field]) {
+/// is on, then every box with one value, the state that is on, and one default, none when the
+/// default of any of them could not be read.
+pub(crate) fn share_read_values(doc: &Document, fields: &mut [Field]) {
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, f) in fields.iter().enumerate().filter(|(_, f)| shares_its_name(f)) {
         named.entry(f.name.as_str()).or_default().push(i);
@@ -109,7 +113,8 @@ pub(crate) fn share_read_values(fields: &mut [Field]) {
         }
         let group = || places.iter().filter_map(|&i| fields.get(i));
         let value: Vec<String> = group().find_map(state_on).into_iter().collect();
-        let default: Vec<String> = group().find_map(|f| f.default.first().cloned()).into_iter().collect();
+        let known = group().all(|f| default_value_known(doc, f));
+        let default: Vec<String> = group().filter(|_| known).find_map(|f| f.default.first().cloned()).into_iter().collect();
         for &i in &places {
             if let Some(f) = fields.get_mut(i) {
                 f.value.clone_from(&value);

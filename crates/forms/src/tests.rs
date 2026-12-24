@@ -8273,11 +8273,12 @@ fn reset_repairs_a_stale_value_of_a_check_box_sharing_a_name() {
 }
 
 /// Reset leaves check boxes sharing a name as they are when the default of one of them, whichever,
-/// is a stream the value budget didn't reach.
+/// is a stream the value budget didn't reach, also when the default of the other was read.
 #[test]
 fn reset_keeps_check_boxes_sharing_a_name_when_a_default_was_not_read() {
-    for unread in [0, 1] {
-        let mut doc = same_name_boxes(&[("Owner", "/V /Owner /AS /Owner"), ("Tenant", "/V /Tenant /AS /Off")]);
+    for (unread, known) in [(0, ""), (1, ""), (0, "/DV /Tenant"), (1, "/DV /Tenant")] {
+        let [owner, tenant] = [1, 0].map(|other| if unread == other { known } else { "" });
+        let mut doc = same_name_boxes(&[("Owner", &format!("/V /Owner /AS /Owner {owner}")), ("Tenant", &format!("/V /Tenant /AS /Off {tenant}"))]);
         let long = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![b'd'; 1 << 20])));
         let mut listed: Vec<Object> = (0..70)
             .map(|i| {
@@ -8293,7 +8294,7 @@ fn reset_keeps_check_boxes_sharing_a_name_when_a_default_was_not_read() {
         doc.update_dict(ObjRef::new(6 + unread, 0), |d| d.set(b"DV".to_vec(), Object::Ref(long))).unwrap();
         reset(&mut doc, Some(&["cap".into()])).unwrap();
         let on: Vec<bool> = fields(&doc).iter().filter(|f| f.name == "cap").map(|f| f.widget_on(0)).collect();
-        assert_eq!(on, [true, false], "the default of box {unread} is unknown");
+        assert_eq!(on, [true, false], "the default of box {unread} is unknown, the other's is {known:?}");
     }
 }
 
@@ -8382,6 +8383,14 @@ fn a_read_only_check_box_sharing_a_name_follows_but_is_not_picked() {
     read_only_widget(&mut doc, 2);
     set_value(&mut doc, "cap", &pick("Tenant")).unwrap();
     assert_eq!(caps(&doc).0, [true, false, true], "a box that can be changed has the state too");
+    // A box without a widget holds the name of the locked one, which stays off.
+    let mut doc = same_name_boxes(&[("Tenant", "/V /Tenant"), ("Owner", ""), ("Tenant", "/Ff 1 /AS /Off")]);
+    without(&mut doc, 0, &[b"Subtype", b"Rect", b"AP"]);
+    assert!(matches!(set_value(&mut doc, "cap", &pick("Tenant")), Err(FormError::ReadOnly(_))), "named by a box without a widget");
+    let mut doc = same_name_boxes(&[("Owner", ""), ("Owner", "")]);
+    (0..2).for_each(|i| without(&mut doc, i, &[b"Subtype", b"Rect", b"AP"]));
+    set_value(&mut doc, "cap", &FieldValue::Check(true)).unwrap();
+    assert!(fields(&doc).iter().all(|f| f.widgets.is_empty() && f.value == ["Yes"]), "without any widget the value is all there is");
     let mut doc = same_name_boxes(&[("Owner", "/Ff 1"), ("Lodger", "/Ff 1")]);
     assert!(matches!(set_value(&mut doc, "cap", &FieldValue::Check(false)), Err(FormError::ReadOnly(_))), "all of them read-only");
 }

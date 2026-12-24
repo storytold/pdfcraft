@@ -47,7 +47,6 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let value_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let vals = value_for(kind_of(c, name)?, strings(&arg(args, 0), c)?);
-            charge(c, name, |f| text_bytes(&f.value), text_bytes(&vals))?;
             write_value(c, name, vals)?;
             Ok(JsValue::undefined())
         }
@@ -277,14 +276,14 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         let i = arg(args, 0).to_number(c)? as usize;
         let on = args.get(1).is_none_or(JsValue::to_boolean);
         let export = f.options.get(i).map(|o| o.0.clone()).ok_or_else(|| error(format!("{} has no widget {i}", f.name)))?;
-        write(c, name, |f| {
-            if on {
-                f.value = vec![export];
-            } else if f.value.first() == Some(&export) {
-                f.value.clear();
-            }
-        })?;
-        crate::host::share_check_box_value(c, name)?;
+        let value = if on {
+            vec![export]
+        } else if f.value.first() == Some(&export) {
+            Vec::new()
+        } else {
+            f.value
+        };
+        crate::host::assign(c, name, &value)?;
         Ok(JsValue::undefined())
     }
     fn set_focus(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {

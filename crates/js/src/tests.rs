@@ -3682,6 +3682,14 @@ fn check_boxes_sharing_a_name_change_together() {
         let out = run(&script, &Event::doc("Console"), &Default::default(), &fields, &[], Default::default());
         assert_eq!((out.error, out.result.as_deref()), (None, Some(sum)), "{script}");
     }
+    // A value with room for one box only is refused before any of them changes.
+    let long = "n".repeat(crate::xfa::MAX_PAYLOAD * 2 / 3);
+    let wide = [boxed(1, &long), boxed(2, "20")];
+    for script in ["b.checkThisBox(0)", "b.value = b.getItemAt(0)"] {
+        let script = format!("var b = getField('box'); var r = 'taken'; try {{ {script} }} catch (e) {{ r = b.value }} r");
+        let out = run(&script, &Event::doc("Console"), &Default::default(), &wide, &[], Default::default());
+        assert_eq!((out.error, out.result.as_deref(), out.changed.len()), (None, Some("20"), 0), "{script}");
+    }
     let mut fields = fields;
     fields[1].default_known = false;
     let out = run("resetForm(); getField('box').value;", &Event::doc("Console"), &Default::default(), &fields, &[], Default::default());

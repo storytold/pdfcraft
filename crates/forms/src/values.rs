@@ -145,8 +145,7 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
 fn fill_check_boxes(doc: &mut Document, joined: &JoinedField<'_>, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
     // A widget picked by its number is checked as it is written.
     let picked = if matches!(value, FieldValue::Widget(_)) { None } else { check_box_state(joined, value)? };
-    let picked = picked.as_ref().filter(|s| joined.value.first() != Some(s));
-    if joined.read_only() || !joined.can_change(picked.map(String::as_str)) {
+    if joined.is_locked(picked.as_deref()) {
         return Err(FormError::ReadOnly(joined.name.clone()));
     }
     write_value(doc, joined, value, scripts)?;

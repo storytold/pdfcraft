@@ -833,23 +833,6 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for f in &joined {
         by_name.entry(f.name.as_str()).or_insert(f);
     }
-    // What is read-only, unlocked while the data is written. Check boxes sharing a name are written
-    // together: all of them, and the widgets of theirs that are read-only on their own.
-    let mut read_only: std::collections::HashMap<&str, Vec<(ObjRef, i64)>> = std::collections::HashMap::new();
-    for f in &all {
-        let Some(first) = by_name.get(f.name.as_str()) else { continue };
-        let boxes = first.is_joined() && f.kind == first.kind;
-        let locked = read_only.entry(f.name.as_str()).or_default();
-        if f.read_only() && (boxes || f.obj == first.obj) {
-            locked.push((f.obj, f.flags.into()));
-        }
-        for w in f.widgets.iter().filter(|w| boxes && w.obj != f.obj) {
-            let own = doc.get(w.obj).as_dict().and_then(|d| d.int(b"Ff")).unwrap_or(0);
-            if own & i64::from(pdfcraft_forms::flags::READ_ONLY) != 0 {
-                locked.push((w.obj, own));
-            }
-        }
-    }
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
@@ -860,16 +843,7 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
         let button = (!first.is_empty() && first != "Off").then(|| f.state_for_export(&first)).flatten().map(str::to_owned);
         let v = match f.kind {
             FieldKind::Text => FieldValue::Text(first),
-            // The check box setter trims a name it is given, so a state with spaces around it is
-            // named by a widget that has it: every kid with that state turns on either way.
-            FieldKind::CheckBox => match button {
-                Some(state) if state.trim() != state => match f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state.as_str())) {
-                    Some(i) => FieldValue::Widget(i),
-                    None => FieldValue::Text(state),
-                },
-                Some(state) => FieldValue::Text(state),
-                None => f.check_box_value(Some(first.as_str())),
-            },
+            FieldKind::CheckBox => button.map_or_else(|| f.check_box_value(Some(first.as_str())), FieldValue::Text),
             FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
             // (as export_data writes them); split it into the field's options unless the whole
@@ -881,16 +855,20 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
             FieldKind::PushButton | FieldKind::Signature => continue,
         };
         // Read-only fields still take imported data, as in Acrobat.
-        let locked = read_only.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-        for &(obj, flags) in locked {
-            let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags & !i64::from(pdfcraft_forms::flags::READ_ONLY))));
+        let locked: Vec<(ObjRef, Option<Object>)> =
+            f.lockable().into_iter().map(|obj| (obj, doc.get(obj).as_dict().and_then(|d| d.get(b"Ff").cloned()))).collect();
+        for (obj, _) in &locked {
+            let _ = doc.update_dict(*obj, |d| d.set(b"Ff".to_vec(), Object::Int((f.flags & !pdfcraft_forms::flags::READ_ONLY) as i64)));
         }
         match pdfcraft_forms::set_value(doc, name, &v) {
             Ok(()) => report.fields += 1,
             Err(_) => report.rejected.push(name.clone()),
         }
-        for &(obj, flags) in locked {
-            let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags)));
+        for (obj, flags) in locked {
+            let _ = doc.update_dict(obj, |d| match flags {
+                Some(flags) => d.set(b"Ff".to_vec(), flags),
+                None => drop(d.remove(b"Ff")),
+            });
         }
     }
 }
