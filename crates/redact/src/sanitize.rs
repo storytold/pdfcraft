@@ -351,14 +351,46 @@ enum PagePart {
 /// How [`drawn_from`] came to something a page draws.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Drawn {
-    /// As a content stream or an annotation's appearance.
+    /// As a content stream, an annotation's appearance, a Type 3 glyph or a mask.
     Content,
-    /// As an entry of a page's `/XObject` or `/Pattern` resources.
-    Painted,
-    /// As an entry of its other resources: a font, a graphics state or a property list, say.
+    /// As an entry of its `/XObject` resources.
+    XObject,
+    /// As an entry of its `/Pattern` resources.
+    Pattern,
+    /// As an entry of its `/Shading` resources.
+    Shading,
+    /// As an entry of its other resources, none of which is a stream: a font, a graphics state, a
+    /// colour space or a property list.
     Resource,
     /// As a part of one of these, or a page's `/Group`.
     Part,
+}
+
+impl Drawn {
+    /// What an entry of `map`, one of [`RESOURCE_MAPS`], is.
+    fn entry_of(map: &[u8]) -> Self {
+        match map {
+            b"XObject" => Self::XObject,
+            b"Pattern" => Self::Pattern,
+            b"Shading" => Self::Shading,
+            _ => Self::Resource,
+        }
+    }
+
+    /// Whether a stream with dictionary `d` can be this: an entry of the resources has to be the
+    /// kind its map holds. A form may leave out its `/Subtype`.
+    fn fits(self, d: &Dict) -> bool {
+        match self {
+            Self::Content | Self::Part => true,
+            Self::XObject => match d.name(b"Subtype") {
+                Some(kind) => matches!(kind, b"Form" | b"Image" | b"PS"),
+                None => d.contains(b"BBox") && !d.contains(b"PatternType"),
+            },
+            Self::Pattern => d.contains(b"PatternType"),
+            Self::Shading => d.contains(b"ShadingType"),
+            Self::Resource => false,
+        }
+    }
 }
 
 /// Keys [`drawn_from`] never follows in what a page draws: they name a page, an annotation or
@@ -389,13 +421,20 @@ fn is_map_entry(doc: &Document, value: &Object) -> bool {
     }
 }
 
+/// Whether a stream with dictionary `d` draws, by itself: a form, an image, a pattern or a shading.
+/// A font file, a profile, a function or metadata doesn't.
+fn paints(d: &Dict) -> bool {
+    [Drawn::XObject, Drawn::Pattern, Drawn::Shading].into_iter().any(|kind| kind.fits(d))
+}
+
 /// What [`drawn_from`] finds.
 #[derive(Default)]
 struct DrawnObjects {
     /// Every object the pages show.
     shown: std::collections::HashSet<u32>,
-    /// Those of them that are pages, annotations, content streams, appearances, images, forms or
-    /// patterns: what holds the pages' own text and pictures.
+    /// What holds the pages' own text and pictures: the pages, their annotations, and each stream
+    /// they reach that draws (a content stream, an appearance, a glyph, a mask, a form, an image, a
+    /// pattern or a shading), however it is reached, or that is listed as a resource it can't be.
     content: std::collections::HashSet<u32>,
 }
 
@@ -407,9 +446,9 @@ struct DrawnObjects {
 /// resource, a glyph, a colorant or an appearance state isn't such a reference, even when it is
 /// spelled `/A` or `/P`. An entry of the resources counts as shown whether or not the content uses
 /// it, unless it can't be a resource at all: a page, an annotation or a field
-/// ([`is_page_or_annotation`]), or a stream that doesn't say what kind of resource it is, as a
-/// page's content stream doesn't. Each object is read once for each part it plays, so the walk is
-/// bounded by the number of objects in the file.
+/// ([`is_page_or_annotation`]), or a stream of another kind than its map holds ([`Drawn::fits`]),
+/// such as a form listed as a font or a page's content stream. Each object is read once for each
+/// part it plays, so the walk is bounded by the number of objects in the file.
 fn drawn_from<'a>(doc: &Document, roots: impl IntoIterator<Item = (&'a Object, PagePart)>, skip: impl IntoIterator<Item = u32>) -> DrawnObjects {
     let mut todo: Vec<(ObjRef, PagePart)> = Vec::new();
     // Queues what `o` names, and returns whether all of it that is written in place is what `part`
@@ -443,12 +482,12 @@ fn drawn_from<'a>(doc: &Document, roots: impl IntoIterator<Item = (&'a Object, P
                 // A stream is never one of the maps: its entries are its own.
                 Object::Stream(s) => {
                     let drawn = match part {
-                        PagePart::Resources | PagePart::Appearance => Some(Drawn::Resource),
-                        PagePart::Named(drawn) | PagePart::Drawn(drawn) => Some(drawn),
+                        PagePart::Drawn(drawn) | PagePart::Named(drawn @ (Drawn::Content | Drawn::Part)) => Some(drawn),
+                        // A resource dictionary or one of its maps is a dictionary.
+                        PagePart::Resources | PagePart::Appearance | PagePart::Named(_) => Some(Drawn::Resource),
                         _ => None,
                     };
-                    let kinds = [&b"Type"[..], b"Subtype", b"PatternType", b"ShadingType", b"BBox"];
-                    if matches!(drawn, Some(Drawn::Painted | Drawn::Resource)) && !kinds.into_iter().any(|key| s.dict.contains(key)) {
+                    if drawn.is_some_and(|drawn| !drawn.fits(&s.dict)) {
                         fits = false;
                         continue;
                     }
@@ -479,13 +518,15 @@ fn drawn_from<'a>(doc: &Document, roots: impl IntoIterator<Item = (&'a Object, P
                         entry.then_some(PagePart::Drawn(drawn))
                     }
                     PagePart::Drawn(_) | PagePart::Resources | PagePart::Appearance if NOT_DRAWN.contains(&key) => None,
-                    PagePart::Resources if matches!(key, b"XObject" | b"Pattern") => Some(PagePart::Named(Drawn::Painted)),
-                    PagePart::Resources if RESOURCE_MAPS.contains(&key) => Some(PagePart::Named(Drawn::Resource)),
+                    PagePart::Resources if RESOURCE_MAPS.contains(&key) => Some(PagePart::Named(Drawn::entry_of(key))),
                     PagePart::Appearance => Some(PagePart::Named(Drawn::Content)),
                     PagePart::Drawn(_) | PagePart::Resources => Some(match key {
                         b"Resources" => PagePart::Resources,
                         // A Type 3 font's glyphs by name, and a DeviceN space's colorants by name.
-                        b"CharProcs" | b"Colorants" => PagePart::Named(Drawn::Part),
+                        b"CharProcs" => PagePart::Named(Drawn::Content),
+                        b"Colorants" => PagePart::Named(Drawn::Part),
+                        // An image's masks, and a graphics state's soft mask with its form.
+                        b"SMask" | b"Mask" | b"G" => PagePart::Drawn(Drawn::Content),
                         _ => PagePart::Drawn(Drawn::Part),
                     }),
                 };
@@ -506,17 +547,14 @@ fn drawn_from<'a>(doc: &Document, roots: impl IntoIterator<Item = (&'a Object, P
             continue;
         }
         let object = doc.get(ObjRef::new(r.num, doc.generation(r.num)));
-        if !parts_in(&object, part, &mut todo) {
-            continue;
+        let fits = parts_in(&object, part, &mut todo);
+        if fits {
+            found.shown.insert(r.num);
         }
-        found.shown.insert(r.num);
-        let content = match part {
-            PagePart::Annots | PagePart::Annot => true,
-            PagePart::Node => matches!(&*object, Object::Dict(_)),
-            PagePart::Drawn(drawn) | PagePart::Named(drawn) => {
-                matches!(drawn, Drawn::Content | Drawn::Painted) && matches!(&*object, Object::Stream(_))
-            }
-            PagePart::NameTree | PagePart::Resources | PagePart::Appearance => false,
+        let content = match (&*object, part) {
+            (_, PagePart::Annots | PagePart::Annot) | (Object::Dict(_), PagePart::Node) => true,
+            (Object::Stream(s), _) => !fits || matches!(part, PagePart::Drawn(Drawn::Content) | PagePart::Named(Drawn::Content)) || paints(&s.dict),
+            _ => false,
         };
         if content {
             found.content.insert(r.num);
@@ -692,7 +730,7 @@ fn drop_named_destinations_to(doc: &mut Document, pages: &std::collections::Hash
     let Some((root, mut cat)) = catalog(doc) else { return Ok(GoneNames::default()) };
     let mut cat_changed = false;
     let mut legacy_gone = Vec::new();
-    let (mut tree_gone, mut tree_kept) = (Vec::new(), std::collections::HashSet::new());
+    let (mut tree_gone, mut tree_kept, mut tree_cut) = (Vec::new(), std::collections::HashSet::new(), false);
     match cat.get(b"Dests").cloned() {
         Some(Object::Ref(r)) => {
             if let Some(mut d) = doc.get(r).as_dict().cloned() {
@@ -716,7 +754,7 @@ fn drop_named_destinations_to(doc: &mut Document, pages: &std::collections::Hash
         && let Some(tree) = sub(doc, &names, b"Dests")
     {
         let mut kept = Vec::new();
-        let cut = name_tree_values(doc, &tree, &mut |k, v| {
+        tree_cut = name_tree_values(doc, &tree, &mut |k, v| {
             let name = doc.resolve(k).as_string().map(|s| s.bytes.clone()).unwrap_or_default();
             if goes_to(doc, v, pages) {
                 tree_gone.push(name);
@@ -725,7 +763,7 @@ fn drop_named_destinations_to(doc: &mut Document, pages: &std::collections::Hash
                 kept.extend([k.clone(), v.clone()]);
             }
         });
-        if cut {
+        if tree_cut {
             tree_gone.clear();
         }
         if !tree_gone.is_empty() {
@@ -745,7 +783,8 @@ fn drop_named_destinations_to(doc: &mut Document, pages: &std::collections::Hash
     }
     let in_either = || tree_gone.iter().chain(&legacy_gone).cloned();
     Ok(GoneNames {
-        strings: in_either().filter(|name| !tree_kept.contains(name)).collect(),
+        // A tree cut short may still define any of them.
+        strings: in_either().filter(|name| !tree_cut && !tree_kept.contains(name)).collect(),
         names: in_either().filter(|name| !legacy_kept.contains(name)).collect(),
     })
 }
@@ -773,12 +812,13 @@ fn names_any(o: &Object, nums: &std::collections::HashSet<u32>, depth: usize) ->
     }
 }
 
-/// The `/Names /Pages` tree with only the entries that name a page the page tree holds, as one
-/// leaf in the tree's order: what the tree becomes once the pages it names off the page tree are
-/// removed. `None` when no such entry is left, or when the tree is too large to read whole (it is
-/// then removed as a whole, rather than kept with hidden pages beyond what was read).
-fn visible_named_pages(doc: &Document, names: &Dict) -> Option<Dict> {
-    let tree = sub(doc, names, b"Pages")?;
+/// The `/Names` tree at `key` (`/Pages` or `/Templates`) with only the entries that name a page the
+/// page tree holds, as one leaf in the tree's order: what the tree becomes once the pages it names
+/// off the page tree are removed. `None` when no such entry is left, or when the tree is too large
+/// to read whole (it is then removed as a whole, rather than kept with hidden pages beyond what was
+/// read).
+fn visible_named_pages(doc: &Document, names: &Dict, key: &[u8]) -> Option<Dict> {
+    let tree = sub(doc, names, key)?;
     let pages: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
     let mut kept = Vec::new();
     let cut = name_tree_values(doc, &tree, &mut |k, v| {
@@ -790,6 +830,24 @@ fn visible_named_pages(doc: &Document, names: &Dict) -> Option<Dict> {
         return None;
     }
     Some([(b"Names".to_vec(), Object::Array(kept))].into_iter().collect())
+}
+
+/// Takes the hidden pages' entries out of the `/Names` dictionary `names`: `/Templates`, and with
+/// `pages_outside` `/Pages`, each become [`visible_named_pages`], or go when that leaves nothing.
+fn drop_hidden_names(doc: &Document, names: &mut Dict, pages_outside: bool) {
+    for key in [&b"Templates"[..], b"Pages"] {
+        if key == b"Pages" && !pages_outside {
+            continue;
+        }
+        match visible_named_pages(doc, names, key) {
+            Some(kept) => {
+                names.set(key.to_vec(), Object::Dict(kept));
+            }
+            None => {
+                names.remove(key);
+            }
+        }
+    }
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -1905,19 +1963,9 @@ pub(crate) fn remove_counted(
                 cat.remove(b"AcroForm");
                 // Page templates go with the form: nothing above flattened or cleaned them, and
                 // their fields' values (a Password field's included) stay on them (#7919). The
-                // `/Pages` tree loses only the names of hidden pages: visible ones keep theirs.
+                // trees lose only the names of hidden pages: visible ones keep theirs.
                 if let Some(n) = names.as_mut() {
-                    n.remove(b"Templates");
-                    if pages_outside {
-                        match visible_named_pages(doc, n) {
-                            Some(kept) => {
-                                n.set(b"Pages".to_vec(), Object::Dict(kept));
-                            }
-                            None => {
-                                n.remove(b"Pages");
-                            }
-                        }
-                    }
+                    drop_hidden_names(doc, n, pages_outside);
                 }
             }
             Hidden::PrivateData => {

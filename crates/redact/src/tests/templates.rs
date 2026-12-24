@@ -127,15 +127,20 @@ fn kids_sharing_one_long_names_array_are_read_within_the_budget() {
     assert!(n < KIDS * PAIRS, "every kid's copy of the shared array was read: {n}");
 }
 
-/// The names a full save of `doc` keeps in its `/Names /Pages` tree, read back from the file, each
-/// with whether it names a page of the reopened page tree.
+/// [`saved_named_pages`] of the `/Names /Pages` tree.
 fn saved_page_names(doc: &Document) -> Vec<(Vec<u8>, bool)> {
+    saved_named_pages(doc, b"Pages")
+}
+
+/// The names a full save of `doc` keeps in the tree at `/Names` `key`, read back from the file, each
+/// with whether it names a page of the reopened page tree.
+fn saved_named_pages(doc: &Document, key: &[u8]) -> Vec<(Vec<u8>, bool)> {
     let saved = Document::open(Arc::new(write_full(doc, &SaveOptions::default()).unwrap())).unwrap();
     let pages: Vec<_> = pdfcraft_model::pages(&saved).into_iter().map(|p| p.obj).collect();
     let root = saved.root().unwrap();
     let catalog = saved.get(root).as_dict().cloned().unwrap();
     let Some(names) = catalog.get(b"Names").map(|n| saved.resolve(n)).and_then(|n| n.as_dict().cloned()) else { return vec![] };
-    let Some(tree) = names.get(b"Pages").map(|t| saved.resolve(t)).and_then(|t| t.as_dict().cloned()) else { return vec![] };
+    let Some(tree) = names.get(key).map(|t| saved.resolve(t)).and_then(|t| t.as_dict().cloned()) else { return vec![] };
     let mut found = Vec::new();
     crate::sanitize::name_tree_values(&saved, &tree, &mut |k, v| {
         let key = saved.resolve(k).as_string().map(|s| s.bytes.clone()).unwrap_or_default();
@@ -509,13 +514,20 @@ fn a_template_sharing_what_the_page_names_like_a_pointer_leaves_the_file() {
     for (what, resources, annots, nine) in shared {
         let font = if resources.contains("/Font") { "" } else { "/Font << /F1 5 0 R >>" };
         let template = format!("<< /Resources << {font} {resources} >> {annots} /Note (TPLNAMED7) >>");
-        let part = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b"");
+        // What the map that names it holds: a form isn't a font or a property list.
+        let part = match what {
+            "a font" | "a form's own font" => b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            "a property list" => b"<< /Type /OCG /Name (Layer) >>".to_vec(),
+            _ => stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b""),
+        };
         let mut extra = vec![template.into_bytes(), part, nine, null()];
         for n in first..first + LEVELS {
             extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
         }
         extra.push(b"<< /Names [(t) 7 0 R] >>".to_vec());
-        let doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", &format!("<< /Templates {first} 0 R >>"), extra);
+        // The page draws the forms, which would be unlinked as undrawn before the check otherwise.
+        let visible = b"/P Do /X0 Do BT /F1 12 Tf 20 150 Td (Public) Tj ET";
+        let doc = with_names(visible, &format!("<< /Templates {first} 0 R >>"), extra);
         let template = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().clone();
         for (name, remove) in template_removals() {
             let mut doc = doc.clone();
@@ -570,6 +582,13 @@ fn a_resource_entry_naming_part_of_a_template_past_a_cut_does_not_show_it() {
         ("a form that is the content", format!("{font} /XObject << /X0 8 0 R >>")),
         ("a pattern that is the content", format!("{font} /Pattern << /P0 8 0 R >>")),
         ("a graphics state that is a widget", format!("{font} /ExtGState << /G0 9 0 R >>")),
+        ("a font that is a form", "/Font << /F1 5 0 R /F2 10 0 R >>".to_string()),
+        ("a graphics state that is a form", format!("{font} /ExtGState << /G0 10 0 R >>")),
+        ("a colour space that is a form", format!("{font} /ColorSpace << /CS0 10 0 R >>")),
+        ("a property list that is a form", format!("{font} /Properties << /MC0 10 0 R >>")),
+        ("a pattern that is a form", format!("{font} /Pattern << /P0 10 0 R >>")),
+        ("a shading that is a form", format!("{font} /Shading << /S0 10 0 R >>")),
+        ("a whole map that is a form", format!("{font} /XObject 10 0 R")),
     ];
     let mut kept = Vec::new();
     for (what, resources) in entries {
@@ -578,10 +597,10 @@ fn a_resource_entry_naming_part_of_a_template_past_a_cut_does_not_show_it() {
         let widget = "<< /Subtype /Widget /FT /Tx /T (t1) /V (TPLVALUE7731) /Rect [10 10 100 30] >>";
         let listed = if resources.contains("9 0 R") { "9 0 R" } else { widget };
         let doc = past_a_depth_cut([
-            format!("<< /Contents 8 0 R /Annots [{listed}] >>").into_bytes(),
+            format!("<< /Contents 8 0 R /Annots [{listed}] /Resources << /XObject << /X0 10 0 R >> >> >>").into_bytes(),
             stream("", b"BT /F1 12 Tf 20 150 Td (TPLSECRET7731) Tj ET"),
             widget.as_bytes().to_vec(),
-            b"null".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"BT /F1 12 Tf 1 1 Td (TPLSECRET7731) Tj ET"),
         ]);
         for (name, remove) in template_removals() {
             let mut doc = doc.clone();
@@ -721,4 +740,129 @@ fn what_goes_to_a_template_by_name_goes_with_the_named_destination() {
         assert_eq!(entry(&doc, num, key), None, "object {num} still goes to the template's name");
     }
     assert_eq!(kept.map(|(num, key)| entry(&doc, num, key)), before, "what goes elsewhere by name is left as it is");
+}
+
+/// A template page (object 7) whose resources are `resources`, with `part` as object 8, `ten` as
+/// object 10 and the catalog naming object 10 under a key of its own.
+fn template_part_the_catalog_names(resources: &str, part: Vec<u8>, ten: Vec<u8>) -> Document {
+    let page = format!("<< /Type /Page /MediaBox [0 0 300 200] /Contents 9 0 R /Resources << {resources} >> >>");
+    let mut doc = with_names(
+        b"BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+        "<< /Templates << /Names [(t1) 7 0 R] >> >>",
+        vec![page.into_bytes(), part, stream("", b"q Q"), ten],
+    );
+    set_entry(&mut doc, 1, "Custom", "[10 0 R]");
+    assert_eq!(crate::sanitize::hidden_templates(&doc).0, 1, "the trees are read whole");
+    doc
+}
+
+/// Text and pictures a template draws less directly: through a soft mask, an image's masks, a
+/// Type 3 glyph, a pattern's shading or a form in a form. When something else keeps one of these
+/// (object 10), the removal refuses, as it does for the template's content stream.
+#[test]
+fn what_a_template_draws_through_something_else_and_the_catalog_keeps_refuses_the_removal() {
+    let form = || stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"BT /F1 12 Tf 1 1 Td (TPLSECRET7731) Tj ET");
+    let bits = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1";
+    let mask = || stream(&format!("{bits} /ImageMask true"), b"TPLSECRET7731");
+    let grey = || stream(&format!("{bits} /ColorSpace /DeviceGray"), b"TPLSECRET7731");
+    let image = |entry: &str| stream(&format!("{bits} /ColorSpace /DeviceGray {entry}"), b"0");
+    let glyphs = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 10 0 R >> \
+        /Encoding << /Differences [65 /a] >> /FirstChar 65 /LastChar 65 /Widths [1] >>";
+    let mesh = stream(
+        "/ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 1 0 1 0 1]",
+        b"TPLSECRET7731",
+    );
+    let tile = stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << >>", b"BT (TPLSECRET7731) Tj ET");
+    let holds = |resources: &str| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >>"), b"q Q");
+    let null = || b"null".to_vec();
+    let cases = [
+        ("a soft mask's form", "/ExtGState << /G0 << /SMask << /S /Luminosity /G 10 0 R >> >> >>", null(), form()),
+        ("an image's soft mask", "/XObject << /X0 8 0 R >>", image("/SMask 10 0 R"), grey()),
+        ("an image's stencil mask", "/XObject << /X0 8 0 R >>", image("/Mask 10 0 R"), mask()),
+        ("a Type 3 glyph", "/Font << /T3 8 0 R >>", glyphs.to_vec(), stream("", b"1 0 d0 BT (TPLSECRET7731) Tj ET")),
+        ("a pattern's shading", "/Pattern << /P0 << /PatternType 2 /Shading 10 0 R >> >>", null(), mesh),
+        ("a form's pattern", "/XObject << /X0 8 0 R >>", holds("/Pattern << /P0 10 0 R >>"), tile),
+        ("a form's form", "/XObject << /X0 8 0 R >>", holds("/XObject << /X1 10 0 R >>"), form()),
+        ("a form the template lists as a font", "/Font << /F2 10 0 R >>", null(), form()),
+    ];
+    let mut kept = Vec::new();
+    for (what, resources, part, ten) in cases {
+        let doc = template_part_the_catalog_names(resources, part, ten);
+        for (name, remove) in template_removals() {
+            match remove(&mut doc.clone()) {
+                Err(RedactError::TemplateKept { .. }) => {}
+                other => kept.push(format!("{name}, {what}: {other:?}")),
+            }
+        }
+    }
+    assert!(kept.is_empty(), "not refused: {kept:#?}");
+}
+
+/// A font file, a `/ToUnicode` map, an ICC profile or a form's metadata holds none of a template's
+/// text or pictures: when something else keeps one, the template still leaves the file.
+#[test]
+fn support_data_of_a_template_the_catalog_keeps_does_not_refuse_the_removal() {
+    let font = |entry: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /Spare {entry} >>").into_bytes();
+    let cases = [
+        (
+            "a font file",
+            "/Font << /F2 8 0 R >>",
+            font("/FontDescriptor << /Type /FontDescriptor /FontFile2 10 0 R >>"),
+            stream("/Length1 4", b"font"),
+        ),
+        ("a character map", "/Font << /F2 8 0 R >>", font("/ToUnicode 10 0 R"), stream("", b"cmap")),
+        ("a profile", "/ColorSpace << /CS0 [/ICCBased 10 0 R] >>", b"null".to_vec(), stream("/N 3", b"profile")),
+        (
+            "a form's metadata",
+            "/XObject << /X0 8 0 R >>",
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Metadata 10 0 R", b"BT (TPLSECRET7731) Tj ET"),
+            stream("/Type /Metadata /Subtype /XML", b"<x/>"),
+        ),
+    ];
+    for (what, resources, part, ten) in cases {
+        let doc = template_part_the_catalog_names(resources, part, ten);
+        for (name, remove) in template_removals() {
+            let mut doc = doc.clone();
+            remove(&mut doc).unwrap_or_else(|e| panic!("{name}, {what}: {e}"));
+            assert!(template_gone(&doc), "{name}, {what}: the template is still in the file");
+            assert_eq!(crate::sanitize::hidden_templates(&doc).0, 0, "{name}, {what}: the template is still named");
+        }
+    }
+}
+
+/// The `/Names /Dests` tree is nested deeper than it is read and defines `ZHOME` past the cut, for
+/// the visible page; the legacy `/Dests` has a `ZHOME` that opens the template. The template's
+/// definition goes, and a link by that string, which the tree still defines, keeps its destination.
+#[test]
+fn a_link_to_a_name_a_cut_tree_may_still_define_keeps_its_destination() {
+    const LEVELS: u32 = 40;
+    let mut extra = vec![b"<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /Dest (ZHOME) >>".to_vec()];
+    for n in 11..11 + LEVELS {
+        extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+    }
+    extra.push(b"<< /Names [(ZHOME) [3 0 R /Fit]] >>".to_vec());
+    let mut doc = tagged_template("/Dests 11 0 R", "/Dests << /ZHOME [7 0 R /Fit] >>", extra);
+    set_entry(&mut doc, 3, "Annots", "[10 0 R]");
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    assert!(template_gone(&doc));
+    let link = doc.get(pdfcraft_cos::ObjRef::new(10, 0));
+    assert!(link.as_dict().unwrap().contains(b"Dest"), "the link lost a destination the tree still defines");
+}
+
+/// A `/Templates` tree names a visible page beside a hidden one, or only visible ones: Form fields
+/// takes out the hidden one, and the visible page keeps its name there, as it does in `/Pages`.
+#[test]
+fn form_fields_keeps_a_visible_page_named_among_the_templates() {
+    let form = "<< /Fields [] >>";
+    for (what, names) in [("beside a hidden one", "(shown) 3 0 R (spare) 7 0 R"), ("alone", "(shown) 3 0 R")] {
+        let mut doc = with_names(
+            b"BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+            &format!("<< /Templates << /Names [{names}] >> >> /AcroForm {form}"),
+            template_drawing(b"BT /F1 12 Tf 20 150 Td (Spare sheet ZQ-ACCT-5521) Tj ET"),
+        );
+        remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+        let after = saved_named_pages(&doc, b"Templates");
+        assert_eq!(after, [(b"shown".to_vec(), true)], "{what}: only the visible page keeps its name");
+        assert!(!full_save_holds(&doc, b"ZQ-ACCT-5521"), "{what}: the hidden page's text is still in the file");
+    }
 }
