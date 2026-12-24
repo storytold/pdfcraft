@@ -137,7 +137,7 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { shaped_text::compose_hangul(text) };
+        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { drawable_hangul(text, self.font.as_ref()) };
         // The font the appearance would choose for this text, and whether the bundled Inter face
         // or the Korean face draws what neither it nor Helvetica holds (as `field_appearance_fit`
         // chooses).
@@ -198,28 +198,30 @@ impl TextBox {
             }
             Some(lo)
         };
-        // The font can change once, from the form's own to Helvetica, at the first inserted
-        // character the form's font can't show: each side of that point is searched on its own.
-        let n = inserted.len();
-        let kept = match self.font_switch(prefix, inserted, suffix) {
-            Some(t) => longest(0, t.saturating_sub(1)).into_iter().chain(longest(t, n)).max(),
-            None => longest(0, n),
+        // The stretches between the points where the font changes are searched each on its own.
+        let mut from = 0;
+        let mut kept = None;
+        for to in self.font_switches(prefix, inserted, suffix).into_iter().chain([inserted.len()]) {
+            kept = kept.max(longest(from, to));
+            from = to + 1;
         }
-        .unwrap_or(0);
+        let kept = kept.unwrap_or(0);
         (with(kept), p + kept)
     }
 
-    /// Where an insertion changes the font [`Self::fits`] measures in: how much of `inserted`
-    /// (between `prefix` and `suffix`) first includes a character the form's own font can't show,
-    /// when everything around it can be shown in that font. `None` when the font never changes.
-    fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
-        let enc = self.font.as_ref().filter(|_| !self.password)?;
+    /// Where an insertion changes the fonts [`Self::fits`] measures in, as how much of `inserted`
+    /// (between `prefix` and `suffix`) comes before a character the form's own font can't show: from
+    /// there this build's faces draw beside it, and from the first one they can't show either,
+    /// Helvetica replaces it. The text around it can have changed the font already.
+    fn font_switches(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Vec<usize> {
+        let Some(enc) = self.font.as_ref().filter(|_| !self.password) else { return Vec::new() };
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
-        let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
-        if !prefix.iter().chain(suffix).all(shows) {
-            return None;
-        }
-        inserted.iter().position(|c| !shows(c)).map(|i| i + 1)
+        let own = |c: char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
+        let first_not = |shows: &dyn Fn(char) -> bool| {
+            let around = prefix.iter().chain(suffix).all(|c| shows(*c));
+            inserted.iter().position(|c| !shows(*c)).filter(|_| around)
+        };
+        [first_not(&own), first_not(&|c| own(c) || shaped_text::face_fallback(c))].into_iter().flatten().collect()
     }
 }
 
@@ -360,6 +362,14 @@ impl FontText {
             Self::Unicode(_) => cjk_width(s, size),
         }
     }
+}
+
+/// `text` with Hangul typed as jamo composed into syllables to draw it, unless the field's own font
+/// holds the jamo. Only a simple font says what it holds: a Unicode CMap takes any character.
+fn drawable_hangul(text: &str, own: Option<&FontText>) -> String {
+    let composed = shaped_text::compose_hangul(text);
+    let held = |enc: &FontText| matches!(enc, FontText::Simple(_)) && text.split(['\n', '\r']).all(|line| enc.can_encode(line));
+    if composed != text && own.is_some_and(held) { text.to_owned() } else { composed }
 }
 
 /// The font resource for `name` from the form's `/DR`, if it is a font we can encode for.
@@ -843,21 +853,23 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     } else {
         values.first().cloned().unwrap_or_default()
     };
-    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { shaped_text::compose_hangul(&text) };
+    let dr = dr_font(doc, &da.font);
+    let drawable = |text: &str| drawable_hangul(text, dr.as_ref().map(|(_, enc)| enc));
+    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { drawable(&text) };
+    let options: Vec<String> = f.options.iter().map(|(_, display)| drawable(display)).collect();
     // Whether `enc` holds what is shown; with `skip_faces`, leaving out what the build's faces draw.
     let can_show = |enc: &FontText, text: &str, skip_faces: bool| {
         let holds = |s: &str| {
             if skip_faces { enc.can_encode(&s.chars().filter(|c| !shaped_text::face_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
         };
         if f.kind == FieldKind::List {
-            f.options.iter().all(|(_, display)| holds(&shaped_text::compose_hangul(display)))
+            options.iter().all(|display| holds(display))
         } else if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
             text.split(['\n', '\r']).all(holds)
         } else {
             holds(text)
         }
     };
-    let dr = dr_font(doc, &da.font);
     // Thai the form's font can't hold (it isn't a simple font encoding it) is drawn from the Thai
     // face, as Add text draws it: Type 3 glyphs beside the form's font, which draws the rest. One
     // line of a text field or combo box at a time; the `/DA` is kept.
@@ -917,7 +929,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             // The field's own selection (its `/I`) when these are its values; values it doesn't
             // hold yet select by export value alone.
             let picked = if values == f.value.as_slice() { f.selected.clone() } else { crate::selected_options(&f.options, values, None) };
-            for (i, (_, display)) in f.options.iter().enumerate().skip(rows.top) {
+            for (i, display) in options.iter().enumerate().skip(rows.top) {
                 if y - line < 0.0 {
                     break;
                 }
@@ -925,7 +937,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                 if picked.binary_search(&i).is_ok() {
                     c.push_str(&format!("0.6 0.75 0.86 rg\n{} {} {} {} re f\n", n(bw), n(y - line), n(width - 2.0 * bw), n(line)));
                 }
-                show(pad, y - line + size * 0.25, &shaped_text::compose_hangul(display));
+                show(pad, y - line + size * 0.25, display);
                 y -= line;
             }
         }
