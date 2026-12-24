@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a print job did to the resolution it was asked for: every picture drawn for it, at what
 //! resolution and why lower, the sheets that kept their vectors, and how much of each limit the
 //! job used. Platform-neutral data, filled by whatever draws pictures for the job (Print as
