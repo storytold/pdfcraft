@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What kind of dictionary each dictionary is: a bit set built from its own entries (`/Type`,
 //! `/Subtype`, `/FT`, `/S`) and from the keys it is reached through. A key whose version depends
 //! on its dictionary is judged by these bits; a dictionary with none is `UNKNOWN`.
