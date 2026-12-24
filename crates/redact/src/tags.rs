@@ -164,33 +164,33 @@ fn same_object(doc: &Document, a: ObjRef, b: ObjRef) -> bool {
 /// The most references followed after the first to reach a stream, as `Document::resolve` does.
 const MAX_CHAIN: usize = 32;
 
-/// The stream `r` names, through any object that is only a reference: its object number, and
-/// whether it says it is a form XObject. `None` when it names no stream the document can read.
-fn stream_of(doc: &Document, mut r: ObjRef) -> Option<(u32, bool)> {
+/// The stream `r` names, through any object that is only a reference, and whether it says it is a
+/// form XObject. `None` when `r` names no stream the document can read.
+fn stream_of(doc: &Document, mut r: ObjRef) -> Option<(ObjRef, bool)> {
     for _ in 0..=MAX_CHAIN {
         match &*doc.get(r) {
             Object::Ref(next) => r = *next,
-            Object::Stream(s) => return Some((r.num, crate::subtype(doc, &s.dict).as_deref() == Some(b"Form"))),
+            Object::Stream(s) => return Some((r, crate::subtype(doc, &s.dict).as_deref() == Some(b"Form"))),
             _ => return None,
         }
     }
     None
 }
 
-/// Tells an `/MCR /Stm` that stands for the page's own content from one for a form's (#10934).
+/// Tells what an `/MCR /Stm` stands for: the page's own content, or a form's (#10934).
 #[derive(Default)]
 pub(crate) struct OwnContent {
     /// The page's content streams, before it was rewritten, that say they are forms.
     forms: HashSet<u32>,
-    /// The answer for each `/Stm` met: many references can name one stream, and reading a large
+    /// [`stream_of`] for each `/Stm` met: many references can name one stream, and reading a large
     /// one again can parse it again.
-    known: RefCell<HashMap<ObjRef, bool>>,
+    known: RefCell<HashMap<ObjRef, Option<(ObjRef, bool)>>>,
 }
 
 impl OwnContent {
     /// For a page whose `/Contents` listed `list`.
     pub(crate) fn of(doc: &Document, list: &[Object]) -> Self {
-        let forms = list.iter().filter_map(Object::as_ref).filter_map(|r| stream_of(doc, r)).filter(|s| s.1).map(|s| s.0).collect();
+        let forms = list.iter().filter_map(Object::as_ref).filter_map(|r| stream_of(doc, r)).filter(|s| s.1).map(|s| s.0.num).collect();
         Self { forms, known: RefCell::default() }
     }
 
@@ -199,7 +199,16 @@ impl OwnContent {
     /// own. Any other stream was the page's before an edit or redaction replaced it, or is a
     /// mistake, and an element that describes removed text must not keep it for that.
     fn named_by(&self, doc: &Document, stm: ObjRef) -> bool {
-        *self.known.borrow_mut().entry(stm).or_insert_with(|| stream_of(doc, stm).is_none_or(|(num, form)| !form || self.forms.contains(&num)))
+        self.stream(doc, stm).is_none_or(|(s, form)| !form || self.forms.contains(&s.num))
+    }
+
+    /// Whether `r` names the stream `target`, directly or through objects that are only references.
+    fn names(&self, doc: &Document, r: ObjRef, target: ObjRef) -> bool {
+        same_object(doc, r, target) || self.stream(doc, r).is_some_and(|(s, _)| same_object(doc, s, target))
+    }
+
+    fn stream(&self, doc: &Document, r: ObjRef) -> Option<(ObjRef, bool)> {
+        *self.known.borrow_mut().entry(r).or_insert_with(|| stream_of(doc, r))
     }
 }
 
@@ -214,7 +223,7 @@ fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, own
             let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
             let in_stream = match (m.get(b"Stm").and_then(Object::as_ref), stream) {
                 (None, None) => true,
-                (Some(stm), Some((original, _))) => same_object(doc, stm, original),
+                (Some(stm), Some((original, _))) => on_target(pg) && own.names(doc, stm, original),
                 (Some(stm), None) => on_target(pg) && own.named_by(doc, stm),
                 (None, Some(_)) => false,
             };
@@ -225,7 +234,7 @@ fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, own
 }
 
 /// Clean the elements owning `changed` marked content on `page`; returns how many changed.
-/// `own` is the page's content before it was rewritten; it isn't read for a form's (`stream`).
+/// `own` is the page's content before it was rewritten; for a form's (`stream`) the default will do.
 pub(crate) fn clean(
     doc: &mut Document,
     page: ObjRef,
@@ -350,8 +359,8 @@ pub(crate) fn clean_within(
                 continue;
             }
             if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
-                // Whether the MCR's `/StmOwn` names the original form, under either generation.
-                let owned = |doc: &Document, m: &Dict| m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|o| same_object(doc, o, original));
+                // Whether the MCR's `/StmOwn` names the original form.
+                let owned = |doc: &Document, m: &Dict| m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|o| own.names(doc, o, original));
                 if let Some(reference) = kid.as_ref() {
                     let own = doc.get(reference).as_dict().is_some_and(|m| owned(doc, m));
                     doc.update_dict(reference, |m| {

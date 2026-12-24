@@ -1082,8 +1082,9 @@ fn redact_page_content(
         report.tags += tags::clean(doc, page.obj, &own, None, &changed_ids, &empty_ids)?;
     }
 
+    let own = tags::OwnContent::default();
     for (old, new, changed, empty) in out.tag_changes {
-        report.tags += tags::clean(doc, page.obj, &Default::default(), Some((old, new)), &changed, &empty)?;
+        report.tags += tags::clean(doc, page.obj, &own, Some((old, new)), &changed, &empty)?;
     }
     Ok(())
 }
