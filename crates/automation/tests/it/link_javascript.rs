@@ -63,3 +63,41 @@ fn link_run_javascript_answers_menus_and_reports_requests() {
     assert!(a.call("link_run_javascript", &json!({ "doc": doc, "page": 0, "index": 2 })).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bookmark_run_javascript_uses_the_document_realm_and_undo() {
+    let script = "getField('log').value = prefix + event.type + '/' + event.name + '/' + (event.target === null) + '/' + app.response('Label');";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 10 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (before) /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Outlines /First 6 0 R /Last 9 0 R /Count 3 >>".into(),
+        "<< /Title (Run) /Parent 5 0 R /Next 8 0 R /A << /S /JavaScript /JS 7 0 R >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{script}\nendstream", script.len()),
+        r#"<< /Title (Fail) /Parent 5 0 R /Prev 6 0 R /Next 9 0 R /A << /S /JavaScript /JS (getField\('log'\).value='bad'; this.print\(\); missing\(\);) >> >>"#.into(),
+        r#"<< /Title (Chain) /Parent 5 0 R /Prev 8 0 R /A << /S /JavaScript /JS (getField\('log'\).value='partial';) /Next << /S /Named /N /LastPage >> >> >>"#.into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("outline.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = tool(&mut a, "doc_open", json!({"path":"outline.pdf"}))["doc"].clone();
+    let log = |a: &mut Automation| tool(a, "form_fields", json!({"doc":doc}))["fields"][0]["value"].clone();
+    let run = "bookmark_run_javascript";
+    tool(&mut a, "js_run", json!({"doc":doc,"script":"var prefix = 'ok/';"}));
+    let out = tool(&mut a, run, json!({"doc":doc,"path":[1],"answers":["blue"]}));
+    assert!(out["error"].is_null(), "{out}");
+    assert_eq!(log(&mut a), "ok/Bookmark/Mouse Up/true/blue");
+    let failed = tool(&mut a, run, json!({"doc":doc,"path":[2]}));
+    assert!(failed["error"].is_string(), "{failed}");
+    assert_eq!(failed["requests"], json!([]));
+    for path in [json!([3]), json!([0]), json!([1, 1])] {
+        assert!(a.call(run, &json!({"doc":doc,"path":path})).is_err());
+    }
+    assert_eq!(log(&mut a), "ok/Bookmark/Mouse Up/true/blue");
+    tool(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(log(&mut a), "before");
+    tool(&mut a, "js_enabled", json!({"enabled":false}));
+    assert!(a.call(run, &json!({"doc":doc,"path":[1]})).is_err());
+}

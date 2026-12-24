@@ -109,6 +109,18 @@ impl Automation {
             return Err(failed(format!("page {} has no JavaScript link {} (see link_list)", page + 1, index + 1)));
         }
         let (o, edit) = self.session.with_own_js_output(id, |s| s.run_link_javascript(id, page, index, &answers)).map_err(failed)?;
+        Self::click_result(o, edit)
+    }
+
+    pub(crate) fn bookmark_run_javascript(&mut self, a: &Args) -> Result<Value> {
+        let answers = answers(a)?;
+        let id = self.doc(a)?.id;
+        let path = a.path("path")?;
+        let (o, edit) = self.session.with_own_js_output(id, |s| s.run_bookmark_javascript(id, &path, &answers)).map_err(failed)?;
+        Self::click_result(o, edit)
+    }
+
+    fn click_result(o: pdfcraft_engine::js::Outcome, edit: pdfcraft_engine::js::JsOutput) -> Result<Value> {
         let reqs: Vec<Value> = o.requests.iter().chain(&edit.requests).map(request_json).collect();
         let alerts: Vec<Value> = o.alerts.iter().chain(&edit.alerts).map(alert_json).collect();
         let console: Vec<&String> = o.console.iter().chain(&edit.console).collect();
