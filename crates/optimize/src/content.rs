@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Lossless content-stream compaction: page contents, form XObjects and tiling patterns are
 //! written again with the fewest separators, numbers in
 //! their shortest exact form and no comments, without empty `q Q` pairs, identity `cm`s, or
