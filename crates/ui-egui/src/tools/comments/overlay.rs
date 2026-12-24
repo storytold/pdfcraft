@@ -31,7 +31,6 @@ pub(crate) struct Hover {
 
 /// Paints the page's comments: the annotation overlay over the pages `body` places, and a redaction mark's fill while
 /// the pointer is over it, as Acrobat's does, so the marked area reads before anything is applied.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, rotation: u16, info: &DocInfo, prefs: &CommentPrefs, hover: Hover) {
     let map = PageMap::new(info, body.pages, rotation, body.view);
     let all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);

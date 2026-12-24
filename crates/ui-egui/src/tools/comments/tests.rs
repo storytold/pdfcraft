@@ -551,7 +551,7 @@ fn a_replace_text_group_makes_replace_text_defaults() {
 /// The one part the page registers at the pointer is for the comment a press there would take (the same `pick_at`
 /// annotation), and none where nothing would take it.
 #[test]
-fn the_hover_outline_goes_round_what_a_press_would_take() {
+fn the_part_under_the_pointer_is_what_a_press_would_take() {
     let page = PageInfo { width: 200.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), rot: 0, pw: 200.0, ph: 200.0 };
     let highlight = Annotation { rect: [50.0, 50.0, 150.0, 150.0], ..annotation("Highlight", None, false) };
