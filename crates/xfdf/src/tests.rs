@@ -2279,6 +2279,65 @@ fn fdf_import_a_damaged_file_leaves_the_measuring_allowance_to_the_next() {
     assert!(next.size == data.len() && !next.stored, "the damaged file spent the allowance: {next:?}");
 }
 
+/// A file whose filter chain is longer than the decoder takes is never decoded, so its stored
+/// length doesn't come out of the allowance either: a compressed file after it is still measured.
+#[test]
+fn fdf_import_a_chain_too_long_to_decode_leaves_the_measuring_allowance_to_the_next() {
+    let data = vec![0u8; 1 << 20];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    // Its stored bytes alone would leave less of the allowance than the next file decodes to.
+    let refused = vec![b'0'; fdf::MAX_MEASURED_BYTES - data.len() / 2];
+    let chain = "/AHx ".repeat(pdfcraft_filters::MAX_CHAIN + 1);
+    let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (long) /Page 0 /Rect [10 10 30 30] /FS << /UF (long.bin) /EF << /F 2 0 R >> >> >> \
+        << /Subtype /FileAttachment /NM (zip) /Page 0 /Rect [10 40 30 60] /FS << /UF (data.bin) /EF << /F 3 0 R >> >> >>] >> >>\nendobj\n"
+        .to_vec();
+    for (n, filter, raw) in [(2, format!("[{chain}]"), &refused), (3, "/FlateDecode".to_string(), &packed)] {
+        f.extend(format!("{n} 0 obj\n<< /Filter {filter} /Length {} >>\nstream\n", raw.len()).into_bytes());
+        f.extend_from_slice(raw);
+        f.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    f.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut doc = blank();
+    let report = import(&mut doc, &f).unwrap();
+    let by = |name: &str| report.attachments.iter().find(|a| a.file == name).unwrap_or_else(|| panic!("{name}: {:?}", report.attachments));
+    let long = by("long.bin");
+    assert!(long.stored && long.size == refused.len(), "{long:?}");
+    let next = by("data.bin");
+    assert!(next.size == data.len() && !next.stored, "the file that was not decoded spent the allowance: {next:?}");
+}
+
+/// A comment that arrives under the name of one the document protects loses that name (the
+/// protected comment keeps it), so its file isn't reported under it: the name would lead to a
+/// comment that doesn't hold the file. A comment that keeps its name is reported by it.
+#[test]
+fn fdf_import_does_not_report_a_file_under_a_protected_comments_name() {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let mut locked = Dict::new();
+    locked.set(b"Type".to_vec(), Object::name("Annot"));
+    locked.set(b"Subtype".to_vec(), Object::name("Text"));
+    locked.set(b"NM".to_vec(), PdfString::text("att1"));
+    locked.set(b"Rect".to_vec(), arr(&[10.0, 10.0, 30.0, 30.0]));
+    locked.set(b"F".to_vec(), Object::Int(LOCKED));
+    let locked = doc.add(locked);
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(locked)]))).unwrap();
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /UF (report.txt) /EF << /F 2 0 R >> >> >> \
+        << /Subtype /FileAttachment /NM (att2) /Page 0 /Rect [10 40 30 60] /FS << /UF (notes.txt) /EF << /F 3 0 R >> >> >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n\
+        3 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\n\
+        trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 2, "{report:?}");
+    let locked = doc.get(locked);
+    let locked = locked.as_dict().unwrap();
+    assert!(text_of(&doc, locked, b"NM").as_deref() == Some("att1") && !locked.contains(b"FS"), "the protected comment changed: {locked:?}");
+    let by = |name: &str| report.attachments.iter().find(|a| a.file == name).unwrap_or_else(|| panic!("{name}: {:?}", report.attachments));
+    assert_ne!(by("report.txt").comment, "att1", "the file was reported as the protected comment's");
+    assert_eq!(by("notes.txt").comment, "att2");
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;

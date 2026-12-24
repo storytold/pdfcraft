@@ -399,11 +399,12 @@ impl ImportBudget {
     /// make megabytes that the last one shrinks costs those megabytes. A decoding that fails
     /// spends what its stages decoded before it stopped.
     fn measure(&mut self, stream: &pdfcraft_cos::Stream) -> Option<usize> {
-        if !measurable(stream) {
+        let chain = stream.filters();
+        if !measurable(stream) || chain.len() > pdfcraft_filters::MAX_CHAIN {
             return None;
         }
         let left = self.measure.checked_sub(stream.raw.len()).filter(|left| *left > 0)?;
-        let (size, spent) = match pdfcraft_filters::decode_counted(&stream.filters(), &stream.raw, left) {
+        let (size, spent) = match pdfcraft_filters::decode_counted(&chain, &stream.raw, left) {
             Ok((data, spent)) => (Some(data.len()), spent),
             Err((_, spent)) => (None, spent),
         };
@@ -774,7 +775,6 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
-        let name = text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string());
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         // What an earlier comment that was left out noted is not reported for this one.
         copied_files.discard();
@@ -809,6 +809,9 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // file is its content; any other comment's too) are kept but said in the report, not
         // slipped in: each once over the import, a bounded number by name.
         let (listed, unlisted) = copied_files.commit();
+        // The name the placed comment has: one that clashed with a protected comment's was dropped
+        // (see `place`), and naming the file by it would point at that other comment.
+        let name = doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")).unwrap_or_else(|| "comment".to_string());
         report.attachments.extend(attachments_of(doc, &name, &listed, &mut budget));
         report.attachments_unlisted += unlisted;
     }

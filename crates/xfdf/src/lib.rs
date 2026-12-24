@@ -115,7 +115,8 @@ pub struct Report {
 /// An embedded file a comment import brought into the document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
-    /// The comment's name (`/NM`).
+    /// The name (`/NM`) the comment has in the document, or "comment" when it has none, as when an
+    /// import keeps a protected comment of the same name beside it.
     pub comment: String,
     /// The file's name, from its file specification.
     pub file: String,
