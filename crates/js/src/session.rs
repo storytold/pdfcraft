@@ -139,14 +139,17 @@ impl Realm {
         // A script too long or too deeply nested to run is that script's error, as on `main`: the
         // value stays and the edit's other scripts still run. The realm is not touched, so its
         // timers are as they were: they are reported, as after any run, or the viewer drops them.
+        // The script never runs, so every timer the realm holds was there before it.
         if let Some(why) = crate::refuse(&job.script) {
+            let timers = self.context.as_ref().map(crate::timers::report).unwrap_or_default();
             return Outcome {
                 rc: true,
                 realm_untouched: true,
                 value: job.event.value.clone(),
                 change: job.event.change.clone(),
                 error: Some(why),
-                timers: self.context.as_ref().map(crate::timers::report).unwrap_or_default(),
+                timers_before_script: timers.iter().map(|t| t.id).collect(),
+                timers,
                 ..Default::default()
             };
         }

@@ -15552,6 +15552,32 @@ fn a_document_timer_set_by_its_own_scripts_does_not_refuse_supplied_input() {
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["5"]);
 }
 
+/// autocraft-bot on #9847: a supplied script too long to run never runs, so it sets no timer: it
+/// reports its own error, and the document's pending timer stays and fires.
+#[test]
+fn a_supplied_script_too_long_to_run_keeps_the_document_timers() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, bytes, None).unwrap();
+    s.run_javascript(id, "app.setTimeOut(\"getField('total').readonly = true\", 10);", Some("price")).unwrap();
+    let long = " ".repeat(262_145);
+    let run = s.run_supplied_javascript(id, &long, Some("price"), None, &[]).map(|_| ());
+    assert_ne!(run, Err(EditError::NotPermitted("timers from input the caller supplies")));
+    let fired = s.run_timers(id, 2_000.0);
+    assert_eq!((fired.ran, fired.output.errors.len()), (1, 0), "{:?}", fired.output.errors);
+    assert!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "the document's timer fired");
+}
+
 /// #9844: a script the caller supplies (`js_run`) is the caller's input whatever field it runs as:
 /// on a fill-only document it may fill values in but not change a field's properties, as the
 /// console may not. The document's own button script, run as the click runs it, is not held to that.
