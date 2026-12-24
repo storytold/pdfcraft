@@ -122,8 +122,10 @@ fn edit_round_trip(bytes: &[u8]) {
 /// call may fail; only a panic, hang or abort is a bug. The edits stay in `doc`, so the save that
 /// follows writes the rewritten content and the reopen reads it back.
 fn object_layer_round_trip(doc: &mut pdfcraft_cos::Document) {
-    use pdfcraft_edit::{EditError, delete_graphic, page_graphics, resize_graphic};
+    use pdfcraft_edit::{EditError, delete_graphic, object_inventory, page_graphics, resize_graphic};
     for page in 0..64 {
+        // Exercise the mixed-object inventory on every existing page, even without graphics.
+        let _ = object_inventory(doc, page);
         let graphics = match page_graphics(doc, page) {
             Ok(graphics) => graphics,
             Err(EditError::NoSuchPage(_)) => break,
