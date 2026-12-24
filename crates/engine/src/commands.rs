@@ -527,11 +527,10 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
         // bit 5), which is what `export_data` checks, so the entry must not offer it otherwise.
         HasCommentsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.info.annotations.is_empty()),
         HasFieldsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.form.is_empty()),
-        // As `Edit::XfaToStatic` checks it: a dynamic form keeps only placeholder pages until it is
-        // laid out, so only a laid-out one has a static form to keep.
-        XfaForm => doc.is_some_and(|d| {
-            d.allows_modification() && (d.xfa.is_some() || (d.info.xfa == Some(pdfcraft_render::Xfa::Static) && !d.form.is_empty()))
-        }),
+        // The same check `Edit::XfaToStatic` makes: a dynamic form keeps only placeholder pages
+        // until it is laid out, so only a laid-out one, or a static form with fields, has a static
+        // form to keep. It reads `/NeedsRendering` in the AcroForm too, which the inspector doesn't.
+        XfaForm => doc.is_some_and(|d| d.allows_modification() && d.xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::strippable)),
         HasRedactions => doc.is_some_and(|d| d.allows_modification() && d.redaction_marks() > 0),
         Security => doc.is_some_and(|d| d.allows_security_change() || d.can_unlock()),
         ProtectedSecurity => doc.is_some_and(|d| (d.allows_security_change() || d.can_unlock()) && d.security_summary().is_some()),

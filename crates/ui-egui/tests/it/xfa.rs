@@ -538,14 +538,23 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
     assert_eq!(xfa(&h), None);
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().form.len(), fields);
 
-    // Neither an ordinary form nor a dynamic form with nothing laid out offers it, and each says why.
+    // An ordinary form, a dynamic form with nothing laid out and an XFA form without fields don't
+    // offer it, and each says why. The dynamic one has fields and asks to be rendered in its
+    // AcroForm, not its catalog: it opens as a static form, but the conversion would refuse it.
     let field = "<< /FT /Tx /T (name) /Rect [20 20 200 40] /Type /Annot /Subtype /Widget /P 3 0 R >>";
-    for bytes in [pdf("/AcroForm << /Fields [5 0 R] >>", "", &[field]), pdf("/AcroForm << /Fields [] /XFA 42 >>", "", &[])] {
+    for (bytes, why) in [
+        (pdf("/AcroForm << /Fields [5 0 R] >>", "", &[field]), "This document has no XFA form to convert"),
+        (
+            pdf("/AcroForm << /Fields [5 0 R] /XFA 42 /NeedsRendering true >>", "", &[field]),
+            "This dynamic XFA form wasn't laid out, so there is no static form to keep",
+        ),
+        (pdf("/AcroForm << /Fields [] /XFA 42 >>", "", &[]), "This XFA form has no form fields to keep"),
+    ] {
         let mut h = open(bytes);
         let before = h.state().session.get(h.state().views[0].id).unwrap().bytes.clone();
-        assert!(!h.execute("form.xfa_to_static"));
+        assert!(!h.execute("form.xfa_to_static"), "{why}");
         h.run_steps(2);
-        assert!(shown_notices(&h).iter().any(|t| t == "This document has no XFA form to convert"), "{:?}", shown_notices(&h));
+        assert!(shown_notices(&h).iter().any(|t| t == why), "{why}: {:?}", shown_notices(&h));
         assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().bytes, before);
     }
 }

@@ -399,11 +399,16 @@ impl PdfCraftApp {
         done
     }
 
-    /// Why Convert to a static form can't run on the front document: its security, or no XFA form
-    /// it could keep as a static one.
+    /// Why Convert to a static form can't run on the front document: its security, an XFA form
+    /// with nothing a static form could keep, or no XFA form at all.
     fn no_xfa_to_convert(&self) -> String {
-        match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
-            Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+        let doc = self.active_ids().and_then(|(_, id)| self.session.get(id));
+        match doc.map(|d| (d.allows_modification(), d.xfa_shape())) {
+            Some((false, _)) => tl!("The document's security settings don't allow this change").to_string(),
+            Some((_, Some(shape))) if shape.needs_rendering => {
+                tl!("This dynamic XFA form wasn't laid out, so there is no static form to keep").to_string()
+            }
+            Some((_, Some(_))) => tl!("This XFA form has no form fields to keep").to_string(),
             _ => tl!("This document has no XFA form to convert").to_string(),
         }
     }
