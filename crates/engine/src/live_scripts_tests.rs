@@ -366,3 +366,22 @@ fn a_script_refused_before_it_runs_keeps_the_pages_timers() {
     assert!(refused.error.is_some(), "the script is refused");
     assert_eq!(s.next_timer(id), Some(10.0), "and the interval still runs");
 }
+
+#[test]
+fn screen_annotation_scripts_keep_their_own_lifecycle_event_names() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] /AA << /O 6 0 R /C 6 0 R >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [20 50 100 90] /P 3 0 R /AA << /PO 6 0 R /PV 6 0 R /PC 6 0 R /PI 6 0 R >> >>".into(),
+        r#"<< /S /JavaScript /JS (console.println\(event.type + '/' + event.name + ':' + \(event.target === this\)\);) >>"#.into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("screen.pdf", None, Arc::new(bytes), None).unwrap();
+    let open = s.show_page(id, 0, 0.0);
+    assert_eq!(open.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["Page/Open:true", "Screen/Open:false", "Screen/InView:false"]);
+    assert!(s.show_page(id, 0, 1.0).is_empty());
+    let close = s.show_page(id, 1, 2.0);
+    assert_eq!(close.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["Screen/Close:false", "Screen/OutView:false", "Page/Close:true"]);
+}

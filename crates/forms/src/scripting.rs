@@ -643,6 +643,9 @@ pub enum PageEvent {
 /// the page's own action, or an annotation that isn't a field's).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageScript {
+    /// Screen annotations distinguish page entry and exit from visibility changes.
+    /// Other actions retain the enclosing Page event.
+    pub screen_event: Option<&'static str>,
     pub field: Option<String>,
     pub script: String,
 }
@@ -658,9 +661,9 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
     let page_obj = doc.get(page_ref);
     let Some(pd) = page_obj.as_dict() else { return Vec::new() };
-    let (own, keys): (&[u8], [&[u8]; 2]) = match event {
-        PageEvent::Open => (b"O", [b"PO", b"PV"]),
-        PageEvent::Close => (b"C", [b"PC", b"PI"]),
+    let (own, keys) = match event {
+        PageEvent::Open => (b"O", [(b"PO", "Open"), (b"PV", "InView")]),
+        PageEvent::Close => (b"C", [(b"PC", "Close"), (b"PI", "OutView")]),
     };
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
@@ -668,7 +671,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let own_script = |budget: &mut pdfcraft_cos::DecodeBudget| {
         let action = additional(pd).and_then(|aa| aa.get(own).cloned())?;
         let script = javascript(doc, &action, budget)?;
-        Some(PageScript { field: None, script })
+        Some(PageScript { screen_event: None, field: None, script })
     };
     if event == PageEvent::Open {
         out.extend(own_script(&mut budget));
@@ -682,11 +685,12 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
             Object::Ref(r) if ad.name(b"Subtype") == Some(b"Widget".as_slice()) => crate::qualified_name(doc, *r),
             _ => None,
         };
-        for k in keys {
+        let screen = ad.name(b"Subtype") == Some(b"Screen");
+        for (k, activity) in keys {
             if let Some(action) = aa.get(k)
                 && let Some(script) = javascript(doc, action, &mut budget)
             {
-                out.push(PageScript { field: field.clone(), script });
+                out.push(PageScript { screen_event: screen.then_some(activity), field: field.clone(), script });
             }
         }
     }
