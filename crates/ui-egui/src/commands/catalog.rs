@@ -196,9 +196,10 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     let mut state = CommandState::new().enabled(enabled).hint_alone(true);
     // A control bound to the command shows this title, else the catalog's English label; the menus translate the
     // same names themselves (#8960). The runtime keys a state by the command id alone, so a recent file's row is the
-    // one the parameterless Open Recent (the toolbar drawer's row) reads, and carries its title too. A document and a
-    // side panel keep the names their parameters give.
-    if command.params.is_null() || engine::command(&command.id).is_some() {
+    // one the parameterless Open Recent (the toolbar drawer's row) reads, and carries its title too. A document keeps the
+    // name its parameters give, and a side panel its own (each panel has an id of its own, `view.panel.<name>`, which
+    // names no command the title could come from).
+    if (command.params.is_null() && !menus::is_panel_command(&command.id)) || engine::command(&command.id).is_some() {
         state = state.title(title(app, &command.id));
     }
     if let Some(checked) = checked(app, command) {

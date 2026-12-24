@@ -157,19 +157,13 @@ fn command_bound_controls_are_in_the_interface_language() {
         set_current(Lang::EN);
         label
     };
-    let controls = [
-        ("view.select_tool", "Select"),
-        ("view.next_page", "Next page"),
-        ("tools.expand", "Expand all tools"),
-        ("tools.collapse", "Collapse all tools"),
-    ];
-    // A missing translation shows in English and is no failure.
-    if let Some((_, english)) = controls.iter().find(|(id, english)| german(id, english) == *english) {
-        eprintln!("skipping: German has no row for {english:?}");
-        return;
-    }
+    // A missing translation shows in English and is no failure: only that control's check is skipped.
     let in_german = |h: &Harness<'static, PdfCraftApp>, id: &str, english: &str| {
         let label = german(id, english);
+        if label == english {
+            eprintln!("skipping {english:?}: German has no row for it");
+            return;
+        }
         assert!(h.query_all_by_role_and_label(Role::Button, &label).next().is_some(), "a {label:?} button");
         assert!(h.query_all_by_role_and_label(Role::Button, english).next().is_none(), "the {english:?} button is in English");
     };
@@ -197,10 +191,10 @@ fn the_drawer_s_open_recent_row_is_in_the_interface_language_with_recent_files()
     set_current(de);
     let open_recent = menu_label("file.open_recent", "Open Recent");
     set_current(Lang::EN);
-    // A missing translation shows in English and is no failure.
-    if open_recent == "Open Recent" {
-        eprintln!("skipping: German has no row for \"Open Recent\"");
-        return;
+    // A missing translation shows in English and is no failure: only the check that the row isn't in English is skipped.
+    let translated = open_recent != "Open Recent";
+    if !translated {
+        eprintln!("German has no row for \"Open Recent\": the check that the row isn't in English is skipped");
     }
     let mut h = harness(|app| {
         app.recent.extend(["first.pdf", "second.pdf"].map(|name| pdfcraft_ui_egui::RecentFile {
@@ -225,7 +219,9 @@ fn the_drawer_s_open_recent_row_is_in_the_interface_language_with_recent_files()
     search(&h).expect("the drawer's search field").type_text("Open Recent");
     h.run_steps(3);
     assert!(h.query_all_by_role_and_label(Role::ListItem, &open_recent).next().is_some(), "the drawer's {open_recent:?} row");
-    assert!(h.query_all_by_role_and_label(Role::ListItem, "Open Recent").next().is_none(), "the drawer's Open Recent row is in English");
+    if translated {
+        assert!(h.query_all_by_role_and_label(Role::ListItem, "Open Recent").next().is_none(), "the drawer's Open Recent row is in English");
+    }
     h.get_by_label(tr(de, "Edit toolbar")).click();
     h.run_steps(3);
     let file = tr(de, "File");
