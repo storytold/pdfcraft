@@ -10,13 +10,32 @@ const DROPPED_NAME: &str = "dropped.pdf";
 #[cfg(not(target_arch = "wasm32"))]
 const COMBINE_ACTION: &str = "combine";
 
-/// Raises the window for an open request from the OS.
-fn bring_to_front(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-}
-
 impl PdfCraftApp {
+    /// Raises the window for an open request from the OS. On Windows the app's own
+    /// `raise_window` does it where it can, since the focus command has winit
+    /// press Left Alt for the whole system, which fires other programs' shortcuts (#10340).
+    fn bring_to_front(&mut self, ctx: &egui::Context) {
+        self.bring_viewport_to_front(ctx, ctx.viewport_id());
+    }
+
+    pub(crate) fn bring_viewport_to_front(&mut self, ctx: &egui::Context, viewport: egui::ViewportId) {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        #[cfg(target_os = "windows")]
+        {
+            let raised = if viewport == egui::ViewportId::ROOT {
+                self.raise_window.as_mut().is_some_and(|raise| raise())
+            } else {
+                let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+                self.raise_document_window.is_some_and(|raise| host.native_window_handle(viewport).is_some_and(|hwnd| raise(hwnd.get())))
+            };
+            if !raised {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+    }
+
     /// Opens what the file intake holds, batch by batch in arrival order: another launch's paths
     /// like File ▸ Open, its `combine` files in the Combine files tab, bytes as a new tab (see
     /// [`Self::open_startup_files`]), drops as [`Self::open_dropped`]. A batch from the OS brings
@@ -33,7 +52,7 @@ impl PdfCraftApp {
                     }
                     #[cfg(target_arch = "wasm32")]
                     drop(paths);
-                    bring_to_front(ctx);
+                    self.bring_to_front(ctx);
                 }
                 Intake::OpenFor { paths, action } => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -49,7 +68,7 @@ impl PdfCraftApp {
                     }
                     #[cfg(target_arch = "wasm32")]
                     drop((paths, action));
-                    bring_to_front(ctx);
+                    self.bring_to_front(ctx);
                 }
                 Intake::Quit => {
                     self.request_quit(ctx);

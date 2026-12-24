@@ -3,7 +3,7 @@
 //! hit priority ranks them against each other and the press machine holds each press to its release. The tool host
 //! shown after it takes every press no part took.
 
-use craft::behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Input, Intent, Metrics, NavMove, PartKey, PartRef, PressPhase, Sense};
+use craft::behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Input, Intent, Metrics, MoveMods, NavMove, PartKey, PartRef, PressPhase, Sense};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::contract::{
     Common, Component, Cx, Focus as _, MeasureCx, NoValue, Outcome, PartsCx, Pointer as _, Props as _, Role, TooltipAt, TooltipSpec, TooltipWhen,
@@ -259,7 +259,8 @@ impl PagePart {
         self
     }
 
-    /// The part is a Tab stop, in the order the parts are given (a form's fields in the PDF's tab order).
+    /// The part is a Tab stop, in the order the parts are given (the links a click follows, then a form's fields in
+    /// the PDF's tab order).
     #[must_use]
     pub(crate) fn focusable(mut self) -> Self {
         self.focusable = true;
@@ -328,10 +329,18 @@ pub(crate) struct PagePartsOutput {
     pub(crate) key: Option<(Owner, Intent)>,
     /// Tab (`true`) or Shift+Tab (`false`) pressed while a focusable field part held focus.
     pub(crate) tab: Option<(Owner, bool)>,
+    /// A link part activated from the keyboard (Enter on its Tab stop), and its page: it acts as a click on it would.
+    pub(crate) activated: Option<(Owner, usize)>,
     /// The part under the pointer this pass, and its page.
     pub(crate) hovered: Option<(Owner, usize)>,
     /// The part focus arrived on this pass (Tab, a focus request or a click): a form field opens on it.
     pub(crate) focused: Option<(Owner, usize)>,
+    /// The part focus arrived on by the keyboard or a focus request this pass, not by a press: a link under the Link tool
+    /// is selected on it.
+    pub(crate) focused_by_key: Option<(Owner, usize)>,
+    /// An arrow a focused link was given: the page view reads its arrows only while the page or nothing holds the focus,
+    /// so the page scrolls or turns by it as the canvas does.
+    pub(crate) arrow: Option<(NavMove, MoveMods)>,
 }
 
 impl Outcome for PagePartsOutput {
@@ -362,8 +371,11 @@ struct Report {
     context: Option<egui::Pos2>,
     key: Option<(Owner, Intent)>,
     tab: Option<(Owner, bool)>,
+    activated: Option<(Owner, usize)>,
     hovered: Option<(Owner, usize)>,
     focused: Option<(Owner, usize)>,
+    focused_by_key: Option<(Owner, usize)>,
+    arrow: Option<(NavMove, MoveMods)>,
 }
 
 impl<'a> PageParts<'a> {
@@ -453,7 +465,7 @@ impl Component for PageParts<'_> {
             if part.focusable {
                 builder.focusable();
             } else {
-                builder.pointer_only("the comments, links and fields panels and the selected object's commands reach page content");
+                builder.pointer_only("the comments and fields panels and the selected object's commands reach page content");
             }
         }
     }
@@ -465,10 +477,13 @@ impl Component for PageParts<'_> {
         // focus follows the session's moves by key (a radio group's arrows, Tab from a box) while the pages hold it,
         // unless it arrived on a part in this pass (Tab, a request), which the session follows instead.
         let arrived = cx.focus_arrived();
-        let pressed_stop = self.parts.iter().filter(|part| part.focusable).find_map(|part| {
-            let at = part.owner.part_ref(part.page)?;
-            cx.part_if_declared(at).is_some_and(|result| matches!(result.press.phase, PressPhase::Down { .. })).then_some(at)
-        });
+        // A link takes no key focus from a press: it has no key to go on with but Enter, and the press's own focus
+        // request would read as the keyboard's arrival, which selects the link under the Link tool.
+        let pressed_stop =
+            self.parts.iter().filter(|part| part.focusable && !matches!(part.owner, Owner::Link { .. } | Owner::TextLink { .. })).find_map(|part| {
+                let at = part.owner.part_ref(part.page)?;
+                cx.part_if_declared(at).is_some_and(|result| matches!(result.press.phase, PressPhase::Down { .. })).then_some(at)
+            });
         if let Some(at) = pressed_stop {
             cx.focus_part(at);
         } else if let Some(owner) = self.focus
@@ -502,7 +517,14 @@ impl Component for PageParts<'_> {
                     .filter(|owner| matches!(owner, Owner::Field { .. }))
                     .map(|owner| (cx.active_part(), owner))
             });
-        if let Some((active, owner)) = field_owner {
+        // A focused link takes Enter alone: Tab goes on to the next stop in the order the parts are given, and the
+        // arrows are the page view's.
+        if let Some((Some(active), owner @ (Owner::Link { .. } | Owner::TextLink { .. }))) = field_owner {
+            if cx.part_activated(active) == Some(FireSource::Key) {
+                self.report.activated = self.part_named(active).map(|part| (owner, part.page));
+            }
+            self.report.arrow = cx.intents().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward));
+        } else if let Some((active, owner)) = field_owner {
             cx.claim(TAB);
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(TAB) {
@@ -518,10 +540,13 @@ impl Component for PageParts<'_> {
         if let Some(arrived) = cx.focus_arrived() {
             self.report.focused = self.part_named(arrived).map(|part| (part.owner, part.page));
         }
+        if let Some(arrived) = cx.focus_arrived_by_key() {
+            self.report.focused_by_key = self.part_named(arrived).map(|part| (part.owner, part.page));
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PagePartsOutput {
-        let Report { press, context, key, tab, hovered, focused } = self.report;
-        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, hovered, focused }
+        let Report { press, context, key, tab, activated, hovered, focused, focused_by_key, arrow } = self.report;
+        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, activated, hovered, focused, focused_by_key, arrow }
     }
 }

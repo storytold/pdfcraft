@@ -208,7 +208,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     });
     let a = &mut d.new_action;
     if a.kind == 0 {
-        code_row(ui, "action-text", tl!("Script:"), &mut a.text, 3);
+        code_row(ui, "action-text", tl!("Script:"), &mut a.text, 3, SCRIPT_LINES);
     } else {
         let hint = match a.kind {
             1 => "https://…",
@@ -371,8 +371,8 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     }
 }
 
-/// The most lines the script box grows to before its text scrolls inside it: about the 180 points production's box
-/// stopped at. Without it a long script would grow the box past what any layout can show.
+/// The most lines a script box (Calculate's custom script, an Actions script) grows to before its text scrolls
+/// inside it: about the 180 points production's box stopped at. Without it a long script would grow the box past what any layout can show.
 const SCRIPT_LINES: usize = 10;
 
 /// The custom calculation script's box, with the 256 KiB rule on what it edits.
@@ -384,7 +384,7 @@ fn custom_script(ui: &mut egui::Ui, js: &mut String, refused: &mut bool) {
         let note_text =
             crate::i18n::fmt(tl!("This script is too long to edit here ({kib} KiB); its start is shown. It is kept as it is."), &[("kib", &kib)]);
         let start = js.get(..js.floor_char_boundary(MAX_EDITED_SCRIPT)).unwrap_or_default().to_string();
-        Field::new(label).id_salt("calc-script").help(Help::Text(note_text.into())).show(ui, |ui, _| {
+        Field::new(label).id_salt("calc-script").layout(FieldLayout::Above).help(Help::Text(note_text.into())).show(ui, |ui, _| {
             TextField::new(label, Bind::given(start.clone())).lines(6).max_lines(SCRIPT_LINES).mono().read_only(true).show(ui);
         });
         return;
@@ -394,7 +394,7 @@ fn custom_script(ui: &mut egui::Ui, js: &mut String, refused: &mut bool) {
     // engine's is, so `TextField::limit`, which counts characters, is not used.
     // The refusal is the box's help line, under it and in its description, until an edit is taken.
     let mut draft = js.clone();
-    let mut field = Field::new(label).id_salt("calc-script");
+    let mut field = Field::new(label).id_salt("calc-script").layout(FieldLayout::Above);
     if *refused {
         field = field.help(Help::Status(Tone::Bad, tl!("A script edited here can be at most 256 KiB long; that change wasn't made.").into()));
     }

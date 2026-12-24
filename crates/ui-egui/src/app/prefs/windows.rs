@@ -44,10 +44,14 @@ impl PdfCraftApp {
             title_bar_choice, theme_preference, scroll_speed, invert_middle_drag, animation_effects, ui_scale,
             default_mode, view_defaults, combine_view, combine_zoom, organize_zoom, full_screen_fill,
             full_screen_escape_exits, units, show_page_boxes, always_default_view, show_page_edge_shadows,
-            show_rulers, show_secured_notice, text_links, show_form_field_reminder, highlight_fields,
+            show_rulers, show_secured_notice, show_signature_badges, text_links, show_form_field_reminder, highlight_fields,
+            custom_reading_colors, reduce_quality,
             flatten_fill_sign_on_save, ask_to_lock_signatures, fill_text_size, fill_text_color, fill_text_default,
             recent_limit, recent_view, recent_sort,
         );
+        if self.selection_footer_percent != source.selection_footer_percent {
+            self.set_selection_footer_percent(source.selection_footer_percent);
+        }
         update(&mut self.language, &source.language);
         update(&mut self.hotbar.tools, &source.hotbar.tools);
         update(&mut self.pinned_tools, &source.pinned_tools);
@@ -107,9 +111,10 @@ impl PdfCraftApp {
         );
         let (current, other) = (&mut self.print_draft, &source.print_draft);
         copy_fields!(current, other;
-            paper_overridden, duplex, collate, custom_scale, size, content, binding, as_image, grayscale, dpi,
+            duplex, collate, custom_scale, size, content, binding,
         );
         update(&mut current.setups, &other.setups);
         current.sync_paper(other);
+        self.apply_raster_preferences(&source.raster_preferences());
     }
 }
