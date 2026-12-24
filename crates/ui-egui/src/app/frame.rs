@@ -8,11 +8,7 @@ impl PdfCraftApp {
     /// the runtime hands over what it gathered since the last frame (the commands fired) and takes this frame's root values,
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
-    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // The find bar's field takes the first Escape to clear itself, and the runtime drops the event before
-        // the bar is drawn. Note it here, ahead of both, so the bar can close in the same press (#9254).
-        let escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
-        crate::canvas::note_escape(ctx, escape);
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
         // The toolkit gives the undecorated window its caption back whenever it changes the window's flags (maximize,
         // restore, ...): take it off again before the frame is laid out.
         #[cfg(target_os = "windows")]
@@ -43,7 +39,7 @@ impl PdfCraftApp {
             FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
         });
         #[cfg(target_arch = "wasm32")]
-        self.prepare_browser_drop(raw);
+        self.prepare_browser_drop(_raw);
         self.last_frame_active = self.active_ids().map(|(_, id)| id);
     }
 
