@@ -9,13 +9,18 @@
 //! usually in before a drag starts. Until both pictures are in, neither is shown: the comment
 //! stays where it was, only its frame moves, and it never shows twice.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use craft::host::queue::{JobQueue, Priority, QueueOptions};
+use craft::host::{Jobs, Wake};
 use craft::pages::ui::{PageRevision, PlacedPage};
 use craft::review::AnnotationEdit;
 use craft::ui::primitives::Draw;
 use craft::ui::primitives::textures::{CachedTexture, Revision, TextureState, TextureStore, TextureStoreOptions, fit_rect};
 use egui::{Pos2, Rect};
-use pdfcraft_engine::{CommentShape, Document, Edit, ShapeChange};
-use pdfcraft_render::{RenderPool, RenderRequest, RenderWarning, RenderedPage, device_pixels};
+use pdfcraft_engine::{CommentShape, CommentUnder, Document, Edit, ShapeChange};
+use pdfcraft_render::{RenderRequest, RenderWarning, RenderedPage, device_pixels};
 
 use super::PageXform;
 use super::signature_drag::{SignatureDrag, stamp_tile};
@@ -52,53 +57,42 @@ struct Tile {
     norm: [f32; 4],
 }
 
-/// A picture rendered by tiles on a worker.
+/// A tile and what its job made of it: the picture, or `None` where the comment can't be left out.
+type TileDone = (Tile, Option<egui::ColorImage>);
+
+/// The jobs that render the page under a comment, by the picture they are for.
+type TileQueue = JobQueue<StoreKey, TileDone>;
+
+/// A picture of the page without a comment, rendered by tiles on a worker.
 #[derive(Default)]
 struct Rendered {
-    renderer: Option<RenderPool>,
+    /// What renders it (`None` for a comment that can't be left out).
+    source: Option<CommentUnder>,
     asked: Option<Tile>,
     pixels: Option<(CachedTexture, Tile)>,
+    /// The asked tile couldn't be made: it isn't asked again, and the page shows the comment as it is.
     failed: bool,
 }
 
 impl Rendered {
-    /// Ask its renderer for `tile`, unless it is the one asked already.
-    fn ask(&mut self, tile: Tile) {
+    /// Asks a worker for `tile`, stored under `key` once it is rendered, unless it is the one asked already.
+    fn ask(&mut self, tile: Tile, key: StoreKey, queue: &TileQueue, priority: Priority) {
         if self.asked == Some(tile) {
             return;
         }
-        let Some(r) = &self.renderer else { return };
-        r.set_queue(vec![tile.request]);
+        let Some(source) = self.source.clone() else { return };
         self.asked = Some(tile);
+        self.failed = false;
+        queue.submit(key, priority, move |_| (tile, source.render(tile.request).and_then(whole)));
     }
 
-    /// Takes the asked tile in when it is rendered, stored under `key`. `true` while it is on its way.
-    fn receive(&mut self, ctx: &egui::Context, key: StoreKey) -> bool {
-        let (Some(renderer), Some(tile)) = (&self.renderer, self.asked) else { return false };
-        if self.pixels.is_some_and(|(_, had)| had == tile) {
-            return false;
-        }
-        match renderer.try_recv() {
-            Some(out) if out.request == tile.request => {
-                match whole(out) {
-                    Some(image) => self.pixels = Some((cover_store(ctx).put(ctx, key, Revision::new(tile.request.tag), image), tile)),
-                    None => self.failed = true,
-                }
-                false
-            }
-            _ => true,
-        }
-    }
-
-    /// Renders `tile` in this pass, with `inline` (a renderer that renders when asked), unless it is
-    /// in: for a picture the page can't be shown without any longer.
-    fn now(&mut self, ctx: &egui::Context, key: StoreKey, tile: Tile, inline: Option<RenderPool>) {
-        if self.pixels.is_some_and(|(_, had)| had == tile) {
+    /// Takes in the asked tile when its job finished in this pass.
+    fn receive(&mut self, ctx: &egui::Context, key: StoreKey, finished: &mut HashMap<StoreKey, TileDone>) {
+        let Some((tile, image)) = finished.remove(&key) else { return };
+        if self.asked != Some(tile) {
             return;
         }
-        let Some(inline) = inline else { return };
-        inline.set_queue(vec![tile.request]);
-        match inline.try_recv().filter(|out| out.request == tile.request).and_then(whole) {
+        match image {
             Some(image) => self.pixels = Some((cover_store(ctx).put(ctx, key, Revision::new(tile.request.tag), image), tile)),
             None => self.failed = true,
         }
@@ -110,8 +104,8 @@ impl Rendered {
 struct Place {
     /// Its box there (user space, as it is drawn).
     rect: [f32; 4],
-    /// The page's revision that has it there.
-    revision: PageRevision,
+    /// The page's revision that has it there, once the change that puts it there is applied.
+    revision: Option<PageRevision>,
     /// The page without the comment, under that box.
     under: Rendered,
 }
@@ -123,6 +117,9 @@ fn whole(out: RenderedPage) -> Option<egui::ColorImage> {
     let ok = out.error.is_none() && (out.width, out.height) == (t.w, t.h) && !out.warnings.contains(&RenderWarning::ContentTruncated);
     ok.then(|| crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba))
 }
+
+/// The comment rendered with a change, and that change; no texture for a comment wholly off its page.
+type GoingPicture = (Option<(CachedTexture, Tile)>, ShapeChange);
 
 /// The comment as it is going to be.
 struct Going {
@@ -136,7 +133,9 @@ struct Going {
     /// The comment rendered with a change, and that change: the picture is only shown for the
     /// change in hand, so it is never where the pointer was a frame ago. No texture for a comment
     /// moved wholly off its page: nothing of it shows.
-    picture: Option<(Option<(CachedTexture, Tile)>, ShapeChange)>,
+    picture: Option<GoingPicture>,
+    /// The box the picture shows the comment in (user space).
+    drawn: Option<[f32; 4]>,
 }
 
 /// One comment's preview: from when it is selected or pointed at, through its change, until the
@@ -168,6 +167,8 @@ struct Preview {
     changing: bool,
     /// The change was applied: the pictures stay until the page's raster is of this edit.
     settling: bool,
+    /// A comment was added since the page under it was rendered, so that picture may lack it.
+    added: bool,
     /// Laid over the page in this pass: the page and the screen rectangle the raster fills.
     shown: Option<(usize, Rect)>,
     /// Pictures dropped where no context was at hand, freed by the next pass.
@@ -186,6 +187,8 @@ pub(crate) struct CommentCover {
     settling: Vec<Preview>,
     /// Pictures of previews dropped where no context was at hand, freed by the next pass.
     retired: Vec<StoreKey>,
+    /// Renders the pages under the comments, made with the first pass.
+    queue: Option<TileQueue>,
 }
 
 /// What the cover needs to know about the page view in one pass.
@@ -202,6 +205,9 @@ pub(crate) struct CoverCx<'a> {
     pub shown: bool,
     /// The comment under the pointer, whose tile is rendered ahead of a press when none is selected.
     pub hovered: Option<(usize, usize)>,
+    /// The app's workers, and what wakes the window when a tile is rendered.
+    pub jobs: &'a Arc<dyn Jobs>,
+    pub wake: &'a Wake,
 }
 
 /// The comment an engine edit moves, resizes or reshapes, and how.
@@ -212,6 +218,16 @@ fn change_of(edit: &Edit) -> Option<((usize, usize), ShapeChange)> {
         Edit::ReshapeAnnotation { page, index, points } => Some(((*page, *index), ShapeChange::Reshape { points: points.clone() })),
         Edit::Batch { edits, .. } => edits.first().and_then(change_of),
         _ => None,
+    }
+}
+
+/// Whether `edit` leaves every comment where it is and how it is numbered: it adds comments, after
+/// the others, or changes the text of one (a comment card posted as another comment is let go).
+fn only_adds(edit: &Edit) -> bool {
+    match edit {
+        Edit::AddAnnotation(_) | Edit::ReplyToAnnotation { .. } | Edit::SetAnnotationContents { .. } | Edit::ReplaceText { .. } => true,
+        Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(only_adds),
+        _ => false,
     }
 }
 
@@ -256,19 +272,34 @@ impl CommentCover {
                 self.retired.extend(was.dropped());
             }
         }
+        let queue = self.queue.get_or_insert_with(|| {
+            // A few at once: the page under where a comment was and under where it went are asked
+            // close together, and each starts as soon as it is asked, ahead of the page's own redraw.
+            JobQueue::new(cx.jobs.clone(), cx.wake.clone(), QueueOptions { name: "comment-cover", lanes: 3, ..QueueOptions::default() })
+        });
+        let mut finished = HashMap::new();
+        while let Some(done) = queue.try_recv() {
+            finished.insert(done.key, done.result);
+        }
         for preview in &mut self.settling {
-            preview.prepare(ctx, cx);
+            preview.prepare(ctx, cx, queue, &mut finished);
         }
         let (kept, done): (Vec<Preview>, Vec<Preview>) = std::mem::take(&mut self.settling).into_iter().partition(|p| p.settling);
         self.retired.extend(done.into_iter().flat_map(Preview::dropped));
         self.settling = kept;
-        self.active.prepare(ctx, cx);
+        self.active.prepare(ctx, cx, queue, &mut finished);
     }
 
     /// An edit was applied. The comment's own change keeps its preview until the page is drawn
-    /// with it; another comment's move, resize or reshape leaves the others as they are; any other
-    /// edit ends them.
+    /// with it; another comment's move, resize or reshape, and a comment added, leave the others as
+    /// they are; any other edit ends them.
     pub fn committed(&mut self, edit: &Edit, generation: u64) {
+        if only_adds(edit) {
+            for preview in self.settling.iter_mut().chain([&mut self.active]) {
+                preview.added_to(generation);
+            }
+            return;
+        }
         let moved = change_of(edit).map(|(at, _)| at);
         for preview in &mut self.settling {
             match preview.key.as_mut() {
@@ -291,6 +322,11 @@ impl CommentCover {
         self.settling.iter().chain([&self.active]).filter_map(Preview::drawing).collect()
     }
 
+    /// Whether the comment is laid over its page in this pass, where it goes.
+    pub fn shows(&self, comment: (usize, usize)) -> bool {
+        self.settling.iter().chain([&self.active]).any(|p| p.shown.is_some() && p.comment() == Some(comment))
+    }
+
     /// Lays the previews' pictures over the page `placed`.
     pub fn paint(&self, draw: &Draw<'_>, xf: &PageXform, placed: &PlacedPage) {
         for preview in self.settling.iter().chain([&self.active]) {
@@ -311,10 +347,19 @@ impl Preview {
         std::mem::take(&mut self.retired)
     }
 
-    fn prepare(&mut self, ctx: &egui::Context, cx: &CoverCx<'_>) {
+    fn prepare(&mut self, ctx: &egui::Context, cx: &CoverCx<'_>, queue: &TileQueue, finished: &mut HashMap<StoreKey, TileDone>) {
         self.forget_retired(ctx);
         self.shown = None;
-        let generation = cx.doc.edit_generation();
+        // Tiles finished since the last pass, before anything is decided on what is in.
+        self.under.receive(ctx, (self.serial, Picture::Under), finished);
+        for (n, place) in self.later.iter_mut().enumerate() {
+            place.under.receive(ctx, (self.serial, Picture::Later(n)), finished);
+        }
+        // Saving leaves the pictures as they are; reading colours or hidden comments make them out of date.
+        if self.under.source.as_ref().is_some_and(|source| !source.displays_as(cx.doc)) {
+            self.reset();
+        }
+        let generation = cx.doc.content_generation();
         let drawn = |page: usize, index: usize| cx.drag.contains(page, index);
         // The change in flight, as the edit it makes; a move back to where it started is still a
         // move (by nothing), so the comment stays in the preview's hands for the whole drag.
@@ -342,8 +387,10 @@ impl Preview {
                             .iter()
                             .any(|p| p.page == page && matches!(p.picture, TextureState::Ready(_)) && p.picture_revision == Some((cx.revision)(page)))
             });
-            if settled {
+            if settled && self.key.is_some_and(|(g, ..)| g == generation) {
                 self.settled(generation);
+            } else if settled {
+                self.reset();
             } else if let Some(((page, index), change)) = changing.clone().filter(|(at, _)| self.key.is_some_and(|(_, p, i)| (p, i) == *at)) {
                 // Changed again after its change was applied: the change in flight is made from
                 // where the document has it now, so the comment alone is taken from there again.
@@ -353,7 +400,7 @@ impl Preview {
                 {
                     self.going = match cx.doc.comment_shape(page, index) {
                         Ok(Some(shape)) => {
-                            Some(Going { shape, base: a.shown_rect(p.rotation), generation, change: ShapeChange::None, picture: None })
+                            Some(Going { shape, base: a.shown_rect(p.rotation), generation, change: ShapeChange::None, picture: None, drawn: None })
                         }
                         _ => None,
                     };
@@ -379,7 +426,7 @@ impl Preview {
                 .or_else(|| cx.comments.primary().filter(usable))
                 .or_else(|| kept.filter(usable));
             let key = target.map(|(page, index)| (generation, page, index));
-            if self.key != key {
+            if self.key != key || self.added && changing.is_none() {
                 self.reset();
                 self.key = key;
                 self.serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -388,7 +435,7 @@ impl Preview {
                         (cx.doc.info.pages.get(page), cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)))
                 {
                     self.from = Some(a.shown_rect(p.rotation));
-                    self.under.renderer = cx.doc.page_without_comment(page, index, false);
+                    self.under.source = cx.doc.comment_under(page, index);
                 }
             }
             // Classified against this comment's box, now that `from` is its.
@@ -396,11 +443,11 @@ impl Preview {
             self.changing = change.is_some();
             // Made once per change: it copies the document.
             if let (Some(change), Some((_, page, index))) = (change, self.key) {
-                if self.going.is_none() && !self.no_shape && self.under.renderer.is_some() {
+                if self.going.is_none() && !self.no_shape && self.under.source.is_some() {
                     match cx.doc.comment_shape(page, index) {
                         Ok(Some(shape)) => {
                             let base = self.from.unwrap_or_default();
-                            self.going = Some(Going { shape, base, generation, change: ShapeChange::None, picture: None });
+                            self.going = Some(Going { shape, base, generation, change: ShapeChange::None, picture: None, drawn: None });
                         }
                         _ => self.no_shape = true,
                     }
@@ -418,33 +465,45 @@ impl Preview {
         if let Some((tile, _)) = tile_for(ctx, p, from, placed)
             && (!self.settling || self.under.pixels.is_none())
         {
-            self.under.ask(tile);
-            if self.under.receive(ctx, (serial, Picture::Under)) {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            }
+            // First: the page shows the comment there until it is drawn again.
+            self.under.ask(tile, (serial, Picture::Under), queue, Priority::VISIBLE);
         }
         if let Some(seen) = placed.picture_revision.filter(|_| matches!(placed.picture, TextureState::Ready(_))) {
             self.seen = Some(seen);
         }
-        // An applied change of it puts it at a new place in the next raster of the page: the page
-        // under that place is asked for at once, well ahead of that raster.
+        // Let go, the comment is going to a new place in the next raster of the page: the page under
+        // that place is asked for at once, from the page without the comment, before the change is
+        // even applied and well ahead of that raster.
+        let released = cx.pending.and_then(change_of).is_some_and(|(at, _)| at == (page, index));
+        if released
+            && let Some(rect) = self.going.as_ref().and_then(|g| g.drawn)
+            && self.later.last().is_none_or(|l| l.revision.is_some() || differs(l.rect, rect))
+            && differs(self.later.last().map_or(from, |l| l.rect), rect)
+        {
+            let under = Rendered { source: self.under.source.clone(), ..Rendered::default() };
+            self.later.push(Place { rect, revision: None, under });
+        }
+        // Applied, the raster of the page's revision now has it at its new place: the place let go
+        // at, or, where the document put it elsewhere, a place of its own.
         if self.settling
+            && !released
             && self.key.is_some_and(|(g, ..)| g == generation)
             && let Some(a) = cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))
         {
             let rect = a.shown_rect(p.rotation);
-            let last = self.later.last().map_or(from, |l| l.rect);
-            if rect.iter().zip(last).any(|(a, b)| (a - b).abs() > 0.01) {
-                let under = Rendered { renderer: cx.doc.page_without_comment(page, index, false), ..Rendered::default() };
-                self.later.push(Place { rect, revision: (cx.revision)(page), under });
+            let revision = Some((cx.revision)(page));
+            let added = std::mem::take(&mut self.added);
+            if let Some(last) = self.later.last_mut().filter(|l| !added && l.revision.is_none() && !differs(l.rect, rect)) {
+                last.revision = revision;
+            } else if added || !self.later.iter().any(|l| l.revision == revision && !differs(l.rect, rect)) {
+                // Also once a comment was added: the page under it is rendered again, with that one.
+                let under = Rendered { source: cx.doc.comment_under(page, index), ..Rendered::default() };
+                self.later.push(Place { rect, revision, under });
             }
         }
         for (n, place) in self.later.iter_mut().enumerate() {
             if let Some((tile, _)) = tile_for(ctx, p, place.rect, placed) {
-                place.under.ask(tile);
-                if place.under.receive(ctx, (serial, Picture::Later(n))) {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                }
+                place.under.ask(tile, (serial, Picture::Later(n)), queue, Priority::NEAR);
             }
         }
         // The comment as it goes, rendered in this pass for the change in hand: the frame the
@@ -454,32 +513,20 @@ impl Preview {
             && going.picture.as_ref().is_none_or(|(_, had)| *had != going.change)
         {
             let annotation = cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index));
-            going.picture = render_going(ctx, going, serial, p, placed, annotation);
+            let made = render_going(ctx, going, serial, p, placed, annotation);
+            going.drawn = made.as_ref().map(|(_, rect)| *rect);
+            going.picture = made.map(|(picture, _)| picture);
         }
         // The place the page's raster has the comment at: where it was, or where a change the
-        // raster is drawn with left it. Once a change is applied the page under that place must
-        // be laid there, or the raster shows the comment there too: rendered now if not yet in.
+        // raster is drawn with left it. The page under that place must be laid there, or the raster
+        // shows the comment there too: until it is rendered, the preview isn't shown, and the
+        // comment shows once, where the page has it.
         let current_revision = (cx.revision)(page);
         let at = self
             .later
             .iter()
-            .rposition(|l| Some(l.revision) == self.seen)
+            .rposition(|l| l.revision.is_some() && l.revision == self.seen)
             .or_else(|| (self.seen == Some(current_revision)).then(|| self.later.len().checked_sub(1)).flatten());
-        if self.settling {
-            let (rect, picture) = match at {
-                Some(n) => (self.later[n].rect, Picture::Later(n)),
-                None => (from, Picture::Under),
-            };
-            let needed = match at {
-                Some(n) => &mut self.later[n].under,
-                None => &mut self.under,
-            };
-            if needed.pixels.is_none()
-                && let Some((tile, _)) = tile_for(ctx, p, rect, placed)
-            {
-                needed.now(ctx, (serial, picture), tile, cx.doc.page_without_comment(page, index, true));
-            }
-        }
         let covered = match at {
             Some(n) => self.later[n].under.pixels.is_some(),
             None => self.under.pixels.is_some(),
@@ -513,11 +560,24 @@ impl Preview {
     /// with it, also when they are still on their way; any other edit ends them.
     fn committed(&mut self, edit: &Edit, generation: u64) {
         let own = change_of(edit).is_some_and(|(at, _)| self.key.is_some_and(|(_, p, i)| (p, i) == at));
-        let ready = self.under.renderer.is_some() && !self.under.failed && self.going.is_some();
+        let ready = self.under.source.is_some() && !self.under.failed && self.going.is_some();
         match &mut self.key {
             Some(key) if own && self.changing && ready => {
                 key.0 = generation;
                 self.settling = true;
+            }
+            _ => self.reset(),
+        }
+    }
+
+    /// An edit that only adds ([`only_adds`]) was applied: a comment being changed, or changed and
+    /// not yet drawn by its page, keeps its pictures. One only pointed at or selected has its page
+    /// rendered again, with what was added.
+    fn added_to(&mut self, generation: u64) {
+        match &mut self.key {
+            Some(key) if self.changing || self.settling => {
+                key.0 = generation;
+                self.added = true;
             }
             _ => self.reset(),
         }
@@ -573,7 +633,7 @@ impl Preview {
     /// change left the comment, rendered while the page caught up: the comment's next change is
     /// covered from its first frame with it, rather than waiting for it to be rendered again.
     fn settled(&mut self, generation: u64) {
-        let last = self.later.len().checked_sub(1).filter(|n| self.later[*n].under.pixels.is_some());
+        let last = self.later.len().checked_sub(1).filter(|n| !self.added && self.later[*n].under.pixels.is_some());
         let (Some(n), Some((_, page, index))) = (last, self.key) else {
             self.reset();
             return;
@@ -602,6 +662,11 @@ impl Preview {
     }
 }
 
+/// Whether two boxes (user space) are apart by more than a rounding.
+fn differs(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.25)
+}
+
 /// The comment of `going` with its change in hand, rendered now on the page raster's grid, stored
 /// under `serial`. `None` when that change can't be made (a box dragged smaller than a comment can
 /// be): the page then shows the comment as it is, until the pointer makes a change that can.
@@ -612,7 +677,7 @@ fn render_going(
     p: &pdfcraft_render::PageInfo,
     placed: &PlacedPage,
     annotation: Option<&pdfcraft_render::Annotation>,
-) -> Option<(Option<(CachedTexture, Tile)>, ShapeChange)> {
+) -> Option<(GoingPicture, [f32; 4])> {
     let (bytes, rect) = going.shape.with(&going.change).ok()?;
     // The box it is drawn in: a comment kept upright on a turned page isn't drawn in its /Rect.
     let rect = match (&going.change, annotation) {
@@ -628,13 +693,13 @@ fn render_going(
     let [a, b] = [p.user_to_view(rect[0], rect[1]), p.user_to_view(rect[2], rect[3])];
     let (x0, y0, x1, y1) = (a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
     if x1 <= 0.0 || y1 <= 0.0 || x0 >= p.width || y0 >= p.height {
-        return Some((None, going.change.clone()));
+        return Some(((None, going.change.clone()), rect));
     }
     let (mut tile, _) = tile_for(ctx, p, rect, placed)?;
     tile.request.page = 0;
     let image = whole(going.shape.render(bytes, tile.request))?;
     let texture = cover_store(ctx).put(ctx, (serial, Picture::Comment), Revision::new(tile.request.tag), image);
-    Some((Some((texture, tile)), going.change.clone()))
+    Some(((Some((texture, tile)), going.change.clone()), rect))
 }
 
 /// The picture a placed page shows: the page's raster, or the one it had while the next is on its way.

@@ -139,23 +139,54 @@ impl Document {
     }
 }
 
-impl Document {
-    /// The page as it is displayed with only the comment `index` on `page` left out: what lies
-    /// under that comment, to cover it where it was while it is drawn where it goes. It reads the
-    /// display bytes as the page view does and only hides the comment, so nothing is copied or
-    /// written out. `None` for a comment the renderer can't tell apart (one written inline in the
-    /// page's /Annots). `inline` renders in the caller's thread, when a request is taken, rather
-    /// than on a worker.
-    pub fn page_without_comment(&self, page: usize, index: usize, inline: bool) -> Option<RenderPool> {
+/// The page as it is displayed with one comment left out: what lies under that comment, to cover
+/// it where it was while it is drawn where it goes. Made cheaply on the interface thread
+/// ([`Document::comment_under`]); [`Self::render`], which reads the display bytes as the page view
+/// does and only hides the comment, runs on a worker. Nothing is copied or written out.
+#[derive(Clone)]
+pub struct CommentUnder {
+    display: Arc<Vec<u8>>,
+    config: RenderConfig,
+    page: usize,
+    index: usize,
+    subtype: String,
+    rect: [f32; 4],
+}
+
+impl CommentUnder {
+    /// A tile of the page without the comment. `None` for a comment the renderer can't tell apart
+    /// (one written inline in the page's /Annots), or a render that panicked.
+    pub fn render(&self, request: RenderRequest) -> Option<RenderedPage> {
         guard(|| {
-            let a = self.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
-            let mut config = crate::live_scripts::screen_config(self);
-            let id = pdfcraft_render::annotation_object(&self.display, config.password.as_deref(), page, index, &a.subtype, a.rect)?;
+            let id =
+                pdfcraft_render::annotation_object(&self.display, self.config.password.as_deref(), self.page, self.index, &self.subtype, self.rect)?;
+            let mut config = self.config.clone();
             Arc::make_mut(&mut config.annotations).insert(0, (id.0, id.1, false));
-            Some(if inline { RenderPool::new_inline(self.display.clone(), config) } else { RenderPool::new(self.display.clone(), 1, config) })
+            Some(PageRenderer::new(self.display.clone(), config).render(request))
         })
         .ok()
         .flatten()
+    }
+
+    /// Whether `doc` is still displayed with the settings this was made with: not after its reading
+    /// colours changed or its comments were hidden, when a picture of it is out of date.
+    pub fn displays_as(&self, doc: &Document) -> bool {
+        crate::live_scripts::screen_config(doc) == self.config
+    }
+}
+
+impl Document {
+    /// The page `page` as it is displayed with only the comment `index` left out ([`CommentUnder`]).
+    pub fn comment_under(&self, page: usize, index: usize) -> Option<CommentUnder> {
+        let a = self.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
+        Some(CommentUnder {
+            display: self.display.clone(),
+            config: crate::live_scripts::screen_config(self),
+            page,
+            index,
+            subtype: a.subtype.clone(),
+            rect: a.rect,
+        })
     }
 }
 

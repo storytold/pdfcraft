@@ -1573,6 +1573,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
                 Some((Owner::Comment { index }, page)) if matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_)) => Some((page, index)),
                 _ => None,
             },
+            jobs: cx.tools.host.jobs_shared(),
+            wake: cx.tools.wake,
         };
         session.comment_cover.prepare(ui.ctx(), &cover);
         session.signature_drag.drawn_elsewhere(session.comment_cover.drawing());

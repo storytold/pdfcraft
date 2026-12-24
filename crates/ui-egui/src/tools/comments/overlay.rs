@@ -67,7 +67,9 @@ pub(crate) fn show(
         // The settling strokes are drawn by the overlay until their page is drawn again; their ids sit at the top of
         // the id space, which `id_of(page, index)` never reaches.
         let mut settling_ids = Vec::new();
-        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page).enumerate() {
+        // One taken again before its page is drawn is shown by its drag preview, where it goes.
+        let previewed = |s: &&super::state::Settling| s.made.is_some_and(|made| session.comment_cover.shows(made));
+        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page && !previewed(s)).enumerate() {
             let id = bridge::id_of(page.page, u32::MAX as usize - n);
             if let Some(a) = settling_annotation(s, prefs, id, &map) {
                 settling_ids.push(id);
