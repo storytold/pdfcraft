@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a `subformSet`'s `relation` makes of its members once the data is known (XFA 3.3
 //! pp. 349-353). A `choice` set keeps one member: the one whose data comes first, none when the
 //! data matches none, the first on a merge with no data. An `unordered` set puts the members the
