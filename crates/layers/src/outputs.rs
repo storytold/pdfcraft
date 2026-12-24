@@ -5,6 +5,8 @@
 //! output state alone, naming only that state's category, is the one place the state is applied;
 //! the layer is kept out of applications that also recommend something else (such as a view state).
 
+use std::ops::ControlFlow;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::LayerError;
@@ -138,8 +140,8 @@ fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) 
     // Each application is classified once, however many of its groups name the layer.
     let mut classified: Option<(usize, bool)> = None;
     auto::walk_applied(doc, entries, event.as_bytes(), event.as_bytes(), &auto::OUTPUT, &mut |app, index, group| {
-        if found || group != layer {
-            return;
+        if group != layer {
+            return ControlFlow::Continue(());
         }
         let own = match classified {
             Some((at, own)) if at == index => own,
@@ -147,6 +149,7 @@ fn lists_in_own(doc: &Document, entries: &[Object], event: &str, layer: ObjRef) 
         };
         classified = Some((index, own));
         found = own;
+        if own { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     });
     found
 }
