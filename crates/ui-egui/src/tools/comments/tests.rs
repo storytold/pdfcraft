@@ -642,7 +642,7 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
     let map = page_map(&placed, &info, 0);
     let prefs = CommentPrefs::default();
     let points = vec![[50.0, 50.0], [150.0, 120.0]];
-    let released = super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false };
+    let released = super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false, made: None };
     let oval = super::overlay::settling_annotation(&released, &prefs, bridge::id_of(0, 0), &map).expect("the oval preview");
     let dragged = craft::behavior::kurbo::Rect::from_points(map.to_doc(0, points[0]), map.to_doc(0, points[1]));
     let half = oval.stroke_width / 2.0;

@@ -469,6 +469,8 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
             && let Some(tool) = CommentTool::from_kind(a.kind)
         {
             view.settle(now, a.page, tool, &settled_points(a, map));
+            // One finished shape: the app hands back to Select unless the tool is pinned (`editing.rs`).
+            view.tool_done |= tool.one_shape();
         }
         edits.extend(bridge::edit(after, map, view, info, prefs));
     }

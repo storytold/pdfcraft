@@ -66,8 +66,15 @@ pub(crate) fn show(
         // The settling strokes are drawn by the overlay until their page is drawn again; their ids sit at the top of
         // the id space, which `id_of(page, index)` never reaches.
         let mut settling_ids = Vec::new();
-        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page).enumerate() {
-            let id = bridge::id_of(page.page, u32::MAX as usize - n);
+        // One taken again before its page is drawn is shown by its drag layer once that is drawn, where it goes;
+        // until then it is painted from its points under its own id, so the drag takes it along.
+        let layered = |s: &Settling| s.made.is_some_and(|made| session.signature_drag.shows_move(made));
+        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page && !layered(s)).enumerate() {
+            let dragged = s.made.map(|(p, i)| bridge::id_of(p, i)).filter(|id| in_flight.as_ref().is_some_and(|e| bridge::targets(e, *id)));
+            let id = dragged.unwrap_or_else(|| bridge::id_of(page.page, u32::MAX as usize - n));
+            if dragged.is_some() {
+                on_page.retain(|a| a.id != id);
+            }
             if let Some(a) = settling_annotation(s, prefs, id, &map) {
                 settling_ids.push(id);
                 on_page.push(a);

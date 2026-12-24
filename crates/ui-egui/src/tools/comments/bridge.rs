@@ -462,7 +462,7 @@ fn engine(info: &DocInfo, page: usize, index: usize) -> Option<&Annotation> {
 }
 
 /// Whether the in-flight `edit` moves, resizes or reshapes the annotation `id`.
-fn targets(edit: &AnnotationEdit, id: AnnotationId) -> bool {
+pub(super) fn targets(edit: &AnnotationEdit, id: AnnotationId) -> bool {
     match edit {
         AnnotationEdit::Move { ids, .. } => ids.contains(&id),
         AnnotationEdit::Resize { id: own, .. } | AnnotationEdit::Reshape { id: own, .. } => *own == id,
