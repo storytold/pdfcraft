@@ -98,10 +98,10 @@ fn any_draws(drawn: &[(HashSet<Vec<u8>>, bool)], name: &[u8]) -> Option<bool> {
 }
 
 /// Every page-tree node with a /Resources of its own, and the pages that draw through it (the
-/// nearest such node above a page, or the page itself). Cycles are cut as in
-/// `pdfcraft_model::pages`. The flag is false when a node was reached twice (listed under two
-/// parents, or in a cycle) or the walk stopped early: a page may then draw through a holder it
-/// isn't listed under.
+/// nearest such node above a page, or the page itself; a page without any is there by itself).
+/// Cycles are cut as in `pdfcraft_model::pages`. The flag is false when a node was reached twice
+/// (listed under two parents, or in a cycle) or the walk stopped early: a page may then draw
+/// through a holder it isn't listed under.
 pub(super) fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
     let mut holders: Vec<(ObjRef, Vec<ObjRef>)> = Vec::new();
     let mut whole = true;
@@ -125,6 +125,8 @@ pub(super) fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, b
             stack.extend(kids.iter().filter_map(Object::as_ref).map(|k| (k, holder)));
         } else if let Some(h) = holder.and_then(|i| holders.get_mut(i)) {
             h.1.push(node);
+        } else {
+            holders.push((node, vec![node]));
         }
     }
     (holders, whole)

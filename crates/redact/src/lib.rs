@@ -839,14 +839,14 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 
     // A form whose content an edit copied into a page (grouped text opened for editing) can still
     // be named there with what was just removed from the copy: what the redacted pages no longer
-    // draw leaves too.
-    let leftovers = interp::unlink_leftovers(doc, &by_page)?;
+    // draw leaves too. The Type 3 glyphs nothing shows go first, as they can draw such a form.
+    let unshown = type3::unlink_type3(doc)?;
+    interp::unlink_leftovers(doc, &by_page, unshown)?;
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
-    interp::finish_leftovers(doc, &by_page, leftovers)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;

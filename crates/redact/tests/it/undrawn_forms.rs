@@ -621,3 +621,136 @@ fn a_template_without_resources_keeps_nothing_that_was_removed() {
         assert!(saved_holds(&doc, b"0 0 71 72 re f"), "the template still draws its form");
     }
 }
+
+/// The glyph that draws the form with the word is there only because a form that nothing draws
+/// shows it: the redacted page's leftover, one only the other page lists, or one whose drawn copy
+/// lost that glyph to the redaction. No page shows the glyph, so the form leaves.
+#[test]
+fn a_form_whose_glyph_only_an_undrawn_form_shows_leaves() {
+    for (what, draws, first, second) in [
+        ("the leftover", "", "/Fm1 12 0 R", ""),
+        ("a form the other page lists", "", "", "/Fm1 12 0 R"),
+        ("a form redacted on the page", "/Fm1 Do", "/Fm1 12 0 R", "/Fm1 12 0 R"),
+    ] {
+        let mut doc = open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(5, &format!("/Resources << /Font << /F1 8 0 R >> /XObject << /Fm0 7 0 R {first} >> >>")),
+            page(6, &format!("/Resources << /Font << /T0 9 0 R >> /XObject << /Fm0 7 0 R {second} >> >>")),
+            stream_obj("", [GROUP, b"\n", draws.as_bytes()].concat()),
+            stream_obj("", b"BT /T0 9 Tf 20 20 Td (A) Tj ET"),
+            stream_obj(&form("/Resources << /Font << /F1 8 0 R >> >>"), GROUP),
+            FONT.into(),
+            type3(10, 11),
+            stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+            stream_obj("", b"1 0 d0 /Fm0 Do"),
+            stream_obj(&form("/Resources << /Font << /T0 9 0 R >> >>"), b"BT /T0 9 Tf 40 120 Td (B) Tj ET"),
+        ]);
+        redact(&mut doc).unwrap();
+        assert!(!saved_holds(&doc, SECRET), "{what} keeps the glyph, and that the form");
+    }
+}
+
+/// Two glyphs share the program that draws the image, one that the page shows and one that only a form
+/// nothing draws does: the image is still drawn, so it stays.
+#[test]
+fn an_image_that_a_shown_glyph_draws_too_stays() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page(4, "/Resources << /Font << /F1 5 0 R /T0 6 0 R >> /XObject << /Im0 8 0 R /Fm1 9 0 R >> >>"),
+        stream_obj("", [GROUP, b"\nBT /T0 9 Tf 200 270 Td (A) Tj ET"].concat()),
+        FONT.into(),
+        type3(7, 7),
+        stream_obj("", b"1 0 d0 /Im0 Do"),
+        stream_obj(IMAGE, b"DRAWNIMAGE!"),
+        stream_obj(&form("/Resources << /Font << /T0 6 0 R >> >>"), b"BT /T0 9 Tf 20 20 Td (B) Tj ET"),
+    ]);
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the shown glyph still draws the image");
+}
+
+/// The redacted page leaves over a form that lists another, and an unshown glyph on the other page
+/// draws that inner one, which holds the word: it leaves too.
+#[test]
+fn a_form_inside_the_leftover_that_an_unshown_glyph_draws_leaves() {
+    let mut doc = open(vec![
+        CATALOG.into(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(5, "/Resources << /Font << /F1 9 0 R >> /XObject << /Outer 7 0 R >> >>"),
+        page(6, "/Resources << /Font << /T0 10 0 R >> /XObject << /Inner 8 0 R >> >>"),
+        stream_obj("", GROUP),
+        stream_obj("", b"BT /T0 9 Tf 20 20 Td (A) Tj ET"),
+        stream_obj(&form("/Resources << /XObject << /Inner 8 0 R >> >>"), b"/Inner Do"),
+        stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
+        FONT.into(),
+        type3(11, 12),
+        stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+        stream_obj("", b"1 0 d0 /Inner Do"),
+    ]);
+    redact(&mut doc).unwrap();
+    assert!(!saved_holds(&doc, SECRET), "the other page keeps the inner form");
+}
+
+/// The page shows text in a Type 3 font, whose glyphs paint a shape and an image. The font has
+/// resources of its own, and the group opened for editing shows text in it too, or it has none and
+/// the page lists the image. The word leaves, and the glyphs and the image stay.
+#[test]
+fn a_group_opened_in_a_document_with_type3_text_is_redacted() {
+    for (font, listed, grouped) in [("/Resources << /XObject << /Im0 11 0 R >> >>", "", "BT /T0 9 Tf 200 200 Td (AB) Tj ET"), ("", "/Im0 11 0 R", "")]
+    {
+        let font = String::from_utf8(type3(9, 10)).unwrap().replacen("<<", &format!("<< {font}"), 1);
+        let mut doc = open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(5, &format!("/Resources << /Font << /T0 8 0 R >> /XObject << /Fm0 6 0 R {listed} >> >>")),
+            page(12, &format!("/Resources << /Font << /T0 8 0 R >> /XObject << {listed} >> >>")),
+            stream_obj("", b"BT /T0 9 Tf 200 270 Td (AB) Tj ET q /Fm0 Do Q"),
+            stream_obj(&form("/Resources << /Font << /F1 7 0 R /T0 8 0 R >> >>"), [GROUP, b"\n", grouped.as_bytes()].concat()),
+            FONT.into(),
+            font.into_bytes(),
+            stream_obj("", b"1 0 d0 0 0 0.71 0.72 re f"),
+            stream_obj("", b"1 0 d0 /Im0 Do"),
+            stream_obj(IMAGE, b"GLYPHIMAGE!"),
+            stream_obj("", b"BT /T0 9 Tf 200 270 Td (AB) Tj ET"),
+        ]);
+        assert_eq!(prepare(&mut doc, 0).unwrap().expanded, 1);
+        redact(&mut doc).unwrap();
+        assert!(!saved_holds(&doc, SECRET), "the word is still in the form nothing draws");
+        for kept in [b"KEEPTOP".as_slice(), b"0.71 0.72", b"GLYPHIMAGE!"] {
+            assert!(saved_holds(&doc, kept), "{} is still shown", String::from_utf8_lossy(kept));
+        }
+    }
+}
+
+/// The page tree has a page that the model's list of pages stops short of: here its `/Kids` is a
+/// reference to a reference, as short a cause as there is. It draws the image the redacted page
+/// only lists, so Apply refuses rather than take that from it. A page listed twice refuses nothing.
+#[test]
+fn a_page_the_model_does_not_list_refuses_the_redaction() {
+    let build = |kids: &str| {
+        open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(6, "/Resources << /Font << /F1 9 0 R >> /XObject << /Im0 10 0 R >> >>"),
+            format!("<< /Type /Pages /Parent 2 0 R /Kids {kids} /Count 1 >>").into_bytes(),
+            page(7, "/Resources << /XObject << /Im0 10 0 R >> >>"),
+            stream_obj("", GROUP),
+            stream_obj("", b"q 9 0 0 9 9 9 cm /Im0 Do Q"),
+            b"12 0 R".to_vec(),
+            FONT.into(),
+            stream_obj(IMAGE, b"DRAWNIMAGE!"),
+            b"null".to_vec(),
+            b"[5 0 R]".to_vec(),
+        ])
+    };
+    let mut doc = build("8 0 R");
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 1, "the model stops short of the second page");
+    let refused = redact(&mut doc);
+    assert!(matches!(refused, Err(RedactError::Refused(_))), "the page left out draws the image: {refused:?}");
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"));
+
+    let mut doc = build("[5 0 R 5 0 R 3 0 R]");
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the page listed twice draws the image");
+}

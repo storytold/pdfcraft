@@ -663,10 +663,12 @@ pub(crate) fn prune_type3_from_resources(
 
 /// Unlink unused Type 3 glyph programs from `CharProcs`, prune their exclusive resources from the
 /// font's `/Resources`, and remove completely unused Type 3 fonts across all reachable resource
-/// holders in the document. Fails closed if safe cleanup cannot be established.
-pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
+/// holders in the document. Fails closed if safe cleanup cannot be established. Returns the glyph
+/// programs, each after its font, that stay only for a form that is listed and no page draws.
+pub(crate) fn unlink_type3(doc: &mut Document) -> Result<HashSet<(ObjRef, ObjRef)>, RedactError> {
+    let mut unshown = HashSet::new();
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else {
-        return Ok(());
+        return Ok(unshown);
     };
 
     // Find all page-tree nodes with /Resources of their own, and the pages that draw through them.
@@ -716,7 +718,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     }
 
     if type3_fonts.is_empty() {
-        return Ok(());
+        return Ok(unshown);
     }
 
     // Build code-to-glyph mappings for each Type 3 font. Fails closed on error.
@@ -751,6 +753,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
             .map_err(|e| e.on_page(pi + 1))?;
     }
 
+    let shown = ctx.used_glyphs.clone();
     // Also scan any surviving form that wasn't reached by page streams directly.
     for (form_ref, form_res) in &form_holders {
         if !ctx.seen_forms.iter().any(|(form, _, _)| form == form_ref) {
@@ -764,10 +767,14 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
     for (font_key, font_dict) in &type3_fonts {
         let surviving = used_glyphs.get(font_key).cloned().unwrap_or_default();
+        let (FontKey::Ref(font), procs) = (font_key, res_dict(doc, font_dict, b"CharProcs"));
+        let programs = |glyphs: &HashSet<Vec<u8>>| -> HashSet<ObjRef> { glyphs.iter().filter_map(|glyph| procs.get(glyph)?.as_ref()).collect() };
+        let drawn = shown.get(font_key).map(programs).unwrap_or_default();
+        unshown.extend(programs(&surviving).difference(&drawn).map(|program| (*font, *program)));
         clean_type3_font(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?;
     }
 
-    Ok(())
+    Ok(unshown)
 }
 
 /// Every reachable Form XObject with resources of its own, with those resources, found by
@@ -942,9 +949,10 @@ fn clean_type3_font(
     let FontKey::Ref(fr) = font_key;
     if char_procs.is_empty() {
         // The font has no surviving glyphs: clear its own glyph programs and resources, then
-        // remove font from /Font across all holders.
+        // remove font from /Font across all holders. A graphics state can still name it, so it
+        // keeps an empty /CharProcs: without one, the next cleanup would refuse it.
         doc.update_dict(*fr, |d| {
-            d.remove(b"CharProcs");
+            d.set(b"CharProcs".to_vec(), Object::Dict(Dict::new()));
             d.remove(b"Resources");
         })?;
         return remove_font_from_holders(doc, holders, form_holders, font_key);
