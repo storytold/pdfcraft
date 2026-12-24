@@ -53,6 +53,23 @@ impl Rotation {
     }
 }
 
+/// Orders annotations from the top of the page as displayed: the smaller the value, the higher
+/// the top edge of `rect` (`[x0, y0, x1, y1]` in user space, smallest first) on a page turned by
+/// `rotation`. Only values from the same page compare. A NoRotate annotation (`no_rotate`) is
+/// drawn upright from the upper-left corner of `rect` (ISO 32000-2 §12.5.3), so its top edge is
+/// that corner's place. The inspector and the comment summaries both list comments by it.
+pub fn displayed_top(rect: [f32; 4], rotation: Rotation, no_rotate: bool) -> f32 {
+    let [x0, y0, x1, y1] = rect;
+    match (rotation, no_rotate) {
+        (Rotation::R0, _) => -y1,
+        (Rotation::R90, _) => x0,
+        (Rotation::R180, false) => y0,
+        (Rotation::R180, true) => y1,
+        (Rotation::R270, false) => -x1,
+        (Rotation::R270, true) => -x0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

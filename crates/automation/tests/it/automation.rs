@@ -17329,6 +17329,50 @@ fn comments_copy_and_paste_between_documents_through_tools() {
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 2, "the source is untouched");
 }
 
+/// #10802: comments are listed and summarized from the top of the page as displayed, whatever its
+/// `/Rotate` (page 4 inherits its own), both after an edit (the engine's list) and as opened (the
+/// inspector's). The rectangle starts between two notes, less than an icon above the lower one: a
+/// note is NoRotate, so it is placed by the corner it is drawn from, not by its turned `/Rect`.
+#[test]
+fn comments_on_a_turned_page_are_listed_from_its_top_as_displayed() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 300 300] /Rotate 270 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 0 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 180 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let dir = workdir("turned-comment-order");
+    std::fs::write(dir.join("turned.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "turned.pdf" }))["doc"].as_u64().unwrap();
+    let mut want = Vec::new();
+    for page in 1..=4 {
+        // Added out of order, so the order in /Annots is not the answer.
+        for (name, at) in [("third", [20, 120]), ("fourth", [240, 220]), ("first", [60, 20])] {
+            ok(&mut a, "comment_add", json!({ "doc": doc, "page": page, "type": "note", "at": at, "contents": format!("{name} on {page}") }));
+        }
+        let second = json!({ "doc": doc, "page": page, "type": "rectangle", "rect": [150, 112, 190, 140], "contents": format!("second on {page}") });
+        ok(&mut a, "comment_add", second);
+        want.extend(["first", "second", "third", "fourth"].map(|name| format!("{name} on {page}")));
+    }
+    let listed = |a: &mut Automation, doc: u64| -> Vec<String> {
+        let list = ok(a, "comment_list", json!({ "doc": doc }));
+        list["comments"].as_array().unwrap().iter().map(|c| c["contents"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(listed(&mut a, doc), want, "after an edit");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    let saved = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(listed(&mut a, saved), want, "as opened");
+
+    ok(&mut a, "comments_summarize", json!({ "doc": saved, "out": "summary.pdf" }));
+    let summary = ok(&mut a, "doc_open", json!({ "path": "summary.pdf" }))["doc"].as_u64().unwrap();
+    let text = page_text(&mut a, summary).join("\n");
+    let places: Vec<usize> = want.iter().map(|c| text.find(c.as_str()).unwrap_or_else(|| panic!("{c:?} is not in {text}"))).collect();
+    assert!(places.is_sorted(), "the summary follows the list: {text}");
+}
+
 /// #7684: a sticky note is NoRotate, so on a turned page it is drawn upright about its upper-left
 /// corner, not where its `/Rect` lies. A note pasted `at` a point is centred there as it is drawn,
 /// on a page turned any quarter (with a crop box off the origin), not one icon away from it.

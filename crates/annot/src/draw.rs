@@ -50,7 +50,7 @@ pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
 /// [`store_built`], [`draw_appearance`] in two halves, so an edit can refuse before it changes
 /// anything. `None` when it can't be drawn.
 pub(crate) fn build_listed_by(doc: &Document, d: &Dict, page: ObjRef) -> Option<Built> {
-    let crop = is_drawn_from_points(doc, d).then(|| page_with_inherited_boxes(doc, page).crop(doc));
+    let crop = is_drawn_from_points(doc, d).then(|| page_with_inherited(doc, page).crop(doc));
     let direct = with_direct_values(doc, d);
     let stream = build_appearance(doc, d, &direct, crop)?;
     Some(Built::new(stream, &direct))
@@ -92,15 +92,15 @@ pub(crate) fn store_built(doc: &mut Document, r: ObjRef, d: &Dict, built: Built)
 fn page_box_listing(doc: &Document, r: ObjRef) -> Option<[f64; 4]> {
     let named = annot_dict(doc, r).reference(b"P").filter(|p| annots(doc, *p).iter().any(|a| a.as_ref() == Some(r)));
     if let Some(page) = named {
-        return Some(page_with_inherited_boxes(doc, page).crop(doc));
+        return Some(page_with_inherited(doc, page).crop(doc));
     }
     pdfcraft_model::pages(doc).into_iter().find(|p| annots(doc, p.obj).iter().any(|a| a.as_ref() == Some(r))).map(|p| p.crop(doc))
 }
 
-/// The page `page` with the `/MediaBox` and `/CropBox` it inherits from its ancestors filled in
-/// (ISO 32000-2 §7.7.3.4), enough for [`pdfcraft_model::Page::crop`]. Follows at most 64
-/// `/Parent` links and stops at a loop.
-fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Page {
+/// The page `page` with the `/MediaBox`, `/CropBox` and `/Rotate` it inherits from its ancestors
+/// filled in (ISO 32000-2 §7.7.3.4), enough for [`pdfcraft_model::Page::crop`] and
+/// [`pdfcraft_model::Page::rotation`]. Follows at most 64 `/Parent` links and stops at a loop.
+pub(crate) fn page_with_inherited(doc: &Document, page: ObjRef) -> pdfcraft_model::Page {
     let mut dict = doc.get(page).as_dict().cloned().unwrap_or_default();
     let mut seen = std::collections::HashSet::from([page]);
     let mut up = dict.reference(b"Parent");
@@ -110,7 +110,7 @@ fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Pa
         }
         let obj = doc.get(node);
         let Some(d) = obj.as_dict() else { break };
-        for key in [&b"MediaBox"[..], b"CropBox"] {
+        for key in [&b"MediaBox"[..], b"CropBox", b"Rotate"] {
             if !dict.contains(key)
                 && let Some(v) = d.get(key)
             {
