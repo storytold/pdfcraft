@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Which page area each new page is made from, by ordered occurrence over the page set and the
 //! page sets nested in it (XFA 3.3 pp. 296-302).
 
