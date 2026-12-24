@@ -184,8 +184,11 @@ impl TextBox {
         if self.fits(after) {
             return (after.to_string(), p + inserted.len());
         }
-        // Where the insertion can be cut, and the pieces between those places.
-        let cuts: Vec<usize> = (0..=inserted.len()).filter(|&at| !splits_syllable(inserted, at)).collect();
+        // Where the insertion can be cut, and the pieces between those places: not inside a syllable the
+        // field draws, which can start before the caret.
+        let composes = !self.password && drawable_hangul(after, self.font.as_ref()) != after;
+        let to_insertion_end = a.get(..end).unwrap_or_default();
+        let cuts: Vec<usize> = (0..=inserted.len()).filter(|&at| at == 0 || !composes || !splits_syllable(to_insertion_end, p + at)).collect();
         let pieces: Vec<&[char]> = cuts.iter().zip(cuts.iter().skip(1)).filter_map(|(from, to)| inserted.get(*from..*to)).collect();
         let with = |n: usize| prefix.iter().chain(pieces.iter().take(n).copied().flatten()).chain(suffix).collect::<String>();
         // The longest of the insertion's first `from..=to` pieces that fits, halving: in one font a

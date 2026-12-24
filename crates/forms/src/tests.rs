@@ -1098,14 +1098,14 @@ fn an_edit_keeps_the_longest_part_that_fits_across_a_change_of_font() {
 #[test]
 fn an_edit_keeps_whole_syllables_typed_as_jamo() {
     let (ga, gan) = ("\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11AB}");
-    for held in ["/A /B", "/uni1100 /uniAC00", "/uni1100 /uni1161", "/uni1161 /uniAC04"] {
+    for held in ["/A /B", "/uni1100 /uniAC00", "/uni1100 /uni1161", "/uni1161 /uniAC04", "/uniAC04 /uniAC00 /uni1100 /A"] {
         let objs: Vec<String> = vec![
             "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
             "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
             "<< /Fields [6 0 R] /DR << /Font << /Own 5 0 R >> >> >>".into(),
             format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 66 /Widths [1000 500] /Encoding << /Differences [65 {held}] >> >>"
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 68 /Widths [1000 500 500 500] /Encoding << /Differences [65 {held}] >> >>"
             ),
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /DA (/Own 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>".into(),
         ];
@@ -1118,6 +1118,40 @@ fn an_edit_keeps_whole_syllables_typed_as_jamo() {
             let longest = (0..40).rev().map(|n| syllables[..n].concat()).find(|text| tb.fits(text));
             assert_eq!(Some(&kept), longest.as_ref(), "{held}: {pattern:?}");
             assert_eq!(caret, kept.chars().count());
+        }
+        // A consonant before the caret is the start of the syllable that a paste completes: all of it or none.
+        for before in 0..16 {
+            let before = format!("{}\u{1100}", "A".repeat(before));
+            let (kept, _) = tb.fitted_edit(&before, &format!("{before}\u{1161}\u{11AB}{}", "A".repeat(40)));
+            let whole = format!("{before}\u{1161}\u{11AB}");
+            assert_eq!(kept.starts_with(&whole), tb.fits(&whole), "{held}: {kept:?}");
+            assert!(kept == before || kept.starts_with(&whole), "{held}: {kept:?}");
+        }
+    }
+}
+
+/// Jamo that are shown one by one, as asterisks or by a font that holds them, are cut between any two.
+#[test]
+fn an_edit_keeps_as_many_jamo_as_fit_where_they_are_shown_apart() {
+    for (flag, held) in [(flags::PASSWORD, "/A /B /C"), (0, "/uni1100 /uni1161 /uni11AB")] {
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Own 5 0 R >> >> >>".into(),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 67 /Widths [500 1000 700] /Encoding << /Differences [65 {held}] >> >>"
+            ),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /Ff {flag} /DA (/Own 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>"),
+        ];
+        let doc = document(&objs);
+        let f = field(&fields(&doc), "one").clone();
+        let tb = appearance::text_box(&doc, &f, &f.widgets[0]);
+        for syllable in ["\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11AB}"] {
+            let jamo: Vec<char> = syllable.repeat(20).chars().collect();
+            let (kept, _) = tb.fitted_edit("", &jamo.iter().collect::<String>());
+            let longest = (0..jamo.len()).rev().map(|n| jamo[..n].iter().collect::<String>()).find(|text| tb.fits(text));
+            assert_eq!(Some(kept), longest, "{held}: {syllable:?}");
         }
     }
 }
