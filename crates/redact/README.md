@@ -204,11 +204,13 @@ and ungrouping it copy a form's content into the page and leave the form named t
 redaction then removes from the copy. One that no page draws leaves every resource dictionary the
 pages reach: other pages', the page tree's, and those of forms, annotation appearances, patterns and
 Type 3 fonts. One another page draws stays there. What only pages without marks list is left alone.
-Page templates (pages that `/Names` lists and the page tree doesn't) count as pages here. Other
-pages' content is read for this only when it leads to something a redacted page left over. If
-something that may draw such a leftover can't be read to its end, `apply` fails with
-`RedactError::PageRefused`, naming the page (`Refused` for a template), rather than report success.
-A leftover that something other than resources names (a private key, say) isn't found.
+Page templates (pages that `/Names` lists and the page tree doesn't) count as pages here; one without
+resources is given the first page's, as it would be when a form shows it. Other pages' content is
+read for this only when it leads to something a redacted page left over. If something that may draw
+such a leftover can't be read to its end, `apply` fails with `RedactError::PageRefused`, naming the
+page (`Refused` for a template), rather than report success. Two kinds of leftover aren't found: one
+that something other than resources names (a private key, say), and one drawn only by a pattern or
+soft mask that the page lists and doesn't use.
 
 ## Remove hidden information / Sanitize
 

@@ -8,7 +8,7 @@ use super::{DecodeBudget, Dict, Document, HashMap, HashSet, ObjRef, Object, Piec
 use pdfcraft_model::Page;
 
 /// The most steps one run takes to find what pages draw: each entry of a resource dictionary,
-/// stream and name it looks at is one.
+/// stream and name it looks at is one. [`leading_to`] isn't counted: it walks each object once.
 const MAX_STEPS: usize = 10_000_000;
 
 /// Unlink the XObjects that a page of `redacted` (0-based, already rewritten) lists and doesn't
@@ -17,8 +17,9 @@ const MAX_STEPS: usize = 10_000_000;
 ///
 /// Other pages, page templates included ([`named_pages`]), are read only when they lead to something
 /// a redacted page left over, until all of it is found drawn. Fails when what may draw something
-/// left over can't all be read: it may hold what was removed, or still be drawn.
-pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<(), RedactError> {
+/// left over can't all be read: it may hold what was removed, or still be drawn. Returns whether
+/// it met Type 3 fonts, all of whose glyphs it takes as drawn.
+pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result<bool, RedactError> {
     let mut pages = pdfcraft_model::pages(doc);
     let numbered = pages.len();
     pages.extend(named_pages(doc, &pages));
@@ -62,6 +63,12 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
         });
     }
 
+    // A template without resources would later get the first page's: give it them before they change.
+    for page in pages.iter().skip(numbered).filter(|_| undrawn.iter().any(|(_, listed)| !listed.is_empty())) {
+        if doc.get(page.obj).as_dict().is_some_and(|d| !d.contains(b"Resources")) {
+            doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), resources_of(&page.dict)))?;
+        }
+    }
     let gone = with_aliases(doc, &left.iter().copied().collect::<Vec<_>>());
     if !gone.is_empty() {
         for r in leading.objects {
@@ -82,11 +89,12 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize]) -> Result
             doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
     }
-    Ok(())
+    Ok(reader.scopes.values().any(|scope| !scope.fonts.is_empty()))
 }
 
 /// The pages that the name dictionary's `/Templates` and `/Pages` trees name and that `pages`
-/// doesn't have (ISO 32000-2, 7.7.4): forms add pages from them, so what they draw is drawn.
+/// doesn't have (ISO 32000-2, 7.7.4): forms add pages from them, so what they draw is drawn. One
+/// without resources has the first page's, which `pdfcraft-organize` gives it then.
 fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
     let names = doc.root().and_then(|root| doc.get(root).as_dict().map(|d| res_dict(doc, d, b"Names"))).unwrap_or_default();
     let mut seen: HashSet<ObjRef> = pages.iter().map(|p| p.obj).collect();
@@ -100,8 +108,11 @@ fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
         let list = |key: &[u8]| node.as_dict().and_then(|d| doc.resolve(d.get(key)?).as_array().cloned()).unwrap_or_default();
         nodes.extend(list(b"Kids"));
         for obj in list(b"Names").chunks(2).filter_map(|pair| pair.get(1)?.as_ref()) {
-            if let Some(dict) = doc.get(obj).as_dict().filter(|_| seen.insert(obj)) {
-                found.push(Page { obj, dict: dict.clone() });
+            if let Some(mut dict) = doc.get(obj).as_dict().filter(|_| seen.insert(obj)).cloned() {
+                if let Some(first) = pages.first().filter(|_| !dict.contains(b"Resources")) {
+                    dict.set(b"Resources".to_vec(), resources_of(&first.dict));
+                }
+                found.push(Page { obj, dict });
             }
         }
     }
@@ -374,8 +385,7 @@ impl Reader {
         let mut fonts = Vec::new();
         for font in &listed {
             let font = doc.resolve(font);
-            // Only a Type 3 font has glyphs that draw.
-            let Some(font) = font.as_dict().filter(|f| f.contains(b"CharProcs")) else { continue };
+            let Some(font) = font.as_dict().filter(|f| crate::subtype(doc, f).as_deref() == Some(b"Type3")) else { continue };
             let own = font.get(b"Resources").filter(|r| doc.resolve(r).as_dict().is_some()).cloned();
             fonts.push((own, res_dict(doc, font, b"CharProcs").iter().filter_map(|(_, glyph)| glyph.as_ref()).collect()));
         }

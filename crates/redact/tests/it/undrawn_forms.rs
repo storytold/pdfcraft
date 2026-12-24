@@ -445,16 +445,17 @@ fn a_redacted_glyphs_program_leaves_with_the_form_that_showed_it() {
 }
 
 /// A hidden page template, which forms add pages from, shares the resources of both pages: it keeps the
-/// image it draws, and doesn't keep the form it only lists. One that can't be read refuses.
+/// image it draws, and doesn't keep the form it only lists. One without resources is given the first
+/// page's when a form shows it, so it is no different. One that can't be read refuses.
 #[test]
 fn a_page_template_keeps_what_it_draws() {
-    let build = |filter: &str| {
+    let build = |resources: &str, filter: &str| {
         open(vec![
             b"<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Kids [10 0 R] >> >> >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 >>".to_vec(),
             page(4, "/Resources 7 0 R"),
             stream_obj("", GROUP),
-            b"<< /Type /Template /MediaBox [0 0 300 300] /Contents 6 0 R /Resources 7 0 R >>".to_vec(),
+            format!("<< /Type /Template /MediaBox [0 0 300 300] /Contents 6 0 R {resources} >>").into_bytes(),
             stream_obj(filter, b"q 9 0 0 9 9 9 cm /Im0 Do Q"),
             b"<< /Font << /F1 9 0 R >> /XObject << /Fm0 8 0 R /Im0 11 0 R >> >>".to_vec(),
             stream_obj(&form("/Resources << /Font << /F1 9 0 R >> >>"), GROUP),
@@ -465,12 +466,14 @@ fn a_page_template_keeps_what_it_draws() {
             stream_obj("", b""),
         ])
     };
-    let mut doc = build("");
-    redact(&mut doc).unwrap();
-    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the template still draws the image");
-    assert!(!saved_holds(&doc, SECRET), "the template doesn't draw the form");
+    for resources in ["/Resources 7 0 R", ""] {
+        let mut doc = build(resources, "");
+        redact(&mut doc).unwrap();
+        assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the template still draws the image: {resources:?}");
+        assert!(!saved_holds(&doc, SECRET), "the template doesn't draw the form: {resources:?}");
+    }
 
-    let mut doc = build("/Filter /NoSuchFilter");
+    let mut doc = build("/Resources 7 0 R", "/Filter /NoSuchFilter");
     let refused = redact(&mut doc);
     assert!(matches!(refused, Err(RedactError::Refused(_))), "whether the template draws the form can't be told: {refused:?}");
 }
@@ -492,4 +495,28 @@ fn what_a_shading_patterns_soft_mask_draws_stays() {
     );
     redact(&mut doc).unwrap();
     assert!(saved_holds(&doc, b"0 0 71 72 re f"), "the pattern's soft mask still draws the form");
+}
+
+/// Glyphs that no page shows draw nothing, nor does what another kind of font calls its glyphs: a
+/// form that only those draw leaves.
+#[test]
+fn a_form_only_unshown_glyphs_draw_leaves() {
+    for (what, subtype) in [("a glyph no page shows", "Type3"), ("a font without glyph programs", "Type1")] {
+        let font = format!(
+            "<< /Type /Font /Subtype /{subtype} /BaseFont /Helvetica /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 66 /Widths [1 1] /Encoding << /Differences [65 /A /B] >> /CharProcs << /A 6 0 R /B 7 0 R >> >>"
+        );
+        let mut doc = open(vec![
+            CATALOG.into(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            page(4, "/Resources << /Font << /F1 8 0 R /T0 5 0 R >> /XObject << /Fm0 9 0 R >> >>"),
+            stream_obj("", [GROUP, b"\nBT /T0 9 Tf 200 270 Td (A) Tj ET"].concat()),
+            font.into_bytes(),
+            stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+            stream_obj("", b"1 0 d0 /Fm0 Do"),
+            FONT.into(),
+            stream_obj(&form("/Resources << /Font << /F1 8 0 R >> >>"), GROUP),
+        ]);
+        redact(&mut doc).unwrap();
+        assert!(!saved_holds(&doc, SECRET), "{what} keeps the form");
+    }
 }
