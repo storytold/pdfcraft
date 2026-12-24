@@ -25,6 +25,46 @@ fn pdf_fixture_remains_identical_across_metadata_clock_tick() {
 }
 
 #[test]
+fn batch_name_pattern_matches_preview_and_protects_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    std::fs::create_dir_all(dir.path().join("input/nested")).unwrap();
+    std::fs::create_dir_all(dir.path().join("out")).unwrap();
+    for file in ["a.txt", "b.unsupported", "nested/c.{index}.txt"] {
+        std::fs::write(dir.path().join("input").join(file), "Memo").unwrap();
+    }
+    let existing = dir.path().join("out/a-review-1.pdf");
+    std::fs::write(&existing, b"keep").unwrap();
+    let mut args =
+        json!({"paths":["input"],"steps":["convert"],"out_dir":"out","recursive":true,"dry_run":true,"name_pattern":"{stem}-review-{index}"});
+    let preview = result(&mut auto, args.clone());
+    let names = ["a-review-1 (2).pdf", "nested/c.{index}-review-2.pdf"];
+    for name in names {
+        assert!(preview["files"].as_array().unwrap().iter().any(|f| f["output"].as_str().is_some_and(|s| s.ends_with(name))), "{preview}");
+        assert!(!dir.path().join("out").join(name).exists());
+    }
+    args["dry_run"] = json!(false);
+    let report = result(&mut auto, args);
+    assert_eq!(report["completed"], 2, "{report}");
+    for name in names {
+        assert!(std::fs::read(dir.path().join("out").join(name)).unwrap().starts_with(b"%PDF-"));
+    }
+    assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+}
+
+#[test]
+fn batch_name_pattern_rejects_paths_and_unknown_placeholders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    std::fs::write(dir.path().join("a.txt"), "Memo").unwrap();
+    for pattern in ["../{stem}", r"dir\{stem}", "D:{stem}", "{stem}-{page}", "{stem}{stem}", "{in{stem}dex}", "fixed"] {
+        let args = json!({"paths":["a.txt"],"steps":["convert"],"out_dir":"out","name_pattern":pattern});
+        assert!(auto.call("doc_batch", &args).is_err(), "{pattern}");
+    }
+    assert!(!dir.path().join("out").exists());
+}
+
+#[test]
 fn batch_recurses_preserves_paths_continues_errors_and_never_replaces_outputs() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("input/sub")).unwrap();
