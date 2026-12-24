@@ -150,3 +150,28 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn js_event_reports_mouse_keys_only_for_the_current_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (hot) /Rect [20 200 180 220] /P 3 0 R /AA << /E 5 0 R /X 5 0 R /D 5 0 R /U 5 0 R >> >>".into(),
+        r#"<< /S /JavaScript /JS (console.println\(event.modifier + '/' + event.shift\);) >>"#.into(),
+    ]);
+    std::fs::write(dir.path().join("keys.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = tool(&mut a, "doc_open", json!({"path":"keys.pdf"}))["doc"].clone();
+    for (event, modifier, shift) in
+        [("mouse_enter", true, false), ("mouse_down", false, true), ("mouse_up", true, true), ("mouse_exit", false, false)]
+    {
+        let out = tool(&mut a, "js_event", json!({"doc":doc,"field":"hot","event":event,"modifier":modifier,"shift":shift}));
+        assert_eq!(out["console"], json!([format!("{modifier}/{shift}")]), "{out}");
+        let next = tool(&mut a, "js_event", json!({"doc":doc,"field":"hot","event":event}));
+        assert_eq!(next["console"], json!(["false/false"]));
+    }
+    assert!(a.call("js_event", &json!({"doc":doc,"field":"hot","event":"on_blur","shift":true})).is_err());
+    assert!(a.call("js_event", &json!({"doc":doc,"field":"hot","event":"mouse_up","modifier":1})).is_err());
+}

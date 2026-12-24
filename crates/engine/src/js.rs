@@ -7,7 +7,7 @@
 //! off, scripts don't run and AF calls keep working natively.
 
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
-pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
+pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, MouseModifiers, Outcome, Panel, Request};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -1009,7 +1009,25 @@ impl Session {
         widget: usize,
         trigger: pdfcraft_forms::Trigger,
     ) -> Result<bool, EditError> {
+        self.field_trigger_with_modifiers(id, name, target, widget, trigger, MouseModifiers::default())
+    }
+
+    /// Like [`Session::field_trigger_target`], passing the keys held for this pointer event
+    /// to every action in the chain. Focus and blur have no pointer keys.
+    pub fn field_trigger_with_modifiers(
+        &mut self,
+        id: DocId,
+        name: &str,
+        target: Option<u64>,
+        widget: usize,
+        trigger: pdfcraft_forms::Trigger,
+        modifiers: MouseModifiers,
+    ) -> Result<bool, EditError> {
         use pdfcraft_forms::Trigger;
+        let modifiers = match trigger {
+            Trigger::OnFocus | Trigger::OnBlur => MouseModifiers::default(),
+            _ => modifiers,
+        };
         if self.js_off {
             return Ok(false);
         }
@@ -1039,7 +1057,7 @@ impl Session {
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id, modifiers), &[], Some(event), false) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1124,11 +1142,11 @@ impl Session {
         target_id: Option<u64>,
         answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        self.run_javascript_job(id, script, (target, target_id, MouseModifiers::default()), answers, None, false)
     }
 
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None, MouseModifiers::default()), &[], None, true)
     }
 
     /// Opening document `id`: its document-level scripts run once, then the catalog
@@ -1179,7 +1197,14 @@ impl Session {
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(
+                id,
+                script,
+                (None, None, MouseModifiers::default()),
+                &[],
+                Some(event.name()),
+                event == DocumentScriptEvent::CatalogOpen,
+            ) {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1190,7 +1215,7 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        self.run_javascript_job(id, script, (None, None, MouseModifiers::default()), &[], Some(event.name()), false)
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1198,7 +1223,7 @@ impl Session {
         &mut self,
         id: DocId,
         script: &str,
-        (target, target_id): (Option<&str>, Option<u64>),
+        (target, target_id, modifiers): (Option<&str>, Option<u64>, MouseModifiers),
         answers: &[Option<String>],
         event_name: Option<&'static str>,
         opening: bool,
@@ -1229,7 +1254,9 @@ impl Session {
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
-            Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
+            Some(t) => {
+                pdfcraft_js::Event { will_commit: false, target_id, modifiers, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") }
+            }
             None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
         };
         let calculations = calculation_scripts(&cos, &fields);
