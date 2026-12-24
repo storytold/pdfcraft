@@ -169,9 +169,11 @@ impl CommentUnder {
     }
 
     /// Whether `doc` is still displayed with the settings this was made with: not after its reading
-    /// colours changed or its comments were hidden, when a picture of it is out of date.
+    /// colours changed, its comments were hidden or its layers turned on or off, when a picture of
+    /// it is out of date. An edit leaves them as they are.
     pub fn displays_as(&self, doc: &Document) -> bool {
-        crate::live_scripts::screen_config(doc) == self.config
+        let now = crate::display_config(&doc.config);
+        (now.reading_colors, now.hide_comments, &now.layers) == (self.config.reading_colors, self.config.hide_comments, &self.config.layers)
     }
 }
 
