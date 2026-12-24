@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
@@ -116,6 +118,9 @@ pub struct HeaderFooter {
     /// Options): the original content is scaled down evenly into the band the header and footer
     /// leave free, centred across the page. Remove and Update take the scaling away again.
     pub shrink: bool,
+    /// For double-sided printing: on even pages the left and right boxes and margins change
+    /// places, so what is on the outside edge of page 1 is on the outside edge of every page.
+    pub swap_even: bool,
 }
 
 impl Default for HeaderFooter {
@@ -130,11 +135,28 @@ impl Default for HeaderFooter {
             margins: [36.0, 36.0, 72.0, 72.0],
             start_number: 1,
             shrink: false,
+            swap_even: false,
         }
     }
 }
 
 impl HeaderFooter {
+    /// These settings as drawn on page `page` (0-based) of the document. Its place decides, not the
+    /// number it shows: a booklet's second page is a left-hand one, whether or not its cover counts.
+    pub fn on_page(&self, page: usize) -> Cow<'_, Self> {
+        let even = page % 2 == 1;
+        if !(self.swap_even && even) {
+            return Cow::Borrowed(self);
+        }
+        let [header_left, header_centre, header_right, footer_left, footer_centre, footer_right] = self.text.clone();
+        let [top, bottom, left, right] = self.margins;
+        Cow::Owned(Self {
+            text: [header_right, header_centre, header_left, footer_right, footer_centre, footer_left],
+            margins: [top, bottom, right, left],
+            ..self.clone()
+        })
+    }
+
     /// The first character [`add_header_footer`] would refuse, because neither the standard
     /// fonts nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
     /// prefixes and suffixes are part of the template), so checking the templates, split as
@@ -238,6 +260,9 @@ impl HeaderFooter {
         d.set(b"Margins".to_vec(), reals(&self.margins));
         d.set(b"Start".to_vec(), Object::Int(i64::from(self.start_number)));
         d.set(b"Shrink".to_vec(), Object::Bool(self.shrink));
+        if self.swap_even {
+            d.set(b"SwapEven".to_vec(), Object::Bool(true));
+        }
         Object::Dict(d)
     }
 
@@ -296,6 +321,8 @@ impl HeaderFooter {
                 margins: numbers(doc, d.get(b"Margins")?)?,
                 start_number: read(doc, d.get(b"Start")?, |v| u32::try_from(v.as_int()?).ok())?,
                 shrink: flag(b"Shrink")?,
+                // Left out when off, as in files from before there was a choice.
+                swap_even: if d.contains(b"SwapEven") { flag(b"SwapEven")? } else { false },
             };
             let sane = hf.check().is_ok() && hf.color.iter().all(|c| (0.0..=1.0).contains(c));
             sane.then_some(hf)

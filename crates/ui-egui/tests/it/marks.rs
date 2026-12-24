@@ -758,6 +758,43 @@ fn header_footer_preview_is_larger_and_keeps_its_overlay_and_pager() {
     assert_eq!(pager(&h).0, 2, "the enlarged preview still steps pages");
 }
 
+/// #6976: with the sides swapped, the preview shows a page number at the right of page 1 and at the
+/// left of page 2, as OK draws it, and Update opens with the box still ticked.
+#[test]
+fn the_dialog_puts_page_numbers_on_the_outside_edge() {
+    const SWAP: &str = "Swap left and right on even pages";
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[5], "NUMBER");
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.margin.3", json!(0.25));
+    let from_edges = |h: &mut Rig, page: usize| {
+        show_page(h, page);
+        let rect = wait_for_preview(h, "the page", |_| true).rect;
+        let (_, text) = painted(h, "NUMBER", rect);
+        (text.left() - rect.left(), rect.right() - text.right())
+    };
+    let first = from_edges(&mut h, 0);
+    assert!(first.1 < first.0, "on the right of page 1: {first:?}");
+    near(from_edges(&mut h, 1).1, first.1, "not swapped until it is ticked");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, SWAP).click();
+    h.steps(2);
+    near(from_edges(&mut h, 1).0, first.1, "page 2's number is as far from its left edge");
+    near(from_edges(&mut h, 2).1, first.1, "and page 3's is on the right again");
+    h.get_by_label("OK").click();
+    h.steps(4);
+
+    assert!(h.execute("edit.header_footer.update"));
+    h.steps(3);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).bool("hf.swap_even"), Some(true));
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.5", json!("CHANGED"));
+    h.get_by_label("OK").click();
+    h.steps(4);
+    let s = h.state();
+    let found = s.session.get(s.views[0].id).unwrap().header_footers();
+    assert_eq!(found.iter().map(|m| (m.settings.text[5].as_str(), m.settings.swap_even)).collect::<Vec<_>>(), [("CHANGED", true)]);
+}
+
 #[test]
 fn the_preview_steps_through_the_pages_and_starts_at_the_current_one() {
     let mut h = harness();
