@@ -14,8 +14,8 @@ use pdfcraft_cos::ObjRef;
 /// What is typed in it is lost only by its Cancel button:
 /// - Leaving the card posts it as one undo step: a click or drag on the pages, the page's menu, Escape, another tool, or
 ///   another tab.
-/// - What reads the document (Save, Print, an export) and any other edit of it post it first, and stop when the document
-///   refuses it. So does closing a second view of the document. Closing the document asks, as for any unsaved change.
+/// - What reads the document (Save, Print, an export) and any other edit of it post it first. What reads the document
+///   stops when the document refuses the card, which stays open. So does closing a second view of the document. Closing the document asks, as for any unsaved change.
 /// - Every other command and a dialog leave it open. So do Undo and Redo, while its page and its comment are the same
 ///   objects ([`PdfCraftApp::settle_card`]).
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
@@ -283,9 +283,11 @@ impl PdfCraftApp {
         }
     }
 
-    /// Posts what is typed in the cards of document `id`, in each of its tabs. False when it refused one.
+    /// Posts what is typed in the cards of document `id`, in each of its tabs. False when it refused one, which does not keep
+    /// the others from being posted.
     pub(crate) fn post_cards(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
-        (0..self.views.len()).all(|i| self.views.get(i).is_none_or(|v| v.id != id) || self.post_card(ctx, i, true))
+        let refused = |app: &mut Self, i: usize| app.views.get(i).is_some_and(|v| v.id == id) && !app.post_card(ctx, i, true);
+        (0..self.views.len()).filter(|&i| refused(self, i)).count() == 0
     }
 
     /// Posts what is typed in tab `i`'s card, as one undo step. False when the document refused it (it says why): the
@@ -301,21 +303,35 @@ impl PdfCraftApp {
         let edited = info.annotations.iter().find(|a| c.kind == ComposerKind::Edit(a.index) && a.page == c.page);
         let verbatim = edited.is_some_and(|a| a.intent.as_deref() == Some("FreeTextTypeWriter"));
         let text = if verbatim { c.text.clone() } else { c.text.trim_end().to_owned() };
-        comments.tool_done = tool_done && !matches!(c.kind, ComposerKind::Edit(_));
+        let tool_done = tool_done && !matches!(c.kind, ComposerKind::Edit(_));
         let edit = post(c.clone(), comments.replace.clone(), text, info, &self.comment_prefs);
         let active = self.active.and_then(|a| self.views.get(a)).map(|v| v.view_key());
         self.active = Some(i);
-        let posted = edit.is_some_and(|edit| self.apply_edit_alone(ctx, edit).is_ok());
+        let before = self.session.get(id).map(|d| d.content_generation());
+        let posted = self.with_pass_state_aside(i, |app| {
+            if let Some(view) = app.views.get_mut(i) {
+                view.session.comments.tool_done = tool_done;
+            }
+            edit.is_some_and(|edit| app.apply_edit_alone(ctx, edit).is_ok())
+        });
         self.active = active.and_then(|key| self.tab_with_key(key));
         if posted {
             announce(ctx, tl!("Comment saved").to_owned(), Politeness::Polite);
-            // Split view: the document's other tab catches up.
+            // Split view: the document's other tab catches up. The card typed there is for what it was: a post moves nothing.
             if let Some(doc) = self.session.get(id) {
-                self.views.iter_mut().filter(|v| v.id == id && v.view_key() != key).for_each(|v| v.document_changed(ctx, &doc.info));
+                for v in self.views.iter_mut().filter(|v| v.id == id && v.view_key() != key) {
+                    let comments = &mut v.session.comments;
+                    if comments.card_typed()
+                        && let Some(card) = comments.card.as_mut().filter(|card| Some(card.generation) == before)
+                    {
+                        card.generation = doc.content_generation();
+                    }
+                    v.document_changed(ctx, &doc.info);
+                }
             }
         } else if let Some(view) = self.views.get_mut(i) {
             let comments = &mut view.session.comments;
-            (comments.composer, comments.card, comments.tool_done) = (Some(c), card, false);
+            (comments.composer, comments.card) = (Some(c), card);
         }
         posted
     }

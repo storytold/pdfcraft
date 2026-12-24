@@ -237,12 +237,11 @@ impl PdfCraftApp {
     }
 
     /// [`Self::apply_edit`], returning why it failed (already shown to the user). The text typed in the document's comment
-    /// cards goes in first, and a card the document refuses stops the edit.
+    /// cards goes in first. A card the document refuses stays open and does not stop the edit, whose own text can be out of
+    /// its box already.
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
-        if let Some((_, id)) = self.active_ids()
-            && !self.post_cards(ctx, id)
-        {
-            return Err(pdfcraft_engine::EditError::Cancelled);
+        if let Some((_, id)) = self.active_ids() {
+            self.post_cards(ctx, id);
         }
         self.apply_edit_alone(ctx, edit)
     }
@@ -645,6 +644,16 @@ impl PdfCraftApp {
 
     fn process_pending_edits_inner(&mut self, ctx: &egui::Context) -> bool {
         self.post_left_card(ctx);
+        // Cards go in before a queued edit is taken out, and before the changes the steps below look for are counted.
+        for id in self
+            .views
+            .iter()
+            .filter(|v| v.session.pending_edit.is_some() || v.session.forms.scroll_commit.is_some())
+            .map(|v| v.id)
+            .collect::<std::collections::HashSet<_>>()
+        {
+            self.post_cards(ctx, id);
+        }
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
@@ -1637,7 +1646,19 @@ impl PdfCraftApp {
             return ScrollCommit::Settled;
         };
         draft.obj = Some(obj);
-        // Set the pass's one-shot state aside: the scroll commit's own follow-ups must not consume it.
+        let result = self.with_pass_state_aside(i, |app| app.try_apply_edit(ctx, edit));
+        let Err(e) = result else {
+            return ScrollCommit::Settled;
+        };
+        if e.is_rejected_value() || !reopen {
+            return ScrollCommit::Refused;
+        }
+        ScrollCommit::Reopen(draft)
+    }
+
+    /// Runs `apply` with the pass's one-shot state in tab `i` set aside: the follow-ups of an edit other than the pass's own
+    /// (a scroll commit, a comment's card) must not consume it.
+    pub(crate) fn with_pass_state_aside<R>(&mut self, i: usize, apply: impl FnOnce(&mut Self) -> R) -> R {
         let aside = self.views.get_mut(i).map(|v| {
             (
                 v.session.marks_across_pages.take(),
@@ -1646,20 +1667,14 @@ impl PdfCraftApp {
                 v.session.picked_image.take(),
             )
         });
-        let result = self.try_apply_edit(ctx, edit);
+        let result = apply(self);
         if let (Some((marks, tool_done, editor, image)), Some(v)) = (aside, self.views.get_mut(i)) {
             v.session.marks_across_pages = marks;
             v.session.comments.tool_done = tool_done;
             v.session.applied_editor = editor;
             v.session.picked_image = image;
         }
-        let Err(e) = result else {
-            return ScrollCommit::Settled;
-        };
-        if e.is_rejected_value() || !reopen {
-            return ScrollCommit::Refused;
-        }
-        ScrollCommit::Reopen(draft)
+        result
     }
 
     /// Restore a rejected draft after the pass edit and its scripts can no longer change widget eligibility.
@@ -2339,6 +2354,48 @@ mod revert_draft_tests {
         assert_eq!(value_of(&app, "name"), ["Typed"], "the field's commit, applied first, is a step of its own");
         app.undo(&ctx);
         assert!(value_of(&app, "name").is_empty());
+    }
+
+    /// A comment's card with `text` typed in tab `i`.
+    fn card(app: &mut PdfCraftApp, i: usize, kind: crate::comments::ComposerKind, text: &str) {
+        app.views[i].session.comments.composer = Some(crate::comments::Composer { page: 0, at: [50.0, 50.0], kind, text: text.into(), focus: true });
+    }
+
+    fn note(page: usize, text: &str) -> Edit {
+        let shape = pdfcraft_engine::Shape::Note { at: [20.0, 20.0], icon: pdfcraft_engine::NoteIcon::Comment };
+        let style = pdfcraft_engine::Style::default_for(&shape);
+        Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page, style, shape, contents: text.into(), author: String::new() })
+    }
+
+    /// The Post button takes its card away as it queues the comment, so a card the document refuses in the other pane must
+    /// not stop that edit.
+    #[test]
+    fn a_refused_card_does_not_stop_the_comment_posted_in_the_other_pane() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.split_tab(&ctx, 0, false);
+        app.active = Some(0);
+        // A replacement with no text to replace can't be posted.
+        card(&mut app, 1, crate::comments::ComposerKind::Replace, "Refused");
+        app.views[0].session.pending_edit = Some(note(0, "Posted"));
+        app.process_pending_edits(&ctx);
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert!(doc.info.annotations.iter().any(|a| a.contents.as_deref() == Some("Posted")));
+        assert!(app.views[1].session.comments.composer.is_some(), "the refused card stays");
+    }
+
+    /// Markup on a selection across pages selects its comment on the page the selection ends, whatever card is posted first.
+    #[test]
+    fn a_card_posted_first_leaves_the_queued_markup_its_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 300.0, height: 200.0 }));
+        card(&mut app, 0, crate::comments::ComposerKind::Note, "Card");
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::Batch { label: "Highlight".into(), edits: vec![note(0, "First"), note(1, "Head")] });
+        session.marks_across_pages = Some(1);
+        app.process_pending_edits(&ctx);
+        assert_eq!(app.views[0].session.comments.primary(), Some((1, 0)));
     }
 
     /// A widget opened before the scroll commit applies starts with the old value.

@@ -446,7 +446,7 @@ fn a_screen_reader_hears_the_post() {
     assert!(heard);
 }
 
-/// Save, and any other edit, stops when the document refuses the card, which stays.
+/// Save stops when the document refuses the card, which stays. Another edit goes on: its own text can be out of its box.
 #[test]
 fn a_refused_card_stops_save_and_is_kept() {
     let mut h = app(|_| {});
@@ -456,9 +456,9 @@ fn a_refused_card_stops_save_and_is_kept() {
     h.run_steps(4);
     assert!(support::shown_notice(&h).is_some_and(|n| n.contains("failed")), "it says why");
     assert!(!support::dialog_open(&h), "Save goes no further");
-    let ctx = h.ctx.clone();
-    assert!(!h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }), "nor does another edit");
     assert_eq!(card(&h).as_deref(), Some("Refused"));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }), "another edit goes on");
 }
 
 /// The text box with nothing but its place in the page's own list, where it has no object.
@@ -520,6 +520,24 @@ fn undo_closes_the_card_of_another_page_or_comment() {
         assert_eq!(card(&h).as_deref(), kept, "{edit:?}");
         assert_eq!(texts(&h), ["Boxed"]);
     }
+}
+
+/// The post of one pane's card is no change under the card in the other, even one for a comment without an object of its
+/// own: Save writes both.
+#[test]
+fn posting_one_card_keeps_the_other_panes_card() {
+    let mut h = app_on(inline(), |_| {});
+    let ctx = h.ctx.clone();
+    support::fire_menu(&mut h, "view.split");
+    h.run_steps(4);
+    for (view, kind, text) in [(0, ComposerKind::Note, "Left"), (1, ComposerKind::Edit(0), "Boxed")] {
+        h.state_mut().views[view].session.comments.composer =
+            Some(Composer { page: 0, at: [150.0, 180.0], kind, text: text.into(), focus: view == 0 });
+    }
+    h.run_steps(3);
+    h.state_mut().views[1].session.comments.composer.as_mut().expect("the edit card").text = "Boxed too".into();
+    h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace);
+    assert_eq!(texts(&h), ["Boxed too", "Left"]);
 }
 
 /// A redaction takes the comment's text out of the file for good, what was typed in the card
