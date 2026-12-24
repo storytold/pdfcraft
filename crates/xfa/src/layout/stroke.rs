@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The lines that draw a border's sides and a `line` draw, dashed and capped, and the grey bevel
 //! of a shaded (3-D) edge (XFA 3.3, "The edge element", `stroke` and `cap`, pp. 687–689).
 //!
