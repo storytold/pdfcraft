@@ -11934,9 +11934,14 @@ fn a_paragraph_selected_by_its_frame_deletes_with_one_key() {
         assert!(h.query_all_by_label_contains("object selected").next().is_none(), "the deleted paragraph is no longer selected");
         assert_eq!(h.state().session.get(id).unwrap().text_blocks(1)[0].text, "Page 2", "the next page keeps its text");
         assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 2, "Delete removed the paragraph, not a page");
-        assert!(h.execute("edit.undo"));
-        h.run_steps(2);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Undo Delete text").click();
+        h.run_steps(3);
         assert_eq!(blocks(&h).iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Page 1"], "undo restores it");
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Redo Delete text").click();
+        h.run_steps(3);
+        assert!(blocks(&h).is_empty(), "redo deletes the paragraph again");
     }
 }
 
