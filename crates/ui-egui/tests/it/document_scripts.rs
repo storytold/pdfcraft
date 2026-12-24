@@ -1,6 +1,5 @@
 //! The app says that document JavaScripts came along with inserted and combined files (#8731).
 
-use craft::ui::runtime::{env::WindowKey, toast};
 use egui_kittest::Harness;
 use pdfcraft_ui_egui::{FilePurpose, PdfCraftApp};
 
@@ -49,8 +48,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// The notices the main window shows that speak of document JavaScripts.
 fn script_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
-    let cards = toast::cards(&h.ctx, &WindowKey::main());
-    cards.iter().map(|card| card.toast.message.as_str().to_string()).filter(|text| text.contains("document JavaScript")).collect()
+    crate::support::shown_notices(h).into_iter().filter(|text| text.contains("document JavaScript")).collect()
 }
 
 /// Each inserted file that brings scripts is named, whatever else its insert has to say.

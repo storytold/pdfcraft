@@ -505,7 +505,8 @@ impl Session {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
         // Code that came along with inserted pages is told, whatever else is (#8731).
-        notices.extend(std::mem::take(&mut cx.document_scripts).into_iter().map(|(name, scripts)| EditNotice::DocumentScripts { name, scripts }));
+        let files = std::mem::take(&mut cx.document_scripts).into_iter().filter(|(_, scripts)| !scripts.is_empty());
+        notices.extend(files.map(|(name, scripts)| EditNotice::DocumentScripts { name, scripts }));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
