@@ -5,6 +5,14 @@ use super::{
     RefCell, xfa,
 };
 
+/// Host notices already attempted this run. Keep them separate from the console,
+/// which a script can clear or fill, and carry them from initialization to the action.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RunNotices {
+    pub(crate) ocg_filter: bool,
+    pub(crate) annotation_scan: bool,
+}
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
@@ -35,10 +43,7 @@ pub(crate) struct Host {
     pub(crate) dropped: usize,
     /// Layers a script turned on or off (`ocg.state`), by their places in [`DocInfo::layers`].
     pub(crate) layers_changed: BTreeSet<usize>,
-    /// Whether the run has already tried to report that `getOCGs` ignores its page filter: kept
-    /// apart from the console, which a script may clear or fill, so the notice is tried once.
-    /// The run that starts a realm carries it from the document scripts to its own script.
-    pub(crate) ocg_filter_noticed: bool,
+    pub(crate) notices: RunNotices,
 }
 
 impl Host {
