@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! What an `/OC` value hides as [`super::flatten_layers`] reads it: a layer by its state, and a
 //! membership dictionary (`/Type /OCMD`) by its `/P` policy over its `/OCGs` (ISO 32000-2
 //! §8.11.2.2). Null and deleted entries are ignored, and a membership with no layer left has no

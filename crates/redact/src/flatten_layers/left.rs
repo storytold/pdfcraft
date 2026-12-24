@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The last check of [`super::flatten_layers`]: no layer's block is left in any stream a reader may
 //! draw, whatever path draws it.
 
