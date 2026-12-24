@@ -89,11 +89,13 @@ impl PdfCraftApp {
             match line.dialog {
                 None if active == Some(index) => self.open_calibrate(ctx, index),
                 None => {}
-                Some(id) => match self.dialogs.take_by_id::<HostedParamDialog>(id) {
-                    Some(DialogResult::Ok(result)) => self.finish_calibrate(index, &result.fields),
+                // Its answer is applied to the document in front.
+                Some(id) if active == Some(index) => match self.dialogs.take_by_id::<HostedParamDialog>(id) {
+                    Some(DialogResult::Ok(result)) => self.finish_calibrate(ctx, index, &result.fields),
                     Some(_) => self.views[index].session.measure.drop_calibrated(),
                     None => {}
                 },
+                Some(_) => {}
             }
         }
     }
@@ -123,8 +125,8 @@ impl PdfCraftApp {
         self.views[index].session.measure.calibrated = Some(line);
     }
 
-    /// Sets the scale of the line's page, and goes on to measure with it.
-    fn finish_calibrate(&mut self, index: usize, fields: &DialogFields) {
+    /// Sets the scale of the line's page, and once it is set goes on to measure with it.
+    fn finish_calibrate(&mut self, ctx: &egui::Context, index: usize, fields: &DialogFields) {
         let units = self.units;
         let session = &mut self.views[index].session;
         let Some(line) = session.measure.calibrated.clone() else { return };
@@ -135,12 +137,15 @@ impl PdfCraftApp {
             return;
         }
         let (Some(info), Ok(real)) = (doc.info.pages.get(line.page), answer(fields, line.points, &line.unit)) else { return };
-        let session = &mut self.views[index].session;
-        match session.measure.calibrate(doc, info, &line, real, units) {
+        match self.views[index].session.measure.calibration_edit(doc, info, &line, real.clone(), units) {
             Ok(edit) => {
-                session.measure.error = None;
-                session.pending_edit = Some(edit);
-                self.quick_tool = QuickTool::Measure(Tool::Distance);
+                // A refused edit says why itself, and leaves the tool and the panel as they were.
+                if self.apply_edit(ctx, edit) {
+                    let measure = &mut self.views[index].session.measure;
+                    measure.error = None;
+                    measure.fill_calibrated(&line, real, units);
+                    self.quick_tool = QuickTool::Measure(Tool::Distance);
+                }
             }
             Err(e) => self.notify_error(e),
         }

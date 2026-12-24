@@ -1607,8 +1607,22 @@ fn a_calibrated_line_goes_by_its_own_pages_scale_and_viewport() {
     assert!(h.query_by_label("Set scale").is_none(), "below the rectangle");
     let now = (h.state().session.get(doc).unwrap().edit_generation(), h.state().views[0].session.measure.drawing_points);
     assert_eq!(now, (generation, length));
+    h.state_mut().views[0].session.measure.rect = [0.0, 0.0, 100.0, 0.0];
+    draw(&mut h, 0.5);
+    assert!(h.query_by_label("Set scale").is_none(), "a rectangle of no height");
+    h.state_mut().views[0].session.measure.rect = [0.0, 0.0, 100.0, 100.0];
+
+    // A scale the document refuses (its name is too long) leaves the tool and the panel as they were.
+    h.state_mut().views[0].session.measure.name = "x".repeat(300);
     draw(&mut h, 50.0);
-    assert!(h.query_by_label("Set scale").is_some(), "inside it");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Real length").type_text("7 ft");
+    h.run_steps(3);
+    h.get_by_label("Set scale").click();
+    h.run_steps(4);
+    let measure = &h.state().views[0].session.measure;
+    assert_eq!((measure.unit.as_str(), measure.drawing_points), ("m", length));
+    assert_eq!(h.state().session.get(doc).unwrap().edit_generation(), generation);
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["quick_tool"], "measure-calibrate");
 }
 
 #[test]

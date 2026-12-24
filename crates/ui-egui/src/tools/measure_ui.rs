@@ -902,7 +902,7 @@ impl MeasureView {
     /// Whether `line` lies where its scale would be set: anywhere with Entire page, else in the viewport rectangle.
     pub(crate) fn scales(&self, line: &CalibratedLine) -> bool {
         let [x, y, w, h] = self.rect;
-        self.whole_page || line.ends.iter().all(|[px, py]| (x..=x + w).contains(px) && (y..=y + h).contains(py))
+        self.whole_page || w > 0.0 && h > 0.0 && line.ends.iter().all(|[px, py]| (x..=x + w).contains(px) && (y..=y + h).contains(py))
     }
 
     /// Lets go of a calibrated line that set no scale.
@@ -912,27 +912,27 @@ impl MeasureView {
         }
     }
 
-    /// The edit that sets the scale of `line`'s page so that it measures `real` `unit`. The scale fields hold it then; they
-    /// stay as they are when it can't be set.
-    pub(crate) fn calibrate(
+    /// Makes the scale fields say that `line` measures `real` `unit`.
+    pub(crate) fn fill_calibrated(&mut self, line: &CalibratedLine, (real, unit): (f64, String), units: crate::units::Unit) {
+        self.drawing_points = line.points / page_unit_of(self.page_unit, &unit, units).points();
+        (self.real_distance, self.unit) = (real, unit);
+        sync_ratio_text(self, units);
+    }
+
+    /// The edit that sets the scale of `line`'s page so that it measures `real`. The scale fields stay as they are until
+    /// it is made ([`Self::fill_calibrated`]).
+    pub(crate) fn calibration_edit(
         &mut self,
         doc: &Document,
         info: &pdfcraft_render::PageInfo,
         line: &CalibratedLine,
-        (real, unit): (f64, String),
+        real: (f64, String),
         units: crate::units::Unit,
     ) -> Result<Edit, String> {
-        let page_length = line.points / page_unit_of(self.page_unit, &unit, units).points();
-        let before = (
-            std::mem::replace(&mut self.drawing_points, page_length),
-            std::mem::replace(&mut self.real_distance, real),
-            std::mem::replace(&mut self.unit, unit),
-        );
+        let before = (self.drawing_points, self.real_distance, self.unit.clone(), self.ratio_text.clone(), self.ratio_dirty);
+        self.fill_calibrated(line, real, units);
         let edit = scale_edit(doc, self, line.page, info, units);
-        match edit {
-            Ok(_) => sync_ratio_text(self, units),
-            Err(_) => (self.drawing_points, self.real_distance, self.unit) = before,
-        }
+        (self.drawing_points, self.real_distance, self.unit, self.ratio_text, self.ratio_dirty) = before;
         edit
     }
 }
