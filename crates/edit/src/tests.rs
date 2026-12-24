@@ -18878,8 +18878,10 @@ fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
 /// row) is still refused.
 #[test]
 fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
-    let build = |second_paint: &str| {
-        let src = format!("BT /F1 16 Tf 0 g 50 650 Td <00d60107> Tj /PCSoft << /N 1 >> BDC EMC {second_paint} 0 -19.2 Td <00d70107> Tj ET");
+    let build = |second_paint: &str, second_font: &str| {
+        let src = format!(
+            "BT /F1 16 Tf 0 g 50 650 Td <00d60107> Tj /PCSoft << /N 1 >> BDC EMC {second_paint} 0 -19.2 Td /{second_font} 16 Tf <00d70107> Tj ET"
+        );
         let mut doc = text_page(&src);
         let font = legacy_thai_font(&mut doc, "ABCDEF+THSarabunPSK", &legacy_thai_program(), LEGACY_THAI_UNICODE);
         doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
@@ -18888,6 +18890,7 @@ fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
         doc.update_dict(page, |d| {
             let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
             let mut fonts = resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+            fonts.set(b"F2".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)));
             fonts.set(b"PCFull0".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(8, 0)));
             resources.set(b"Font".to_vec(), Object::Dict(fonts));
             d.set(b"Resources".to_vec(), Object::Dict(resources));
@@ -18896,12 +18899,12 @@ fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
         doc
     };
     let style = BlockStyle { width: Some(200.0), ..Default::default() };
-    let block = text::text_blocks(&build("0 g"), 0).unwrap().into_iter().next().unwrap();
+    let block = text::text_blocks(&build("0 g", "F1"), 0).unwrap().into_iter().next().unwrap();
     assert_eq!(block.editor_text, "กา\nขา");
     assert_eq!(block.reflow_text, "กา ขา");
     assert_eq!(block.spans.len(), 2, "one run per source row: {:?}", block.spans);
     for text in [None, Some(block.reflow_text.as_str())] {
-        let mut doc = build("0 g");
+        let mut doc = build("0 g", "F1");
         let edited = text::rewrite_block(&mut doc, 0, 0, text, &style).unwrap_or_else(|e| panic!("{text:?}: {e}"));
         assert_eq!(edited.substituted, None, "{text:?}");
         let reopened = reopen(&doc);
@@ -18918,19 +18921,30 @@ fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
         }
     }
     // Genuinely incompatible contextual styles still need a uniform row.
-    let mut mixed = build("1 0 0 rg");
+    let mut mixed = build("1 0 0 rg", "F1");
     let reflow = text::text_blocks(&mixed, 0).unwrap().into_iter().next().unwrap().reflow_text;
     assert_eq!(reflow, "กา ขา", "the red row must group into the same paragraph");
     let error = text::rewrite_block(&mut mixed, 0, 0, Some(&reflow), &style).unwrap_err().to_string();
     assert!(error.contains("mixed contextual runs"), "{error}");
     // A whole-paragraph colour override draws both rows alike, so an omitted-text reflow can join them.
-    let mut overridden = build("1 0 0 rg");
+    let mut overridden = build("1 0 0 rg", "F1");
     let black = BlockStyle { width: Some(200.0), color: Some([0.0, 0.0, 0.0]), ..Default::default() };
     text::rewrite_block(&mut overridden, 0, 0, None, &black).unwrap();
     let reopened = reopen(&overridden);
     let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
     assert!(!joined.contains('\n'), "the rows did not reflow into one: {joined:?}");
     assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา");
+    // Two resource names for the same font object draw alike and can share an output row.
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut aliased = build("0 g", "F2");
+        let alias_block = text::text_blocks(&aliased, 0).unwrap().into_iter().next().unwrap();
+        assert_eq!(alias_block.spans.len(), 2, "one run per source row: {:?}", alias_block.spans);
+        text::rewrite_block(&mut aliased, 0, 0, text, &style).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        let reopened = reopen(&aliased);
+        let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
+        assert!(!joined.contains('\n'), "{text:?}: the rows did not reflow into one: {joined:?}");
+        assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา", "{text:?}");
+    }
 }
 
 /// As above, with the second row placed by `0 -19.2 TD`, which also sets its leading: the leading

@@ -2369,6 +2369,8 @@ fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> 
 fn same_state(a: &TextState, b: &TextState) -> bool {
     let placed = |state: &TextState| {
         let mut state = state.clone();
+        // The raw `Tf` name and size are compared through the effective font identity and size.
+        state.font = None;
         state.leading = 0.0;
         for op in state.fill.iter_mut().chain(state.stroke.iter_mut()) {
             op.span = Default::default();
