@@ -376,6 +376,7 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
     use skrifa::instance::{LocationRef, Size};
     use skrifa::{GlyphId, MetadataProvider as _, raw::TableProvider as _};
     let Some(descriptor) = dict(doc, font.get(b"FontDescriptor")) else { return };
+    let nonsymbolic = descriptor_flags(doc, &descriptor) & 32 != 0;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
         let Some(object) = descriptor.get(key) else { continue };
         let object = doc.resolve(object);
@@ -390,7 +391,7 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         let (charmap, cmap) = (face.charmap(), face.cmap().ok());
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code);
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code, nonsymbolic);
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -404,17 +405,47 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
 }
 
 /// The glyph a simple font's embedded sfnt program draws for `code`, looked up the way the
-/// renderer does: the encoding's character in the Unicode cmap, else the code itself (as in a
-/// symbolic cmap). `None` for `.notdef`.
+/// renderer does: the encoding's character in the Unicode cmap, else the code itself (with
+/// offsets 0, 0xF000, 0xF100 and 0xF200). For a non-symbolic font, raw-byte fallback consults
+/// only a Windows Symbol (3, 0) subtable so a missing or unmapped code never picks up an
+/// unrelated glyph at the same byte in a (1, 0) or (3, 1) table (#10682). `None` for `.notdef`.
 fn simple_glyph(
     charmap: &skrifa::charmap::Charmap,
     cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
     encoding: &HashMap<u32, String>,
     code: u32,
+    nonsymbolic: bool,
 ) -> Option<skrifa::GlyphId> {
     let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
-    found(encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
-        .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap?.map_codepoint(code + o))))
+    if let Some(glyph) = found(encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c))) {
+        return Some(glyph);
+    }
+    let cmap = cmap?;
+    let offsets = [0, 0xF000, 0xF100, 0xF200];
+    if nonsymbolic {
+        return offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o));
+    }
+    offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))
+}
+
+/// `code` in the cmap's Windows Symbol (3, 0) subtable.
+fn raw_glyph_in_symbol_table(cmap: &skrifa::raw::tables::cmap::Cmap, code: u32) -> Option<skrifa::GlyphId> {
+    use skrifa::raw::tables::cmap::PlatformId;
+    cmap.encoding_records().iter().find_map(|record| {
+        if record.platform_id() != PlatformId::Windows || record.encoding_id() != 0 {
+            return None;
+        }
+        record.subtable(cmap.offset_data()).ok()?.map_codepoint(code).filter(|g| *g != skrifa::GlyphId::NOTDEF)
+    })
+}
+
+/// Whether `cmap` contains a readable Unicode subtable ((0, *) or (3, 1) / (3, 10)).
+fn has_unicode_cmap(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
+    use skrifa::raw::tables::cmap::PlatformId;
+    cmap.encoding_records().iter().any(|record| {
+        matches!((record.platform_id(), record.encoding_id()), (PlatformId::Unicode, _) | (PlatformId::Windows, 1 | 10))
+            && record.subtable(cmap.offset_data()).is_ok()
+    })
 }
 
 /// The codes (0–255) of a subset simple font whose glyph its embedded sfnt program has: found
@@ -424,6 +455,7 @@ fn simple_glyph(
 fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    let nonsymbolic = descriptor_flags(doc, &descriptor) & 32 != 0;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
         let Some(object) = descriptor.get(key) else { continue };
         let object = doc.resolve(object);
@@ -438,7 +470,7 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         let mut bits = [0u64; 4];
         let mut resolved = false;
         for code in 0..=255u32 {
-            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code) else { continue };
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code, nonsymbolic) else { continue };
             resolved = true;
             let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
             if (blank || outlined(gid))
@@ -449,7 +481,9 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         }
         // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
         // another way (`post` names, code as glyph id), so the program says nothing about them.
-        if !resolved {
+        // A non-symbolic font with a readable Unicode cmap still settles that none of the
+        // encoding's codes resolve in it.
+        if !resolved && !(nonsymbolic && cmap.as_ref().is_some_and(has_unicode_cmap)) {
             continue;
         }
         return Some(bits);
