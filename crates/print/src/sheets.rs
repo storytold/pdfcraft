@@ -167,7 +167,7 @@ pub const POSTER_LABEL_ENGLISH: &str = "Page {page}: row {row} of {rows}, column
 /// (a standard 14 font in WinAnsi) cannot draw.
 pub fn poster_tile_label(template: &str, page: usize, row: usize, column: usize, rows: usize, columns: usize) -> String {
     // A wording the sheet's font cannot draw would print as `?`; English reads better.
-    let drawable = |c: char| matches!(c, ' '..='~') || crate::imposition::win_ansi(c).is_some();
+    let drawable = |c: char| craft_pdf::fonts::win_ansi_byte(c).is_some();
     let template = if template.trim().is_empty() || !template.chars().all(drawable) { POSTER_LABEL_ENGLISH } else { template };
     let values = [
         ("{page}", page.saturating_add(1)),
