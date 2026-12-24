@@ -138,3 +138,141 @@ impl Document {
         })?
     }
 }
+
+/// The page as it is displayed with one comment left out: what lies under that comment, to cover
+/// it where it was while it is drawn where it goes. Made cheaply on the interface thread
+/// ([`Document::comment_under`]); [`Self::render`], which reads the display bytes as the page view
+/// does and only hides the comment, runs on a worker. Nothing is copied or written out.
+#[derive(Clone)]
+pub struct CommentUnder {
+    display: Arc<Vec<u8>>,
+    config: RenderConfig,
+    page: usize,
+    index: usize,
+    subtype: String,
+    rect: [f32; 4],
+}
+
+impl CommentUnder {
+    /// A tile of the page without the comment. `None` for a comment the renderer can't tell apart
+    /// (one written inline in the page's /Annots), or a render that panicked.
+    pub fn render(&self, request: RenderRequest) -> Option<RenderedPage> {
+        guard(|| {
+            let id =
+                pdfcraft_render::annotation_object(&self.display, self.config.password.as_deref(), self.page, self.index, &self.subtype, self.rect)?;
+            let mut config = self.config.clone();
+            Arc::make_mut(&mut config.annotations).insert(0, (id.0, id.1, false));
+            Some(PageRenderer::new(self.display.clone(), config).render(request))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Whether `doc` is still displayed with the settings this was made with: not after its reading
+    /// colours changed, its comments were hidden or its layers turned on or off, when a picture of
+    /// it is out of date. An edit leaves them as they are.
+    pub fn displays_as(&self, doc: &Document) -> bool {
+        let now = crate::display_config(&doc.config);
+        (now.reading_colors, now.hide_comments, &now.layers) == (self.config.reading_colors, self.config.hide_comments, &self.config.layers)
+    }
+}
+
+impl Document {
+    /// The page `page` as it is displayed with only the comment `index` left out ([`CommentUnder`]).
+    pub fn comment_under(&self, page: usize, index: usize) -> Option<CommentUnder> {
+        let a = self.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
+        Some(CommentUnder {
+            display: self.display.clone(),
+            config: crate::live_scripts::screen_config(self),
+            page,
+            index,
+            subtype: a.subtype.clone(),
+            rect: a.rect,
+        })
+    }
+}
+
+/// One comment alone in a one-page document of its own, with the page box of the page it is
+/// on: moved, resized or reshaped there by the same code that edits the document, so it can be
+/// drawn as it is going to look at every step of a drag (its real stroke, fill, dash and
+/// endings, sharp at any zoom) without writing out the whole document again. Read-only, as
+/// [`StampPreview`] is.
+pub struct CommentShape {
+    doc: pdfcraft_cos::Document,
+    config: RenderConfig,
+}
+
+/// A change of a [`CommentShape`], in user space.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeChange {
+    /// As it is.
+    None,
+    Move {
+        dx: f64,
+        dy: f64,
+    },
+    Resize {
+        rect: [f64; 4],
+    },
+    Reshape {
+        points: Vec<[f64; 2]>,
+    },
+}
+
+impl CommentShape {
+    /// The comment with `change`, written out (a few kilobytes), and its `/Rect` then: what to
+    /// render and the box to render. Its page is page 0.
+    pub fn with(&self, change: &ShapeChange) -> Result<(Arc<Vec<u8>>, [f64; 4]), String> {
+        guard(|| {
+            let mut doc = self.doc.clone();
+            let meta = pdfcraft_annot::Meta { date: None, id: String::new() };
+            match change {
+                ShapeChange::None => Ok(()),
+                ShapeChange::Move { dx, dy } => pdfcraft_annot::move_annotation(&mut doc, 0, 0, *dx, *dy, &meta),
+                ShapeChange::Resize { rect } => pdfcraft_annot::set_rect(&mut doc, 0, 0, *rect, &meta),
+                ShapeChange::Reshape { points } => pdfcraft_annot::set_points(&mut doc, 0, 0, points, &meta),
+            }
+            .map_err(|e| e.to_string())?;
+            let rect = || -> Option<[f64; 4]> {
+                let page = pdfcraft_model::page_at(&doc, 0)?;
+                let annots = doc.resolve(page.dict.get(b"Annots")?);
+                let annot = doc.resolve(annots.as_array()?.first()?);
+                let r = doc.resolve(annot.as_dict()?.get(b"Rect")?);
+                let n: Vec<f64> = r.as_array()?.iter().filter_map(|v| doc.resolve(v).as_f64()).collect();
+                let [x0, y0, x1, y1] = <[f64; 4]>::try_from(n).ok()?;
+                Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+            };
+            let rect = rect().ok_or("the comment has no box")?;
+            let bytes = write_incremental(&doc, &SaveOptions::default()).map_err(|e| e.to_string())?;
+            Ok((Arc::new(bytes), rect))
+        })?
+    }
+
+    /// `bytes` from [`Self::with`] rendered now, on this thread: the comment alone on a
+    /// transparent page. A few hundred microseconds for a tile of one comment, so a drag can draw
+    /// the comment where the pointer is in the same frame.
+    pub fn render(&self, bytes: Arc<Vec<u8>>, request: RenderRequest) -> RenderedPage {
+        PageRenderer::new(bytes, RenderConfig { transparent: true, ..self.config.clone() }).render(request)
+    }
+}
+
+impl Document {
+    /// The comment `index` on `page` alone, to move, resize or reshape as it is dragged, drawn as
+    /// on screen (one without an appearance of its own gets the one the page view draws). `None`
+    /// when it doesn't exist or has nothing to draw. It copies the document once.
+    pub fn comment_shape(&self, page: usize, index: usize) -> Result<Option<CommentShape>, String> {
+        guard(|| {
+            let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+            if !self.info.annotations.iter().any(|a| a.page == page && a.index == index) {
+                return Ok(None);
+            }
+            let mut alone = pdfcraft_annot::with_missing_appearances(&editor.cos).unwrap_or_else(|| editor.cos.clone());
+            if !pdfcraft_annot::isolate_annotations(&mut alone, page, &[index]).map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            // The page alone, with nothing on it but the comment: a document of a few objects.
+            let doc = pdfcraft_organize::extract_pages(&alone, &[page]).map_err(|e| e.to_string())?;
+            Ok(Some(CommentShape { doc, config: self.config.clone() }))
+        })?
+    }
+}

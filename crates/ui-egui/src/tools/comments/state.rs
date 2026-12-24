@@ -6,7 +6,7 @@ use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
 use super::bridge::{self, PageMap};
 use super::geometry::{frame, is_markup};
 use super::tool::PastePlacement;
-use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect};
+use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect, Shape};
 
 /// The user's login name, which Acrobat uses as the default comment author.
 pub(super) fn login_name() -> String {
@@ -71,6 +71,8 @@ pub(crate) struct Settling {
     /// then a raster is of the document without it (in full screen the edit is applied the frame
     /// after the release, and a raster already on its way can arrive in between).
     pub committed: bool,
+    /// The comment it became, once its annotation is in the document.
+    pub made: Option<(usize, usize)>,
 }
 
 /// Longest a released drawing stays painted without its page raster, and how many are kept.
@@ -91,7 +93,7 @@ impl CommentView {
         if self.settling.len() >= SETTLE_MAX {
             self.settling.remove(0);
         }
-        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false });
+        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false, made: None });
     }
 
     /// How many released drawings are still painted from their points (waiting for a raster).
@@ -105,10 +107,31 @@ impl CommentView {
         self.settling.retain(|s| s.page != page || !s.committed);
     }
 
-    /// The edit adding the released drawings was applied: rasters from now on draw them.
-    pub(crate) fn drawings_committed(&mut self) {
-        for s in &mut self.settling {
-            s.committed = true;
+    /// `edit` was applied. The one adding a released drawing: rasters from now on draw it. One that
+    /// leaves the drawings as they are keeps them on screen; one that changes a drawing leaves it to
+    /// its drag preview; any other may remove or move them.
+    pub(crate) fn drawings_after(&mut self, edit: &Edit, info: &DocInfo) {
+        match edit {
+            Edit::AddAnnotation(new) => {
+                // A card posted in the same pass adds a comment of its own: the drawing is still to come.
+                if matches!(
+                    new.shape,
+                    Shape::Note { .. } | Shape::TextBox { .. } | Shape::Callout { .. } | Shape::Caret { .. } | Shape::Typewriter { .. }
+                ) {
+                    return;
+                }
+                let made =
+                    info.annotations.iter().filter(|a| a.page == new.page && a.subtype != "Popup").map(|a| a.index).max().map(|i| (new.page, i));
+                for s in self.settling.iter_mut().filter(|s| !s.committed) {
+                    s.committed = true;
+                    s.made = made.filter(|(page, _)| *page == s.page);
+                }
+            }
+            Edit::MoveAnnotation { page, index, .. } | Edit::ResizeAnnotation { page, index, .. } | Edit::ReshapeAnnotation { page, index, .. } => {
+                self.settling.retain(|s| s.made.is_some_and(|made| made != (*page, *index)));
+            }
+            Edit::ReplyToAnnotation { .. } | Edit::SetAnnotationContents { .. } => {}
+            _ => self.settling.clear(),
         }
     }
 
@@ -168,6 +191,9 @@ pub struct CommentView {
     pub context_at: Option<(usize, [f64; 2])>,
     /// A one-shot tool just finished; the app returns to the Select tool unless pinned.
     pub tool_done: bool,
+    /// The move, resize or reshape just released, while its edit waits to be applied: the
+    /// overlay shows the comment's frame where it went, not for a frame where it was (#9534).
+    pub(crate) released: Option<AnnotationEdit>,
     /// The annotation tool took the open press (it did not answer `Ignored`): the drag, release and cancel are its,
     /// not the text selection's.
     pub(crate) tool_pressed: bool,

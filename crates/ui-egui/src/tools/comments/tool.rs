@@ -361,6 +361,11 @@ impl CanvasTool for CommentsTool<'_> {
         if self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some()) {
             return Cursor::System(CursorIcon::Grabbing);
         }
+        // While a comment is dragged, the pointer keeps the face of what the press took: the
+        // grabbing hand for a move, the resize arrows of the edge or corner, the crosshair of a point.
+        if let Some(edit) = self.annotate.in_flight() {
+            return Cursor::System(drag_icon(&edit, &self.annotate.annotations));
+        }
         let own = self.annotate.cursor(cx);
         if self.annotating() {
             return own;
@@ -465,6 +470,9 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
     let mut edits = Vec::new();
     for event in view.tool.take_edits() {
         let (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = event else { continue };
+        if matches!(after, AnnotationEdit::Move { .. } | AnnotationEdit::Resize { .. } | AnnotationEdit::Reshape { .. }) {
+            view.released = Some(after.clone());
+        }
         if let AnnotationEdit::Create(a) = &after
             && let Some(tool) = CommentTool::from_kind(a.kind)
         {
@@ -526,5 +534,26 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
             })
         });
         session.pending_edit = session.selection_marks_edit(edits.collect(), head);
+    }
+}
+
+/// The cursor of a comment drag in flight: a resize shows the arrows of the edges it moves.
+fn drag_icon(edit: &AnnotationEdit, annotations: &[Marked]) -> CursorIcon {
+    let AnnotationEdit::Resize { id, rect } = edit else {
+        return if matches!(edit, AnnotationEdit::Reshape { .. }) { CursorIcon::Crosshair } else { CursorIcon::Grabbing };
+    };
+    let Some(was) = annotations.iter().find(|a| a.id == *id).map(|a| a.rect) else { return CursorIcon::Grabbing };
+    // Each axis: -1 when only its low edge moved, 1 when only its high edge did (y grows down).
+    let side = |lo: f64, hi: f64, to_lo: f64, to_hi: f64| match ((lo - to_lo).abs() > 1e-6, (hi - to_hi).abs() > 1e-6) {
+        (true, false) => -1,
+        (false, true) => 1,
+        _ => 0,
+    };
+    match (side(was.x0, was.x1, rect.x0, rect.x1), side(was.y0, was.y1, rect.y0, rect.y1)) {
+        (0, 0) => CursorIcon::Grabbing,
+        (0, _) => CursorIcon::ResizeVertical,
+        (_, 0) => CursorIcon::ResizeHorizontal,
+        (x, y) if x == y => CursorIcon::ResizeNwSe,
+        _ => CursorIcon::ResizeNeSw,
     }
 }

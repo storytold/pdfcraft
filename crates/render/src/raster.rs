@@ -635,6 +635,39 @@ fn parse(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Option<Pdf> {
     load(bytes, password).ok()
 }
 
+/// The object (number, generation) of the annotation at `index` in page `page`'s `/Annots`, as
+/// the renderer reads `bytes`: what [`RenderConfig::annotations`] names it by. The app's other
+/// readers may number a repaired file's objects otherwise, so it must be the `subtype`
+/// annotation with the `/Rect` `rect` (user space, to half a point) they read there. `None` for
+/// an annotation written inline, another annotation, or a document that doesn't parse. Never
+/// panics.
+pub fn annotation_object(
+    bytes: &Arc<Vec<u8>>,
+    password: Option<&str>,
+    page: usize,
+    index: usize,
+    subtype: &str,
+    rect: [f32; 4],
+) -> Option<(i32, i32)> {
+    use craft_pdf::syntax::object::dict::keys::{ANNOTS, RECT, SUBTYPE};
+    use craft_pdf::syntax::object::{Array, Dict, MaybeRef, Name, Rect};
+    let pdf = parse(bytes, password)?;
+    catch_unwind(AssertUnwindSafe(|| {
+        let pages = pdf.pages();
+        let annots = pages.get(page)?.raw().get::<Array<'_>>(ANNOTS)?;
+        let MaybeRef::Ref(r) = annots.raw_iter().nth(index)? else { return None };
+        let annot = pdf.xref().get::<Dict<'_>>(r.into())?;
+        let at = annot.get::<Rect>(RECT)?;
+        let [x0, y0, x1, y1] = rect.map(f64::from);
+        let same = [(at.x0.min(at.x1), x0.min(x1)), (at.y0.min(at.y1), y0.min(y1)), (at.x0.max(at.x1), x0.max(x1)), (at.y0.max(at.y1), y0.max(y1))]
+            .iter()
+            .all(|(a, b)| (a - b).abs() <= 0.5);
+        (same && annot.get::<Name<'_>>(SUBTYPE).as_deref() == Some(subtype.as_bytes())).then_some((r.obj_number, r.gen_number))
+    }))
+    .ok()
+    .flatten()
+}
+
 /// [`parse`], saying why a document did not open: a missing or incorrect password in the words
 /// [`inspect`](crate::inspect) uses (ISO 32000-2 §7.6.4.1), anything else as a parse failure.
 /// Never panics.

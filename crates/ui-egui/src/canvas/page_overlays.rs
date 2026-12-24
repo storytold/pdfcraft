@@ -785,6 +785,7 @@ impl Component for PageBackdrop<'_> {
                 self.session.content.draft.as_ref(),
             );
             self.session.move_background.paint(&draw, &content, placed, self.info, &self.session.content);
+            self.session.comment_cover.paint(&draw, &xf, placed);
             crate::forms_ui::paint_page(&draw, &content.painter, (&xf, placed.page), self.info, self.form, self.session, self.hover);
         }
     }

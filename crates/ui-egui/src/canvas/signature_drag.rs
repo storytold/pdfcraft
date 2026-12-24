@@ -54,6 +54,9 @@ pub(crate) struct SignatureDrag {
     no_layer: Option<(u64, usize, usize)>,
     /// Textures of layers that were dropped where no context was at hand, freed by the next call that has one.
     retired: Vec<DragKey>,
+    /// The comments (page, index) the comment cover draws while they are changed, as they are
+    /// going to look, over the page without them (#9534): no layer of their own here.
+    drawn_elsewhere: Vec<(usize, usize)>,
 }
 
 struct Moving {
@@ -189,6 +192,11 @@ impl SignatureDrag {
         self.key.is_some_and(|(_, p, i)| (p, i) == (page, index)) && self.layers.is_some()
     }
 
+    /// The comments that `CommentCover` draws while they are changed (`CommentCover::drawing`).
+    pub fn drawn_elsewhere(&mut self, comments: Vec<(usize, usize)>) {
+        self.drawn_elsewhere = comments;
+    }
+
     /// Use the embedded image's proportions, even after an edge handle stretched its rectangle: its
     /// width over its height as the page is displayed (before the view's own rotation).
     pub fn aspect_ratio(&self, page: usize, index: usize) -> Option<f32> {
@@ -307,9 +315,11 @@ impl SignatureDrag {
         self.forget_retired(ctx);
         let generation = doc.edit_generation();
         let dragged = match cv.tool.in_flight() {
-            Some(AnnotationEdit::Move { ids, .. }) => {
-                ids.first().map(|id| key_of(*id)).filter(|(page, index)| !self.contains(*page, *index)).map(|(page, index)| (generation, page, index))
-            }
+            Some(AnnotationEdit::Move { ids, .. }) => ids
+                .first()
+                .map(|id| key_of(*id))
+                .filter(|(page, index)| !self.contains(*page, *index) && !self.drawn_elsewhere.contains(&(*page, *index)))
+                .map(|(page, index)| (generation, page, index)),
             _ => None,
         };
         let keep = |key: (u64, usize, usize), m: &Moving| {
@@ -549,7 +559,7 @@ fn paint_quad(draw: &Draw<'_>, corners: [Pos2; 4], texture: TextureId) {
 /// The scale and tile of the page raster that hold a stamp at `rect` (user space), a pixel to
 /// spare around it for its anti-aliased edges: at `scale`, or less to keep it within
 /// [`MAX_STAMP_SIDE`]. `None` for a page or stamp that has no finite box.
-fn stamp_tile(p: &PageInfo, rect: [f32; 4], scale: f32) -> Option<(f32, Tile)> {
+pub(super) fn stamp_tile(p: &PageInfo, rect: [f32; 4], scale: f32) -> Option<(f32, Tile)> {
     let [a, b] = [p.user_to_view(rect[0], rect[1]), p.user_to_view(rect[2], rect[3])];
     let (x0, y0, x1, y1) = (a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
     let scale = scale.min(MAX_STAMP_SIDE / (x1 - x0).max(y1 - y0).max(1.0));
