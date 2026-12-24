@@ -272,7 +272,16 @@ impl Automation {
         let path = self.resolve(requested, false)?;
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
+        let password = a.opt_str("password")?;
+        let id = if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xdp")) {
+            if password.is_some() {
+                return Err(Args::wrong("password", "omitted for a standalone XDP"));
+            }
+            let name = path.with_extension("pdf").file_name().ok_or_else(|| failed("missing file name"))?.to_string_lossy().into_owned();
+            self.session.open_xdp(name, bytes).map_err(failed)?
+        } else {
+            self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password).map_err(failed)?
+        };
         let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = self.with_save_in_place(doc, summary(doc));
