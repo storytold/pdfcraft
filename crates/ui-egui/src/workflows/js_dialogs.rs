@@ -28,6 +28,49 @@ pub enum JsDialog {
     DocumentScripts(DocJsDraft),
 }
 
+/// The notice after pages of the file `name`, which has document JavaScripts, were inserted.
+pub(crate) fn inserted_scripts_message(name: &str, scripts: &pdfcraft_engine::DocumentScripts) -> String {
+    let (n, one, many) = if scripts.carried > 0 {
+        (
+            scripts.carried,
+            "{name} brought {n} document JavaScript. While JavaScript is on, it can run as this document's own.",
+            "{name} brought {n} document JavaScripts. While JavaScript is on, they can run as this document's own.",
+        )
+    } else {
+        (
+            scripts.left_behind,
+            "{name} has {n} document JavaScript that did not come along with its pages.",
+            "{name} has {n} document JavaScripts that did not come along with its pages.",
+        )
+    };
+    crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n as u64, one, many), &[("name", name)])
+}
+
+impl PdfCraftApp {
+    /// Says which document JavaScripts the combined `files` brought, and which they did not.
+    pub(crate) fn notify_combined_scripts(&mut self, files: &[(String, pdfcraft_engine::DocumentScripts)]) {
+        let carried: usize = files.iter().map(|(_, s)| s.carried).sum();
+        let left: usize = files.iter().map(|(_, s)| s.left_behind).sum();
+        let lang = crate::i18n::current();
+        if carried > 0 {
+            self.notify(crate::i18n::trn(
+                lang,
+                carried as u64,
+                "The combined files brought {n} document JavaScript. While JavaScript is on, it can run when the new document is opened.",
+                "The combined files brought {n} document JavaScripts. While JavaScript is on, they can run when the new document is opened.",
+            ));
+        }
+        if left > 0 {
+            self.notify(crate::i18n::trn(
+                lang,
+                left as u64,
+                "{n} document JavaScript of the combined files did not come along with their pages.",
+                "{n} document JavaScripts of the combined files did not come along with their pages.",
+            ));
+        }
+    }
+}
+
 /// Opens the JavaScript console.
 pub(crate) fn open_console(app: &mut PdfCraftApp) {
     app.js_dialog = Some(JsDialog::Console);

@@ -30,6 +30,7 @@ mod carry;
 mod combine;
 mod copy;
 mod fields;
+mod scripts;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
@@ -42,6 +43,8 @@ use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};
 use fields::{add_kid, field_and_widget, register_fields, resolve_field_conflicts, split_own_field};
 pub use fields::{combine_field_conflicts, field_name_conflicts};
 pub(crate) use fields::{listed_fields, share_fields_with_originals};
+pub use scripts::DocumentScripts;
+use scripts::ScriptMerge;
 
 /// How colliding fully-qualified field names are resolved when pages are imported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +64,9 @@ pub struct ImportOutcome {
     pub pages: Vec<ObjRef>,
     /// Every field renamed to keep its name separate: old fully-qualified name → new one.
     pub renamed_fields: Vec<(String, String)>,
+    /// What became of the source's document-level scripts. Only [`insert_file_pages`] brings
+    /// them; the other imports leave them and this empty.
+    pub document_scripts: DocumentScripts,
 }
 
 /// Copy pages `src_pages` (0-based, in the given order) of `src` into `dst`, inserting them at
@@ -111,7 +117,7 @@ fn import_pages_registering(
     };
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, document_scripts: DocumentScripts::default() })
 }
 
 /// The objects in `dst` that are not among `before`, the numbers it held before an import: the
@@ -128,7 +134,8 @@ fn added_objects(dst: &Document, before: &HashSet<u32>) -> Vec<ObjRef> {
 /// before the first one that points after them. Bookmarks to pages left out stay behind, unless a
 /// bookmark below them leads to an inserted page; a file without bookmarks adds none. Catalog
 /// attachments are merged with the destination's attachments, with duplicate name-tree keys
-/// renamed, as in Combine Files.
+/// renamed, as in Combine Files. So are the document-level scripts, when all of the file's pages
+/// are inserted or one of those that are has a script that could call them; the outcome says so.
 pub fn insert_file_pages(
     dst: &mut Document,
     src: &Document,
@@ -139,6 +146,10 @@ pub fn insert_file_pages(
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
+    let mut scripts = ScriptMerge::default();
+    if !imported.pages.is_empty() {
+        scripts.add(dst, title, src, src_pages, &imported)?;
+    }
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
     let outline = source_outline(src, imported.page_map);
@@ -157,7 +168,8 @@ pub fn insert_file_pages(
             set_attachments(dst, attachments)?;
         }
     }
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    let document_scripts = scripts.write(dst)?.pop().map(|(_, scripts)| scripts).unwrap_or_default();
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, document_scripts })
 }
 
 /// Add `mark` (a file's bookmark holding its own, collapsed) to the top level of `doc`'s outline,

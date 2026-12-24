@@ -8,11 +8,13 @@ use crate::{EditError, SourceProblem};
 pub type CombineSource = (String, Arc<Vec<u8>>, Option<String>);
 
 /// What a combine produced: the new PDF bytes, and the fields renamed to keep colliding names
-/// separate (old fully-qualified name → new one), in order across the sources.
+/// separate (old fully-qualified name → new one), in order across the sources, and what became of
+/// each source's document-level scripts (by title, in order; a file split around others is one).
 #[derive(Debug)]
 pub struct Combined {
     pub bytes: Arc<Vec<u8>>,
     pub renamed_fields: Vec<(String, String)>,
+    pub document_scripts: Vec<(String, pdfcraft_organize::DocumentScripts)>,
 }
 
 /// Convert the Office document `bytes` named `name` (Word, Excel, PowerPoint, OpenDocument,

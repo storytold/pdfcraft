@@ -111,6 +111,9 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// Pages inserted from the file `name` had document-level scripts to bring: they came along,
+    /// and run as the document's own, or stayed behind.
+    DocumentScripts { name: String, scripts: pdfcraft_organize::DocumentScripts },
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -141,6 +144,24 @@ impl std::fmt::Display for EditNotice {
                 match standards_with(id, Claim::Lost) {
                     Some(lost) => write!(f, "; its {lost} identification couldn't be kept, so the file no longer says it conforms to {lost}"),
                     None => Ok(()),
+                }
+            }
+            EditNotice::DocumentScripts { name, scripts } => {
+                let s = |n: usize| if n == 1 { "" } else { "s" };
+                if scripts.carried > 0 {
+                    let n = scripts.carried;
+                    write!(f, "{name} brought {n} document-level script{}, which can run as this document's own", s(n))?;
+                    if !scripts.renamed.is_empty() {
+                        write!(f, " ({} renamed, as the name was taken)", scripts.renamed.len())?;
+                    }
+                    Ok(())
+                } else {
+                    write!(
+                        f,
+                        "{name} has {} document-level script{} that did not come along with its pages",
+                        scripts.left_behind,
+                        s(scripts.left_behind)
+                    )
                 }
             }
         }

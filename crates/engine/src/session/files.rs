@@ -466,6 +466,15 @@ impl Session {
         I: IntoIterator<Item = Result<CombineSource, E>>,
         E: From<EditError>,
     {
+        Ok(self.combine_each_reporting(sources)?.map(|c| c.bytes))
+    }
+
+    /// [`Self::combine_each`] reporting what [`Self::combine_unlocked_reporting`] does.
+    pub fn combine_each_reporting<I, E>(&self, sources: I) -> Result<Option<Combined>, E>
+    where
+        I: IntoIterator<Item = Result<CombineSource, E>>,
+        E: From<EditError>,
+    {
         let mut combiner = pdfcraft_organize::Combiner::new();
         let mut added = false;
         for source in sources {
@@ -487,8 +496,9 @@ impl Session {
         if !added {
             return Ok(None);
         }
-        let out = combiner.finish().map_err(EditError::from)?;
-        Ok(Some(self.write_new(&out)?))
+        let out = combiner.finish_with_renames().map_err(EditError::from)?;
+        let bytes = self.write_new(&out.doc)?;
+        Ok(Some(Combined { bytes, renamed_fields: out.renamed_fields, document_scripts: out.document_scripts }))
     }
 
     /// [`Self::combine_ranges`] with the password each encrypted source is opened with, by
@@ -509,7 +519,8 @@ impl Session {
         docs.iter().map(|d| if d.is_some() { opened.next().unwrap_or_default() } else { Default::default() }).collect()
     }
 
-    /// [`Self::combine_unlocked`] reporting what the conflict resolution renamed.
+    /// [`Self::combine_unlocked`] reporting what the conflict resolution renamed and what became of
+    /// each source's document-level scripts.
     pub fn combine_unlocked_reporting(
         &self,
         sources: &[CombineSource],
@@ -538,7 +549,7 @@ impl Session {
             sources.iter().zip(docs.iter()).zip(&pages).map(|(((n, _, _), d), p)| (n.as_str(), d, p.as_deref())).collect();
         let out = pdfcraft_organize::combine_selected_with(&named, field_conflicts)?;
         let bytes = self.write_new(&out.doc)?;
-        Ok(Combined { bytes, renamed_fields: out.renamed_fields })
+        Ok(Combined { bytes, renamed_fields: out.renamed_fields, document_scripts: out.document_scripts })
     }
 
     /// [`Self::combine_unlocked`] where sources with the same `groups` key (by position) are one
@@ -551,7 +562,7 @@ impl Session {
         Ok(self.combine_grouped_reporting(sources, groups, passwords, pdfcraft_organize::FieldConflicts::Rename)?.bytes)
     }
 
-    /// [`Self::combine_grouped`] reporting what the conflict resolution renamed.
+    /// [`Self::combine_grouped`] reporting what [`Self::combine_unlocked_reporting`] does.
     pub fn combine_grouped_reporting(
         &self,
         sources: &[CombineSource],
@@ -594,7 +605,7 @@ impl Session {
         }
         let out = pdfcraft_organize::combine_grouped_with(&runs, field_conflicts)?;
         let bytes = self.write_new(&out.doc)?;
-        Ok(Combined { bytes, renamed_fields: out.renamed_fields })
+        Ok(Combined { bytes, renamed_fields: out.renamed_fields, document_scripts: out.document_scripts })
     }
 
     /// New PDF bytes containing copies of `pages` of the document (Extract Pages).

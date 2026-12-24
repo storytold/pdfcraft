@@ -1,5 +1,7 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
-use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
+use super::{
+    Dict, Document, DocumentScripts, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, ScriptMerge, import_pages_mapped, rebuild,
+};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
 /// Document information (title, author…) is carried over, and so is the print standard the
@@ -75,12 +77,16 @@ pub fn split(src: &Document, by: &SplitBy) -> Result<Vec<Document>, OrganizeErro
 }
 
 /// What combining produced, beyond the document: the fields renamed to keep colliding names
-/// separate (old fully-qualified name → new one), in order across all sources.
+/// separate (old fully-qualified name → new one), in order across all sources, and what became
+/// of each source's document-level scripts.
 pub struct CombineOutcome {
     /// The combined document.
     pub doc: Document,
     /// Every field renamed while combining.
     pub renamed_fields: Vec<(String, String)>,
+    /// Every source (its title), in the order added, with what became of its document-level
+    /// scripts. A file split around others is one source.
+    pub document_scripts: Vec<(String, DocumentScripts)>,
 }
 
 /// Combine whole documents, in order, into a new document. Each source gets a top-level
@@ -100,7 +106,8 @@ pub fn combine_with(sources: &[(&str, &Document)], conflicts: FieldConflicts) ->
 
 /// Combine Files with chosen pages: each source contributes `pages` (0-based, in that order;
 /// `None` for all of them). A source whose pages are not all used brings only the bookmarks that
-/// lead to its copied pages (and those above them), and none of its attachments.
+/// lead to its copied pages (and those above them), none of its attachments, and its
+/// document-level scripts only when one of those pages has a script that could call them.
 pub fn combine_selected(sources: &[(&str, &Document, Option<&[usize]>)]) -> Result<Document, OrganizeError> {
     combine_selected_with(sources, FieldConflicts::Rename).map(|o| o.doc)
 }
@@ -116,13 +123,14 @@ pub fn combine_selected_with(sources: &[(&str, &Document, Option<&[usize]>)], co
 
 /// Combine Files one source at a time, with the same result as [`combine_selected`]. [`Combiner::add`]
 /// copies a source's pages into the result and keeps only what the rest of the combine needs: its
-/// bookmarks (read and mapped to the copied pages), its attachments (copied), and its document only
-/// when it declares output intents. So each source can be dropped as soon as it is added, and a long
+/// bookmarks (read and mapped to the copied pages), its attachments and document-level scripts
+/// (copied), and its document only when it declares output intents. So each source can be dropped as soon as it is added, and a long
 /// list holds one source at a time rather than all of them.
 pub struct Combiner {
     out: Document,
     marks: Vec<Mark>,
     attachments: Vec<(Vec<u8>, Object)>,
+    scripts: ScriptMerge,
     labels: Vec<crate::LabelRange>,
     has_labels: bool,
     /// The first source's print standard, and what its pages brought along.
@@ -162,6 +170,7 @@ impl Combiner {
             out: Document::new_empty(),
             marks: Vec::new(),
             attachments: Vec::new(),
+            scripts: ScriptMerge::default(),
             labels: Vec::new(),
             has_labels: false,
             standard: None,
@@ -196,6 +205,7 @@ impl Combiner {
         let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
         self.labels = labels;
         self.has_labels = has_labels;
+        self.scripts.add(&mut self.out, title, src, &pages, &imported)?;
         self.renamed_fields.extend(imported.renamed_fields);
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
@@ -218,14 +228,15 @@ impl Combiner {
     }
 
     /// The combined document: the pages as added, the print standard of the first source when every
-    /// source declares the same one, shared resources stored once, then the bookmarks and attachments.
+    /// source declares the same one, shared resources stored once, then the bookmarks, attachments
+    /// and document-level scripts.
     pub fn finish(self) -> Result<Document, OrganizeError> {
         self.finish_with_renames().map(|o| o.doc)
     }
 
-    /// [`Combiner::finish`] reporting what the combine renamed.
+    /// [`Combiner::finish`] reporting what the combine renamed and the document-level scripts it carried.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
-        let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, .. } = self;
+        let Combiner { mut out, marks, attachments, scripts, labels, has_labels, standard, agreed, renamed_fields, .. } = self;
         if let Some(first) = standard.filter(|_| agreed) {
             crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects)?;
         }
@@ -235,7 +246,8 @@ impl Combiner {
         crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
         add_outline(&mut out, &marks)?;
         set_attachments(&mut out, attachments)?;
-        Ok(CombineOutcome { doc: out, renamed_fields })
+        let document_scripts = scripts.write(&mut out)?;
+        Ok(CombineOutcome { doc: out, renamed_fields, document_scripts })
     }
 }
 
@@ -288,6 +300,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut out = Document::new_empty();
     let mut marks = Vec::new();
     let mut attachments = Vec::new();
+    let mut scripts = ScriptMerge::default();
     let mut copies: Vec<Vec<ObjRef>> = Vec::with_capacity(files.len());
     let mut renamed_fields = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;
@@ -296,6 +309,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         let at = crate::page_count(&out)?;
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
+        scripts.add(&mut out, file.title, file.src, &file.pages, &imported)?;
         renamed_fields.extend(imported.renamed_fields);
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
@@ -335,5 +349,6 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     add_outline(&mut out, &marks)?;
     set_attachments(&mut out, attachments)?;
-    Ok(CombineOutcome { doc: out, renamed_fields })
+    let document_scripts = scripts.write(&mut out)?;
+    Ok(CombineOutcome { doc: out, renamed_fields, document_scripts })
 }

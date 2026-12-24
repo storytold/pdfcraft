@@ -1,0 +1,118 @@
+//! Document-level scripts carried by Combine and Insert Pages from File (#8731).
+
+use super::*;
+
+/// One plain page (object 3), with `names` as the catalog's `/Names`, and `more` from object 4 on.
+fn with_names(names: &str, more: &[String]) -> Document {
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Names << {names} >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+    ];
+    objs.extend_from_slice(more);
+    open(build(&objs, "/Root 1 0 R"))
+}
+
+fn insert(dst: &mut Document, src: &Document) -> crate::DocumentScripts {
+    insert_file_pages(dst, src, "src", &[0], 0, FieldConflicts::Rename).unwrap().document_scripts
+}
+
+/// The document-level scripts as another program would read them: name and source.
+fn scripts(doc: &Document) -> Vec<(String, String)> {
+    pdfcraft_forms::document_scripts_named(doc)
+}
+
+/// A name tree that loops, lists its nodes many times and shares one `/Names` array among
+/// thousands of them, holding one long script under many names: each entry comes once, the
+/// script is stored once, and the work ends.
+#[test]
+fn a_hostile_script_tree_brings_each_entry_once() {
+    let nodes = 3_000;
+    let kids: Vec<String> = (0..nodes).flat_map(|i| [format!("{} 0 R", i + 7), "4 0 R".into(), "4 7 R".into()]).collect();
+    let entries: Vec<String> = (0..500).map(|i| format!("(n{i:03}) 6 0 R")).collect();
+    let mut more = vec![
+        format!("<< /Kids [{}] >>", kids.join(" ")),
+        format!("[{}]", entries.join(" ")),
+        format!("<< /S /JavaScript /JS (var pad = '{}';) >>", "x".repeat(200_000)),
+    ];
+    more.extend((0..nodes).map(|_| "<< /Names 5 0 R /Kids [4 0 R] >>".to_string()));
+    let src = with_names("/JavaScript 4 0 R", &more);
+    let out = combine_with(&[("a", &src)], FieldConflicts::Rename).unwrap();
+    assert_eq!(out.document_scripts[0].1.carried, entries.len());
+    let stored: usize = every_dict(&out.doc)
+        .iter()
+        .filter_map(|d| match d.get(b"JS") {
+            Some(Object::String(js)) => Some(js.bytes.len()),
+            _ => None,
+        })
+        .sum();
+    assert!((200_000..400_000).contains(&stored), "one copy of the script, not one per name: {stored} bytes");
+}
+
+/// A document whose own script tree is longer than is read keeps it as it is: writing back only
+/// what was read would delete the rest.
+#[test]
+fn a_document_whose_script_tree_is_too_long_to_read_keeps_it() {
+    let nodes = 10_500;
+    let kids: Vec<String> = (0..nodes).map(|i| format!("{} 0 R", i + 5)).collect();
+    let mut more = vec![format!("<< /Kids [{}] >>", kids.join(" "))];
+    more.extend((0..nodes).map(|i| format!("<< /Names [(n{i}) << /S /JavaScript /JS (1;) >>] >>")));
+    let mut dst = with_names("/JavaScript 4 0 R", &more);
+    let src = with_names("/JavaScript << /Names [(lib) << /S /JavaScript /JS (2;) >>] >>", &[]);
+    let before = scripts(&dst);
+    let said = insert(&mut dst, &src);
+    assert_eq!((said.carried, said.left_behind), (0, 1), "said, not silent");
+    assert_eq!(scripts(&dst), before);
+}
+
+/// The document's own scripts and other name trees are left as they were, a name both files use
+/// is numbered for the newcomer only, and nothing but the script itself comes along: an action
+/// chained after it could launch a file.
+#[test]
+fn an_insert_adds_to_the_documents_scripts_without_changing_them() {
+    let own = "<< /S /JavaScript /JS (own\\(\\);) /Next << /S /Named /N /NextPage >> >>".to_string();
+    let mut dst = with_names(
+        "/Dests << /Names [(spot) [3 0 R /Fit]] >> /JavaScript << /Kids [4 0 R] >>",
+        &["<< /Names [(lib) 5 0 R (zlib) 5 0 R] >>".to_string(), own],
+    );
+    let src = with_names(
+        "/JavaScript << /Names [(lib) << /S /JavaScript /JS 4 0 R /Next << /S /Launch /F (run.exe) >> >> (go) << /S /Launch /JS (no) >>] >>",
+        &[stream_text("theirs();")],
+    );
+    let said = insert(&mut dst, &src);
+    assert_eq!((said.carried, said.left_behind, said.renamed.len()), (1, 0, 1), "the Launch action is no script: {said:?}");
+    let (old, new) = said.renamed[0].clone();
+    assert_eq!(old, "lib");
+    let dst = full_roundtrip(&dst);
+    let text = |s: &str| s.to_string();
+    let mut expected = vec![(text("lib"), text("own();")), (new, text("theirs();")), (text("zlib"), text("own();"))];
+    expected.sort();
+    assert_eq!(scripts(&dst), expected);
+    let has = |key: &[u8], name: &[u8]| every_dict(&dst).iter().any(|d| d.get(key).and_then(Object::as_name) == Some(name));
+    assert!(has(b"N", b"NextPage"), "the document's own chained action stays");
+    assert!(!has(b"S", b"Launch"), "no action comes along with a script");
+    let names = dst.get(dst.root().unwrap()).as_dict().and_then(|c| c.get(b"Names")).map(|n| dst.resolve(n)).unwrap();
+    assert!(names.as_dict().is_some_and(|n| n.contains(b"Dests")), "the document's other name trees stay");
+}
+
+/// Every dictionary the document holds, those written inside others included.
+fn every_dict(doc: &Document) -> Vec<Dict> {
+    let mut todo: Vec<Object> = doc.object_numbers().into_iter().map(|num| (*doc.get(ObjRef::new(num, 0))).clone()).collect();
+    let mut out = Vec::new();
+    while let Some(object) = todo.pop() {
+        match object {
+            Object::Array(items) => todo.extend(items),
+            Object::Dict(d) => {
+                todo.extend(d.iter().map(|(_, v)| v.clone()));
+                out.push(d);
+            }
+            Object::Stream(s) => todo.push(Object::Dict(s.dict.clone())),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn stream_text(body: &str) -> String {
+    format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len())
+}

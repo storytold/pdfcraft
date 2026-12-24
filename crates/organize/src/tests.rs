@@ -5704,4 +5704,5 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
     }
 }
 
+mod document_scripts;
 mod separation;

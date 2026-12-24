@@ -1,0 +1,149 @@
+//! Combine Files and Insert Pages from File bring along the document-level scripts that the
+//! copied fields call (#8731).
+
+use std::sync::Arc;
+
+use pdfcraft_engine::{DocId, Edit, EditNotice, FieldConflicts, FieldValue, Session};
+
+/// A PDF of `objs`, numbered from 1, with object 1 its catalog.
+fn pdf(objs: &[String]) -> Arc<Vec<u8>> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Arc::new(out)
+}
+
+/// One page with the text field `field`, whose Format script calls `function`, and a
+/// document-level script named "helpers" that defines it: it writes `prefix` before the value.
+fn form(field: &str, function: &str, prefix: &str) -> Arc<Vec<u8>> {
+    form_with(field, function, prefix, "")
+}
+
+/// [`form`] with `acroform` added to its form dictionary.
+fn form_with(field: &str, function: &str, prefix: &str, acroform: &str) -> Arc<Vec<u8>> {
+    pdf(&[
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [(helpers) 6 0 R] >> >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> {acroform} >> >>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({field}) /Rect [20 100 280 120] /P 3 0 R /F 4 /AA << /F << /S /JavaScript /JS (event.value = {function}\\(event.value\\);) >> >> >>"
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /S /JavaScript /JS (app.alert\\('ran {function}'\\); function {function}\\(v\\) {{ return '{prefix} ' + v; }}) >>"),
+    ])
+}
+
+fn plain() -> Arc<Vec<u8>> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ])
+}
+
+/// Set `field` and return the text its page then shows.
+fn fill(s: &mut Session, id: DocId, field: &str, value: &str) -> String {
+    s.apply(id, Edit::SetFieldValue { name: field.into(), value: FieldValue::Text(value.into()) }).unwrap();
+    let doc = s.get(id).unwrap();
+    let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), Default::default());
+    (0..doc.info.pages.len())
+        .filter_map(|p| {
+            r.render(pdfcraft_render::RenderRequest { page: p, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() })
+                .text
+                .map(|t| t.plain_text())
+        })
+        .collect()
+}
+
+fn insert(name: &str, bytes: Arc<Vec<u8>>) -> Edit {
+    Edit::InsertPagesFrom { name: name.into(), bytes, pages: None, at: 1, field_conflicts: FieldConflicts::Rename }
+}
+
+fn sources(files: &[(&str, Arc<Vec<u8>>)]) -> Vec<pdfcraft_engine::CombineSource> {
+    files.iter().map(|(n, b)| (n.to_string(), b.clone(), None)).collect()
+}
+
+#[test]
+fn a_combined_forms_field_still_calls_its_files_document_script() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let bytes = s.combine_ranges(&sources(&[("plain", plain()), ("order", form("Total", "money", "USD"))])).unwrap();
+    let id = s.open("combined.pdf", None, bytes, None).unwrap();
+    let shown = fill(&mut s, id, "Total", "2.50");
+    let out = s.take_js_output(id);
+    assert!(shown.contains("USD 2.50"), "formatted by the document script's function: {shown:?} {:?}", out.errors);
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+}
+
+/// Both files name their script "helpers". The names only order the scripts, so both must stay.
+#[test]
+fn scripts_of_the_same_name_from_two_files_both_work_after_combining() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let files = sources(&[("a", form("Total", "money", "USD")), ("b", form("Weight", "mass", "KG"))]);
+    let grouped = s.combine_grouped(&files, &[1, 2], &[]).unwrap();
+    for bytes in [s.combine_ranges(&files).unwrap(), grouped] {
+        let id = s.open("combined.pdf", None, bytes, None).unwrap();
+        fill(&mut s, id, "Total", "2.50");
+        let shown = fill(&mut s, id, "Weight", "7");
+        assert!(shown.contains("USD 2.50") && shown.contains("KG 7"), "{shown:?}");
+    }
+}
+
+#[test]
+fn an_inserted_forms_field_calls_its_files_document_script_until_the_insert_is_undone() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("a.pdf", None, form("Total", "money", "USD"), None).unwrap();
+    let before = s.get(id).unwrap().document_scripts();
+    s.apply(id, insert("b.pdf", form("Weight", "mass", "KG"))).unwrap();
+    fill(&mut s, id, "Total", "2.50");
+    let shown = fill(&mut s, id, "Weight", "7");
+    assert!(shown.contains("USD 2.50") && shown.contains("KG 7"), "both files' scripts work: {shown:?}");
+    for _ in 0..3 {
+        s.undo(id).unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().document_scripts(), before, "undo takes the inserted file's script away again");
+}
+
+/// Bringing a script along runs nothing by itself, and with JavaScript off nothing of it runs
+/// later either; the insert still says that it came.
+#[test]
+fn an_inserted_document_script_is_told_and_does_not_run_with_javascript_off() {
+    for on in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        s.set_javascript(on);
+        let id = s.open("plain.pdf", None, plain(), None).unwrap();
+        s.apply(id, insert("b.pdf", form("Weight", "mass", "KG"))).unwrap();
+        let notices = &s.get(id).unwrap().edit_notices;
+        let told = notices.iter().any(|n| matches!(n, EditNotice::DocumentScripts { name, scripts } if name == "b.pdf" && scripts.carried == 1));
+        assert!(told, "{notices:?}");
+        assert!(s.take_js_output(id).alerts.is_empty(), "the insert runs no script");
+        let shown = fill(&mut s, id, "Weight", "7");
+        assert_eq!((shown.contains("KG 7"), !s.take_js_output(id).alerts.is_empty()), (on, on), "JavaScript on: {on}; {shown:?}");
+    }
+}
+
+/// The document-level scripts of a file PdfCraft laid out from its XFA form are for viewers that
+/// can't show the form ("open this in another program"), and the app never runs them. Its pages
+/// are no XFA form once combined, so there they would run.
+#[test]
+fn a_laid_out_xfa_forms_fallback_scripts_stay_behind() {
+    let laid_out = format!("/XFA [] /{} << /Pages 1 /Fields 1 >>", String::from_utf8_lossy(pdfcraft_xfa::LAYOUT_KEY));
+    let s = Session::new();
+    let files = sources(&[("xfa", form_with("Total", "money", "USD", &laid_out))]);
+    let combined = s.combine_unlocked_reporting(&files, &[], FieldConflicts::Rename).unwrap();
+    let said = &combined.document_scripts[0].1;
+    assert_eq!((said.carried, said.left_behind), (0, 1));
+    let mut s = Session::new();
+    let id = s.open("combined.pdf", None, combined.bytes, None).unwrap();
+    assert!(s.get(id).unwrap().document_scripts().is_empty());
+}

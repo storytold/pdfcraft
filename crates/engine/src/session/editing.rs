@@ -302,6 +302,7 @@ impl Session {
             cx.js = Some(runner);
         }
         cx.renamed_fields.clear();
+        cx.document_scripts.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
         Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
@@ -503,6 +504,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        // Code that came along with inserted pages is told, whatever else is (#8731).
+        notices.extend(std::mem::take(&mut cx.document_scripts).into_iter().map(|(name, scripts)| EditNotice::DocumentScripts { name, scripts }));
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);

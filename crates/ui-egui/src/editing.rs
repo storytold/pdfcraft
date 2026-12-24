@@ -398,16 +398,20 @@ impl PdfCraftApp {
         }
     }
 
-    /// Shows the first notice the last edit left on document `id`, if any.
+    /// Shows the first notice the last edit left on document `id`, if any, and those of scripts
+    /// that came with inserted pages, which no other notice may hide (#8731).
     fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
-        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-            self.notify(match &n {
+        let notices = self.session.get(id).map(|d| d.edit_notices.clone()).unwrap_or_default();
+        let (scripts, others): (Vec<_>, Vec<_>) = notices.into_iter().partition(|n| matches!(n, pdfcraft_engine::EditNotice::DocumentScripts { .. }));
+        for n in others.iter().take(1).chain(&scripts) {
+            self.notify(match n {
                 pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
                 pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
                 pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
                 pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                     crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                 }
+                pdfcraft_engine::EditNotice::DocumentScripts { name, scripts } => crate::js_dialogs::inserted_scripts_message(name, scripts),
             });
         }
     }
