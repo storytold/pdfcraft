@@ -300,16 +300,21 @@ pub(super) fn measure_cluster_gaps(glyphs: &[&TextGlyph], sc: &mut Scratch) {
         };
         if anchor_of(&sc.anchor, c) != c {
             sc.cluster_gap.push(None);
-            let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
-            let pen_moved = c.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
-            if pen_moved && g.rect[2] > right {
-                right = g.rect[2];
-            }
+            right = end_with_mark(glyphs, c, right);
         } else {
             sc.cluster_gap.push((w > 0).then_some(g.rect[0] - right));
             right = g.rect[2];
         }
     }
+}
+
+/// Where a cluster that ended at `right` ends with the riding mark `m`: at the mark's right edge when the mark moved the
+/// pen, and still at `right` when it did not ([`measure_cluster_gaps`]).
+fn end_with_mark(glyphs: &[&TextGlyph], m: usize, right: f32) -> f32 {
+    let Some(g) = glyphs.get(m) else { return right };
+    let tolerance = MARK_ADVANCE_TOLERANCE * (g.rect[3] - g.rect[1]).max(0.1);
+    let pen_moved = m.checked_add(1).and_then(|n| glyphs.get(n)).is_some_and(|n| (n.rect[0] - g.rect[2]).abs() <= tolerance);
+    if pen_moved && g.rect[2] > right { g.rect[2] } else { right }
 }
 
 /// The glyph that glyph `i`'s cluster starts at ([`Scratch::anchor`]).
@@ -620,10 +625,11 @@ fn keep_blanks_out_of_words(glyphs: &[&TextGlyph], sc: &mut Scratch) {
             continue;
         }
         let at = anchor_of(&sc.anchor, i);
-        // A mark riding on the word's last letter stays with it.
+        // A mark riding on the word's last letter stays with it, and the word then ends where the mark left the pen.
         if at != i && blanks.is_empty() && word.last().is_some_and(|&last| anchor_of(&sc.anchor, last) == at) {
             word.push(i);
             span.push(i);
+            right = end_with_mark(glyphs, i, right);
             continue;
         }
         let continues = word

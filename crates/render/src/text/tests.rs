@@ -4536,3 +4536,11 @@ fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
     let marked = text(marked);
     assert_eq!(marked, " a\u{301}b");
 }
+
+/// A combining mark whose font gives it an advance of its own moves the pen, so the next letter starts a mark's width
+/// past its base. The word goes on there, and a space under it still goes before the whole word (#10697).
+#[test]
+fn a_space_moves_out_of_a_word_whose_accent_has_its_own_advance() {
+    let v = vec![g(" ", 5.0, 10.0, 8.0), g("e", 0.0, 10.0, 6.0), g("\u{301}", 6.0, 10.0, 12.0), g("s", 12.0, 10.0, 18.0)];
+    assert_eq!(layout(v).glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), " e\u{301}s");
+}
