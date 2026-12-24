@@ -2214,6 +2214,113 @@ fn the_panel_preserves_threads_source_order_and_unfiltered_page_counts() {
     assert_eq!(h.query_all_by_label_contains("Needle first reply").count(), 0, "nothing replies to the unnamed root");
 }
 
+fn review_panel(setup: impl FnOnce(&mut pdfcraft_ui_egui::comments::CommentView) + 'static) -> Harness<'static, PdfCraftApp> {
+    harness_with_bytes(REVIEW_FIXTURE.to_vec(), |app| {
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+        setup(&mut app.views[0].session.comments);
+    })
+}
+
+fn click_card(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    let at = h.get_by_label_contains(text).rect().left_top() + egui::vec2(6.0, 6.0);
+    click(h, at);
+}
+
+fn press_select_all(h: &mut Harness<'static, PdfCraftApp>) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+}
+
+/// How many of the fixture's comments that are not replies are left.
+fn roots(h: &Harness<'static, PdfCraftApp>) -> usize {
+    comments(h).iter().filter(|a| a.contents.as_deref().is_some_and(|text| text.ends_with("root"))).count()
+}
+
+fn sorted_selection(h: &Harness<'static, PdfCraftApp>) -> Vec<(usize, usize)> {
+    let mut keys = h.state().views[0].session.comments.selection();
+    keys.sort_unstable();
+    keys
+}
+
+/// Select all in the Comments panel takes the comments it shows, folded pages included, and Delete, Undo and Escape
+/// then act on them.
+#[test]
+fn select_all_in_the_comments_panel_takes_the_comments_shown() {
+    let mut h = review_panel(|comments| comments.panel.collapsed_pages = vec![1]);
+    click_card(&mut h, "Duplicate root");
+    assert_eq!(sorted_selection(&h), vec![(0, 1)]);
+    press_select_all(&mut h);
+    assert_eq!(sorted_selection(&h), vec![(0, 0), (0, 1), (0, 2), (1, 0)]);
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 1)), "the clicked one keeps the handles");
+    h.get_by_label_contains("Late root");
+
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(roots(&h), 0);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Delete comments"));
+    undo(&mut h);
+    h.run_steps(3);
+    assert_eq!(roots(&h), 4);
+
+    click_card(&mut h, "First root");
+    press_select_all(&mut h);
+    assert_eq!(sorted_selection(&h).len(), 4);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(sorted_selection(&h).len() <= 1, "Escape gives up the selection: {:?}", sorted_selection(&h));
+}
+
+#[test]
+fn select_all_in_the_comments_panel_leaves_out_what_the_search_or_filter_hides() {
+    let mut h = review_panel(|comments| {
+        comments.panel.filter.hidden_authors.push("Beta".into());
+        comments.select_only((0, 1));
+    });
+    click_card(&mut h, "First root");
+    // The comment with the handles is one the filter hides.
+    h.state_mut().views[0].session.comments.select_only((0, 1));
+    h.run_steps(2);
+    press_select_all(&mut h);
+    assert_eq!(sorted_selection(&h), vec![(0, 0), (0, 2), (1, 0)]);
+
+    let mut h = review_panel(|comments| {
+        comments.panel.search = "late".into();
+        comments.panel.search_open = true;
+    });
+    click_card(&mut h, "Late root");
+    press_select_all(&mut h);
+    assert_eq!(sorted_selection(&h), vec![(1, 0)]);
+    // In the search field the key selects its text: typing replaces it.
+    h.get_by_role_and_label(Role::TextInput, "Search comments").click();
+    h.run_steps(2);
+    press_select_all(&mut h);
+    h.event(egui::Event::Text("root".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.comments.panel.search, "root");
+    assert_eq!(sorted_selection(&h), vec![(1, 0)], "the comments stay as they were");
+}
+
+/// A reply being written keeps Select all for its text, and the page keeps it for its own.
+#[test]
+fn select_all_outside_the_comment_cards_does_not_select_comments() {
+    let mut h = review_panel(|_| ());
+    click_card(&mut h, "First root");
+    draft_reply(&mut h, "Second reply", "draft");
+    press_select_all(&mut h);
+    h.event(egui::Event::Text("replaced".into()));
+    h.run_steps(2);
+    let mut editors = h.query_all_by(|n| n.role() == Role::MultilineTextInput && n.value().as_deref() == Some("replaced"));
+    assert!(editors.next().is_some(), "the whole draft was selected");
+    assert_eq!(sorted_selection(&h), vec![(0, 0)]);
+
+    let mut h = review_panel(|_| ());
+    click_card(&mut h, "First root");
+    click_pt(&mut h, (200.0, 40.0));
+    press_select_all(&mut h);
+    assert!(sorted_selection(&h).len() <= 1, "{:?}", sorted_selection(&h));
+}
+
 // Contributor-original PDF. A status is set on a reply (its /IRT names the reply, ISO 32000-2
 // §12.5.6.3), not on the comment; the status reply's text is found only there.
 const REPLY_STATUS_FIXTURE: &[u8] = b"%PDF-1.7

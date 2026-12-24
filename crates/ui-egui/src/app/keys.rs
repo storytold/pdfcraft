@@ -47,19 +47,23 @@ impl PdfCraftApp {
 
 impl PdfCraftApp {
     /// Select all (`edit.select_all`): the page grid's pages while the Pages panel has the
-    /// keyboard, else the document's objects, fields or text for the tool in use. The runtime fires
-    /// the command only when no modal or text field has the key.
+    /// keyboard, the comments shown while the Comments panel has it, else the document's objects,
+    /// fields or text for the tool in use. The runtime fires the command only when no modal or text
+    /// field has the key.
     pub(crate) fn select_all(&mut self, i: usize, ctx: &egui::Context) {
         if self.views.get(i).is_none() {
             return;
         }
-        let pages_owns_keyboard =
-            self.right() == Some(RightPanel::Pages) && self.views[i].pages_focus_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
         let view = &self.views[i];
+        let owns_keyboard = |panel, focus: Option<egui::Id>| self.right() == Some(panel) && focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let pages_owns_keyboard = owns_keyboard(RightPanel::Pages, view.pages_focus_id);
+        let comments_owns_keyboard = owns_keyboard(RightPanel::Comments, view.session.comments.panel_focus_id);
         // A paragraph or text box open for typing keeps ⌘A for its own text.
         let edit_objects = self.quick_tool == QuickTool::EditText && view.session.line_editor.is_none() && view.session.content.draft.is_none();
         if pages_owns_keyboard {
             self.views[i].select_all_pages();
+        } else if comments_owns_keyboard {
+            self.views[i].session.comments.select_all_request = true;
         } else if let Some(doc) = self.session.get(view.id).filter(|d| edit_objects && d.allows_modification()) {
             object_ui::select_all(&mut self.views[i], doc);
         } else if self.is_preparing() {

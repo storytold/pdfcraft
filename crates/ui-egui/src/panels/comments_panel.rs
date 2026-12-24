@@ -4,10 +4,12 @@
 //! [`CommentsPanel`]. This module maps the document's annotations to its threads and its edits
 //! back to engine edits, and draws the header's filter and "…" buttons for the chrome.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::UNIX_EPOCH;
 
 use craft::behavior::IconId;
+use craft::review::comments::matches;
+use craft::review::ui::AnnotateWords;
 use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, comments_filter_menu, comments_more_menu};
 use craft::review::{CommentAnchor, CommentThread, PageOrder, ReviewStatus, ReviewerStatus, ThreadId};
 use craft::theme::{ControlSize, TypeRole};
@@ -248,6 +250,30 @@ fn now_seconds() -> i64 {
     crate::platform::wall_time().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
 }
 
+/// Selects every comment the panel's search and filter let through, on folded pages too, which unfold. The
+/// comment with the handles keeps them while it is one of those, else the first one shown takes them.
+fn select_all_shown(ui: &egui::Ui, view: &mut DocView, list: &[CommentThread], map: &ThreadMap) {
+    let env = Env::of(ui);
+    let (folder, kinds) = (env.folder(), env.words::<AnnotateWords>());
+    let comments = &mut view.session.comments;
+    let query = comments.panel.search.trim();
+    let shown: Vec<&CommentThread> = list
+        .iter()
+        .filter(|t| comments.panel.filter.shows(t))
+        .filter(|t| query.is_empty() || matches(t, query, &folder, |kind| kinds.kind(kind).to_owned()))
+        .collect();
+    let lead = comments.primary().and_then(|key| map.owner.get(&key).copied());
+    let Some(first) = shown.iter().find(|t| Some(t.id) == lead).or(shown.first()) else { return };
+    if Some(first.id) != lead {
+        // The hidden comment's drafts don't move to the new one.
+        comments.panel.reveal(first.id);
+    }
+    let pages: HashSet<usize> = shown.iter().filter_map(|t| t.anchor.page()).collect();
+    comments.panel.collapsed_pages.retain(|page| !pages.contains(page));
+    let keys: Vec<(usize, usize)> = std::iter::once(first).chain(&shown).filter_map(|t| map.key(t.id, 0)).collect();
+    comments.select_keys(&keys);
+}
+
 /// Draw the panel. Returns an edit to apply (posting, replying, deleting…).
 pub(crate) fn show(
     ui: &mut egui::Ui,
@@ -259,12 +285,16 @@ pub(crate) fn show(
 ) -> Option<Edit> {
     let info = &doc.info;
     let (mut list, map) = threads(doc, prefs);
+    if std::mem::take(&mut view.session.comments.select_all_request) {
+        select_all_shown(ui, view, &list, &map);
+    }
     // Keep the panel's selection in step with the page's (clicks on the page, or newly added comments),
     // without disturbing an open inline editor.
+    let mut seen = HashSet::new();
     let mut selected_threads = Vec::new();
     for key in view.session.comments.selection() {
         if let Some(&id) = map.owner.get(&key)
-            && !selected_threads.contains(&id)
+            && seen.insert(id)
         {
             selected_threads.push(id);
         }
@@ -318,6 +348,7 @@ pub(crate) fn show(
         .page_label(|page| info.pages.get(page).map_or("?", |p| p.label.as_str()).to_owned())
         .card_rows(|thread, index| card_rows(doc, &map, thread, index))
         .show(ui);
+    view.session.comments.panel_focus_id = Some(output.response.id);
     // Picking a card in the panel (even one already selected on the page) acts on the card's
     // comment, forgetting any group subordinate a page click remembered (#4358).
     if output.response.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {

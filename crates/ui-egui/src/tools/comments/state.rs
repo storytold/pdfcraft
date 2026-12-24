@@ -153,6 +153,10 @@ pub struct CommentView {
     next_popup_id: u64,
     /// The panel should scroll the selected card into view.
     pub reveal: bool,
+    /// Transient keyboard owner for this document's Comments panel.
+    pub(crate) panel_focus_id: Option<egui::Id>,
+    /// Select every comment the panel shows (Select all while it has the keyboard).
+    pub(crate) select_all_request: bool,
     /// Comment Properties was asked for from the panel: (page, index).
     pub props_request: Option<(usize, usize)>,
     /// Make Current Properties Default was asked for: (page, index).
@@ -279,12 +283,8 @@ impl CommentView {
     /// their first place. The tool keeps its primary last, so the others are stored in order and the
     /// lead after them: [`Self::selection`] gives `keys` back in order.
     pub fn select_keys(&mut self, keys: &[(usize, usize)]) {
-        let mut unique: Vec<(usize, usize)> = Vec::with_capacity(keys.len());
-        for key in keys {
-            if !unique.contains(key) {
-                unique.push(*key);
-            }
-        }
+        let mut seen = std::collections::HashSet::new();
+        let mut unique: Vec<(usize, usize)> = keys.iter().copied().filter(|key| seen.insert(*key)).collect();
         if !unique.is_empty() {
             unique.rotate_left(1);
         }
