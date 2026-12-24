@@ -572,12 +572,13 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
     Ok(())
 }
 
+/// The width of `source`'s text before any scale, where `width_in` measures a part of it in one font.
 fn line_nominal_width(
     index: usize,
     source: &TextLine,
     chars: &[(char, usize, String)],
     metrics: &std::collections::BTreeMap<String, Metrics>,
-    space_of: &impl Fn(&str, &Metrics) -> f64,
+    width_in: impl Fn(&str, &Metrics, &str) -> f64,
 ) -> Option<f64> {
     // A line joined across several resources of one font (#3661) is measured run by run, in
     // each one's own encoding and widths: the first resource alone may not encode the others'
@@ -589,18 +590,7 @@ fn line_nominal_width(
     let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
     if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
         return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font)| {
-            let measure = |font: &str, text: &str| {
-                metrics.get(font).map(|m| {
-                    source_width(
-                        m,
-                        text,
-                        source.origin.state.font.as_ref().map_or(1.0, |(_, s)| *s),
-                        space_of(font, m),
-                        source.origin.state.char_spacing,
-                        source.origin.state.word_spacing,
-                    )
-                })
-            };
+            let measure = |font: &str, text: &str| metrics.get(font).map(|m| width_in(font, m, text));
             let gap = if *spaced { measure(&source.font, " ")? } else { 0.0 };
             Some(width + gap + measure(font, text)?)
         });
@@ -610,16 +600,6 @@ fn line_nominal_width(
         .filter(|m| source_encodes(m, &source.text))
         .map(|_| &source.font)
         .or_else(|| chars.iter().find(|c| c.1 == index && c.0 != '\n').map(|c| &c.2));
-    let width_in = |name: &str, m: &Metrics, text: &str| {
-        source_width(
-            m,
-            text,
-            source.origin.state.font.as_ref().map_or(1.0, |(_, s)| *s),
-            space_of(name, m),
-            source.origin.state.char_spacing,
-            source.origin.state.word_spacing,
-        )
-    };
     font_name.and_then(|name| metrics.get(name).filter(|m| source_encodes(m, &source.text)).map(|m| width_in(name, m, &source.text))).or_else(|| {
         // Generated same-face subsets can form one source line even though no one
         // subset encodes it all. Measure the ORIGINAL text, not the edited draft:
@@ -640,45 +620,140 @@ fn line_nominal_width(
     })
 }
 
-/// The horizontal scale that makes each source line, rewritten in its own font and text state,
-/// as wide as it is drawn (TJ kerning and justification are not in the text state), clamped to
-/// 50–200 %. A line joined across several resources of one font is measured run by run, each run
-/// in its own resource (see `line_nominal_width`). A line moved to a document font, or given a
-/// family or a resource by its own range, keeps factor 1. No factor is worked out for a line
-/// whose measured width is not positive, or one with a run in a font that has no metrics.
-fn calibration_factors(
+/// The horizontal scale a source line is rewritten in, and how many times its natural advance (in
+/// its [`BlankFonts`] font) each of its white spaces takes: more than 1 in a justified row.
+#[derive(Clone, Copy)]
+struct LineFit {
+    letters: f64,
+    spaces: f64,
+}
+
+/// The font each source line's white space is written in. Its producer can draw a space in another
+/// font than the letters around it (Korean or Chinese mixed with Latin), and so can a rewritten row:
+/// this one font gives the natural advance that the line is fitted, measured and drawn with.
+type BlankFonts<'a> = HashMap<(usize, char), &'a str>;
+
+fn blank_fonts(chars: &[StyledChar]) -> BlankFonts<'_> {
+    chars.iter().filter(|c| c.0.is_whitespace()).map(|c| ((c.1, c.0), c.2.as_str())).collect()
+}
+
+/// Fits a line that measures `whole` in its own text state, `words` of it outside its white space,
+/// and whose white spaces are written with the advances `blank` gives.
+/// One scale fits the whole line, clamped to 50–200 %, unless its words are drawn at another one:
+/// the letters then take that one, and the white space the room left between the words.
+fn fit_line(source: &TextLine, whole: f64, words: f64, blank: impl Fn(char) -> f64) -> LineFit {
+    let blanks = |text: &str| text.chars().filter(|c| c.is_whitespace()).map(&blank).sum::<f64>();
+    let written = words + blanks(&source.text);
+    let whole = if written.is_finite() { written } else { whole };
+    let spacing = source.origin.state.char_spacing;
+    let unit = source.origin.state.scale * across(source);
+    let row = LineFit { letters: ((source.rect[2] - source.rect[0]) / (whole * unit)).clamp(0.5, 2.0), spaces: 1.0 };
+    let mut ink: Vec<_> = source.ink.iter().map(|word| (word[0], word[2])).collect();
+    ink.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (Some(first), Some(last)) = (ink.first(), ink.last()) else { return row };
+    // The gaps between words are the widest: a word can be drawn letter by letter.
+    let mut gaps: Vec<_> = ink.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
+    gaps.sort_by(|a, b| b.total_cmp(a));
+    gaps.truncate(source.text.split_whitespace().count().saturating_sub(1));
+    let (count, total) = (gaps.len() as f64, gaps.iter().sum::<f64>());
+    let drawn = last.1 - first.0 - total;
+    // A word's box ends at its last glyph, before that glyph's character spacing.
+    let letters = drawn / ((words - spacing * (count + 1.0)) * unit);
+    let one_scale = !(0.5..=2.0).contains(&letters) || (row.letters / letters - 1.0).abs() < 1e-4;
+    if one_scale || whole <= words || pdfcraft_fonts::source_shaping::required(&source.text) {
+        return row;
+    }
+    // Gaps far wider than the others, such as tab stops, are not shared out among them.
+    if gaps.get(gaps.len() * 2 / 3).is_some_and(|usual| total > usual * 4.0 * count) {
+        return LineFit { letters, spaces: 1.0 };
+    }
+    // The space a row ends in is not widened with the ones between its words.
+    let (end, text) = if gaps.is_empty() { (source.rect[2], source.text.as_str()) } else { (last.1, source.text.trim_end()) };
+    let room = (end - source.rect[0] - drawn) / (unit * letters) - spacing * count.max(1.0);
+    LineFit { letters, spaces: (room / blanks(text)).max(0.0) }
+}
+
+/// The [`LineFit`] that makes each source line, rewritten in its own font and text state, as wide
+/// as it is drawn (TJ kerning and justification are not in the text state). A line joined across
+/// several resources of one font is measured run by run, each run in its own resource (see
+/// `line_nominal_width`). A line moved to a document font, or given a family or a resource by its
+/// own range, keeps scale 1. Nothing is worked out for a line whose measured width is not
+/// positive, or one with a run in a font that has no metrics.
+fn line_fits(
     lines: &[TextLine],
     chars: &[(char, usize, String)],
+    blank_fonts: &BlankFonts,
     metrics: &std::collections::BTreeMap<String, Metrics>,
     style: &BlockStyle,
     overrides: &HashMap<usize, &RangeStyle>,
     space_of: impl Fn(&str, &Metrics) -> f64,
-) -> HashMap<usize, f64> {
-    let mut calibration = HashMap::new();
+) -> HashMap<usize, LineFit> {
+    let mut fits = HashMap::new();
     for (index, source) in lines.iter().enumerate() {
-        if let Some(nominal) = line_nominal_width(index, source, chars, metrics, &space_of) {
-            let nominal = nominal * source.origin.state.scale * across(source);
+        let state = &source.origin.state;
+        let size = state.font.as_ref().map_or(1.0, |(_, size)| *size);
+        let width_in = |name: &str, m: &Metrics, text: &str| source_width(m, text, size, space_of(name, m), state.char_spacing, state.word_spacing);
+        // A letter shown with code 32 is not in its word's box: the words' width is then unknown.
+        let blank_code = |m: &Metrics, word: &str| m.encode(word).is_some_and(|b| m.codes(&b).iter().any(|(c, len)| m.is_space(*c, *len)));
+        let words_in = |name: &str, m: &Metrics, text: &str| {
+            text.split_whitespace().map(|word| if blank_code(m, word) { f64::NAN } else { width_in(name, m, word) }).sum()
+        };
+        if let Some(whole) = line_nominal_width(index, source, chars, metrics, width_in) {
             let changed_face =
                 style.resource.is_some() || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some());
-            let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
-            calibration.insert(index, factor);
+            let fit = if whole * state.scale * across(source) > 0.0 && !changed_face {
+                // Nor is it known in the character spacing a range sets.
+                let respaced = overrides.get(&index).is_some_and(|range| range.char_spacing.is_some());
+                let words = line_nominal_width(index, source, chars, metrics, words_in).filter(|_| !respaced);
+                let blank = |ch: char| {
+                    let name = blank_fonts.get(&(index, ch)).copied().unwrap_or(&source.font);
+                    metrics.get(name).map_or(f64::NAN, |m| width_in(name, m, ch.encode_utf8(&mut [0; 4])))
+                };
+                fit_line(source, whole, words.unwrap_or(f64::NAN), blank)
+            } else {
+                LineFit { letters: 1.0, spaces: 1.0 }
+            };
+            fits.insert(index, fit);
         }
     }
-    calibration
+    fits
 }
 
-/// The calibration factors fit each word to its box at its own size (its `Tf` in its text space,
+/// [`source_show`] with each white space as wide as its entry in `widths`, the advances the row was
+/// measured with. Word spacing would widen only single-byte code 32, so an adjustment follows each one.
+fn show_fitted(m: &Metrics, text: &str, size: f64, space: f64, state: &TextState, widths: &[f64]) -> Result<Vec<Op>, EditError> {
+    let extra = |(at, blank): (usize, char)| {
+        let own = source_width(m, blank.encode_utf8(&mut [0; 4]), size, space, state.char_spacing, state.word_spacing);
+        widths.get(at).map_or(0.0, |width| width - own)
+    };
+    if m.encode(text).is_none() {
+        let widened = text.chars().enumerate().find(|(_, c)| *c == ' ').map_or(0.0, extra);
+        return source_show(m, text, size, space, state.char_spacing, state.word_spacing + widened);
+    }
+    let mut shown = Vec::new();
+    let mut at = 0;
+    for part in text.split_inclusive(char::is_whitespace) {
+        shown.extend(m.encode(part).map(|bytes| Object::String(PdfString::literal(bytes))));
+        at += part.chars().count();
+        if let Some(blank) = part.chars().next_back().filter(|c| c.is_whitespace()) {
+            shown.push(pdfcraft_content::num(-1000.0 * extra((at - 1, blank)) / size));
+        }
+    }
+    Ok(vec![Op::new("TJ", vec![Object::Array(shown)])])
+}
+
+/// The letter scales fit each word to its box at its own size (its `Tf` in its text space,
 /// which a range's size doesn't change). An OCR phrase drawn at one size needs the inverse ratio
 /// too, so every word still spans the box the scan shows it in. The ratio is not clamped again:
 /// a word OCR sized at three times the phrase's needs three times the calibration.
-fn fit_to_phrase(calibration: &mut HashMap<usize, f64>, lines: &[TextLine], phrase: Option<f64>) {
+fn fit_to_phrase(fits: &mut HashMap<usize, LineFit>, lines: &[TextLine], phrase: Option<f64>) {
     let Some(phrase) = phrase else { return };
-    for (index, factor) in calibration.iter_mut() {
+    for (index, fit) in fits.iter_mut() {
         let own = lines.get(*index).and_then(|source| Some(source.origin.state.font.as_ref()?.1 * source.origin.k));
         if let Some(own) = own.filter(|own| own.is_finite() && *own > 0.0) {
-            let fitted = *factor * own / phrase;
+            let fitted = fit.letters * own / phrase;
             if fitted.is_finite() {
-                *factor = fitted;
+                fit.letters = fitted;
             }
         }
     }
@@ -2066,25 +2141,26 @@ pub(crate) fn rewrite_styled_block(
         spaces.borrow_mut().insert(name.to_owned(), w);
         w
     };
-    let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, space_of);
-    fit_to_phrase(&mut calibration, lines, phrase_size);
+    let blank_fonts = blank_fonts(&chars);
+    let mut fits = line_fits(lines, &chars, &blank_fonts, &metrics, style, &overrides, space_of);
+    fit_to_phrase(&mut fits, lines, phrase_size);
+    let fit_of = |index: usize| fits.get(&index).copied().unwrap_or(LineFit { letters: 1.0, spaces: 1.0 });
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
-        let Some(m) = metrics.get(&item.2) else { return 0.0 };
-        source_width(
-            m,
-            &item.0.to_string(),
-            size_of(source, item.1),
-            space_of(&item.2, m),
-            overrides
-                .get(&item.1)
-                .and_then(|r| r.char_spacing)
-                .or(style.char_spacing)
-                .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
-            source.origin.state.word_spacing,
-        ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
+        let fit = fit_of(item.1);
+        let spaces = if item.0.is_whitespace() { fit.spaces } else { 1.0 };
+        let font = if spaces == 1.0 { None } else { blank_fonts.get(&(item.1, item.0)).copied() }.unwrap_or(&item.2);
+        let Some(m) = metrics.get(font) else { return 0.0 };
+        let own = source.origin.state.char_spacing;
+        let spacing = overrides.get(&item.1).and_then(|r| r.char_spacing).or(style.char_spacing).map_or(own, |c| c / source.origin.k.max(1e-6));
+        let width_in = |spacing: f64| {
+            source_width(m, &item.0.to_string(), size_of(source, item.1), space_of(font, m), spacing, source.origin.state.word_spacing)
+        };
+        // Character spacing the edit sets is added to a wide gap once, not as many times as the gap is wide.
+        (width_in(spacing) + (spaces - 1.0) * width_in(own))
+            * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
-            * calibration.get(&item.1).copied().unwrap_or(1.0)
+            * fit.letters
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
@@ -2238,7 +2314,7 @@ pub(crate) fn rewrite_styled_block(
                 state.scale = (s / 100.0).clamp(0.1, 10.0);
             }
             if !shaped_runs.contains_key(&(row_index, pos)) {
-                state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
+                state.scale *= fit_of(item.1).letters;
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
@@ -2271,14 +2347,15 @@ pub(crate) fn rewrite_styled_block(
                 block_ops.push(Op::new("BT", vec![]));
                 block_ops.extend(state.ops());
                 block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
-                block_ops.extend(source_show(
-                    m,
-                    &string,
-                    size_of(source, item.1),
-                    spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m)),
-                    state.char_spacing,
-                    state.word_spacing,
-                )?);
+                let size = size_of(source, item.1);
+                let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
+                block_ops.extend(if fit_of(item.1).spaces == 1.0 {
+                    source_show(m, &string, size, space, state.char_spacing, state.word_spacing)?
+                } else {
+                    let unit = state.scale * across(source);
+                    let widths = char_advances.get(&(row_index, pos)).map(Vec::as_slice).unwrap_or_default();
+                    show_fitted(m, &string, size, space, &state, &widths.iter().map(|width| width / unit).collect::<Vec<_>>())?
+                });
                 block_ops.push(Op::new("ET", vec![]));
             }
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
