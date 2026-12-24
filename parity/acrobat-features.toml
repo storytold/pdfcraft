@@ -2337,8 +2337,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.link"]
 tools = ["link_edit"]
-evidence = ["crates/ui-egui/tests/it/pdf_links.rs::drawing_editing_and_deleting_links", "crates/automation/tests/it/automation.rs::links_through_tools", "crates/annot/src/tests.rs::links_are_added_edited_listed_and_removed"]
-notes = "visible/invisible rectangle, highlight, thickness, solid/dashed/underline and colour; supported page/URI action editing. Appearance-only edits preserve unsupported actions, including GoToR."
+evidence = ["crates/ui-egui/tests/it/pdf_links.rs::drawing_editing_and_deleting_links", "crates/automation/tests/it/automation.rs::links_through_tools", "crates/annot/src/tests.rs::links_are_added_edited_listed_and_removed", "crates/annot/src/tests.rs::a_stated_link_border_is_drawn_for_display_only", "crates/annot/src/tests.rs::a_link_border_is_drawn_on_the_links_layer", "crates/annot/src/tests.rs::a_thick_link_border_leaves_at_least_half_of_the_box_open"]
+notes = "visible/invisible rectangle, highlight, thickness, solid/dashed/underline and colour. The border a file states is shown with every tool while the link's layer is on, in page images and, for a link with the Print flag, on paper; one that states none stays invisible. Supported page/URI action editing. Appearance-only edits preserve unsupported actions, including GoToR."
 
 [[feature]]
 id = "edit.links-from-urls"

@@ -410,11 +410,26 @@ impl AppearanceCache {
     }
 }
 
+/// Whether the `/OC` of `d`, if any, is a layer or a layer membership. Printing refuses a page where
+/// an annotation with an appearance has another one, so a link with such an entry is given none.
+fn is_on_a_readable_layer(doc: &Document, d: &Dict) -> bool {
+    let Some(layer) = d.get(b"OC") else { return true };
+    match &*doc.resolve(layer) {
+        Object::Null => true,
+        Object::Dict(group) => match group.name(b"Type") {
+            Some(b"OCG") => layer.as_ref().is_some(),
+            other => other == Some(b"OCMD"),
+        },
+        _ => false,
+    }
+}
+
 /// A copy of `doc` in which every annotation without a normal appearance (`/AP /N`) has the one
 /// [`appearance::build`] draws from its dictionary, for displaying the document (`None` when no
 /// annotation needs one). Many files carry comments without appearances (FreeText, Ink, notes,
 /// stamps, …) that viewers draw from the dictionary. `doc` is not changed: saving writes the file
-/// as it was. Links, form fields and pop-ups keep their own handling.
+/// as it was. A link gets the border it states, if any ([`appearance::display_link`]); form fields
+/// and pop-ups keep their own handling.
 pub fn with_missing_appearances(doc: &Document) -> Option<Document> {
     with_missing_appearances_cached(doc, &mut AppearanceCache::default())
 }
@@ -437,13 +452,19 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 continue;
             }
             let d = annot_dict(doc, r);
-            if matches!(d.name(b"Subtype"), None | Some(b"Link" | b"Widget" | b"Popup")) {
+            if matches!(d.name(b"Subtype"), None | Some(b"Widget" | b"Popup")) {
                 continue;
             }
             let has_normal = d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N")));
             if has_normal {
                 continue;
             }
+            let link = d.name(b"Subtype") == Some(b"Link");
+            if link && !is_on_a_readable_layer(doc, &d) {
+                continue;
+            }
+            let layer = if link { d.get(b"OC").cloned() } else { None };
+            let d = if link { appearance::border_entries(&d) } else { d };
             let crop = is_drawn_from_points(doc, &d)
                 .then(|| crops.get_or_insert_with(|| pdfcraft_model::pages(doc).iter().map(|p| (p.obj, p.crop(doc))).collect()).get(&page).copied())
                 .flatten();
@@ -460,7 +481,8 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 appearance::display_stamp(&bare)
             };
             let direct = with_direct_values_within(doc, &d, &mut budget);
-            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(other_stamp) else { continue };
+            let display_only = || appearance::display_link(&direct, layer.as_ref()).or_else(other_stamp);
+            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(display_only) else { continue };
             let built = Built::new(stream, &direct);
             cache.insert(r, crop, &built);
             // Fails only when `r` isn't a dictionary, which the build just ruled out.
