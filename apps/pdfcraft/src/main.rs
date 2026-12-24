@@ -1,6 +1,6 @@
 //! PdfCraft desktop app.
 //!
-//! Usage: `pdfcraft [options] [files…]` (`-h` / `--help` prints a short version of this, [`USAGE`]).
+//! Usage: `pdfcraft [options] [files…]` (`-h` / `--help` prints a short version of this, [`usage`]).
 //! `--two-paged` opens each command-line PDF in noncontinuous two-page view, without changing defaults.
 //! An explicit `--layout` takes precedence for the active document, regardless of argument order.
 //! `--create-images [images…]` stages the images in one PDF and asks for the page DPI.
@@ -13,10 +13,9 @@
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
 //! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
-//! PdfCraft", #585), of the PdfCraft already running when there is one.
-//!
-//! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
-//! hands them to the PdfCraft already running, where they open as tabs (`single_instance`).
+//! PdfCraft", #585). On Windows, Linux and BSD, file-only and Combine launches can pass files to
+//! a running PdfCraft unless `--new-window` is set. On macOS, direct launches open a new window
+//! even for `--combine`. Finder opens are delivered separately through Apple events.
 //!
 //! `--control <PORT>` enables the UI control channel (off by default): the app listens on
 //! 127.0.0.1:<PORT> (`0` picks a free one) and asks for the token `--control-token <TOKEN>` or
@@ -163,16 +162,26 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 
 /// What `-h` / `--help` prints (#4076): a hint, not the full option list (that is this file's
 /// doc comment and the README). Scripts want `pdfcraft-cli`, which never opens a window.
-const USAGE: &str = "\
+fn usage() -> String {
+    let (window, combine) = if cfg!(target_os = "macos") {
+        ("open a new window (the default for direct launches on macOS)", "add the files to the Combine files tab in a new window")
+    } else {
+        (
+            "open a window of its own instead of passing the files to a running PdfCraft",
+            "add the files to the Combine files tab, of a running PdfCraft if there is one",
+        )
+    };
+    format!(
+        "\
 Usage: pdfcraft [options] [files…]
 
 Opens the files in the PdfCraft desktop app.
 
 Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
-  --new-window                open a window of its own instead of passing the files to a running PdfCraft
+  --new-window                {window}
   --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
+  --combine files…            {combine}
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
@@ -180,7 +189,9 @@ Options:
   -h, --help                  print this and exit
   --version                   print the version and exit
 
-To inspect, convert or edit PDFs from a script, use pdfcraft-cli (pdfcraft-cli --help).";
+To inspect, convert or edit PDFs from a script, use pdfcraft-cli (pdfcraft-cli --help)."
+    )
+}
 
 /// Print `text` for `--help` and `--version`. `println!` would panic on a full or closed
 /// standard output; this exits normally instead.
@@ -359,7 +370,7 @@ fn main() -> eframe::Result {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
     if startup.help {
-        return print_and_exit(USAGE);
+        return print_and_exit(&usage());
     }
     // Like a control channel that can't be published (`open_control_channel`): `--control` was
     // asked for, so starting without it would leave a script waiting for a file that never comes,
