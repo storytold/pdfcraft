@@ -3,13 +3,15 @@
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
 //! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]).
+//! draws the rest ([`thai_pieces`]). Form fields write Korean with it too ([`fallback_pieces`]).
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
-use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
+use crate::{
+    GlyphError, GlyphOutline, ShapedCluster, ShapedScript, korean_has, latin_has, literal, shape_korean, shape_latin, shape_thai, shaped_glyph,
+};
 
 /// Most glyphs in one Type 3 font: its codes are single bytes, 1–240. Text gets one such font per
 /// 240 distinct clusters it needs.
@@ -44,6 +46,65 @@ pub fn latin_fallback(c: char) -> bool {
     !matches!(c, '\n' | '\r') && !is_thai(c) && !crate::win_ansi_encodable(c) && latin_has(c)
 }
 
+/// Hangul: conjoining and compatibility jamo, syllables, and the enclosed and half-width forms.
+fn is_hangul(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x11FF | 0x3131..=0x318E | 0x3200..=0x321E | 0x3260..=0x327F | 0xA960..=0xA97F | 0xAC00..=0xD7A3 | 0xD7B0..=0xD7FF | 0xFFA0..=0xFFDC
+    )
+}
+
+/// Whether a generated appearance draws `c` from the Korean face rather than the standard font:
+/// Hangul that the face has. Never in a build without a Korean face.
+pub fn korean_fallback(c: char) -> bool {
+    is_hangul(c) && korean_has(c)
+}
+
+/// Whether a generated appearance draws `c` from a face of this build beside the standard font:
+/// the bundled Inter face ([`latin_fallback`]) or the Korean face ([`korean_fallback`]).
+pub fn face_fallback(c: char) -> bool {
+    latin_fallback(c) || korean_fallback(c)
+}
+
+/// `text` with Hangul written as conjoining jamo (as macOS file names have it) composed into
+/// syllables (Unicode §3.12); the rest is unchanged.
+pub fn compose_hangul(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = None;
+    for c in text.chars() {
+        let syllable = last.and_then(|last| compose_jamo(last, c));
+        if syllable.is_some() {
+            out.pop();
+        }
+        let c = syllable.unwrap_or(c);
+        out.push(c);
+        last = Some(c);
+    }
+    out
+}
+
+/// The syllable a leading consonant makes with a vowel, or a syllable without a final consonant
+/// makes with one.
+fn compose_jamo(first: char, second: char) -> Option<char> {
+    let syllable = match (u32::from(first), u32::from(second)) {
+        (l @ 0x1100..=0x1112, v @ 0x1161..=0x1175) => 0xAC00 + ((l - 0x1100) * 21 + (v - 0x1161)) * 28,
+        (lv @ 0xAC00..=0xD7A3, t @ 0x11A8..=0x11C2) if (lv - 0xAC00).is_multiple_of(28) => lv + (t - 0x11A7),
+        _ => return None,
+    };
+    char::from_u32(syllable)
+}
+
+/// Why Korean text can't be drawn, for a message an agent or user can act on.
+pub fn korean_message(e: GlyphError, text: &str) -> String {
+    match e {
+        GlyphError::NoFont => "Korean text needs a Korean font, and this build has none; rebuild with CRAFT_FONTS_DIR pointing to a craft-fonts \
+                               checkout with a Korean face"
+            .into(),
+        GlyphError::Missing => format!("the Korean font can't show \"{text}\""),
+        GlyphError::TooComplex => "the Korean glyphs are too complex; use shorter text".into(),
+    }
+}
+
 /// Why the bundled Inter face can't draw `text`, for a message an agent or user can act on.
 pub fn latin_message(e: GlyphError, text: &str) -> String {
     match e {
@@ -53,21 +114,25 @@ pub fn latin_message(e: GlyphError, text: &str) -> String {
 }
 
 /// `line` split as a generated appearance draws it, in typing order: with `thai`, its Thai runs
-/// shaped with the Thai face; with `latin`, its runs of [`latin_fallback`] characters shaped with
-/// the bundled Inter face; and the text between them, left to the standard font. An error when a
-/// run can't be shaped (no Thai face, a missing character).
-pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
+/// shaped with the Thai face; with `faces`, its runs of [`latin_fallback`] characters shaped with
+/// the bundled Inter face and its runs of [`korean_fallback`] ones with the Korean face; and the
+/// text between them, left to the standard font. An error when a run can't be shaped (no Thai
+/// face, a missing character).
+pub fn fallback_pieces(line: &str, thai: bool, faces: bool) -> Result<Vec<Piece>, GlyphError> {
     #[derive(Clone, Copy, PartialEq)]
     enum Run {
         Thai,
         Latin,
+        Korean,
         Standard,
     }
     let kind = |c: char| {
         if thai && is_thai(c) {
             Run::Thai
-        } else if latin && latin_fallback(c) {
+        } else if faces && latin_fallback(c) {
             Run::Latin
+        } else if faces && korean_fallback(c) {
+            Run::Korean
         } else {
             Run::Standard
         }
@@ -101,6 +166,7 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
         .map(|(run, s)| match run {
             Run::Thai => shape_thai(&s).map(Piece::Shaped),
             Run::Latin => shape_latin(&s).map(Piece::Shaped),
+            Run::Korean => shape_korean(&s).map(Piece::Shaped),
             Run::Standard => Ok(Piece::Latin(s)),
         })
         .collect()
@@ -114,11 +180,11 @@ fn is_mark(c: char) -> bool {
 /// The width of `text` at `size` as [`fallback_pieces`] splits it, the standard font's pieces
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
-pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
-    if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
+pub fn fallback_width(text: &str, size: f64, thai: bool, faces: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    if !text.chars().any(|c| (thai && is_thai(c)) || (faces && face_fallback(c))) {
         return standard(text, size);
     }
-    match fallback_pieces(text, thai, latin) {
+    match fallback_pieces(text, thai, faces) {
         Ok(pieces) => pieces_width(&pieces, size, 0.0, standard),
         Err(_) => standard(text, size),
     }
@@ -398,16 +464,22 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 }
 
 /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
-/// `thai`, and with `latin` the Latin, Greek and Cyrillic characters the standard fonts lack, drawn
-/// from the bundled Inter face. Their Type 3 fonts are named `PCTh…` when Thai is drawn, else
-/// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
-/// to the standard font, which writes `?` for what it lacks; the caller reports that.
-pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+/// `thai`, and with `faces` the Latin, Greek and Cyrillic characters the standard fonts lack, drawn
+/// from the bundled Inter face, and Hangul, drawn from the Korean face. Their Type 3 fonts are named
+/// `PCTh…` when Thai is drawn, else `PCKo…` when Hangul is, else `PCLa…`. A line whose runs can't be
+/// shaped, and every line when a glyph can't be read, is left to the standard font, which writes `?`
+/// for what it lacks; the caller reports that.
+pub fn fallback_appearance_lines(lines: &[String], thai: bool, faces: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
-    let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
+    let needs = |c: char| (thai && is_thai(c)) || (faces && face_fallback(c));
     let pieces: Vec<Vec<Piece>> =
-        lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
-    let prefix = if thai { "PCTh" } else { "PCLa" };
+        lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, faces).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
+    let korean = clusters(pieces.iter().map(Vec::as_slice)).any(|c| c.script == ShapedScript::Korean);
+    let prefix = match (thai, korean) {
+        (true, _) => "PCTh",
+        (false, true) => "PCKo",
+        (false, false) => "PCLa",
+    };
     match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), shaped_glyph, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
         Ok(shaped) => (pieces, shaped),
         Err(_) => (lines.iter().map(plain).collect(), ShapedFonts::default()),
@@ -420,9 +492,19 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    ink_reach(&thai_pieces(line).ok()?)
+}
+
+/// [`thai_reach`] for the Hangul of `line` that the Korean face draws.
+pub fn korean_reach(line: &str) -> Option<[f64; 2]> {
+    let hangul: String = line.chars().filter(|c| korean_fallback(*c)).collect();
+    ink_reach(&[Piece::Shaped(shape_korean(&hangul).ok()?)])
+}
+
+/// How far the shaped glyphs of `pieces` reach below and above the baseline.
+fn ink_reach(pieces: &[Piece]) -> Option<[f64; 2]> {
     let mut reach: Option<[f64; 2]> = None;
-    for c in clusters([pieces.as_slice()]) {
+    for c in clusters([pieces]) {
         for (id, [_, dy]) in &c.glyphs {
             let g = shaped_glyph(c.script, *id).ok()?;
             if !g.contours.is_empty() {
@@ -523,6 +605,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
                 ShapedScript::Arabic => "Arabic",
                 ShapedScript::Hebrew => "Hebrew",
                 ShapedScript::Thai => "Thai",
+                ShapedScript::Korean => "Korean",
                 ShapedScript::Latin => "Inter",
             },
             |f| f.family,

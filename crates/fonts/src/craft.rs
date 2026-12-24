@@ -85,6 +85,19 @@ pub fn document_hebrew_font(bold: bool) -> Option<&'static EmbeddedFace> {
     hebrew_face(CRAFT_FONTS, bold)
 }
 
+/// The face for Korean text written into PDFs: the first Regular `Kore` or `Hang` face, else the
+/// first of any style (craft-fonts has NanumGothic Regular). Preferring Regular keeps plain text
+/// plain once craft-fonts carries more Korean weights. `None` without craft-fonts or without a
+/// Korean face, and on the web, whose build carries no Korean face. Bold sources are drawn in it too.
+pub fn document_korean_font() -> Option<&'static EmbeddedFace> {
+    korean_face(CRAFT_FONTS)
+}
+
+fn korean_face(faces: &[EmbeddedFace]) -> Option<&EmbeddedFace> {
+    let korean = || faces.iter().filter(|f| f.has_script("Kore") || f.has_script("Hang"));
+    korean().find(|f| f.style == "Regular").or_else(|| korean().next())
+}
+
 fn hebrew_face(faces: &[EmbeddedFace], bold: bool) -> Option<&EmbeddedFace> {
     let hebr = || faces.iter().filter(|f| f.has_script("Hebr"));
     let style = if bold { "Bold" } else { "Regular" };

@@ -1624,6 +1624,95 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
     assert!(need_appearances(&doc));
 }
 
+/// #9704: Hangul a field's font (Helvetica, WinAnsi) can't hold is drawn from the Korean face beside
+/// that font, in every kind of field that shows text, and nothing is marked. Jamo are composed into
+/// syllables, the ink stays inside the box, and a field whose own font has Hangul keeps that font.
+/// A build without a Korean face keeps the value, draws `?` and marks the field.
+#[test]
+fn korean_a_field_font_cannot_hold_is_drawn_from_the_korean_face() {
+    // 12 pt text in a box with a 1 pt border: 15 pt high, or 35 pt for the two rows of the list.
+    let widget = |i: usize, name: &str, height: usize, rest: &str| {
+        let y = 700 - 40 * i;
+        format!(
+            "<< /Type /Annot /Subtype /Widget /T ({name}) /DA (/Helv 12 Tf 0 g) /MK << /BC [0] >> /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>",
+            y + height
+        )
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".into(),
+        "<< /Fields [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] /DR << /Font << /Helv 5 0 R /KR 6 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium /Encoding /UniKS-UCS2-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> >>] >>".into(),
+        widget(0, "text", 15, "/FT /Tx"),
+        widget(1, "note", 15, &format!("/FT /Tx /Ff {}", flags::MULTILINE)),
+        widget(2, "comb", 15, &format!("/FT /Tx /Ff {} /MaxLen 8", flags::COMB)),
+        widget(3, "combo", 15, &format!("/FT /Ch /Ff {} /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]", flags::COMBO)),
+        widget(4, "list", 35, "/FT /Ch /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]"),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (own) /DA (/KR 12 Tf 0 g) /Rect [50 400 250 415] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    // The last two syllables of the comb's value are typed as jamo.
+    let typed = [
+        ("text", "Kim 홍길동"),
+        ("note", "홍길동 Kim"),
+        ("comb", "홍A\u{1100}\u{1175}\u{11AF}\u{1103}\u{1169}\u{11BC}"),
+        ("combo", "m"),
+        ("list", "m"),
+        ("own", "홍길동"),
+    ];
+    for (name, value) in typed {
+        set_value(&mut doc, name, &FieldValue::Text(value.into())).unwrap();
+    }
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let mut undrawn = undrawn_fields(&doc);
+    undrawn.sort();
+    if pdfcraft_fonts::document_korean_font().is_none() {
+        assert_eq!(undrawn.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["comb", "combo", "list", "note", "text"]);
+        assert!(need_appearances(&doc));
+        assert_eq!(field(&all, "text").value, ["Kim 홍길동"]);
+        return;
+    }
+    assert!(undrawn.is_empty() && !need_appearances(&doc), "{undrawn:?}");
+    let drawn = |name: &str| {
+        let wd = doc.get(field(&all, name).widgets[0].obj).as_dict().unwrap().clone();
+        let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap().clone();
+        (s.decoded().unwrap(), fonts)
+    };
+    let hex = |s: &str| s.encode_utf16().map(|u| format!("<{u:04X}>")).collect::<Vec<_>>();
+    for (name, hangul) in [("text", "홍길동"), ("note", "홍길동"), ("comb", "홍길동"), ("combo", "남"), ("list", "남여")] {
+        let (ap, fonts) = drawn(name);
+        assert!(!ap.contains(&b'?'), "{name}: {}", String::from_utf8_lossy(&ap));
+        let font = fonts.get(b"PCKo1").and_then(|f| f.as_dict()).unwrap_or_else(|| panic!("{name} has no Korean font"));
+        let Object::Stream(cmap) = &*doc.get(font.reference(b"ToUnicode").unwrap()) else { panic!("ToUnicode is a stream object") };
+        let cmap = String::from_utf8_lossy(&cmap.decoded().unwrap()).into_owned();
+        assert!(hex(hangul).iter().all(|h| cmap.contains(h)), "{name}: each syllable copies as one character: {cmap}");
+        assert_eq!(font.get(b"CharProcs").and_then(|c| c.as_dict()).unwrap().iter().count(), hangul.chars().count(), "{name}: one glyph a syllable");
+    }
+    // The tallest syllable of the line stays below the border.
+    let ap = String::from_utf8_lossy(&drawn("text").0).into_owned();
+    let y: f64 = ap.split(" Tm").next().and_then(|s| s.rsplit(' ').next()).and_then(|s| s.parse().ok()).unwrap();
+    let [lo, hi] = pdfcraft_fonts::shaped_text::korean_reach("Kim 홍길동").unwrap();
+    assert!(y + lo * 12.0 >= 1.0 && y + hi * 12.0 <= 14.0, "{y} {lo} {hi}");
+    // The font that has Hangul draws it alone, by its own codes.
+    let (ap, fonts) = drawn("own");
+    assert_eq!(fonts.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [b"KR".to_vec()]);
+    let own = pdfcraft_fonts::literal(&"홍길동".encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
+    assert!(ap.windows(own.len()).any(|w| w == own), "{ap:?}");
+    // Typing stops where the drawn value stops fitting.
+    let text = field(&all, "text");
+    let room = appearance::text_box(&doc, text, &text.widgets[0]);
+    for n in 1..30 {
+        let value = "가".repeat(n);
+        let cut = appearance::value_overflow(&doc, &Field { value: vec![value.clone()], ..text.clone() }, &text.widgets[0]).is_some();
+        assert_eq!(room.fits(&value), !cut, "{n} syllables");
+    }
+}
+
 /// A document that declares PDF/A can't ask other viewers to redraw its fields (PDF/A forbids
 /// `/NeedAppearances`): the value is still kept and its widget marked, and the flag stays off.
 #[test]
