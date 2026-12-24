@@ -98,21 +98,21 @@ mod tests {
 
     use std::sync::Arc;
 
-    use craft::dialogs::service::FileService;
+    use craft::automation::{ControlRequest, Reply};
+    use craft::dialogs::{Answer, service::FileService};
     use craft::host::{Host, Wake};
     use serde_json::json;
 
     use crate::editing::SaveTarget;
 
-    /// An agent's `ui.pick {save}` answers Save As with a file to write. Any answer but a saved one is a Cancel there,
-    /// which writes nothing and says nothing.
+    /// Refusing a queued Save answer still lets the person save the document with the live file service.
     #[test]
-    fn a_save_answer_from_the_control_channel_writes_the_document() {
+    fn a_refused_save_answer_still_lets_the_person_save_the_document() {
         let dir = std::env::temp_dir().join(format!("pdfcraft-control-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let chosen = dir.join("chosen.pdf");
-        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: chosen.clone(), filter: None }]);
         let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
         let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
         let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
@@ -120,27 +120,35 @@ mod tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(&ctx, "source.pdf", None, bytes.to_vec()).unwrap();
 
-        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy(), "cancel": null }));
+        let request = ControlRequest::new("ui.pick", json!({ "save": chosen.to_string_lossy(), "cancel": null })).0;
+        let reply = app.answer(&ctx, &request);
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == false
+            && answer["error"].as_str().is_some_and(|error| error.contains("picker answers cannot be queued"))));
+        assert!(!chosen.exists(), "the refused answer writes nothing");
         app.save_active(&ctx, SaveTarget::As);
         panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
         app.save_flow_pass(&ctx);
 
-        assert!(std::fs::read(&chosen).unwrap_or_default().starts_with(b"%PDF"), "the document is at the path the agent gave");
+        assert!(std::fs::read(&chosen).unwrap_or_default().starts_with(b"%PDF"), "the document is at the path the person chose");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// `ui.pick {save}` while a pick to open a file waits is that pick's file, as before: a saved answer there is dropped
-    /// without a word.
+    /// Refusing a queued Save answer leaves an Open pick for the person, whose answer remains a path.
     #[test]
-    fn a_save_answer_to_an_open_pick_stays_a_path() {
+    fn a_refused_save_answer_preserves_the_persons_open_pick() {
         let chosen = std::env::temp_dir().join("pdfcraft-control-open.pdf");
-        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Paths(vec![chosen.clone()])]);
         let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
         let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
         let ctx = egui::Context::default();
         let asked = app.host.files().pick(craft::host::PickRequest::open("document"));
 
-        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy() }));
+        let request = ControlRequest::new("ui.pick", json!({ "save": chosen.to_string_lossy() })).0;
+        let reply = app.answer(&ctx, &request);
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == false
+            && answer["error"].as_str().is_some_and(|error| error.contains("picker answers cannot be queued"))));
+        assert!(app.host.files().take_answer(asked).is_none(), "the refused answer does not settle the Open pick");
+        assert!(app.host.files().pending_pick().is_some(), "the Open pick still waits for the person");
         panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
 
         assert_eq!(app.host.files().take_answer(asked), Some(craft::host::Picked::Paths(vec![chosen])));
