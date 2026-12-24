@@ -148,7 +148,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     // flips what the eye shows. A locked layer is never flipped here. The first click of a double click
     // picks the row like any click, so it flips; the second opens the properties and puts the layer back.
     let now = ui.input(|i| i.time);
-    let flip_id = ui.id().with("layer-first-click-flip");
+    let flip_id = ui.scope_id().with("layer-first-click-flip");
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
