@@ -544,9 +544,27 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// An explicit URI embed (XFA 3.3 p. 1222) can name a document, even when it
+/// looks like a bare field id. Only follow local fragments. Accept the older
+/// dot document marker as for template prototypes (p. 227).
+fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
+    let attr = node.attributes().find(|a| a.name() == "embed")?;
+    let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
+    if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
+        return Some(attr.value().trim_start_matches('#').to_string());
+    }
+    let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
+        (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+    });
+    if id.is_none() {
+        *skipped_uri = true;
+    }
+    id.map(str::to_string)
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -580,7 +598,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, skipped_uri: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -617,7 +635,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -641,8 +659,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                         }
                         _ => {}
                     }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
+                    if let Some(e) = embedded_id(c, skipped_uri) {
                         push_run(
                             out,
                             explicit,
@@ -658,9 +675,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, skipped_uri, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, skipped_uri, depth + 1),
             }
         }
     }
@@ -675,7 +692,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut skipped_uri = false;
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut skipped_uri, 0);
+    if skipped_uri {
+        warnings.push("a rich text URI does not point to a local field id and was left out".into());
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
@@ -701,7 +722,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, warnings));
                 }
                 return Value::Text(text_of(c));
             }

@@ -237,6 +237,31 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
     assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
 }
 
+#[test]
+fn uri_embeds_only_read_fields_in_the_same_document() {
+    let layout = |refs: &str| {
+        let body = format!(
+            r#"<field name="answer" id="answer" presence="hidden"><value><text>Yes</text></value></field>
+            <draw w="4in" h="1in"><value><exData contentType="text/html">
+            <body xmlns="http://www.w3.org/1999/xhtml" xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>Start {refs} end</p></body></exData></value></draw>"#
+        );
+        layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap()
+    };
+    for reference in ["#answer", ".#answer"] {
+        let form = layout(&format!(r#"<span d:embedType="uri" d:embed="{reference}"/>"#));
+        assert!(texts(&form.pages[0]).concat().contains("Yes"), "{reference}");
+        assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+    }
+    // A relative document name can coincide with a local field id.
+    let form = layout(
+        r###"<span d:embedType="uri" d:embed="answer"/><span d:embedType="uri" d:embed="other#answer"/><span d:embedType="uri" d:embed="##answer"/>"###,
+    );
+    let shown = texts(&form.pages[0]).concat();
+    assert!(shown.contains("Start") && shown.contains("end") && !shown.contains("Yes"), "{shown}");
+    assert_eq!(form.warnings.iter().filter(|w| w.contains("URI")).count(), 1);
+}
+
 /// An embedded sheet number is the page's own on every page, not a constant 1, and the sheet
 /// count is the number of pages.
 #[test]
