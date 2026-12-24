@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-xml = { workspace = true }
 boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
 # FormCalc Date/Num2Date calendar conversion goes through chrono (no hand-rolled calendar code);
 chrono = { workspace = true }
