@@ -24,12 +24,16 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     Some(to_node(data, 0))
 }
 
-/// Whether the XDP reads as XML within [`parse_datasets`]'s limits: when it does and that finds
-/// no data, the form has none (no datasets packet, or one without `xfa:data`), rather than data
-/// that couldn't be read.
-pub(crate) fn xdp_reads(xdp: &str) -> bool {
-    crate::xml_nesting_depth(xdp) <= crate::MAX_XML_DEPTH
-        && crate::xml::Document::parse_with_options(xdp, crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES }).is_ok()
+/// Whether the XDP reads as XML within [`parse_datasets`]'s limits and holds no `datasets`
+/// element at all: then the form has no data, rather than data [`parse_datasets`] couldn't find
+/// (a datasets element without `xfa:data`, or one other than the packet's, counts as unknown).
+pub(crate) fn xdp_without_datasets(xdp: &str) -> bool {
+    if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
+        return false;
+    }
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    crate::xml::Document::parse_with_options(xdp, opts)
+        .is_ok_and(|doc| !doc.descendants().any(|n| n.is_element() && n.tag_name().name() == "datasets"))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:

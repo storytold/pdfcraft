@@ -132,7 +132,10 @@ pub fn xfa_shape(doc: &Document) -> Option<XfaShape> {
     let bool_of = |v: Option<&Object>| matches!(v.map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true)));
     let needs_rendering = bool_of(catalog.get(b"NeedsRendering")) || bool_of(acro.get(b"NeedsRendering"));
     let has_fields = acro.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().map(|a| !a.is_empty())).unwrap_or(false);
-    Some(XfaShape { needs_rendering, has_fields, laid_out: acro.contains(LAYOUT_KEY) })
+    // Laid out only when the mark is what `existing_layout` reads (a dictionary): a mark of any
+    // other kind (`null`, a number) is no layout, and the pages are still the placeholders.
+    let laid_out = acro.get(LAYOUT_KEY).is_some_and(|m| doc.resolve(m).as_dict().is_some());
+    Some(XfaShape { needs_rendering, has_fields, laid_out })
 }
 
 /// A field's values to write: the key (`/V` or `/DV`) and its new text.
@@ -341,17 +344,19 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     Ok(out)
 }
 
-/// Values in the datasets that no field of the laid-out form holds (leaf text nodes whose
-/// data path no field binds to). `None` when the packets or the template can't be read; `Some(0)`
-/// when the form has no data (no datasets packet, or one without `xfa:data`): nothing to lose.
+/// Values in the datasets that no field holds (leaf text nodes whose data path no field binds
+/// to). A field binds as reading its value takes it ([`crate::script::field_bindings`]): by its
+/// `/PCSom` when the layout wrote one, otherwise by its name, as a static form's fields do.
+/// `None` when the packets or the template can't be read, or the data can't be found in a
+/// datasets packet; `Some(0)` when the form has no datasets packet at all: nothing to lose.
 fn unbound_data(doc: &Document) -> Option<usize> {
     let packets = crate::read_packets(doc).ok().flatten()?;
     let Some(data) = crate::data::parse_datasets(&packets.xdp) else {
-        return crate::data::xdp_reads(&packets.xdp).then_some(0);
+        return without_datasets(doc, &packets.xdp).then_some(0);
     };
     let tpl = crate::script::template_of(doc).ok()?;
     let bound: std::collections::HashSet<crate::data::DataPath> =
-        crate::script::fields_by_som(doc).keys().map(|som| crate::data::data_path(&tpl, som)).collect();
+        crate::script::field_bindings(doc).iter().map(|som| crate::data::data_path(&tpl, som)).collect();
     fn walk(
         n: &crate::data::DataNode,
         path: &mut crate::data::DataPath,
@@ -402,6 +407,23 @@ pub(super) fn drop_usage_rights(doc: &mut Document, catalog: &mut Dict) -> bool 
         None => catalog.set(b"Perms".to_vec(), Object::Dict(perms)),
     }
     true
+}
+
+/// Whether the form has no datasets packet: its XFA entry names none (as an array of packets)
+/// and its XDP reads and holds no datasets element. Assembling the XDP can leave a named packet
+/// out (an array without the XDP envelope keeps only the template), so the names are read too.
+fn without_datasets(doc: &Document, xdp: &str) -> bool {
+    let named = (|| {
+        let root = doc.root()?;
+        let catalog = doc.get(root);
+        let acro = doc.resolve(catalog.as_dict()?.get(b"AcroForm")?);
+        let xfa = doc.resolve(acro.as_dict()?.get(b"XFA")?);
+        Some(match &*xfa {
+            Object::Array(items) => items.iter().any(|i| doc.resolve(i).as_string().is_some_and(|s| s.to_text() == "datasets")),
+            _ => false,
+        })
+    })();
+    named == Some(false) && crate::data::xdp_without_datasets(xdp)
 }
 
 /// The layout a document already carries from an earlier pass, if any.

@@ -524,19 +524,26 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
         let s = h.state();
         assert!(s.session.get(s.views[0].id).unwrap().dirty);
     }
-    // Its bare template binds none of the data, so both of the data's values count as shown by no
-    // field and go with the XFA: the app says so, and leaves out that the packets are gone.
+    // Its fields bind the data by their names and keep every value: nothing to say.
     let said = |h: &Harness<'static, PdfCraftApp>| shown_notices(h).join("\n");
+    assert!(!said(&h).contains("Converted to a static form."), "{:?}", shown_notices(&h));
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static), "one undo brings the XFA back");
+
+    // A value of the data no field binds goes with the XFA, and the form doesn't show it: the app
+    // says so, and leaves out that the packets are gone.
+    let mut h = open(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><note>Call back</note></page1></form1>"));
+    assert!(h.execute("form.xfa_to_static"));
+    h.run_steps(2);
+    assert_eq!(xfa(&h), None);
     assert!(
         said(&h).contains(
-            "Converted to a static form. Some of the XFA form is gone:\n2 value(s) the form's XFA data held that no field showed are gone with it."
+            "Converted to a static form. Some of the XFA form is gone:\n1 value(s) the form's XFA data held that no field showed are gone with it."
         ) && !said(&h).contains("packet"),
         "{:?}",
         shown_notices(&h)
     );
-    h.undo();
-    h.run_steps(2);
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static), "one undo brings the XFA back");
 
     // A laid-out dynamic form keeps the pages and fields its layout made.
     let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(2)));

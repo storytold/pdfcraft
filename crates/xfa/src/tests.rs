@@ -5384,6 +5384,60 @@ fn stripping_a_form_without_data_loses_no_data() {
     let mut doc = Document::open(Arc::new(shell_bytes(b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template>"))).unwrap();
     let r = strip(&mut doc).unwrap();
     assert_eq!(r.unbound_data, None, "an XDP that doesn't read may have held data: {r:?}");
+
+    // A datasets element whose data isn't found is no proof the form has none.
+    let empty = br#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1"/></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell_bytes(empty))).unwrap();
+    assert_eq!(strip(&mut doc).unwrap().unbound_data, None);
+
+    // Nor is an XDP that left a named datasets packet out: an array without the XDP envelope is
+    // read as its template alone.
+    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
+    let name = |n: &[u8]| Object::String(pdfcraft_cos::PdfString::literal(n.to_vec()));
+    let parts = vec![name(b"template"), Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)), name(b"datasets"), Object::Int(42)];
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    assert!(crate::read_packets(&doc).unwrap().is_some_and(|p| crate::data::xdp_without_datasets(&p.xdp)), "the XDP alone shows no datasets");
+    assert_eq!(strip(&mut doc).unwrap().unbound_data, None);
+}
+
+/// A static form's fields carry no `/PCSom`: they bind to the data by their names, as reading
+/// their values does, so the values they hold are not counted as lost. Only a value no field
+/// binds is.
+#[test]
+fn stripping_a_static_form_counts_only_data_no_field_binds() {
+    use crate::pdf::strip;
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
+    assert_eq!(strip(&mut doc).unwrap().unbound_data, Some(0));
+    let mut doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><note>Call back</note></page1></form1>"))).unwrap();
+    assert_eq!(strip(&mut doc).unwrap().unbound_data, Some(1));
+}
+
+/// Only a layout mark PdfCraft could have written (a dictionary) makes a form laid out: with any
+/// other value, a dynamic form still has only its placeholder pages and can't be made static.
+#[test]
+fn an_invalid_layout_mark_is_no_layout() {
+    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
+    render_into(&mut doc).unwrap();
+    assert!(xfa_shape(&doc).is_some_and(|s| s.laid_out && s.strippable()));
+    for mark in [Object::Null, Object::Int(1)] {
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+            acro.set(crate::pdf::LAYOUT_KEY.to_vec(), mark.clone());
+            acro.set(b"NeedsRendering".to_vec(), Object::Bool(true));
+            c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+        })
+        .unwrap();
+        let shape = xfa_shape(&doc).unwrap();
+        assert!(!shape.laid_out && !shape.strippable(), "{mark:?}: {shape:?}");
+        assert!(existing_layout(&doc).is_none());
+    }
 }
 
 #[test]
