@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Rich text field values: the XHTML `/RV` and the CSS `/DS` of a text field (ISO 32000-1
 //! §12.7.3.4, Tables 223–225), read into styled runs, written back, flattened to the plain `/V`,
 //! carried across a plain-text edit ([`restyle`]) and drawn in the field's appearance.
