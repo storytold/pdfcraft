@@ -232,6 +232,21 @@ and the stream it reaches, whose drawing couldn't be read. An original named now
 page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
 pages (#7922).
 
+The images and forms a redaction clears, rewrites or drops are held to the same rule, and so are
+those `remove_hidden` rewrites or drops (#9795), except that:
+
+- an image a page draws stays, as does one that masks an image a page draws (`/SMask`, `/Mask`) or
+  is one of its `/Alternates`;
+- one that was dropped has no redacted copy, so each reference to it is removed: a dictionary
+  loses the key, an array holds `null` in its place, and a structure element loses its object
+  reference (`/OBJR`), with its descriptions, or its marked-content reference into the form. An
+  image takes the images that mask it and its alternates along, which no redacted copy has;
+- one that a page is seen to paint stays even if something else the pages draw can't be read.
+  `apply` refuses for that only when no page is seen to paint it.
+
+What only the dropped object named isn't searched for: an image a form drew that was itself
+dropped unread stays if something outside the form names it.
+
 ## Remove hidden information / Sanitize
 
 ```rust

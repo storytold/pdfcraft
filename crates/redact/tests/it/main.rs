@@ -1,5 +1,6 @@
 //! The crate's integration tests, linked into one test binary.
 
+mod doomed_objects;
 mod matrix_work;
 mod operator_memory;
 mod operator_work;

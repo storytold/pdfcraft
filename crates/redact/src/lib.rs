@@ -665,6 +665,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         report,
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
+        cleaned_xobjects: Vec::new(),
         retired_properties: Vec::new(),
         widget_owner,
         removed_text: Vec::new(),
@@ -690,6 +691,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         mut report,
         doomed_fields,
         doomed_xobjects,
+        cleaned_xobjects,
         retired_properties,
         mut removed_everywhere,
         removed_text,
@@ -845,9 +847,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
-    // And a page's original content stream: no page draws it now, but a private key, a structure
-    // element's /Stm or a resource name nothing draws would keep the unredacted bytes (#7922).
-    originals::release(doc, &replaced_contents)?;
+    // And a page's original content stream, or such an image or form: no page draws it now, but a
+    // private key, a structure element's /Stm or a resource name nothing draws would keep the
+    // unredacted bytes (#7922, #9795).
+    report.tags += originals::release(doc, &replaced_contents, &doomed_xobjects, &cleaned_xobjects)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -914,6 +917,8 @@ struct Applying {
     doomed_fields: Vec<ObjRef>,
     /// The original image and form XObjects the rewrite drops or replaces, on any page.
     doomed_xobjects: Vec<ObjRef>,
+    /// Those of `doomed_xobjects` that were replaced, each with its redacted copy.
+    cleaned_xobjects: Vec<(ObjRef, ObjRef)>,
     retired_properties: Vec<Object>,
     widget_owner: Vec<(ObjRef, ObjRef)>,
     removed_everywhere: HashSet<ObjRef>,
@@ -955,6 +960,7 @@ fn redact_page_content(
     let Applying {
         report,
         doomed_xobjects,
+        cleaned_xobjects,
         retired_properties,
         removed_text,
         removed_cut,
@@ -1001,6 +1007,7 @@ fn redact_page_content(
         return Err(RedactError::Unreadable(pi + 1));
     }
     doomed_xobjects.extend_from_slice(&out.doomed);
+    cleaned_xobjects.extend_from_slice(&out.cleaned);
     retired_properties.extend(out.retired_properties);
     let mut new_list = list.clone();
     let mut changed = false;

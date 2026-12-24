@@ -553,6 +553,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
         report: Report::default(),
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
+        cleaned_xobjects: Vec::new(),
         retired_properties: Vec::new(),
         widget_owner: Vec::new(),
         removed_text: Vec::new(),

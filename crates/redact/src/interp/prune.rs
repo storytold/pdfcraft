@@ -390,24 +390,53 @@ pub(crate) struct FormsDrawn {
     /// Streams reached only through a tiling pattern, a soft mask's group or a Type 3 font's glyphs
     /// that some content selects (`scn`, `gs`, `Tf`). Selecting one paints nothing by itself, and
     /// what is painted with it isn't followed, so such a stream may or may not be shown. The
-    /// pattern cells and glyph procedures themselves are among them, and so is a stream drawn
-    /// with `Do` as an XObject other than a form (an image), whose bytes a page shows as samples.
+    /// pattern cells and glyph procedures themselves are among them.
     pub(crate) selected: HashSet<ObjRef>,
+    /// XObjects other than forms (images) that a page paints with `Do`, whose bytes it shows as
+    /// samples, and the images they are shown with ([`image_parts`]).
+    pub(crate) images: HashSet<ObjRef>,
+    /// Why what the pages draw can't all be told, where that was first so. What the sets hold
+    /// was read all the same.
+    pub(crate) unread: Option<String>,
+    /// The objects, by number, not yet found among `painted` or `images`: the walk ends when none
+    /// is left. `None` reads all the pages draw, and stops at the first thing that can't be read.
+    seeking: Option<HashSet<u32>>,
+}
+
+impl FormsDrawn {
+    /// Whether all that was sought is found.
+    fn done(&self) -> bool {
+        self.seeking.as_ref().is_some_and(HashSet::is_empty)
+    }
+
+    /// `shown` is painted: it needn't be sought any longer.
+    fn found(&mut self, shown: &[ObjRef]) {
+        if let Some(seeking) = &mut self.seeking {
+            for r in shown {
+                seeking.remove(&r.num);
+            }
+        }
+    }
 }
 
 /// The form XObjects some page draws (#7922), from its content, its annotations' appearances and
 /// the forms, tiling patterns, soft masks and Type 3 glyphs those draw in turn ([`FormWalk`]),
 /// sorted into those it paints and those it only selects. A page with no resources anywhere is
 /// read too, for its annotations' appearances, of those annotations a viewer or printer draws.
-/// Fails closed, as [`unlink_doomed`] does, when that can't be told: a page listed twice in the
-/// page tree, a stream that won't decode or that the parser can't read all of, or the budget
-/// spent.
-pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError> {
+/// [`FormsDrawn::unread`] says when that can't all be told: a page listed twice in the page tree,
+/// a stream that won't decode or that the parser can't read all of, or the budget spent. With
+/// `seeking`, some objects by number, the walk goes on past what it can't read, and ends once a
+/// page was found to paint each of them: nothing it hasn't read could change that.
+pub(crate) fn forms_pages_draw(doc: &Document, seeking: Option<HashSet<u32>>) -> FormsDrawn {
+    let mut forms = FormsDrawn { seeking, ..FormsDrawn::default() };
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
     let index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let (holders, whole) = resource_holders(doc);
     if !whole {
-        return Err(RedactError::Refused(CANT_TELL.into()));
+        forms.unread = Some(CANT_TELL.into());
+        if forms.seeking.is_none() {
+            return forms;
+        }
     }
     let mut groups: Vec<(Dict, Vec<ObjRef>)> = Vec::new();
     let mut covered = HashSet::new();
@@ -423,11 +452,13 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
     if !bare.is_empty() {
         groups.push((Dict::default(), bare));
     }
-    let mut forms = FormsDrawn::default();
     for (res, users) in groups {
-        FormWalk::new(doc, &res, &mut forms).pages(&users, &index).map_err(RedactError::Refused)?;
+        FormWalk::new(doc, &res, &mut forms).pages(&users, &index);
+        if forms.done() || (forms.seeking.is_none() && forms.unread.is_some()) {
+            break;
+        }
     }
-    Ok(forms)
+    forms
 }
 
 /// Why [`forms_pages_draw`] refuses: what the pages draw can't all be read.
@@ -446,6 +477,17 @@ pub(crate) fn chain(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
         next = *n;
     }
     found
+}
+
+/// The other images the image `dict` is shown with: what masks it (its `/SMask`, and a `/Mask` that
+/// is an image), and its `/Alternates`, which a viewer may show in its place. With each, the
+/// objects on the way to it that are only a reference to the next.
+pub(crate) fn image_parts(doc: &Document, dict: &Dict) -> Vec<ObjRef> {
+    let list = dict.get(b"Alternates").map(|a| doc.resolve(a));
+    let list = list.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default();
+    let alternates = list.iter().filter_map(|a| doc.resolve(a).as_dict().and_then(|a| a.reference(b"Image")));
+    let masks = [&b"SMask"[..], b"Mask"].into_iter().filter_map(|key| dict.reference(key));
+    masks.chain(alternates).flat_map(|r| chain(doc, r)).collect()
 }
 
 /// The name `key` of `dict`, written in place or by reference, as the renderer reads it.
@@ -470,13 +512,11 @@ struct Uses {
 }
 
 impl Uses {
-    /// What `data` uses. `None` when the parser can't read all of it: bytes it skips, or an inline
+    /// What `data` uses, and whether the parser can read all of it: bytes it skips, or an inline
     /// image whose end is a guess, may hide a name the renderer reads.
-    fn of(data: &[u8]) -> Option<Self> {
+    fn of(data: &[u8]) -> (Self, bool) {
         let parsed = pdfcraft_content::parse(data);
-        if parsed.skipped > 0 || parsed.ambiguous_images > 0 {
-            return None;
-        }
+        let whole = parsed.skipped == 0 && parsed.ambiguous_images == 0;
         let mut uses = Self::default();
         for op in &parsed.ops {
             let (set, name) = match op.op.as_slice() {
@@ -488,7 +528,7 @@ impl Uses {
             };
             set.extend(name.map(<[u8]>::to_vec));
         }
-        Some(uses)
+        (uses, whole)
     }
 }
 
@@ -563,32 +603,47 @@ impl<'a> FormWalk<'a> {
         Self { doc, scopes, owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms, at: (0, None), reached_from }
     }
 
-    /// Walk what `pages` draw. When that can't be told, why, naming the page and the stream it
-    /// reaches that couldn't be read.
-    fn pages(mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Result<(), String> {
-        self.walk(pages, index).ok_or_else(|| {
-            let (page, stream) = self.at;
-            let what = stream.map_or_else(|| "its content".to_string(), |s| format!("object {} {} R, which it draws or selects,", s.num, s.generation));
-            format!(
-                "what page {} draws can't be told: {what} won't decode, can't all be read, or is past what one walk reads, so a redacted page's original content can't be proven gone",
-                page + 1
-            )
-        })
+    /// Walk what `pages` draw.
+    fn pages(mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) {
+        if self.walk(pages, index).is_none() {
+            self.unread();
+        }
     }
 
-    /// [`Self::pages`]: `None` when what they draw can't be told, with `at` where.
+    /// Note that what the page at `at` draws can't be told, naming it and the stream it reaches
+    /// that couldn't be read. `None` when the walk is to stop there.
+    fn unread(&mut self) -> Option<()> {
+        if self.forms.unread.is_none() {
+            let (page, stream) = self.at;
+            let what =
+                stream.map_or_else(|| "its content".to_string(), |s| format!("object {} {} R, which it draws or selects,", s.num, s.generation));
+            self.forms.unread = Some(format!(
+                "what page {} draws can't be told: {what} won't decode, can't all be read, or is past what one walk reads, so a redacted page's original content can't be proven gone",
+                page + 1
+            ));
+        }
+        self.forms.seeking.is_some().then_some(())
+    }
+
+    /// [`Self::pages`]: `None` when it stops before the end, with `at` where.
     fn walk(&mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Option<()> {
         let doc = self.doc;
         let mut read = AppearancesRead::default();
         for page in pages {
             self.at = (index.get(page).copied().unwrap_or(0), None);
             let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
-            let (_, content) = page_streams(doc, &dict, index.get(page).copied().unwrap_or(0)).ok()?;
             // One stream may end with a name its `Do` begins the next with: read them as one.
-            self.follow(0, &Uses::of(Pieces::join(&content).data())?, false)?;
+            let (used, whole) = page_streams(doc, &dict, self.at.0).map(|(_, content)| Uses::of(Pieces::join(&content).data())).unwrap_or_default();
+            if !whole {
+                self.unread()?;
+            }
+            self.follow(0, &used, false)?;
             // An annotation nothing draws keeps nothing: if a viewer shows it after all, it shows
             // the redacted copy.
             appearances(doc, &dict, true, &mut read, |look| self.reach(look, 0, false))?;
+            if self.forms.done() {
+                return Some(());
+            }
         }
         while let Some((r, outer, selected)) = self.pending.pop() {
             if !self.visited.insert((r, outer, selected)) {
@@ -603,13 +658,41 @@ impl<'a> FormWalk<'a> {
             let used = match self.uses.get(&r) {
                 Some(used) => Rc::clone(used),
                 None => {
-                    let used = Rc::new(Uses::of(&self.budget.decode_strict(doc, s).ok()?)?);
+                    let (used, whole) = self.budget.decode_strict(doc, s).map(|data| Uses::of(&data)).unwrap_or_default();
+                    if !whole {
+                        self.unread()?;
+                    }
+                    let used = Rc::new(used);
                     self.uses.insert(r, Rc::clone(&used));
                     used
                 }
             };
             let scope = s.dict.get(b"Resources").and_then(|own| self.own(r, own)).unwrap_or(outer);
             self.follow(scope, &used, selected)?;
+            if self.forms.done() {
+                return Some(());
+            }
+        }
+        Some(())
+    }
+
+    /// Note the image (or other XObject that isn't a form) `r`, with the images it is shown with.
+    /// It draws nothing further.
+    fn image(&mut self, r: ObjRef, selected: bool) -> Option<()> {
+        let mut shown = chain(self.doc, r);
+        if let Object::Stream(s) = &*self.doc.resolve(&Object::Ref(r)) {
+            shown.extend(image_parts(self.doc, &s.dict));
+        }
+        // Charged as `reach` charges: many streams can draw one image with a long list.
+        self.queued = self.queued.saturating_add(shown.len());
+        if self.queued > MAX_QUEUED {
+            return None;
+        }
+        if selected {
+            self.forms.selected.extend(shown);
+        } else {
+            self.forms.found(&shown);
+            self.forms.images.extend(shown);
         }
         Some(())
     }
@@ -626,8 +709,12 @@ impl<'a> FormWalk<'a> {
         // is noted, and the stream at its end is what is read.
         let chain = chain(self.doc, r);
         let end = chain.last().copied().unwrap_or(r);
-        let set = if selected { &mut self.forms.selected } else { &mut self.forms.painted };
-        set.extend(chain);
+        if selected {
+            self.forms.selected.extend(chain);
+        } else {
+            self.forms.found(&chain);
+            self.forms.painted.extend(chain);
+        }
         self.reached_from.entry(end).or_insert(self.at.0);
         self.pending.push((end, scope, selected));
         Some(())
@@ -660,10 +747,7 @@ impl<'a> FormWalk<'a> {
             if stream_where(r, &|d| name_at(doc, d, b"Subtype").as_deref() == Some(b"Form")) {
                 self.reach(r, scope, selected)?;
             } else if stream_where(r, &|_| true) {
-                // Another kind of XObject (an image) drawn from the same stream as an original
-                // would show the copy's bytes if pointed at it: count it as selected, which
-                // refuses rather than keep or repoint such an original. It draws nothing further.
-                self.forms.selected.extend(chain(doc, r));
+                self.image(r, selected)?;
             }
         }
         for r in used.patterns.iter().filter_map(|n| res.patterns.get(n)).filter_map(Object::as_ref) {
@@ -833,7 +917,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
 /// cross-reference row and object header give different generations, cos reads the object under
 /// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
 /// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
-fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+pub(crate) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
     let mut all = HashSet::with_capacity(refs.len());
     for r in refs {
         all.insert(*r);
