@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The glyphs a page's own content shows, each with the marked-content id it is in, where it is
 //! drawn and how far it advances: what heading titles, tag text and tag boxes are read from.
 
