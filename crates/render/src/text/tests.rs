@@ -4494,3 +4494,17 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// A `TJ` adjustment that moves the pen back over spaces already drawn puts the next word's letters on them: the spaces
+/// stay before that word instead of splitting it (#10697).
+#[test]
+fn a_word_drawn_back_over_spaces_stays_whole() {
+    let read = |ops: &str| page_glyphs(ops).plain_text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read("BT /F1 12 Tf 72 100 Td [(Name: Johnny    ) 1056 (  Age: 30)] TJ ET"), "Name: Johnny Age: 30");
+    // The spaces reach past the word's first letter, and the word's own space, kerned tight, still ends it.
+    assert_eq!(read("BT /F1 12 Tf 72 100 Td [(Name: Johnny    ) 1056 (Age ) 200 (30)] TJ ET"), "Name: Johnny Age 30");
+    // Letters a word gap apart are two words, so the space drawn between them earlier stays there.
+    let v = vec![g("x", 0.0, 10.0, 6.0), g(" ", 12.5, 10.0, 15.5), g("a", 6.5, 10.0, 12.5), g("b", 15.5, 10.0, 21.5)];
+    let text = layout(v);
+    assert_eq!(text.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), "xa b");
+}
