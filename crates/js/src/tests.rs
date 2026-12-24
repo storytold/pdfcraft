@@ -453,6 +453,17 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn document_external_reports_the_viewer_and_ignores_assignment() {
+    let o = go(
+        "const before = this.external; this.external = !before; \
+         [typeof before, before, this.external, this.getField('qty').doc.external].join('|')",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some(if cfg!(target_arch = "wasm32") { "boolean|true|true|true" } else { "boolean|false|false|false" }));
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

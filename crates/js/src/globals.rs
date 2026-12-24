@@ -598,6 +598,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    // Doc.external is read-only. PdfCraft's WebAssembly viewer runs in a browser,
+    // while the native viewer and command-line tools run standalone.
+    ctx.register_global_property(js_string!("external"), JsValue::from(cfg!(target_arch = "wasm32")), Attribute::CONFIGURABLE)?;
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
     let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
