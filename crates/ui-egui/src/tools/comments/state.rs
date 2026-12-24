@@ -143,6 +143,12 @@ pub struct CommentView {
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,
     pub composer: Option<Composer>,
+    /// What the open card is for, and the text it opened with.
+    pub(crate) card: Option<super::composer::CardFor>,
+    /// The card was left with text typed: it is posted at the end of the pass.
+    pub(crate) card_left: bool,
+    /// The card's text field while it has the focus: its focus stop, egui's widget, and whether the focus just came.
+    pub(crate) card_field: Option<(egui::Id, egui::Id, bool)>,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
@@ -240,10 +246,12 @@ impl CommentView {
         }) {
             self.panel.editing = None;
         }
-        if self.composer.as_ref().is_some_and(|c| match c.kind {
-            ComposerKind::Edit(i) => !same_slot(c.page, i),
+        let gone = |c: &Composer| match c.kind {
+            // `settle_card` looks at the comment's own object.
+            ComposerKind::Edit(i) => !self.card.as_ref().is_some_and(super::composer::CardFor::has_comment) && !same_slot(c.page, i),
             _ => c.page >= page_count,
-        }) {
+        };
+        if self.composer.as_ref().is_some_and(gone) {
             self.composer = None;
         }
         // A drawing on a page that is gone ends with nothing made.

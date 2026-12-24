@@ -564,7 +564,9 @@ impl ToolFinish {
             for placed in cx.pages {
                 let xf = geo.xform_of(placed);
                 let page_cx = comments::PageCx { page: placed.page, xf: &xf, info: cx.info, prefs: cx.comment_prefs, allowed: cx.allowed, hidden };
-                comments::page_after_text(&page_cx, tool, self.text_finished, session, geo);
+                // A drag that leaves a card with text typed posts it, and opens no other.
+                let finished = self.text_finished && !session.comments.card_typed();
+                comments::page_after_text(&page_cx, tool, finished, session, geo);
             }
         }
     }

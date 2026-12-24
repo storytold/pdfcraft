@@ -171,7 +171,7 @@ impl PdfCraftApp {
         if split {
             let has = |p: Place| self.views.iter().any(|v| v.pane.place == p);
             if !has(Place::Main) || !has(Place::Second) {
-                self.unsplit();
+                self.unsplit(ctx);
             }
         }
         self.sync_views(ctx);
@@ -314,7 +314,7 @@ impl PdfCraftApp {
                 if shown || alone {
                     self.show_twin(index, Place::Second);
                 } else {
-                    self.move_tab_to(index, Place::Second);
+                    self.move_tab_to(ctx, index, Place::Second);
                 }
             }
         }
@@ -341,7 +341,7 @@ impl PdfCraftApp {
     pub fn toggle_split(&mut self, ctx: &egui::Context) {
         self.settle_panes(ctx);
         if self.panes.split.is_some() {
-            self.unsplit();
+            self.unsplit(ctx);
         } else if let Some(i) = self.active {
             self.split_tab(ctx, i, false);
         }
@@ -349,14 +349,15 @@ impl PdfCraftApp {
 
     /// End split view: the second pane's tabs join the main strip, except second views of
     /// documents the main pane has open already, which close.
-    pub fn unsplit(&mut self) {
+    pub fn unsplit(&mut self, ctx: &egui::Context) {
         self.panes.split = None;
         for i in (0..self.views.len()).rev() {
             let Some((id, place)) = self.views.get(i).map(|v| (v.id, v.pane.place)) else { continue };
             if place != Place::Second {
                 continue;
             }
-            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) {
+            // A comment's card is posted first; the tab stays when the document refuses it.
+            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) && self.post_card(ctx, i, true) {
                 self.drop_view(i);
             } else if let Some(v) = self.views.get_mut(i) {
                 v.pane.place = Place::Main;
@@ -366,7 +367,7 @@ impl PdfCraftApp {
 
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
     /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
-    pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
+    pub fn move_tab_to(&mut self, ctx: &egui::Context, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
         if from == place {
             self.active = Some(index);
@@ -377,6 +378,9 @@ impl PdfCraftApp {
         }
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
+            if !self.post_card(ctx, index, true) {
+                return Some(index);
+            }
             self.drop_view(index);
             self.active = keep.and_then(|k| self.tab_with_key(k));
             return self.active;
@@ -523,14 +527,14 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 TabDropTarget::Pane(pane) => {
                     let place = if pane == 0 { Place::Main } else { Place::Second };
                     if app.place_of(index) != Some(place) {
-                        app.move_tab_to(index, place);
+                        app.move_tab_to(ui.ctx(), index, place);
                     }
                 }
                 TabDropTarget::SplitEnd => {
                     // The strip selects a tab as its drag starts. With other tabs in the pane,
                     // dropping it on a new split moves it rather than making a second view of it.
                     if app.place_of(index) == Some(Place::Main) && app.tabs_in(Place::Main).len() > 1 {
-                        app.move_tab_to(index, Place::Second);
+                        app.move_tab_to(ui.ctx(), index, Place::Second);
                     } else {
                         app.split_tab(ui.ctx(), index, false);
                     }

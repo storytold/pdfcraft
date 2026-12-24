@@ -97,6 +97,7 @@ impl PdfCraftApp {
                     view.session.forms.committed = None;
                     view.session.forms.unbaked.clear();
                     view.session.pending_edit = None;
+                    view.session.comments.composer = None;
                     view.session.fill_signature = None;
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
@@ -126,6 +127,11 @@ impl PdfCraftApp {
     /// The first tab with unsaved changes.
     pub fn first_dirty(&self) -> Option<usize> {
         (0..self.views.len()).find(|&i| self.has_unsaved_work(i))
+    }
+
+    /// Whether document `id` has unsaved changes, or typing in any of its tabs.
+    pub(crate) fn unsaved_in_any_tab(&self, id: DocId) -> bool {
+        self.views.iter().enumerate().any(|(i, v)| v.id == id && self.has_unsaved_work(i))
     }
 
     /// The documents with unsaved changes, in tab order, each once (split view shows one twice).
@@ -260,7 +266,7 @@ impl PdfCraftApp {
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
-        let asks = self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
+        let asks = self.asking_tab(doc).is_some() && (scope == CloseScope::Revert || self.unsaved_in_any_tab(doc));
         if !asks {
             self.answer_close(ctx, CloseAnswer::DontSave, false);
             return;
@@ -349,6 +355,12 @@ impl PdfCraftApp {
             return true;
         }
         self.close_tab(index);
+        // A quit asks once about a document, for all its tabs.
+        while self.quitting()
+            && let Some(index) = self.asking_tab(doc)
+        {
+            self.close_tab(index);
+        }
         false
     }
 

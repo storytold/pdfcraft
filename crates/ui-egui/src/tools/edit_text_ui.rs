@@ -1993,6 +1993,22 @@ mod tests {
         assert_eq!(doc.text_lines(0).iter().map(|l| l.text.as_str()).collect::<String>(), "Text preview");
     }
 
+    /// A comment's card goes in before the paragraph clicked away from. The paragraph's typing is still put back when the
+    /// document refuses it.
+    #[test]
+    fn a_card_posted_first_does_not_lose_a_refused_paragraph() {
+        let (mut app, mut ed) = preview_app();
+        (ed.text, ed.block) = ("Text preview".into(), 99);
+        let kind = crate::comments::ComposerKind::Note;
+        let session = &mut app.views[0].session;
+        session.comments.composer = Some(crate::comments::Composer { page: 0, at: [50.0, 50.0], kind, text: "Card".into(), focus: true });
+        session.line_editor = Some(ed);
+        session.pending_edit = take_paragraph_edit(session);
+        app.process_pending_edits(&egui::Context::default());
+        assert_eq!(app.session.get(app.views[0].id).unwrap().info.annotations.len(), 1, "the card is posted");
+        assert_eq!(app.views[0].session.line_editor.as_ref().map(|ed| ed.text.as_str()), Some("Text preview"));
+    }
+
     /// Typing in a recognised phrase whose words OCR sized at 15, 9 and 11 pt lays every word out
     /// at the phrase's one size, as the engine redraws it (#3313); each word used its own.
     #[test]

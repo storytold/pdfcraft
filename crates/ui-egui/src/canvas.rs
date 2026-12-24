@@ -800,7 +800,13 @@ impl DocView {
         let continuous = self.view.continuous;
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
+        let comments = &mut self.session.comments;
+        let card = comments.card_typed().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
         self.document_replaced(ctx, info);
+        if let Some(card) = card {
+            let comments = &mut self.session.comments;
+            (comments.composer, comments.card, comments.replace) = card;
+        }
         self.view.continuous = continuous;
         self.imported_image_baseline = baseline;
         self.set_redaction_state(redactions);
@@ -2154,12 +2160,17 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
     let can_paste_image = true;
+    // A comment's card waits under a dialog or the palette, which take the keys, and is there again after them.
+    let covered = app.modal_open() || app.palette_open;
+    app.settle_card(index);
     let doc = app.session.get(doc_id)?;
     let info = &doc.info;
     let view = &mut app.views[index];
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
-    if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
+    if covered {
+        view.session.comments.card_field = None;
+    } else if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
@@ -2175,6 +2186,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
 
     let refused = view.session.objects.notice.take();
     let form_notice = view.session.forms.notice.take();
+    // A click, a drag or the page's menu leaves a comment's card; the Hand tool's drag only moves the pages.
+    let left = matches!(out.canvas.press.phase, PressPhase::Release { click, .. } if click || chosen != QuickTool::Hand);
+    if (left || body_out.context.is_some()) && view.session.comments.card_typed() {
+        view.session.comments.card_left = true;
+    }
     let mut tool = app.quick_tool;
     if tool != QuickTool::EditText {
         view.session.image_selection = None;

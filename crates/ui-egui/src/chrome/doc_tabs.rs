@@ -384,7 +384,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
                         if let StripTab::View(key) = document
                             && let Some(i) = app.tab_with_key(*key)
                         {
-                            app.move_tab_to(i, place);
+                            app.move_tab_to(ui.ctx(), i, place);
                         }
                     }
                 }
