@@ -366,20 +366,27 @@ fn tab_delimited(t: &str) -> Result<Vec<(String, Vec<String>)>, DataError> {
 /// Import comments and/or field values from XFDF, FDF, XML, CSV or tab-delimited text
 /// (detected from the content). All or nothing: on an error `doc` is left as it was.
 pub fn import(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
+    import_with_comment_setup(doc, bytes, |_| {})
+}
+
+/// As [`import`], preparing the destination's annotations just before the first
+/// comment is placed. A file that supplies only field values never runs the hook.
+/// The hook runs on the working copy and must leave page references intact.
+pub fn import_with_comment_setup(doc: &mut Document, bytes: &[u8], mut before_comments: impl FnMut(&mut Document)) -> Result<Report, DataError> {
     let mut work = doc.clone();
-    let report = import_into(&mut work, bytes)?;
+    let report = import_into(&mut work, bytes, &mut before_comments)?;
     *doc = work;
     Ok(report)
 }
 
-fn import_into(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
+fn import_into(doc: &mut Document, bytes: &[u8], before_comments: &mut dyn FnMut(&mut Document)) -> Result<Report, DataError> {
     let report = if bytes.starts_with(b"%FDF") {
-        import_fdf(doc, bytes)?
+        import_fdf(doc, bytes, before_comments)?
     } else {
         let text = String::from_utf8_lossy(bytes);
         let t = text.trim_start_matches('\u{feff}').trim_start();
         if t.starts_with("<?xml") || t.starts_with("<xfdf") || t.starts_with('<') {
-            match import_xfdf(doc, t) {
+            match import_xfdf(doc, t, before_comments) {
                 Err(DataError::UnknownFormat) => import_table(doc, t)?,
                 other => other?,
             }

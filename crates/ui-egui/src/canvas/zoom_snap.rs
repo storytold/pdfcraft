@@ -234,6 +234,7 @@ impl PdfCraftApp {
     pub fn snapshot(&mut self, ctx: &egui::Context, index: usize, page: usize, view_rect: [f32; 4]) -> Result<(u32, u32), String> {
         let (w, h, rgba) = self.render_area(ctx, index, page, view_rect)?;
         self.clipboard.write_image(&ClipboardImage { width: w, height: h, rgba: rgba.to_vec() }).map(|_| ()).map_err(|e| e.to_string())?;
+        self.cancel_text_copies();
         self.last_snapshot = Some((w, h, rgba));
         self.last_snapshot_of = Some((self.views[index].id, page, view_rect));
         Ok((w, h))

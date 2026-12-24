@@ -677,6 +677,7 @@ fn install_runtime(
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    pdfcraft_ui_egui::PdfCraftApp::install_immediate_paste(&cc.egui_ctx);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -801,6 +802,7 @@ fn app_creator<'a>(
             if integrated {
                 app.window_frame = window_frame::guard(window);
             }
+            app.raise_document_window = Some(window_raise::raise);
             set_taskbar_icon(window);
             // Files from another launch bring the window forward without the Left Alt press
             // winit's focus sends to the whole system (#10340).
@@ -810,9 +812,8 @@ fn app_creator<'a>(
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
-        // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as
-        // winit's does (#1136), so the close path asks about unsaved changes, as for the close
-        // button.
+        // The native menu bar. Its Quit (⌘Q) goes through the document-window host's save
+        // guards rather than ending the process immediately as winit's does (#1136).
         #[cfg(target_os = "macos")]
         if !app.install_native_menu(&cc.egui_ctx) {
             log::warn!("couldn't install the macOS menu bar; the menus stay in the window");
@@ -902,7 +903,21 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
-        Ok(Box::new(app))
+        #[cfg(target_os = "macos")]
+        {
+            let windows = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app).require_native_windows().with_native_quit(craft::quit::quit);
+            Ok(Box::new(windows))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let windows =
+                pdfcraft_ui_egui::tab_windows::NativeWindows::new(app).require_native_windows().with_restore_check(window_frame::restored_document);
+            Ok(Box::new(windows))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Ok(Box::new(app))
+        }
     })
 }
 

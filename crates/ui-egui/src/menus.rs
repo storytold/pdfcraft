@@ -113,6 +113,8 @@ const FILE: &[&str] = &[
     "file.revert",
     "file.close",
     "file.close_all",
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    "file.detach_tab",
     SEP,
     "file.properties",
     "file.word_count",
@@ -343,6 +345,7 @@ impl PdfCraftApp {
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
             ids.iter()
+                .filter(|&&id| id != "file.detach_tab" || self.managed_windows)
                 .map(|&id| {
                     if id == SEP {
                         return Node::Separator;
@@ -525,7 +528,26 @@ impl PdfCraftApp {
     /// state is its command's, read from the board. The one reader of command state for the native
     /// bar.
     pub(crate) fn native_bar(&self, ctx: &egui::Context) -> Layout {
-        let mut layout = craft::menu::mac_layout(&self.menu_bar(ctx), &layout_options());
+        let mut menu = self.menu_bar(ctx);
+        // AppKit lists each native window under the main pane's tab title.
+        // Leave the other tabs in the menu so they can still be selected.
+        if self.managed_windows
+            && let Some(front) = self.pane_front(crate::panes::Place::Main)
+            && let Some(document) = menu.documents.iter_mut().find(|document| param_index(&document.command) == Some(front))
+        {
+            document.hidden = true;
+        }
+        let mut layout = craft::menu::mac_layout(&menu, &layout_options());
+        // mac_layout places Quit directly in the App menu.
+        for node in layout.bar.menus.iter_mut().flat_map(|menu| &mut menu.children) {
+            if let Node::Item(item) = node
+                && item.command.id == QUIT
+            {
+                // AppKit sends ⌘Q to the Quit command hook even without a painted window.
+                item.layout_shortcut = true;
+                break;
+            }
+        }
         let mut bar = craft::ui::contract::Tracked::new(std::mem::take(&mut layout.bar));
         craft::menu::apply_state(&mut bar, |command| {
             let resolved = resolve(ctx, command.clone());
@@ -548,16 +570,38 @@ impl PdfCraftApp {
         craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
+    pub(crate) fn has_native_menu(&self) -> bool {
+        self.native_menu_available || self.native_menu.is_some()
+    }
+
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
     /// AppKit refused it: the in-window bar stays.
     #[cfg(target_os = "macos")]
     pub fn install_native_menu(&mut self, ctx: &egui::Context) -> bool {
         crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.language));
         let bar = self.native_bar(ctx).bar;
-        // The Window menu lists the open documents itself, so AppKit's window list stays off.
-        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default().window_list(false));
+        // Document tabs are listed by the app; AppKit also lists the native document windows.
+        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default());
+        if let Some(menu) = self.native_menu.as_mut() {
+            let ctx = ctx.clone();
+            menu.on_command(Box::new(move |command| native_menu_command(&ctx, command)));
+        }
+        self.native_menu_available = self.native_menu.is_some();
         self.native_menu.is_some()
     }
+}
+
+/// eframe can be running logic without painting. Quit uses the Apple Quit
+/// event's save guards directly. Other clicks remain queued for the normal
+/// menu path, which needs one painted pass even if all windows are hidden.
+#[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+fn native_menu_command(ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id == QUIT {
+        crate::tab_windows::request_application_quit(ctx);
+        return true;
+    }
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+    false
 }
 
 /// The native menu's per-frame turn: its gate, its clicks fired as commands, then its bar brought in
@@ -636,7 +680,10 @@ mod tests {
 
     #[test]
     fn every_menu_command_is_listed_once_with_its_shortcut() {
-        let (app, ctx) = app(&["a.pdf"]);
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let detach = CommandRef::new("file.detach_tab");
+        assert!(linux(&app, &ctx).find(&detach).is_none(), "a single-window app does not offer tab tear-off");
+        app.managed_windows = true;
         let bar = linux(&app, &ctx);
         let items = bar.items();
         let mut keys: Vec<String> = items.iter().map(|it| it.command.key()).collect();
@@ -664,6 +711,54 @@ mod tests {
                 "{id} runs something"
             );
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_quit_is_handled_without_a_ui_pass() {
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let quit = CommandRef::new(QUIT);
+        assert!(app.native_bar(&ctx).bar.find(&quit).unwrap().layout_shortcut);
+        let requested = egui::Id::unique("pdfcraft-application-quit");
+        assert!(native_menu_command(&ctx, &quit));
+        assert_eq!(ctx.data(|data| data.get_temp::<bool>(requested)), Some(true));
+
+        PdfCraftApp::install_runtime(&ctx);
+        let doc = app.active_ids().unwrap().1;
+        app.session.apply(doc, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+        let mut host = crate::tab_windows::NativeWindows::new(app);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(true);
+        let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut host, ctx, &mut frame));
+        assert!(host.root_mut().quitting(), "Quit reached the save guard without painting");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_native_open_click_requests_one_hidden_pass_and_stays_queued() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        let root = egui::ViewportId::ROOT;
+        input.viewports.entry(root).or_default().minimized = Some(true);
+
+        assert!(!native_menu_command(&ctx, &CommandRef::new("file.open")));
+        let output = ctx.run_logic(&input, |_| {});
+        assert!(matches!(output.viewport_commands[&root].as_slice(), [egui::ViewportCommand::RequestPaintWhileHidden]));
+        assert!(ctx.run_logic(&input, |_| {}).viewport_commands.is_empty());
+    }
+
+    #[test]
+    fn native_window_menu_keeps_other_tabs_but_omits_the_window_title_tab() {
+        let (mut app, ctx) = app(&["a.pdf", "b.pdf"]);
+        app.managed_windows = true;
+        let front = app.pane_front(crate::panes::Place::Main).unwrap();
+        let other = if front == 0 { 1 } else { 0 };
+        let command = |index| CommandRef::with_params(DOCUMENT, serde_json::json!({ "index": index }));
+        let native = app.native_bar(&ctx).bar;
+        assert!(native.find(&command(front)).is_none());
+        assert!(native.find(&command(other)).is_some());
+        assert!(linux(&app, &ctx).find(&command(front)).is_some());
     }
 
     /// A menu's items as command ids in sections (split at separators); a submenu is `>Label`.

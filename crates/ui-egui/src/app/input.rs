@@ -15,13 +15,25 @@ impl PdfCraftApp {
     /// `raise_window` does it where it can, since the focus command has winit
     /// press Left Alt for the whole system, which fires other programs' shortcuts (#10340).
     fn bring_to_front(&mut self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.bring_viewport_to_front(ctx, ctx.viewport_id());
+    }
+
+    pub(crate) fn bring_viewport_to_front(&mut self, ctx: &egui::Context, viewport: egui::ViewportId) {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
         #[cfg(target_os = "windows")]
-        if !self.raise_window.as_mut().is_some_and(|raise| raise()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        {
+            let raised = if viewport == egui::ViewportId::ROOT {
+                self.raise_window.as_mut().is_some_and(|raise| raise())
+            } else {
+                let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+                self.raise_document_window.is_some_and(|raise| host.native_window_handle(viewport).is_some_and(|hwnd| raise(hwnd.get())))
+            };
+            if !raised {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
         }
         #[cfg(not(target_os = "windows"))]
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
     }
 
     /// Opens what the file intake holds, batch by batch in arrival order: another launch's paths
