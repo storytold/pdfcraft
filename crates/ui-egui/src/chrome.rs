@@ -167,7 +167,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         cursor::request(&ctx, Cursor::System(CursorIcon::Default), CursorPriority::Part);
     }
     if out.close_requested {
-        app.request_quit(&ctx);
+        app.user_quit(&ctx);
     }
 }
 

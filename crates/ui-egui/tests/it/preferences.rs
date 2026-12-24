@@ -172,6 +172,12 @@ fn cases() -> Vec<Case> {
             edit: |h| type_into(h, "Pattern", "dd.mm.yyyy"),
             applied: |a| a.session.date_format() == "dd.mm.yyyy",
         },
+        Case {
+            name: "ask before closing several",
+            page: "General & Interface",
+            edit: |h| click(h, "Ask before closing the window when more than one PDF is open"),
+            applied: |a| a.ask_before_closing_several,
+        },
         Case { name: "javascript", page: "JavaScript", edit: |h| click(h, "Enable Acrobat JavaScript"), applied: |a| !a.session.javascript() },
     ]
 }

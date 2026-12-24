@@ -147,6 +147,7 @@ impl PdfCraftApp {
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
+            ask_before_closing_several: Some(self.ask_before_closing_several),
             last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
             show_signature_badges: Some(self.show_signature_badges),
@@ -373,6 +374,9 @@ impl PdfCraftApp {
         self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
+        }
+        if let Some(on) = s.ask_before_closing_several {
+            self.ask_before_closing_several = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
