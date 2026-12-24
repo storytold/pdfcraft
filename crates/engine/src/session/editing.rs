@@ -325,7 +325,10 @@ impl Session {
         }
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
-        checked?;
+        if let Err(e) = checked {
+            doc.xfa_calculations = cx.xfa_calculations.failed(doc.xfa_calculations);
+            return Err(e);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.

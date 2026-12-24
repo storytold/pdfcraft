@@ -14653,6 +14653,25 @@ fn a_waiting_xfa_click_keeps_what_another_script_did_to_the_calculations() {
     }
 }
 
+/// Owed calculations whose event fails are not tried again at every change of focus, though a failed
+/// event leaves the document as it was.
+#[test]
+fn owed_xfa_calculations_that_fail_are_given_up() {
+    // A value longer than its field takes can't be written.
+    let calculate = r#"seen.rawValue = "too long"; xfa.layout.relayout(); 1"#;
+    let xdp = paused_calculations_xdp("xfa.host.calculationsEnabled = false;", &[]).replace("qty.rawValue * 2", calculate);
+    let at = xdp.find(r#"<field name="seen""#).unwrap();
+    let seen = r#"<value><text maxChars="2"/></value><event activity="enter"><script contentType="application/x-javascript">var nothing = 1;</script></event></field>"#;
+    let xdp = format!("{}{}", &xdp[..at], xdp[at..].replacen("</field>", seen, 1));
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    s.doc_mut(id).unwrap().xfa_calculations = crate::xfa::Calculations { owed: true, ..Default::default() };
+    let mut enter = || s.field_focus(id, "seen", 0, crate::js::FieldFocus::Enter);
+    assert!(enter().is_err(), "they run, and fail");
+    assert!(enter().is_err(), "tried once more");
+    assert_eq!(enter().ok(), Some(false), "and given up");
+}
+
 /// A pause made by opening scripts whose changes could not be kept goes with them.
 #[test]
 fn a_pause_from_a_failed_opening_is_not_kept() {

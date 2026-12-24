@@ -140,7 +140,7 @@ pub(crate) struct Calculations {
     pub paused: bool,
     /// They were turned on again and have not all run since: the next event with scripts runs them.
     pub owed: bool,
-    /// The run owed was tried once and cut short, or failed. After a second try it is given up, so
+    /// The run owed was tried once and cut short, or its event failed. After a second try it is given up, so
     /// a form too large for the limits doesn't pay for a run at every change of focus.
     pub retry: bool,
     /// A script of the edit being made turned them on or off.
@@ -161,10 +161,19 @@ impl Calculations {
         if self.set {
             self
         } else if self.paused == now.paused {
-            Calculations { owed: self.owed || (now.owed && !self.began_owed), ..self }
+            let owed = self.owed || (now.owed && !self.began_owed);
+            Calculations { owed, retry: owed && (self.retry || now.retry), ..self }
         } else {
             Calculations { owed: !now.paused, ..now }
         }
+    }
+
+    /// What the document holds after an edit that failed with `self`, when it holds `now`: nothing
+    /// of the edit is kept, but its try at the calculations owed counts.
+    pub fn failed(self, now: Self) -> Self {
+        let tried = self.began_owed && !self.set && (!self.owed || (self.retry && !now.retry));
+        let owed = now.owed && !(tried && now.retry);
+        Calculations { owed, retry: owed && (tried || now.retry), ..now }
     }
 }
 
@@ -1281,7 +1290,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Every calculate script, in document order: the field takes the script's result unless
     /// the script set a value itself. None while a script has them turned off, unless one asked for
     /// them even so. Those owed after a pause stay owed for one more try when the event's limits
-    /// cut them short or one of them fails.
+    /// cut them short or an error ends the event. A script's own error doesn't count: it would only
+    /// repeat.
     fn calculates(&mut self) -> Result<(), String> {
         let asked = std::mem::take(&mut self.calculations_asked) && self.run.calculations.paused;
         if self.run.calculations.paused && !asked {
@@ -2139,6 +2149,21 @@ mod tests {
         run.calculations = run.calculations.over(meanwhile);
         enter_more(&mut doc, &tpl, &mut run);
         assert_eq!(calculated(&doc, "total"), "15");
+    }
+
+    /// The try another script's catch-up has used up stays used: the click gives it no new one.
+    #[test]
+    fn a_waiting_click_renews_no_try_used_meanwhile() {
+        let (mut doc, tpl) = cut_short_form("qty.rawValue = 3;", "qty.rawValue * price.rawValue");
+        let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+        let mut run = cut_short_run(&mut out, &mut gone, false);
+        let meanwhile = Calculations { owed: true, retry: true, ..run.calculations };
+        click_cut_short(&mut doc, &tpl, &mut run, 0);
+        run.calculations = run.calculations.over(meanwhile);
+        assert!(run.calculations.owed);
+        run.time_scale = 0;
+        enter_more(&mut doc, &tpl, &mut run);
+        assert!(!run.calculations.owed, "cut short twice by now");
     }
 
     /// A run that fails part way stays owed for one more try, as one cut short does.
