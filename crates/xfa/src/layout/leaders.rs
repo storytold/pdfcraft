@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Leaders and trailers: overflow (XFA 3.3 pp. 318-326), break (pp. 314-317, 363-365) and
 //! bookend (pp. 317-318) ones, and their combination (pp. 326-327).
 
