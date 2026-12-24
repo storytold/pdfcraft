@@ -22,8 +22,9 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   (`craft-zip`) or RAR (the read-only `rars` crate, RAR 1.5 to 7) is told by the first bytes, not
   the extension. Pages are in name order, folder by folder, numbers by value (`2.jpg` before
   `10.jpg`); hidden files, `__MACOSX` and files that aren't images are left out. A page that can't
-  be read, a password or a multi-volume set refuses the whole comic, saying why. Limits: 20,000
-  entries, 128 MiB a page, 1 GiB together. `ComicInfo.xml` is not read;
+  be read, a password, one volume of a set or two files of one name in a ZIP refuses the whole
+  comic, saying why. Limits: 20,000 entries, 128 MiB a page, 1 GiB together. `ComicInfo.xml` is not
+  read;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,

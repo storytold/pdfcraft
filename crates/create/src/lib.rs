@@ -670,15 +670,16 @@ fn is_image(bytes: &[u8]) -> bool {
 /// Whether `bytes` named `name` is a PDF, an image Create can embed, plain text (a `.txt` or
 /// `.text` file), a comic book archive or an Office document ([`is_office`]). `None` for anything else.
 pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
+    // Before the loose `%PDF-` scan: a comic may start with a text that has it.
+    if comic::is_comic(name, bytes) {
+        return Some(SourceKind::Comic);
+    }
     let head = bytes.get(..bytes.len().min(1024)).unwrap_or_default();
     if head.windows(5).any(|w| w == b"%PDF-") {
         return Some(SourceKind::Pdf);
     }
     if is_image(bytes) {
         return Some(SourceKind::Image);
-    }
-    if comic::is_comic(name, bytes) {
-        return Some(SourceKind::Comic);
     }
     if is_office(name, bytes) {
         return Some(SourceKind::Office);
@@ -688,8 +689,8 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
 }
 
 /// Detect the image format from its bytes; a TIFF may hold several pages, of which the first
-/// `wanted` are read.
-fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, CreateError> {
+/// `wanted` are read. WebP is read only with `webp`, for the pages of a comic.
+fn embed(name: &str, bytes: &[u8], wanted: usize, webp: bool) -> Result<Vec<Embedded>, CreateError> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         Ok(vec![jpeg(name, &upright_image::upright(bytes))?])
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -700,7 +701,7 @@ fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, Creat
         Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), craft_image_codecs::Format::Bmp)?])
     } else if is_gif(bytes) {
         Ok(vec![decoded(name, bytes, craft_image_codecs::Format::Gif)?])
-    } else if is_webp(bytes) {
+    } else if webp && is_webp(bytes) {
         Ok(vec![decoded(name, bytes, craft_image_codecs::Format::WebP)?])
     } else if is_pcx(bytes) {
         Ok(vec![pcx(name, bytes)?])
@@ -714,7 +715,7 @@ fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, Creat
 /// Embed an image file (its first page, for TIFFs) as an image XObject in `doc`. Returns the
 /// object and the image's natural size in points (from its resolution).
 pub fn image_xobject(doc: &mut Document, name: &str, bytes: &[u8]) -> Result<(ObjRef, (f64, f64)), CreateError> {
-    let img = embed(name, bytes, 1)?.into_iter().next().ok_or_else(|| CreateError::Image(name.into(), "the file has no image".into()))?;
+    let img = embed(name, bytes, 1, false)?.into_iter().next().ok_or_else(|| CreateError::Image(name.into(), "the file has no image".into()))?;
     let size = (img.px.0 as f64 * 72.0 / img.dpi.0, img.px.1 as f64 * 72.0 / img.dpi.1);
     Ok((add_image(doc, img, &mut Vec::new()), size))
 }
@@ -800,6 +801,11 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
 
 /// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
 pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
+    image_pages(images, resolution, page, false)
+}
+
+/// [`from_images_with`], reading WebP images too with `webp`.
+fn image_pages(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage, webp: bool) -> Result<Document, CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
@@ -814,7 +820,7 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
     let mut profiles = Vec::new();
     // One file at a time: a comic's decoded pages would not all fit in memory together.
     for (name, bytes) in images {
-        for img in embed(name, bytes, usize::MAX)? {
+        for img in embed(name, bytes, usize::MAX, webp)? {
             let dpi = match resolution {
                 ImageResolution::Embedded => img.dpi,
                 ImageResolution::Dpi(dpi) => (dpi, dpi),

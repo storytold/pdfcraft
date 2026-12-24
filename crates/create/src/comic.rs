@@ -10,7 +10,7 @@
 use craft_docpath::names::natural_cmp;
 use std::cmp::Ordering;
 
-use crate::{CreateError, IMAGE_EXTENSIONS, ImagePage, ImageResolution, from_images_with, set_title};
+use crate::{CreateError, IMAGE_EXTENSIONS, ImagePage, ImageResolution, image_pages, set_title};
 use pdfcraft_cos::Document;
 
 /// File extensions of the comic book archives Create converts to PDF.
@@ -95,6 +95,10 @@ fn zip_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
     let bad = |e: craft_zip::Error| CreateError::Invalid(format!("{name}: {e}"));
     let limits = craft_zip::Limits { max_entries: MAX_ENTRIES, max_total_bytes: MAX_TOTAL_BYTES };
     let mut archive = craft_zip::Archive::open(bytes, limits).map_err(bad)?;
+    // `craft-zip` keeps one entry per name, so the other page would be lost.
+    if archive.has_duplicate_names() {
+        return Err(CreateError::Invalid(format!("{name}: the comic holds two files with the same name")));
+    }
     let mut out = Vec::new();
     for index in 0..archive.len() {
         let Some(page) = archive.raw_entry_name(index).map_err(bad)? else { continue };
@@ -126,6 +130,11 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
         e if matches!(e.kind(), rars::ErrorKind::PasswordRequired) => protected(),
         e => bad(e),
     })?;
+    // A volume's own pages can all be whole, so the archive is asked too. A set of one volume is complete.
+    let one_of_several = archive.is_volume() && !(archive.is_first_volume() == Some(true) && archive.has_next_volume() == Some(false));
+    if one_of_several || archive.members().any(|m| m.meta.is_split_before || m.meta.is_split_after) {
+        return Err(CreateError::Invalid(format!("{name}: the comic is split over several files, and this is only one of them")));
+    }
     let mut names = std::collections::BTreeMap::new();
     for (index, member) in archive.members().enumerate() {
         let page = member.meta.name_lossy();
@@ -134,9 +143,6 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
         }
         if member.meta.is_encrypted {
             return Err(protected());
-        }
-        if member.meta.is_split_before || member.meta.is_split_after {
-            return Err(CreateError::Invalid(format!("{name}: the comic is split over several files, and this is only one of them")));
         }
         names.insert(index, page);
     }
@@ -158,7 +164,7 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
 /// A PDF with one page per image of the comic book archive `bytes`, in reading order, titled after
 /// the file. A page that can't be read refuses the whole comic, naming the page.
 pub fn from_comic(name: &str, bytes: &[u8], page: ImagePage) -> Result<Document, CreateError> {
-    let mut doc = from_images_with(&pages(name, bytes)?, ImageResolution::Embedded, page)?;
+    let mut doc = image_pages(&pages(name, bytes)?, ImageResolution::Embedded, page, true)?;
     set_title(&mut doc, name.rsplit_once('.').map_or(name, |(stem, _)| stem));
     Ok(doc)
 }

@@ -121,6 +121,47 @@ fn one_volume_of_a_set_says_so() {
     assert!(open("a.cbr", &volumes[0]).unwrap_err().contains("split over several files"));
 }
 
+/// The pages in a volume can all be whole while others are in the next one.
+#[test]
+fn a_volume_whose_own_pages_are_whole_is_refused_too() {
+    let entries = [("1.png", png(10)), ("notes.txt", vec![7; 9000]), ("2.png", png(20))];
+    let volumes = builder(ArchiveVersion::Rar50, &entries).store(true).volume_size(Some(4096)).build_volumes(None).unwrap();
+    assert!(volumes.len() > 1);
+    for (at, volume) in volumes.iter().enumerate() {
+        assert!(open("a.cbr", volume).unwrap_err().contains("split over several files"), "volume {at}");
+    }
+    for format in [ArchiveVersion::Rar29, ArchiveVersion::Rar50] {
+        let whole = builder(format, &entries).store(true).volume_size(Some(1 << 20)).build_volumes(None).unwrap();
+        assert_eq!(whole.len(), 1);
+        assert_eq!(open("a.cbr", &whole[0]).unwrap(), [10.0, 20.0], "{format:?}: a set of one volume is complete");
+    }
+}
+
+/// `craft-zip` keeps one of two entries with one name, so a page would be lost.
+#[test]
+fn a_zip_with_two_files_of_one_name_is_refused() {
+    let mut zip = cbz(&[("1.png", png(10)), ("2.png", png(20))]);
+    while let Some(at) = zip.windows(5).position(|w| w == b"2.png") {
+        zip[at] = b'1';
+    }
+    assert!(open("a.cbz", &zip).unwrap_err().contains("same name"));
+}
+
+#[test]
+fn a_comic_that_starts_with_a_file_about_pdfs_is_still_a_comic() {
+    let mut zip = Writer::new();
+    zip.add("readme.txt", b"%PDF-1.7", Compression::Stored).unwrap();
+    zip.add("1.png", &png(10), Compression::Stored).unwrap();
+    assert_eq!(source_kind("a.cbz", &zip.finish().unwrap()), Some(SourceKind::Comic));
+    assert_eq!(source_kind("a.cbz", b"%PDF-1.7"), Some(SourceKind::Pdf), "a PDF with a comic's name");
+}
+
+#[test]
+fn webp_is_read_in_comics_only() {
+    let webp = [("1.webp".to_string(), picture(12, Format::WebP))];
+    assert!(crate::from_images_with(&webp, ImageResolution::Embedded, ImagePage::Image).is_err());
+}
+
 /// With its file names encrypted, a RAR ends in noise after one readable header.
 #[test]
 fn a_comic_with_encrypted_file_names_says_it_has_a_password() {
