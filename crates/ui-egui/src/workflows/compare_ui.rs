@@ -19,8 +19,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::sections::Section;
 use craft::ui::style::DataColor;
 use egui::Color32;
-use pdfcraft_engine::DocId;
 use pdfcraft_engine::compare::{Comparison, Kind};
+use pdfcraft_engine::{DocId, Session};
 
 use crate::{PdfCraftApp, RightPanel};
 
@@ -51,6 +51,16 @@ pub struct CompareState {
     /// differences (counted, never listed) are shaded (Acrobat's Filter).
     pub show_text: bool,
     pub show_visual: bool,
+    /// Overlay: the old file's page drawn over the new one's, each in its own colour, in place of
+    /// the page area. Takes the place of side by side while it is on.
+    pub overlay: Option<crate::overlay_ui::OverlayView>,
+}
+
+impl CompareState {
+    /// How many pages each file has now (old, new); none once it is closed.
+    pub(crate) fn page_counts(&self, session: &Session) -> [usize; 2] {
+        [self.old, self.new].map(|id| session.get(id).map_or(0, |d| d.info.pages.len()))
+    }
 }
 
 /// Visual differences are shaded orange.
@@ -63,7 +73,13 @@ pub enum PanelAction {
     Report,
     Clear,
     SideBySide(bool),
-    Show { text: bool, visual: bool },
+    /// Show the overlay in place of the page area.
+    Overlay,
+    OverlayDo(crate::overlay_ui::OverlayAction),
+    Show {
+        text: bool,
+        visual: bool,
+    },
 }
 
 pub fn colour(kind: Kind) -> Color32 {
@@ -193,7 +209,7 @@ fn count_row(ui: &mut egui::Ui, colour: Color32, n: usize, kind: &str) {
 }
 
 /// The Compare panel, a dock body.
-pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) -> Option<PanelAction> {
+pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, session: &Session, id: DocId) -> Option<PanelAction> {
     let Some(s) = state.as_ref().filter(|s| s.new == id) else {
         Notice::new(Tone::Info, tl!("Compare this file with an older version: Compare files… in All tools.").to_string()).show(ui);
         return None;
@@ -217,11 +233,28 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
                 action = Some(PanelAction::Show { text, visual });
             }
         });
-        let entries = [Entry::new(true, tl!("Side by side").to_string()), Entry::new(false, tl!("New file only").to_string())];
-        let mut side = s.side_by_side;
-        Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut side), &entries).show(ui);
-        if side != s.side_by_side {
-            action = Some(PanelAction::SideBySide(side));
+        // Side by side, the overlay, or the new file alone.
+        let entries = [
+            Entry::new(0u8, tl!("Side by side").to_string()),
+            Entry::new(1u8, tl!("Overlay").to_string()),
+            Entry::new(2u8, tl!("New file only").to_string()),
+        ];
+        let layout = if s.overlay.is_some() {
+            1
+        } else if s.side_by_side {
+            0
+        } else {
+            2
+        };
+        let mut picked = layout;
+        Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut picked), &entries).show(ui);
+        if picked != layout {
+            action = Some(if picked == 1 { PanelAction::Overlay } else { PanelAction::SideBySide(picked == 0) });
+        }
+        if let Some(ov) = &s.overlay
+            && let Some(a) = crate::overlay_ui::panel_section(ui, ov, s.page_counts(session))
+        {
+            action = Some(PanelAction::OverlayDo(a));
         }
         Row::new().show(ui, |ui, _| {
             if Button::new(tl!("Mark as comments").to_string()).show(ui).clicked() {
@@ -305,6 +338,7 @@ impl PdfCraftApp {
                     views: Default::default(),
                     show_text: true,
                     show_visual: true,
+                    overlay: None,
                 });
                 self.shade_compare(i);
                 self.set_right(Some(RightPanel::Compare));
@@ -321,6 +355,7 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn compare_action(&mut self, ctx: &egui::Context, index: usize, a: PanelAction) {
+        let overlaid = crate::overlay_ui::shown_for(self, index);
         let Some(s) = self.compare.as_mut() else { return };
         let (old, new, pages) = (s.old, s.new, s.pages.clone());
         match a {
@@ -330,9 +365,15 @@ impl PdfCraftApp {
                 let rect = ch.new.rects.first().copied().or(ch.new.near).unwrap_or_default();
                 let page = ch.new.page;
                 let old_target = (ch.old.page, ch.old.rects.first().copied().or(ch.old.near).unwrap_or_default());
+                // The overlay shows the change's own two pages, whatever pair it was on.
+                if let Some(ov) = s.overlay.as_mut() {
+                    ov.show_difference(old_target.0, page, rect.map(|x| x as f32));
+                }
                 let v = &mut self.views[index];
                 v.go_to_page(page);
-                v.session.flash = Some((page, rect.map(|x| x as f32), 0.0));
+                if !overlaid {
+                    v.session.flash = Some((page, rect.map(|x| x as f32), 0.0));
+                }
                 // The old file's half jumps to its side of the change too.
                 if let Some(oi) = self.views.iter().position(|v| v.id == old) {
                     let v = &mut self.views[oi];
@@ -342,6 +383,33 @@ impl PdfCraftApp {
             }
             PanelAction::SideBySide(on) => {
                 s.side_by_side = on;
+                s.overlay = None;
+            }
+            PanelAction::Overlay => {
+                if s.overlay.is_none() {
+                    // The page in view first, on both sides.
+                    let page = self.views.get(index).map_or(0, |v| v.view.current);
+                    s.overlay = Some(crate::overlay_ui::OverlayView::at_page(page, s.page_counts(&self.session)));
+                }
+            }
+            PanelAction::OverlayDo(crate::overlay_ui::OverlayAction::OtherColour(k, request)) => {
+                self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _ctx: &egui::Context, c| {
+                    if let Some(ov) = app.compare.as_mut().and_then(|s| s.overlay.as_mut()) {
+                        let mut style = ov.style;
+                        let rgb = crate::overlay_ui::rgb8(crate::comments::to_rgb(c));
+                        if k == 0 {
+                            style.old = rgb;
+                        } else {
+                            style.new = rgb;
+                        }
+                        ov.act(crate::overlay_ui::OverlayAction::Style(style, ov.visible));
+                    }
+                });
+            }
+            PanelAction::OverlayDo(a) => {
+                if let Some(ov) = s.overlay.as_mut() {
+                    ov.act(a);
+                }
             }
             PanelAction::Show { text, visual } => {
                 s.show_text = text;

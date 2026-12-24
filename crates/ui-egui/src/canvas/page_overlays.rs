@@ -26,7 +26,7 @@ use crate::link_ui::{LINK_TOOL_MARGIN, target_label};
 use crate::sign_ui::status_tone;
 
 /// How long the flash around a jumped-to rectangle takes to fade out, in seconds.
-const FLASH_SECONDS: f64 = 1.6;
+pub(crate) const FLASH_SECONDS: f64 = 1.6;
 
 /// How much of its colour a compare mark paints with, as an opacity beside [`FLASH_SECONDS`]: the mark's colour is
 /// data, so its fade is a documented constant of the overlay, and it tints the page without hiding what it marks.

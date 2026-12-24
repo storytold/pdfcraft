@@ -87,6 +87,35 @@ impl Placement {
     fn draws_at(&self, scale: f32) -> bool {
         self.usable() && RENDER_SCALES.contains(&self.old_scale(scale))
     }
+
+    /// The placement that brings points `old[0]` and `old[1]` of the old page onto `new[0]` and
+    /// `new[1]` of the new one (display points), as nearly as moving and scaling can: the scale
+    /// is the ratio of their distances and their midpoints meet. `None` when either pair is
+    /// closer than a point apart, a point isn't finite, or the scale is beyond 1:20.
+    pub fn from_points(old: [[f64; 2]; 2], new: [[f64; 2]; 2]) -> Option<Self> {
+        let span = |p: [[f64; 2]; 2]| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+        let (from, to) = (span(old), span(new));
+        if !(from.is_finite() && to.is_finite()) || from < 1.0 || to < 1.0 {
+            return None;
+        }
+        let scale = to / from;
+        if !(0.05..=20.0).contains(&scale) {
+            return None;
+        }
+        let mid = |p: [[f64; 2]; 2]| [(p[0][0] + p[1][0]) / 2.0, (p[0][1] + p[1][1]) / 2.0];
+        let (m, n) = (mid(old), mid(new));
+        let offset = [n[0] - scale * m[0], n[1] - scale * m[1]];
+        offset.iter().all(|v| v.is_finite()).then_some(Self { scale, offset })
+    }
+
+    /// How far the two pairs turn against each other, in degrees: a placement only moves and
+    /// scales, so a turn of more than a fraction of a degree leaves the far ends apart.
+    pub fn turn_between(old: [[f64; 2]; 2], new: [[f64; 2]; 2]) -> f64 {
+        let angle = |p: [[f64; 2]; 2]| (p[1][1] - p[0][1]).atan2(p[1][0] - p[0][0]);
+        let d = (angle(new) - angle(old)).to_degrees();
+        // Within -180..180.
+        (d + 540.0).rem_euclid(360.0) - 180.0
+    }
 }
 
 /// What an overlay render shows: page `old_page` of the old document placed on page `new_page`
@@ -675,6 +704,21 @@ mod tests {
         let exact = OverlayStyle { solid_lines: false, ..Default::default() };
         let out = blend(Some(&old), Some(&new), 40 * 40, &exact);
         assert_eq!(px(&out, 40, 5, 20), [18, 127, 127], "teal, a little darker for the pale line both draw");
+    }
+
+    #[test]
+    fn two_points_align_a_moved_and_scaled_sheet() {
+        // The new sheet is the old one at 1.5 times, moved 40 right and 10 down.
+        let old = [[100.0, 100.0], [300.0, 200.0]];
+        let new = old.map(|[x, y]| [1.5 * x + 40.0, 1.5 * y + 10.0]);
+        let p = Placement::from_points(old, new).unwrap();
+        assert!((p.scale - 1.5).abs() < 1e-9 && (p.offset[0] - 40.0).abs() < 1e-9 && (p.offset[1] - 10.0).abs() < 1e-9, "{p:?}");
+        assert!(Placement::turn_between(old, new).abs() < 1e-9);
+        assert!(Placement::from_points([[0.0, 0.0], [0.5, 0.0]], new).is_none(), "points too close to measure by");
+        assert!(Placement::from_points(old, [[0.0, 0.0], [f64::NAN, 1.0]]).is_none());
+        let turned = [[100.0, 100.0], [100.0, 300.0]];
+        assert!((Placement::turn_between([[0.0, 0.0], [1.0, 0.0]], [[0.0, 0.0], [0.0, 1.0]]) - 90.0).abs() < 1e-9);
+        assert!(Placement::from_points(old, turned).is_some(), "a turn still gives a placement; the view warns about it");
     }
 
     #[test]

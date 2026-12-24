@@ -308,8 +308,37 @@ impl Automation {
         };
         let defaults = OverlayStyle::default();
         let solid_lines = a.opt_bool("solid_lines")?.unwrap_or(true);
-        let style = OverlayStyle { old: colour("old_colour", defaults.old)?, new: colour("new_colour", defaults.new)?, solid_lines, ..defaults };
-        let page = PageOverlay { old_page, new_page, dpi: dpi as f32, placement: Placement::default(), style };
+        let strength = |key: &str| -> Result<f32> {
+            let v = a.opt_num(key)?.unwrap_or(1.0);
+            if (0.0..=1.0).contains(&v) { Ok(v as f32) } else { Err(ToolError::InvalidArgs(format!("{key} must be between 0 and 1"))) }
+        };
+        let style = OverlayStyle {
+            old: colour("old_colour", defaults.old)?,
+            new: colour("new_colour", defaults.new)?,
+            old_opacity: strength("old_strength")?,
+            new_opacity: strength("new_strength")?,
+            solid_lines,
+        };
+        let pair = |v: Option<&Value>, key: &str| -> Result<[[f64; 2]; 2]> {
+            let pts: Option<Vec<[f64; 2]>> = v
+                .and_then(Value::as_array)
+                .map(|ps| ps.iter().filter_map(|p| p.as_array().and_then(|xy| Some([xy.first()?.as_f64()?, xy.get(1)?.as_f64()?]))).collect());
+            match pts.as_deref() {
+                Some(&[p, q]) if v.and_then(Value::as_array).is_some_and(|ps| ps.len() == 2) => Ok([p, q]),
+                _ => Err(ToolError::InvalidArgs(format!("align.{key} must be two points [[x, y], [x, y]]"))),
+            }
+        };
+        let (placement, turn) = match a.get("align") {
+            None => (Placement::default(), 0.0),
+            Some(al) => {
+                let (o, n) = (pair(al.get("old"), "old")?, pair(al.get("new"), "new")?);
+                let p = Placement::from_points(o, n).ok_or_else(|| {
+                    ToolError::InvalidArgs("the alignment points are too close together, not finite, or scale the sheet beyond 1:20".into())
+                })?;
+                (p, Placement::turn_between(o, n))
+            }
+        };
+        let page = PageOverlay { old_page, new_page, dpi: dpi as f32, placement, style };
         let image = self.session.overlay_page(old, new, page).map_err(failed)?;
         let data = crate::pages::encode_png(image.width, image.height, &image.rgba)?;
         // What couldn't be drawn, then what the renderer met drawing each revision's page.
@@ -318,12 +347,15 @@ impl Automation {
             let file = if w.old { "old file" } else { "new file" };
             format!("{file}, page {}: {}", w.page.saturating_add(1), crate::pages::render_warning_text(w.warning))
         }));
+        let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
         Ok(vec![
             crate::Content::Png { data, width: image.width, height: image.height },
             crate::Content::Json(json!({
                 "page": new_page + 1,
                 "other_page": old_page + 1,
                 "new_page_at": image.request.origin.map(|v| 0.0 - v),
+                "placement": { "scale": r3(placement.scale), "offset": [r3(placement.offset[0]), r3(placement.offset[1])] },
+                "turn_degrees": r3(turn),
                 "warnings": warnings,
             })),
         ])

@@ -18035,6 +18035,25 @@ fn overlaying_two_revisions_through_tools() {
     let red = colours.iter().any(|&[r, g, b]| r > 200 && g < 100 && b < 100);
     let teal = colours.iter().any(|&[r, g, b]| r < 60 && (100..170).contains(&g) && g.abs_diff(b) < 8);
     assert!(red && teal, "the changed figure keeps each revision's colour");
+    let Content::Json(info) = &out[1] else { panic!("expected the placement") };
+    assert_eq!(info["placement"]["scale"], 1.0, "unaligned, the sheets meet corner on corner");
+
+    // Two points on each sheet, the new pair 10 points right of the old: the old sheet moves.
+    let moved = json!({ "doc": v2, "other": v1, "align": { "old": [[100, 100], [300, 200]], "new": [[110, 100], [310, 200]] } });
+    let out = a.call("doc_compare_overlay", &moved).unwrap();
+    let Content::Json(info) = &out[1] else { panic!("expected the placement") };
+    assert!(info["placement"]["offset"][0].as_f64().is_some_and(|x| x > 0.0), "{info}");
+    let close = json!({ "doc": v2, "other": v1, "align": { "old": [[1, 1], [1.2, 1]], "new": [[1, 1], [5, 1]] } });
+    assert!(a.call("doc_compare_overlay", &close).is_err(), "points too close to align by");
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
+
+    // The old revision hidden: nothing of it shows, while the new keeps its colour.
+    let out = a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "dpi": 200, "old_strength": 0 })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected an image") };
+    let (_, _, rgba) = decode_rgba(data);
+    let colours: std::collections::HashSet<[u8; 3]> = rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
+    assert!(!colours.iter().any(|&[r, g, b]| r > g.saturating_add(60) && r > b.saturating_add(60)), "no trace of the old revision");
+    assert!(colours.iter().any(|&[r, g, b]| r < 60 && (100..170).contains(&g) && g.abs_diff(b) < 8), "the new revision still shows");
+    assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "new_strength": 1.5 })).is_err());
 }
