@@ -191,6 +191,7 @@ mod native {
             std::mem::swap(&mut root.watch_changes, &mut child.watch_changes);
             std::mem::swap(&mut root.autosave, &mut child.autosave);
             std::mem::swap(&mut root.last_views, &mut child.last_views);
+            std::mem::swap(&mut root.export_folders, &mut child.export_folders);
             std::mem::swap(&mut root.page_clipboard, &mut child.page_clipboard);
             std::mem::swap(&mut root.comment_clipboard, &mut child.comment_clipboard);
             std::mem::swap(&mut root.bookmark_clipboard, &mut child.bookmark_clipboard);
@@ -406,9 +407,7 @@ mod native {
                 window.app.posted_notices.append(&mut self.root.posted_notices);
                 window.focus_requested = true;
                 if let Some(viewport) = window.viewport {
-                    for command in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
-                        ctx.send_viewport_cmd_to(viewport, command);
-                    }
+                    window.app.show_document_window(ctx, viewport);
                 }
                 ctx.request_repaint();
             }
@@ -435,9 +434,7 @@ mod native {
             }
             self.root_hidden = false;
             self.update_window_count();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.root.show_document_window(ctx, ViewportId::ROOT);
         }
 
         fn sync_pending_paths(&self) {
@@ -450,11 +447,6 @@ mod native {
         }
 
         fn route_opens(&mut self, ctx: &egui::Context) {
-            fn raise(ctx: &egui::Context, viewport: ViewportId) {
-                for command in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
-                    ctx.send_viewport_cmd_to(viewport, command);
-                }
-            }
             let mut requests: Vec<_> = std::mem::take(&mut self.root.window_open_requests).into_iter().map(|request| (0, request)).collect();
             for (index, window) in self.windows.iter_mut().enumerate() {
                 requests.extend(std::mem::take(&mut window.app.window_open_requests).into_iter().map(|request| (index + 1, request)));
@@ -501,7 +493,7 @@ mod native {
                     let Some(request) = self.root.hold_window_open(request) else { continue };
                     self.root.accept_window_open(ctx, request);
                     if focused && !self.root_hidden {
-                        raise(ctx, ViewportId::ROOT);
+                        self.root.show_document_window(ctx, ViewportId::ROOT);
                     }
                 } else if let Some(window) = self.windows.get_mut(owner - 1) {
                     let Some(request) = window.app.hold_window_open(request) else { continue };
@@ -509,7 +501,7 @@ mod native {
                     if focused {
                         window.focus_requested = true;
                         if let Some(viewport) = window.viewport {
-                            raise(ctx, viewport);
+                            window.app.show_document_window(ctx, viewport);
                         }
                     }
                 }
@@ -581,9 +573,7 @@ mod native {
             };
             self.quit_window = next;
             if next == Some(0) && self.root.unapproved_close_work() {
-                for command in [egui::ViewportCommand::Visible(true), egui::ViewportCommand::Minimized(false), egui::ViewportCommand::Focus] {
-                    ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
-                }
+                self.root.show_document_window(ctx, ViewportId::ROOT);
             }
             if next.is_some() {
                 ctx.request_repaint();
@@ -733,6 +723,11 @@ mod native {
     }
 
     impl PdfCraftApp {
+        fn show_document_window(&mut self, ctx: &egui::Context, viewport: ViewportId) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Visible(true));
+            self.bring_viewport_to_front(ctx, viewport);
+        }
+
         /// Deliver this window's UI commands before another window can produce output.
         fn finish_window_output(&mut self, ctx: &egui::Context, earlier: Option<craft::ui::runtime::frame::FrameOutput>) {
             let mut output = earlier.unwrap_or_default();
@@ -770,7 +765,7 @@ mod native {
             child.os_key_store_ids = self.os_key_store_ids;
             #[cfg(target_os = "windows")]
             {
-                child.detached_window_frame = self.detached_window_frame;
+                child.raise_document_window = self.raise_document_window;
             }
             child.renderer.clone_from(&self.renderer);
             child.build_commit.clone_from(&self.build_commit);
@@ -804,6 +799,9 @@ mod native {
             }
             if self.placed_signatures.remove(&id) {
                 child.placed_signatures.insert(id);
+            }
+            if self.attachment_tabs.remove(&id) {
+                child.attachment_tabs.insert(id);
             }
             if let Some(zone) = self.attachment_zones.remove(&id) {
                 child.attachment_zones.insert(id, zone);
@@ -898,8 +896,7 @@ mod native {
             let window_host = WindowHost::of(ctx);
             let root_obscured = self.root_hidden || !window_host.visible();
             if !self.root_hidden && !window_host.visible() && !self.root.window_close_ready && self.root.quitting() {
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
+                self.root.bring_viewport_to_front(ctx, ViewportId::ROOT);
             }
             // When no viewport is being painted, worker wakes must still let a
             // close-ready window drain its jobs and finish closing. Otherwise
@@ -1011,10 +1008,6 @@ mod native {
                             child_scale = ctx.input(|input| input.viewport().native_pixels_per_point);
                         }
                         PdfCraftApp::mark_document_viewport(&ctx);
-                        #[cfg(target_os = "windows")]
-                        if let Some(guard) = app.detached_window_frame {
-                            guard(&ctx, &app.window_title);
-                        }
                         gained_focus = ctx.viewport_id() != ViewportId::ROOT
                             && ctx.input(|input| {
                                 input.raw.events.iter().rev().find_map(|event| match event {
@@ -1023,16 +1016,13 @@ mod native {
                                 }) == Some(true)
                             });
                         if focus {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            app.show_document_window(&ctx, ctx.viewport_id());
                         }
                         let close_needs_attention = ctx.input(|input| {
                             input.viewport().minimized == Some(true) && (app.window_close_requested || input.viewport().close_requested())
                         }) && app.work_at_risk();
                         if close_needs_attention {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            app.bring_viewport_to_front(&ctx, ctx.viewport_id());
                         }
                         app.logic(&ctx, frame);
                         app.ui(ui, frame);
@@ -1260,7 +1250,9 @@ mod native {
                     let mut input = egui::RawInput::default();
                     input.viewports.get_mut(&ViewportId::ROOT).unwrap().minimized = Some(true);
                     let result = ctx.run_logic(&input, |ctx| host.root.run_close_path(ctx));
-                    assert!(result.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Minimized(false)));
+                    let commands = &result.viewport_commands[&ViewportId::ROOT];
+                    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+                    assert_eq!(commands.contains(&egui::ViewportCommand::Focus), !cfg!(target_os = "windows"));
                     assert!(host.root.window_close_requested && !host.root.window_close_ready);
                 } else {
                     assert!(host.root.pending_opens.is_empty());
@@ -2148,6 +2140,7 @@ mod native {
             host.root.placed_signatures.insert(id);
             let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
             host.root.attachment_zones.insert(id, zone.clone());
+            host.root.attachment_tabs.insert(id);
             let bytes = host.root.session.get(id).unwrap().bytes.clone();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
@@ -2164,6 +2157,7 @@ mod native {
                 assert!(child.recovered_paths.contains(&id));
                 assert!(child.placed_signatures.contains(&id));
                 assert_eq!(child.attachment_zone(id), Some(zone.as_slice()));
+                assert!(child.attachment_tabs.contains(&id));
                 child.session.undo(id).unwrap();
                 assert!(!child.session.get(id).unwrap().dirty);
                 child.session.redo(id).unwrap();
@@ -2171,6 +2165,7 @@ mod native {
             }));
             assert!(host.root.session.get(id).is_some());
             assert!(host.root.attachment_zone(id).is_none());
+            assert!(!host.root.attachment_tabs.contains(&id));
         }
 
         #[test]
@@ -2372,11 +2367,11 @@ mod native {
             assert!(!host.windows[0].app.window_close_ready);
             host.root.run_close_path(&ctx);
             assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&root_id));
-            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 child.run_close_path(&ctx);
                 assert_eq!(child.close_guard.as_ref().unwrap().current(), Some(&child_id));
-                assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+                assert!(child.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
                 assert!(child.session.get(child_id).unwrap().dirty);
             }));
             assert!(host.root.session.get(root_id).unwrap().dirty);
@@ -2422,11 +2417,11 @@ mod native {
             assert!(!host.windows[0].app.window_close_ready);
             host.root.run_close_path(&ctx);
             assert_eq!(host.root.close_guard.as_ref().unwrap().current(), Some(&root_id));
-            assert!(host.root.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+            assert!(host.root.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
             assert!(with_shared(&mut host.root, &mut host.windows[0].app, |child| {
                 child.run_close_path(&ctx);
                 assert_eq!(child.close_guard.as_ref().unwrap().current(), Some(&child_id));
-                assert!(child.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>());
+                assert!(child.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>());
                 assert!(child.session.get(child_id).unwrap().dirty);
             }));
             assert!(host.root.session.get(root_id).unwrap().dirty);
@@ -2553,7 +2548,10 @@ mod native {
             assert!(!host.root_hidden);
             assert_eq!(host.root.views.len(), 1);
             assert!(output.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Visible(true)));
-            assert!(output.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Focus));
+            let commands = &output.viewport_commands[&ViewportId::ROOT];
+            assert_eq!(commands.contains(&egui::ViewportCommand::Focus), !cfg!(target_os = "windows"));
+            #[cfg(target_os = "windows")]
+            assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)));
             host.root.close_tab(0);
             host.root_hidden = true;
             let missing = directory.path().join("missing.pdf").to_string_lossy().into_owned();
@@ -3023,6 +3021,9 @@ mod native {
             child.print_draft.grayscale = !root.print_draft.grayscale;
             child.ocr_draft.deskew = !root.ocr_draft.deskew;
             child.comment_prefs.author = "Reviewer".into();
+            child.set_selection_footer_percent(37);
+            child.custom_reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE.params;
+            child.reduce_quality = pdfcraft_engine::optimize::ReduceQuality::Print;
             child.reopen_last_session = !root.reopen_last_session;
             child.recent.push(crate::RecentFile { name: "other.pdf".into(), path: "other.pdf".into(), pages: 1, size: 10 });
             root.sync_window_preferences(&child);
@@ -3033,6 +3034,9 @@ mod native {
             assert_eq!(root.settings_snapshot().behavior.ocr, child.settings_snapshot().behavior.ocr);
             assert_eq!(root.reopen_last_session, child.reopen_last_session);
             assert_eq!(root.comment_prefs.author, child.comment_prefs.author);
+            assert!(root.views.iter().all(|v| v.session.selection_footer_percent == child.selection_footer_percent));
+            assert_eq!(root.custom_reading_colors, child.custom_reading_colors);
+            assert_eq!(root.reduce_quality, child.reduce_quality);
             assert_eq!(root.settings_snapshot().recent, child.settings_snapshot().recent);
             root.recent.clear();
             root.signature = Some(craft::review::SavedSignature::Typed("Reviewer".into()));

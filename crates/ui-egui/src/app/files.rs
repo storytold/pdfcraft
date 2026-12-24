@@ -297,7 +297,7 @@ impl PdfCraftApp {
                 Some(Err(error)) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
                 None => {}
             },
-            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created) {
+            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created, false) {
                 Ok(()) => {
                     if let Some(idx) = self.active {
                         self.attach_tab_to_target_group(idx, pending.target_group);
@@ -461,7 +461,8 @@ impl PdfCraftApp {
         } else {
             None
         };
-        let view = DocView::new(id, &doc.info, self.view_defaults, self.highlight_fields); // PLAN: assumed signature (pdf-canvas-w8)
+        let mut view = DocView::new(id, &doc.info, self.view_defaults, self.highlight_fields); // PLAN: assumed signature (pdf-canvas-w8)
+        view.session.selection_footer_percent = self.selection_footer_percent;
         if opens_with.is_some() {
             self.set_right(opens_with);
         }
@@ -749,6 +750,7 @@ impl PdfCraftApp {
     fn finish_attachment_tab(&mut self, index: usize, attachment: PendingAttachment) {
         let Some(view) = self.views.get_mut(index) else { return };
         view.from_attachment = Some(attachment.origin);
+        self.attachment_tabs.insert(view.id);
         // A nested portfolio waits for the reader, even if a password delayed its open.
         if attachment.initial {
             self.portfolio_initial = None;
@@ -993,11 +995,22 @@ impl PdfCraftApp {
         self.unlock_prompt = Some(UnlockPrompt::new(doc, then));
     }
 
+    /// What the permissions prompt says after a wrong entry. Entering the password that opened the
+    /// file is not a typo: changing security needs the owner (permissions) password.
+    fn wrong_unlock_message(open_password_entered: bool) -> &'static str {
+        if open_password_entered {
+            "That is the document's open password. Changing security needs its permissions password."
+        } else {
+            "Incorrect password. Try again."
+        }
+    }
+
     /// Answer the permissions password prompt (`None` cancels).
     pub fn submit_unlock(&mut self, ctx: &egui::Context, password: Option<String>) {
         let Some(mut p) = self.unlock_prompt.take() else { return };
         let Some(mut pw) = password else { return };
         let unlocked = self.session.unlock(p.doc, &pw);
+        let open_password_entered = self.session.get(p.doc).and_then(|d| d.password.as_deref()) == Some(pw.as_str());
         zeroize::Zeroize::zeroize(&mut pw);
         match unlocked {
             // Carry on with what asked for the password, if its document is still the one shown.
@@ -1008,7 +1021,7 @@ impl PdfCraftApp {
                 _ => self.notify_tr("Restrictions lifted"),
             },
             Err(pdfcraft_engine::EditError::WrongPassword) => {
-                p.error = Some("Incorrect password. Try again.".to_string());
+                p.error = Some(Self::wrong_unlock_message(open_password_entered).to_string());
                 self.unlock_prompt = Some(p);
             }
             Err(e) => self.notify_fmt("Couldn't unlock {name}: {e}", &[("name", &p.name), ("e", &e.to_string())]),
@@ -1528,6 +1541,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }
@@ -1552,5 +1566,16 @@ impl PdfCraftApp {
         if let Some(id) = active {
             self.active = self.views.iter().position(|v| v.id == id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PdfCraftApp;
+
+    #[test]
+    fn the_open_password_is_named_as_such() {
+        assert!(PdfCraftApp::wrong_unlock_message(true).contains("open password"));
+        assert_eq!(PdfCraftApp::wrong_unlock_message(false), "Incorrect password. Try again.");
     }
 }
