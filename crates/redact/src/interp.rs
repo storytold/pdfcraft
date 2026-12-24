@@ -387,7 +387,7 @@ fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
         .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
         .unwrap_or_default();
     let &[a, _, c, d, e, _] = matrix.as_slice() else { return None };
-    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
+    (a != 0.0 && d != 0.0).then_some(Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
 }
 
 /// Largest embedded CMap program read for its writing mode; a larger one counts as vertical.
