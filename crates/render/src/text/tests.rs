@@ -4508,3 +4508,16 @@ fn a_word_drawn_back_over_spaces_stays_whole() {
     let text = layout(v);
     assert_eq!(text.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), "xa b");
 }
+
+/// A word whose later letters were drawn out of order is left as x order has it, and a combining mark stays with its
+/// letter when the spaces move (#10697).
+#[test]
+fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
+    let text = |v: Vec<TextGlyph>| layout(v).glyphs.iter().map(|g| g.text.as_str()).collect::<String>();
+    let out_of_order =
+        vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("b", 6.0, 10.0, 12.0), g("d", 18.0, 10.0, 24.0), g("c", 12.0, 10.0, 18.0)];
+    assert_eq!(text(out_of_order), "a bcd");
+    let marked = vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("\u{301}", 8.0, 10.0, 13.0), g("b", 6.0, 10.0, 12.0)];
+    let marked = text(marked);
+    assert!(marked.contains("a\u{301}"), "{marked:?}");
+}
