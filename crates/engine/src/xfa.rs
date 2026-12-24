@@ -603,6 +603,8 @@ struct Runner<'a, 'b> {
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
+    /// Bytes of packet one write of `pending` may read in all (a test sets fewer).
+    merge_work: usize,
     pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
@@ -622,6 +624,8 @@ struct Runner<'a, 'b> {
     /// rebuilt when the structure changed).
     session: Option<XfaSession>,
     changes: Changes,
+    /// `changes` when they were last written ([`Self::flush`]).
+    written: Changes,
     /// Fields the layout numbers (a field whose own layout:ready script puts a page number in
     /// it): while layout:ready scripts run, a value written to one is dropped, so each page keeps
     /// the number the layout gave it.
@@ -656,6 +660,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             pending: Vec::new(),
+            merge_work: pdfcraft_xfa::MAX_MERGE_WORK,
             pending_removals: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
@@ -667,6 +672,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             js_root: None,
             session: None,
             changes: Changes::default(),
+            written: Changes::default(),
             numbered: HashSet::new(),
             embedded_changed: false,
         }
@@ -866,12 +872,17 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Write what the scripts changed so far: the data as one rewrite, the field values, the
-    /// overrides.
+    /// overrides. When the data can't take all of it, none of it is kept
+    /// ([`Self::refuse_changes`]).
     fn flush(&mut self) -> Result<(), String> {
         let mut wrote = false;
         if !self.pending.is_empty() {
             let ops = std::mem::take(&mut self.pending);
-            let r = pdfcraft_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?;
+            let r = pdfcraft_xfa::write_data_ops_within(self.doc, &ops, self.run.datasets, self.merge_work).map_err(|e| e.to_string())?;
+            if r.over_budget {
+                self.console(r.warnings);
+                return self.refuse_changes();
+            }
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
@@ -901,6 +912,25 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.data = pdfcraft_xfa::data_of(self.doc);
             self.invalidate();
         }
+        self.written = self.changes;
+        Ok(())
+    }
+
+    /// The data took none of what the scripts changed since the last write: the values and the
+    /// presence and access they set go too, as they were made for the rows of the changed data
+    /// (after a removal, `row[0]` is the next row), and the form is again what the document holds.
+    /// The changes are not kept for a later write: the next one would need the same work again.
+    fn refuse_changes(&mut self) -> Result<(), String> {
+        self.pending_removals.clear();
+        self.field_changes.clear();
+        self.fields = None;
+        if std::mem::take(&mut self.ov_dirty) {
+            self.ov = pdfcraft_xfa::overrides(self.doc);
+        }
+        self.data = pdfcraft_xfa::data_of(self.doc);
+        self.invalidate();
+        self.changes = self.written;
+        self.error("The form's scripts changed more of its data than can be written at once; these changes were not kept".into());
         Ok(())
     }
 
@@ -1927,6 +1957,70 @@ mod tests {
             assert!(Arc::ptr_eq(&x.props, &y.props) && Arc::ptr_eq(&x.props, &z.props));
         }
         assert_eq!(a.children[0].props.elements[1].children[1].children[0].attrs, [("value".to_string(), "1,2,3".to_string())]);
+    }
+
+    /// What the scripts changed is written whole or not at all: past the work one write of the data
+    /// may take, the rows, the values (of fields without a widget too) and the visibility all stay
+    /// as they were, and the event says so instead of counting them as changed.
+    #[test]
+    fn changes_past_the_data_write_budget_are_refused_together_and_reported() {
+        let clear = r#"table._row.removeInstance(0); table._row.removeInstance(0); details.note.rawValue = "gone"; qty.rawValue = 7; more.presence = "hidden";"#;
+        let xdp = pdfcraft_xfa::fixtures::scripted_template()
+            .replace("if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }", clear)
+            .replace(
+                "</template>",
+                r#"</template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><page1><qty>3</qty><details><note>kept</note></details><table><row><item>a</item></row><row><item>b</item></row><row><item>c</item></row></table></page1></form></xfa:data></xfa:datasets>"#,
+            );
+        let mut laid_out = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&xdp))).unwrap();
+        crate::xfa_layout(&mut laid_out).unwrap();
+        let tpl = pdfcraft_xfa::template_of(&laid_out).unwrap();
+        let qty = |doc: &pdfcraft_cos::Document| pdfcraft_forms::fields(doc).into_iter().find(|f| f.name.contains("qty")).unwrap().value;
+        // What a click leaves: the document, the event's errors, what it counts as changed and the
+        // rows it reports removed.
+        let click = |merge_work: Option<usize>| {
+            let mut doc = laid_out.clone();
+            let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+            let mut run = XfaRun {
+                page_count: 1,
+                out: &mut out,
+                datasets: None,
+                ran_away: false,
+                highlight: false,
+                time_scale: 10,
+                answers: Default::default(),
+                relaid: false,
+                instances_removed: &mut gone,
+            };
+            let mut r = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+            r.merge_work = merge_work.unwrap_or(r.merge_work);
+            let events = r.events_of("form[0].page1[0].removeRow[0]", "click");
+            assert_eq!(events.len(), 1);
+            for ev in &events {
+                r.run(ev, "").unwrap();
+            }
+            let changes = r.finish().unwrap();
+            (doc, out.errors, changes, gone)
+        };
+        let text =
+            |doc: &pdfcraft_cos::Document, som: &str| pdfcraft_xfa::data_of(doc).unwrap().text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_owned);
+
+        let (doc, errors, changes, gone) = click(None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(gone.len(), 2);
+        assert!(!changes.is_empty());
+        assert_eq!(text(&doc, "form[0].page1[0].table[0].row[0].item[0]").as_deref(), Some("c"));
+        assert_eq!(text(&doc, "form[0].page1[0].details[0].note[0]").as_deref(), Some("gone"));
+        assert_eq!(qty(&doc), ["7"]);
+
+        // Room for the first removal only.
+        let packets = pdfcraft_xfa::read_packets(&laid_out).unwrap().unwrap().xdp.len();
+        let (doc, errors, changes, gone) = click(Some(packets * 3 / 2));
+        assert_eq!(pdfcraft_xfa::data_of(&doc), pdfcraft_xfa::data_of(&laid_out), "the data is as it was");
+        assert_eq!(qty(&doc), qty(&laid_out), "a field shows the value the data holds");
+        assert_eq!(pdfcraft_xfa::overrides(&doc).presence, pdfcraft_xfa::overrides(&laid_out).presence);
+        assert!(gone.is_empty(), "no row was removed: {gone:?}");
+        assert!(changes.is_empty(), "{changes:?}");
+        assert!(errors.iter().any(|e| e.contains("not kept")), "{errors:?}");
     }
 
     /// A form's copies of its property trees are its own: kept for its later snapshots, and
