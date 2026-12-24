@@ -1140,6 +1140,13 @@ impl PdfCraftApp {
         self.open_path_request(path, None, launch, None);
     }
 
+    /// Track a command-line PDF for an explicit layout, even without a display or zoom override.
+    /// The layout itself is applied once the named opens settle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_launch_path_for_layout(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
+        self.open_path_request(path, None, Some(LaunchView { display, zoom }), None);
+    }
+
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.
     pub(crate) fn attach_tab_to_target_group(&mut self, index: usize, target_group: Option<crate::last_session::OpenGroup>) {
         if let Some((gid, target_place)) = target_group.map(|g| self.group_destination(g))
