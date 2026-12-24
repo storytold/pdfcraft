@@ -464,13 +464,36 @@ fn an_edited_row_starts_where_it_did() {
         let lines = text::text_lines(doc, 0).unwrap();
         lines.iter().find(|line| line.text.trim_start().starts_with(start)).map(|line| line.rect).expect(start)
     };
-    for (from, to) in [("instructions", "details"), ("manufacturer", "manufacturer and of the seller for it")] {
+    for (from, to, rows_added) in [("instructions", "details", 0.0), ("manufacturer", "manufacturer and of the seller for it", 1.0)] {
         for line_break in ["\n", "\r\n", "\r"] {
             let mut doc = page(&clause, "Helvetica");
             let (before, draft) = (row(&doc, "installation"), text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen(from, to, 1));
             text::rewrite_block(&mut doc, 0, 0, Some(&draft.replace('\n', line_break)), &text::BlockStyle::default()).unwrap();
             let after = row(&reopen(&doc), "installation");
+            let down = before[1] - after[1];
             assert!((after[0] - before[0]).abs() < 0.5, "{to:?}, {line_break:?}: {before:?} became {after:?}");
+            assert!((down - 12.0 * rows_added).abs() < 0.5, "{to:?}, {line_break:?}: {before:?} became {after:?}");
+        }
+    }
+}
+
+/// A draft pasted from another system breaks its rows with other characters: it is drawn as with newlines.
+#[test]
+fn rows_are_placed_alike_whichever_character_breaks_them() {
+    let plain = "BT /F1 10 Tf 72 700 Td (One row of the text) Tj 0 -12 Td (two of the text) Tj 0 -16 Td (three of it) Tj 0 -12 Td (and four) Tj ET";
+    for source in [CLAUSE, plain] {
+        for (from, to) in [("the", "any"), ("the", "the\n"), ("\n", " "), ("\n", "\nA row more\n")] {
+            let drawn = |line_break: &str| {
+                let mut doc = page(source, "Helvetica");
+                let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen(from, to, 1);
+                text::rewrite_block(&mut doc, 0, 0, Some(&draft.replace('\n', line_break)), &text::BlockStyle::default()).unwrap();
+                text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|line| (line.text, line.rect[0], line.rect[1])).collect::<Vec<_>>()
+            };
+            let newlines = drawn("\n");
+            assert!(newlines.len() > 2, "{newlines:?}");
+            for line_break in ["\r\n", "\r", "\u{2028}"] {
+                assert_eq!(drawn(line_break), newlines, "{from:?} to {to:?} with {line_break:?}");
+            }
         }
     }
 }

@@ -1535,8 +1535,7 @@ impl RowStarts {
 /// at the same position: the same characters, none of them inserted or changed by the edit.
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
     let old: Vec<char> = block.editor_text.chars().collect();
-    let new: Vec<char> = draft.chars().collect();
-    let origins = Origins::new(&old, &new);
+    let origins = Origins::new(&old, draft);
     let mut source_rows = Vec::new();
     let mut start = 0;
     for (i, ch) in old.iter().enumerate() {
@@ -1777,7 +1776,22 @@ fn line_ranges(text: &[char]) -> Vec<std::ops::Range<usize>> {
 }
 
 impl Origins {
-    fn new(old: &[char], new: &[char]) -> Self {
+    /// Any [`row_break`] of `draft` can be the source's `\n`; the CR of a CRLF is no character of the source.
+    fn new(source: &[char], draft: &str) -> Self {
+        let draft: Vec<char> = draft.chars().collect();
+        let cr_of_crlf = |at: usize| draft.get(at..at + 2) == Some(&['\r', '\n']);
+        let (places, chars): (Vec<usize>, Vec<char>) =
+            draft.iter().enumerate().filter(|(at, _)| !cr_of_crlf(*at)).map(|(at, &c)| (at, if row_break(c) { '\n' } else { c })).unzip();
+        let mut of = vec![None; draft.len()];
+        for (at, origin) in places.into_iter().zip(Self::align(source, &chars)) {
+            if let Some(slot) = of.get_mut(at) {
+                *slot = origin;
+            }
+        }
+        Self { of }
+    }
+
+    fn align(old: &[char], new: &[char]) -> Vec<Option<usize>> {
         let (old_lines, new_lines) = (line_ranges(old), line_ranges(new));
         // A line's text without its break, and whether it has one: lines are the same when the
         // text is, and a break is shared only when both have it.
@@ -1845,7 +1859,7 @@ impl Origins {
                 of[n] = Some(o);
             }
         }
-        Self { of }
+        of
     }
 
     /// The source character the draft character `i` is, if the edit left it alone.
@@ -1887,8 +1901,7 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
     if breaks.len().saturating_add(1) != block.rows.len() {
         return (0..rows.len()).map(Some).collect();
     }
-    let new: Vec<char> = draft.chars().collect();
-    let origins = Origins::new(&old, &new);
+    let origins = Origins::new(&old, draft);
     rows.iter()
         .enumerate()
         .map(|(r, range)| {
