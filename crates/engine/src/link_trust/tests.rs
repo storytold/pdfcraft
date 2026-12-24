@@ -137,3 +137,18 @@ fn a_port_after_a_bracketed_host_is_not_a_host() {
     assert_eq!(site_key("[::1]:8443"), None);
     assert!(!LinkTrust::default().remember_site("[::1]:8443", true));
 }
+
+#[test]
+fn a_host_with_more_than_one_trailing_dot_is_no_site() {
+    let mut t = LinkTrust::default();
+    assert_eq!(site_key("example.org.."), None);
+    assert!(!t.remember_site("example.org..", true));
+    assert!(t.sites().is_empty());
+    // One root dot is the same site, and the stored key survives forgetting and a text round trip.
+    assert!(t.remember_site("example.org.", true));
+    assert_eq!(t.sites().first().map(|s| s.host.as_str()), Some("example.org"));
+    let (again, _) = LinkTrust::from_text(&t.to_text());
+    assert_eq!(again.sites(), t.sites());
+    assert!(t.forget_site("example.org."));
+    assert!(t.sites().is_empty());
+}

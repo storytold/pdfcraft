@@ -106,7 +106,8 @@ pub fn site_key(host: &str) -> Option<String> {
     }
     let shown = display_host(&format!("https://{host}/"))?;
     let ascii = without_root_dot(&shown.ascii);
-    (!ascii.is_empty() && ascii.len() <= MAX_SITE_HOST).then(|| ascii.to_string())
+    // One root dot is the same site; a second is no host, and would not survive being read again.
+    (!ascii.is_empty() && ascii.len() <= MAX_SITE_HOST && !ascii.ends_with('.')).then(|| ascii.to_string())
 }
 
 /// `example.org.` and `example.org` are the same site; the browser connects to both alike.
