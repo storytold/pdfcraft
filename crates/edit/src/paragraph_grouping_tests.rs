@@ -464,6 +464,66 @@ fn a_first_line_indent_stays_on_the_first_row_alone() {
     }
 }
 
+/// Two rows that end together can be right-aligned, but not when the second hangs beside a list marker.
+#[test]
+fn a_two_row_list_item_keeps_its_indent() {
+    let item = "BT /F1 10 Tf 72 700 Td (1.) Tj ET BT /F1 10 Tf 90 700 Td (Submit the product data of a) Tj ET \
+        BT /F1 10 Tf 2.03 Tw 90 688 Td (manufacturer for each type) Tj ET";
+    let edges = row_edges_around_edit(item, "each", "each other");
+    assert!((edges[0][0][1] - edges[0][1][1]).abs() < 2.5, "the source rows end together: {edges:?}");
+    assert_keeps_indent(&edges, "two rows");
+}
+
+/// A typed item starts under the label, so it has the paragraph's whole width; the row it wraps onto has less.
+#[test]
+fn a_typed_list_item_is_wrapped_where_it_is_drawn() {
+    let rows_with = |item: &str| {
+        let mut doc = page(CLAUSE, "Helvetica");
+        let draft = format!("{}\n{item}", text::text_blocks(&doc, 0).unwrap()[0].editor_text);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let (blocks, lines) = (text::text_blocks(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
+        let block = blocks.iter().find(|block| block.text.starts_with("B.")).expect("an item of its own");
+        block.rows.iter().map(|row| row.iter().map(|i| lines[*i].rect).reduce(|a, b| [a[0], a[1], b[2], a[3]]).unwrap()).collect::<Vec<_>>()
+    };
+    let doc = page(CLAUSE, "Helvetica");
+    let (clause, lines) = (text::text_blocks(&doc, 0).unwrap().remove(0), text::text_lines(&doc, 0).unwrap());
+    let hang = lines[clause.rows[1][0]].rect[0];
+    // The longest item on one row: it needs more room than a row that hangs has.
+    let words = "B. Then submit the drawings of the same type to the owner of the site before any of the work can start there";
+    let fits = words.match_indices(' ').rev().map(|(end, _)| rows_with(&words[..end])).find(|rows| rows.len() == 1);
+    let widest = fits.expect("a short item is one row")[0];
+    assert!(widest[2] - widest[0] > clause.rect[2] - hang && widest[2] < clause.rect[2] + 1.0, "{widest:?} in {:?}, hanging at {hang}", clause.rect);
+    let wrapped = rows_with(words);
+    assert!(wrapped.len() > 1 && wrapped.iter().all(|row| row[2] < clause.rect[2] + 1.0), "{wrapped:?}");
+}
+
+/// The same paragraph, upright and turned with its page, wraps into the same rows in a chosen document font.
+#[test]
+fn a_document_font_wraps_a_turned_paragraph_as_an_upright_one() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    let right_aligned = [("72 700", "A paragraph with one right edge, and words"), ("173.2 688", "enough for two rows.")];
+    let hanging = [("72 700", "- A paragraph with words enough to fill a"), ("80 688", "row, and a second that is short")];
+    for rows in [right_aligned, hanging] {
+        let wrapped = |rotation: i64| {
+            let shown: String = rows.iter().map(|(at, text)| format!("BT /F1 10 Tf {at} Td ({text}) Tj ET ")).collect();
+            let turn = ["1 0 0 1 0 0", "0 1 -1 0 700 0", "-1 0 0 -1 600 800", "0 -1 1 0 0 700"][rotation as usize / 90];
+            let mut doc = page(&format!("q {turn} cm {shown} Q"), "Helvetica");
+            let first = pdfcraft_model::pages(&doc).remove(0);
+            doc.update_dict(first.obj, |p| p.set(b"Rotate".to_vec(), Object::Int(rotation))).unwrap();
+            let style = text::BlockStyle { resource: Some(text::register_text_font(&mut doc, 0, inter).unwrap()), ..Default::default() };
+            let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("words", "a good many more words than there were", 1);
+            text::rewrite_block(&mut doc, 0, 0, Some(&draft), &style).unwrap();
+            text::text_lines(&reopen(&doc), 0).unwrap().iter().map(|line| line.text.trim().to_owned()).collect::<Vec<_>>()
+        };
+        let upright = wrapped(0);
+        assert!(upright.len() > 2, "{upright:?}");
+        for rotation in [90, 180, 270] {
+            assert_eq!(wrapped(rotation), upright, "turned by {rotation}");
+        }
+    }
+}
+
 /// Rows with one left edge, and two right-aligned rows, wrap at the paragraph's whole width and from its left edge.
 #[test]
 fn a_paragraph_without_an_indent_wraps_at_its_whole_width() {

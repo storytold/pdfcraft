@@ -810,10 +810,11 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
     break_before
 }
 
-/// Wraps `chars` into rows; `room` is the width of the row with that number.
+/// Wraps `chars` into rows. `room` is the width of a row, from the draft line it is part of and
+/// whether it started because the row above was full.
 fn wrap_styled_rows(
     chars: &[StyledChar],
-    room: impl Fn(usize) -> f64,
+    room: impl Fn(usize, bool) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
@@ -867,7 +868,7 @@ fn wrap_styled_rows(
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > room(rows.len()) + 0.5 {
+        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > room(draft_line, next_soft) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -1459,11 +1460,6 @@ impl<'a> RowSpacing<'a> {
         })
     }
 
-    /// The source row output row `row_index` starts, if any.
-    fn source_of(&self, row_index: usize) -> Option<usize> {
-        self.sources.get(row_index).copied().flatten().filter(|row| *row < self.block.rows.len())
-    }
-
     fn run_of(&self, row: usize) -> Option<&'a TextLine> {
         self.block.rows.get(row).and_then(|r| r.first()).and_then(|i| self.lines.get(*i))
     }
@@ -1497,6 +1493,43 @@ impl<'a> RowSpacing<'a> {
         }
         self.previous = Some(baseline);
         (baseline, anchor.or_else(|| self.run_of(row_index)).unwrap_or(self.first))
+    }
+}
+
+/// Which source row's left edge each row takes, both to wrap it and to draw it.
+struct RowStarts {
+    /// In a paragraph with an indent, the source row each draft line takes it from.
+    indented: Option<Vec<usize>>,
+}
+
+impl RowStarts {
+    /// `indent` is where the first row and the rows after it start ([`indent_edges`]). The lines after the first
+    /// start where those rows do, but a list item typed below a hanging paragraph starts under its label.
+    fn new(block: &TextBlock, draft: &str, indent: Option<[f64; 2]>) -> Self {
+        let indented = indent.map(|[first, rest]| {
+            let (old, new): (Vec<char>, Vec<char>) = (block.editor_text.chars().collect(), draft.chars().collect());
+            let origins = Origins::new(&old, &new);
+            let mut next = 0usize;
+            let source_row = |text: &str| {
+                let line_break = next.checked_sub(1);
+                next += text.chars().count() + 1;
+                let typed = line_break.is_some_and(|at| origins.of(at).is_none());
+                usize::from(line_break.is_some() && !(typed && first < rest && opens_with_marker(text)))
+            };
+            draft.split('\n').map(source_row).collect()
+        });
+        Self { indented }
+    }
+
+    /// The source row for a row of draft line `line`, if the paragraph has an indent. A `wrapped` row starts as
+    /// the rows after the first one do.
+    fn in_indented(&self, line: usize, wrapped: bool) -> Option<usize> {
+        self.indented.as_ref().map(|rows| rows.get(line).copied().filter(|_| !wrapped).unwrap_or(1))
+    }
+
+    /// The source row for output row `row_index`: without an indent, the one with the same number.
+    fn source_row(&self, row_index: usize, line: usize, wrapped: bool) -> usize {
+        self.in_indented(line, wrapped).unwrap_or(row_index)
     }
 }
 
@@ -2023,6 +2056,7 @@ pub(crate) fn rewrite_styled_block(
         // emitting glyphs, restoring graphics state and covering the source ink.
         for line in &mut styled.lines {
             line.rect = turned_bounds(axes, line.rect);
+            line.ink.iter_mut().for_each(|word| *word = turned_bounds(axes, *word));
             (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
         }
     }
@@ -2123,9 +2157,15 @@ pub(crate) fn rewrite_styled_block(
     };
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let keeps_edges = !centered && style.width.is_none() && style.align.is_none();
-    let indent = indent_edges(block, lines, first.size).filter(|_| keeps_edges);
+    let starts = RowStarts::new(block, draft, indent_edges(block, lines, first.size).filter(|_| keeps_edges));
+    // The row's own alignment, or the paragraph's.
+    let asked_of = |line: usize| style.aligns.get(line).copied().flatten().or(style.align);
+    let source_rect = |row: usize| block.rows.get(row).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
     // An indented row wraps at the paragraph's right edge, measured from where it starts.
-    let room = |row: usize| indent.map_or(width, |[first, rest]| block.rect[2] - if row == 0 { first } else { rest });
+    let room = |line: usize, wrapped: bool| match starts.in_indented(line, wrapped).filter(|_| asked_of(line).is_none()) {
+        Some(row) => block.rect[2] - source_rect(row)[0],
+        None => width,
+    };
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, room, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
@@ -2219,16 +2259,11 @@ pub(crate) fn rewrite_styled_block(
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
-        // The row's own alignment, or the paragraph's.
-        let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
+        let line = row_lines.get(row_index).copied().unwrap_or(row_index);
+        let asked = asked_of(line);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
-        // An added row starts where the rows after the first one do, but a typed list item where the item above does.
-        let typed = !row_soft.get(row_index).copied().unwrap_or(false);
-        let source_row = indent.map_or(row_index, |[first, rest]| {
-            let new_item = first < rest && typed && opens_with_marker(&row.iter().map(|c| c.0).collect::<String>());
-            spacing.source_of(row_index).unwrap_or(usize::from(!new_item))
-        });
-        let original_rect = block.rows.get(source_row).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        let wrapped = row_soft.get(row_index).copied().unwrap_or(false);
+        let original_rect = source_rect(starts.source_row(row_index, line, wrapped));
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left

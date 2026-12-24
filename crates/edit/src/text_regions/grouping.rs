@@ -158,8 +158,9 @@ pub(super) fn indent_edges(block: &TextBlock, lines: &[TextLine], size: f64) -> 
     let [first, second, rest @ ..] = rows.as_slice() else { return None };
     let level = |a: f64, b: f64| (a - b).abs() < size * 0.25;
     let indented = !level(first[0], second[0]) && rest.iter().all(|row| level(row[0], second[0]));
-    // Two rows that end near each other can be a right-aligned paragraph.
-    let right_aligned = rest.is_empty() && (first[1] - second[1]).abs() < size;
+    // Two rows that end near each other can be a right-aligned paragraph, unless the second hangs beside a list marker.
+    let list_item = first[0] < second[0] && opens_list_item(block, lines);
+    let right_aligned = rest.is_empty() && (first[1] - second[1]).abs() < size && !list_item;
     (indented && !right_aligned).then_some([first[0], second[0]])
 }
 
@@ -257,6 +258,11 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
         && a.color == b.color
         && (a.rotation() - b.rotation()).abs() < 0.01
         && (a.size - b.size).abs() < 0.01
+}
+
+/// Whether the first row of `block` opens with a list marker.
+fn opens_list_item(block: &TextBlock, lines: &[TextLine]) -> bool {
+    block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|line| opens_with_marker(line.text.trim_start()))
 }
 
 /// Does a row open with a list marker? A bullet or a dash, or an ordered marker — digits (or a
@@ -373,9 +379,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // is at a hanging indent, so the row it wrapped onto continues it (#2564). A row at
             // the block's own left edge is already covered by the match on `pr[0]`. Both boxes are
             // in the frame, as the rest of this comparison is, so turned text matches too.
-            let hanging = frame[0] > pr[0]
-                && frame[0] - pr[0] <= tol * 3.0
-                && block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()));
+            let hanging = frame[0] > pr[0] && frame[0] - pr[0] <= tol * 3.0 && opens_list_item(block, lines);
             // A row an edit wrote after a break continues its paragraph, at its own indent and letter width.
             let continues = first.soft_break || first.hard_break;
             let aligned = continues
