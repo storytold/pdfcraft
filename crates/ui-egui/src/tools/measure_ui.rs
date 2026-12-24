@@ -21,7 +21,7 @@ use craft::ui::{
 };
 use pdfcraft_engine::{
     Document, Edit, Style,
-    measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
+    measure::{self, Kind, Measurement, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 // PLAN: assumed `pdfcraft_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
 
@@ -97,6 +97,8 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// The saved measurement picked in the panel, while `reading` and `scale` are its own.
+    picked: Option<Measurement>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -132,6 +134,7 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            picked: None,
             hover: None,
             hover_at: None,
         }
@@ -201,6 +204,29 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.picked = None;
+    }
+
+    /// Show a saved measurement's reading and scale, or none.
+    fn pick(&mut self, picked: Option<Measurement>) {
+        self.reading = picked.as_ref().map(|m| m.reading.clone());
+        self.scale = picked.as_ref().map(|m| m.scale.clone());
+        self.picked = picked;
+    }
+
+    /// Read the picked measurement again from a new listing: an edit such as turning its page
+    /// changes its reading. It is known by its id, or by its points when it has none; one that is
+    /// gone is no longer shown.
+    fn refresh_picked(&mut self) {
+        let Some(picked) = &self.picked else { return };
+        let listed = self.listing.as_ref().and_then(|(_, listing)| listing.as_ref().ok());
+        let found = listed
+            .into_iter()
+            .flat_map(|l| &l.measurements)
+            .filter(|m| m.id == picked.id && (!m.id.is_empty() || m.points == picked.points))
+            .min_by_key(|m| (m.page, m.index) != (picked.page, picked.index))
+            .cloned();
+        self.pick(found);
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -406,7 +432,10 @@ impl<'a> MeasureTool<'a> {
         let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
             match self.doc.measurement_reading(page, self.tool.kind(), &points, scale) {
-                Ok(reading) => self.view.reading = Some(reading),
+                Ok(reading) => {
+                    self.view.reading = Some(reading);
+                    self.view.picked = None;
+                }
                 Err(e) => self.view.error = Some(e),
             }
         }
@@ -644,6 +673,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
         state.listing = Some((doc.edit_generation(), doc.measurements()));
+        state.refresh_picked();
     }
     if state.seeded_page != Some(page) {
         state.seeded_page = Some(page);
@@ -801,7 +831,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
                 {
-                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
+                    select = Some(m.clone());
                 }
             }
         }
@@ -840,11 +870,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Err(e) => state.error = Some(e.to_string()),
         }
     }
-    if let Some((page, annotation, reading, scale)) = select {
-        app.views[index].go_to_page(page);
-        app.views[index].session.comments.select_only((page, annotation));
-        app.views[index].session.measure.reading = Some(reading);
-        app.views[index].session.measure.scale = Some(scale);
+    if let Some(measurement) = select {
+        app.views[index].go_to_page(measurement.page);
+        app.views[index].session.comments.select_only((measurement.page, measurement.index));
+        app.views[index].session.measure.pick(Some(measurement));
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
