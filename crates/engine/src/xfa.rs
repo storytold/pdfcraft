@@ -582,7 +582,7 @@ struct FocusRequest {
     /// The object, as the rows are now. `None`: it was removed.
     som: Option<String>,
     /// The object, as the rows were when last written. `None`: a script named it by its place after
-    /// removals not written yet, so it can't be told which it is without them.
+    /// rows were added or removed and not written yet, so it can't be told which it is without that.
     written: Option<String>,
 }
 
@@ -1199,7 +1199,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::OpenAttachment { name, open } => self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open }),
                 XfaEffect::ShowPanel(p) => self.run.out.requests.push(Request::ShowPanel(*p)),
                 XfaEffect::SetFocus(som) => {
-                    let written = self.pending_removals.is_empty().then(|| som.clone());
+                    let written = (self.changes.rows == self.written.rows).then(|| som.clone());
                     self.focus_requests.push(FocusRequest { at: self.run.out.requests.len(), som: Some(som.clone()), written });
                     self.run.out.requests.push(Request::Focus(String::new()));
                 }
@@ -2186,6 +2186,31 @@ mod tests {
             assert_eq!(refused, merge_work != pdfcraft_xfa::MAX_MERGE_WORK, "{:?}", out.errors);
             assert_eq!(data_at(&doc, grand).as_deref() == Some("3"), !refused, "{:?}", data_at(&doc, grand));
         }
+    }
+
+    /// A row the refused changes added goes with them, and so does a focus asked for in it: another
+    /// row added in its place later in the event doesn't get it.
+    #[test]
+    fn focus_asked_for_in_a_refused_new_row_goes_to_no_later_row() {
+        let laid_out = laid_out_rows(
+            r#"table._row.addInstance(1); xfa.host.setFocus("form[0].page1[0].table[0].row[3].item[0]"); table._row.removeInstance(0);"#,
+        );
+        let tpl = pdfcraft_xfa::template_of(&laid_out).unwrap();
+        let mut doc = laid_out.clone();
+        let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+        let mut run = test_run(&mut out, &mut gone);
+        let mut r = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+        for (button, room) in [("removeRow", 0), ("addRow", r.merge_work)] {
+            r.merge_work = room;
+            for ev in r.events_of(&format!("form[0].page1[0].{button}[0]"), "click") {
+                r.run(&ev, "").unwrap();
+            }
+        }
+        r.finish().unwrap();
+        assert!(out.errors.iter().any(|e| e.contains("not kept")), "{:?}", out.errors);
+        let last = "form[0].page1[0].table[0].row[3].item[0]";
+        assert!(pdfcraft_xfa::fields_by_som(&doc).contains_key(last), "the later row is there");
+        assert!(!out.requests.iter().any(|r| matches!(r, Request::FocusField { .. })), "{:?}", out.requests);
     }
 
     /// `resetData` writes the fields at once: a refusal later in the event puts them back.
