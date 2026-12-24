@@ -520,9 +520,12 @@ fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         &stripped[..]
     };
     let transform = adobe_transform(data);
+    // The decoder reads its frame's size before it allocates: one larger than the dictionary says stops there.
     let mut limits = craft_jpeg::Limits::default();
-    limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
+    limits.max_pixels = (w as u64).checked_mul(h as u64)?;
     let decoded = craft_jpeg::decode(data, &limits, transform).ok()?;
+    #[cfg(test)]
+    JPEGS_DECODED.with(|n| n.set(n.get() + 1));
     if decoded.width as usize != w || decoded.height as usize != h || decoded.components != 4 {
         return None;
     }

@@ -3354,6 +3354,28 @@ fn a_cmyk_jpeg_flooded_with_extended_xmp_is_exported_in_its_colours() {
     assert_eq!(exported_rgba(&doc).0, "png");
 }
 
+/// A CMYK JPEG whose frame is larger than its dictionary says is refused from its header, also when it
+/// is read to be copied. One of the right size is decoded, stray bytes between its segments included.
+#[test]
+fn a_cmyk_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
+    let jpeg = flat_four_component_jpeg([0, 255, 255, 255], 0);
+    let (adobe, rest) = jpeg.split_at(18);
+    let stray = [adobe, &[0xFF, 0x00], rest].concat();
+    let copied = |side: i64, data: &[u8]| {
+        let mut d = image_dict(side, side, "DeviceCMYK", 8);
+        d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        d.set(b"Decode".to_vec(), decode_array(&[1., 0., 1., 0., 1., 0., 1., 0.]));
+        let mut doc = Document::new_empty();
+        let image = doc.add(Object::Stream(Stream::from_raw(d, data.to_vec())));
+        crate::extract::JPEGS_DECODED.with(|n| n.set(0));
+        let (ext, _) = crate::image_file_as_drawn(&doc, image).unwrap();
+        (ext, crate::extract::JPEGS_DECODED.with(std::cell::Cell::get))
+    };
+    assert_eq!(copied(8, &jpeg), ("png", 1));
+    assert_eq!(copied(8, &stray), ("png", 1));
+    assert_eq!(copied(1, &jpeg), ("jpg", 0));
+}
+
 /// Stripping leaves everything but the Extended XMP chunks, byte for byte.
 #[test]
 fn stripping_extended_xmp_leaves_the_rest_of_the_jpeg() {
