@@ -3,6 +3,11 @@ use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
+/// Inventory and pre-edit reads must distinguish an unreadable page from an empty one.
+pub(crate) fn checked_text_read<T>(page: usize, read: std::result::Result<T, String>) -> Result<T> {
+    read.map_err(|_| ToolError::Failed(format!("Could not read editable text on page {}.", page + 1)))
+}
+
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
@@ -211,7 +216,7 @@ impl Automation {
         page: usize,
         blocks: std::result::Result<Vec<TextBlock>, String>,
     ) -> Result<Vec<TextBlock>> {
-        let blocks = blocks.map_err(|_| ToolError::Failed(format!("Could not read editable text on page {}.", page + 1)))?;
+        let blocks = checked_text_read(page, blocks)?;
         if self.listed.len() >= Self::MAX_LISTINGS && !self.listed.contains_key(&(doc, page)) {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
@@ -1094,6 +1099,13 @@ impl Automation {
 #[cfg(test)]
 mod paragraph_listing_tests {
     use super::*;
+
+    #[test]
+    fn checked_line_read_distinguishes_refusal_and_blank() {
+        let failed = checked_text_read::<Vec<pdfcraft_engine::TextLine>>(1, Err("reader refused".into()));
+        assert!(matches!(failed, Err(ToolError::Failed(message)) if message == "Could not read editable text on page 2."));
+        assert!(checked_text_read::<Vec<pdfcraft_engine::TextLine>>(1, Ok(Vec::new())).unwrap().is_empty());
+    }
 
     #[test]
     fn unreadable_paragraph_page_does_not_record_an_empty_listing() {

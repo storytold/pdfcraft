@@ -3461,6 +3461,7 @@ fn protecting_through_tools() {
         ("text_extract", json!({ "doc": re })),
         ("text_extract", json!({ "doc": re, "format": "html" })),
         ("text_word_count", json!({ "doc": re })),
+        ("text_lines", json!({ "doc": re, "page": 1 })),
         ("text_paragraphs", json!({ "doc": re, "page": 1 })),
         ("doc_export_text", json!({ "doc": re, "path": "out.txt" })),
         ("doc_export_images", json!({ "doc": re, "folder": "pages" })),
@@ -5450,6 +5451,20 @@ fn replacing_text_through_tools() {
     assert_eq!(page_text(&mut a, doc), ["1", "Sheet 2", "3"]);
     assert!(matches!(a.call("text_replace", &json!({ "doc": doc, "find": "x" })), Err(ToolError::InvalidArgs(_))), "replace is required");
     assert!(matches!(a.call("text_replace", &json!({ "doc": doc, "find": "x", "replace": "y", "pages": [9] })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn blank_page_is_a_successful_empty_text_inventory_and_edits_are_refused() {
+    let dir = workdir("blank-text-inventory");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({"from": "blank", "width": 300, "height": 400}))["doc"].as_u64().unwrap();
+    let line_args = json!({"doc": doc, "page": 1});
+    assert_eq!(ok(&mut a, "text_lines", line_args.clone()), json!({"page": 1, "count": 0, "lines": []}));
+    assert_eq!(ok(&mut a, "text_paragraphs", line_args.clone()), json!({"page": 1, "count": 0, "paragraphs": []}));
+    let refused = a.call("text_edit", &json!({"doc": doc, "page": 1, "line": 1, "text": "No such line"}));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(message)) if message.contains("0 lines")));
+    assert_eq!(ok(&mut a, "text_lines", line_args)["count"], 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
