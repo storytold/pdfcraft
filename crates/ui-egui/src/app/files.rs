@@ -1263,6 +1263,10 @@ impl PdfCraftApp {
             self.attachment_zones.remove(&id);
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
+            // The overlay's renderer holds both files.
+            if let Some(ov) = self.compare.as_mut().filter(|c| c.old == id || c.new == id).and_then(|c| c.overlay.as_mut()) {
+                ov.release();
+            }
             self.session.close(id);
         }
         self.active = match self.active {

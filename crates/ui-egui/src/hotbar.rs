@@ -44,6 +44,9 @@ pub(crate) struct Hotbar {
     /// The width offered by the dock for laying out the toolbar on the last pass.
     #[serde(skip)]
     pub(crate) layout_width: Option<f32>,
+    /// Where the toolbar was last drawn, and in which pass (see [`Self::shown_rect`]).
+    #[serde(skip)]
+    pub(crate) drawn: Option<(egui::Rect, u64)>,
     /// The commands the user put on the toolbar, in order.
     pub tools: Vec<String>,
     /// The tool each slot showed last.
@@ -61,6 +64,11 @@ pub(crate) struct Hotbar {
 }
 
 impl Hotbar {
+    /// Where the toolbar stands on screen, docked or floating; `None` while it isn't shown.
+    pub(crate) fn shown_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        self.drawn.filter(|(_, pass)| ctx.cumulative_pass_nr().saturating_sub(*pass) <= 1).map(|(rect, _)| rect)
+    }
+
     /// Drops tool ids the command registry no longer has, and duplicates.
     pub fn normalize(&mut self) {
         let mut seen = std::collections::HashSet::new();

@@ -74,7 +74,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
                 }
                 result.edit = edit;
             }
-            RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
+            RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, &app.session, id),
             RightPanel::Properties => {
                 let picked = view.session.objects.single_image().map(|(page, index)| crate::edit_text_ui::ImageSelection::at(page, index));
                 let selection = view.session.image_selection.as_ref().or(picked.as_ref());
