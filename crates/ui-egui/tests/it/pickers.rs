@@ -599,7 +599,13 @@ fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_fol
         h.answer(Picked::Paths(vec!["/out".into()]));
         assert!(h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
         assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
-        assert!(support::shown_notice(&h).is_some(), "the user is told");
+        // "Wrote 1 file" and, if the text is refused, the refusal come before the message about
+        // the pages, so the newest card alone doesn't show that all of them are there.
+        let notices = support::shown_notices(&h);
+        let kept = |n: &&String| n.contains("extracted but not deleted");
+        assert_eq!(notices.iter().filter(kept).count(), 1, "the user is told the pages are kept: {notices:?}");
+        let others = notices.iter().filter(|n| !n.contains("Wrote 1 file") && !kept(n)).count();
+        assert_eq!(others, usize::from(refused), "the refusal is shown when the text is refused, and only then: {notices:?}");
         if refused {
             let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
             assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
