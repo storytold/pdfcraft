@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The version each dictionary key and name value was introduced in, from ISO 32000-2's
 //! "PDF 1.x" and "PDF 2.0" markings in its key tables.
 //!
