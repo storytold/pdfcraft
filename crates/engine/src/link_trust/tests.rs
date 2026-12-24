@@ -104,7 +104,36 @@ fn the_text_form_round_trips_and_skips_what_it_cannot_read() {
 
 #[test]
 fn reading_stops_at_the_size_cap_on_a_character_boundary() {
-    let text = format!("web_site = allow a.example\n{}", "\u{e9}".repeat(MAX_TEXT_BYTES));
+    let text = format!("web_site = allow a.example\n{}\nweb_site = allow late.example\n", "\u{e9}".repeat(MAX_TEXT_BYTES));
     let (t, _) = LinkTrust::from_text(&text);
     assert_eq!(t.sites().len(), 1);
+}
+
+#[test]
+fn a_full_policy_of_the_longest_hosts_reads_back_whole() {
+    let mut t = LinkTrust { mode: WebLinkMode::Ask, ..LinkTrust::default() };
+    for i in 0..MAX_SITES {
+        let host = format!("{i:03}{}.example", "a".repeat(MAX_SITE_HOST - 11));
+        assert_eq!(host.len(), MAX_SITE_HOST);
+        assert!(t.remember_site(&host, i % 2 == 0));
+    }
+    let text = t.to_text();
+    assert!(text.len() <= MAX_TEXT_BYTES, "{} bytes", text.len());
+    assert_eq!(LinkTrust::from_text(&text), (t, 0));
+}
+
+#[test]
+fn a_line_the_cap_cuts_through_is_not_read_as_a_shorter_host() {
+    let filler = "# x\n".repeat(MAX_TEXT_BYTES / 4 - 7);
+    let text = format!("{filler}web_site = allow cut.example.org\n");
+    assert!(filler.len() + 17 < MAX_TEXT_BYTES && text.len() > MAX_TEXT_BYTES, "the cap falls inside the host");
+    let (t, _) = LinkTrust::from_text(&text);
+    assert!(t.sites().is_empty(), "{:?}", t.sites());
+}
+
+#[test]
+fn a_port_after_a_bracketed_host_is_not_a_host() {
+    assert_eq!(site_key("[::1]").as_deref(), Some("[::1]"));
+    assert_eq!(site_key("[::1]:8443"), None);
+    assert!(!LinkTrust::default().remember_site("[::1]:8443", true));
 }

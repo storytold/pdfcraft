@@ -15,8 +15,9 @@ pub const MAX_SITES: usize = 256;
 /// The longest host a site answer may name (DNS: 253 characters).
 pub const MAX_SITE_HOST: usize = 253;
 
-/// The most text [`LinkTrust::from_text`] reads.
-pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+/// The most text [`LinkTrust::from_text`] reads: room for [`MAX_SITES`] answers of the longest host
+/// (`web_site = allow `, the host, a newline) and the mode line.
+pub const MAX_TEXT_BYTES: usize = MAX_SITES * (MAX_SITE_HOST + 18) + 64;
 
 /// What a link does before any site answer is looked at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,7 +100,8 @@ pub fn site_key(host: &str) -> Option<String> {
     let host = host.trim();
     let bracketed = host.starts_with('[');
     let bad = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '@') || (!bracketed && c == ':');
-    if host.is_empty() || host.len() > MAX_SITE_HOST || host.chars().any(bad) {
+    // A bracketed host ends at its bracket: a port after it is no part of a host.
+    if host.is_empty() || host.len() > MAX_SITE_HOST || host.chars().any(bad) || (bracketed && !host.ends_with(']')) {
         return None;
     }
     let shown = display_host(&format!("https://{host}/"))?;
@@ -185,12 +187,16 @@ impl LinkTrust {
     }
 
     /// Read [`Self::to_text`]'s form. Lines it does not understand are skipped and counted; reading
-    /// stops at [`MAX_TEXT_BYTES`].
+    /// stops at [`MAX_TEXT_BYTES`], and a line it cuts through is not read.
     pub fn from_text(text: &str) -> (Self, usize) {
         let mut trust = Self::default();
         let mut skipped = 0;
         let end = (0..=text.len().min(MAX_TEXT_BYTES)).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
-        for line in text.get(..end).unwrap_or_default().lines() {
+        let mut read = text.get(..end).unwrap_or_default();
+        if end < text.len() && !text.get(end..).is_some_and(|rest| rest.starts_with('\n') || rest.starts_with("\r\n")) {
+            read = read.rfind('\n').and_then(|i| read.get(..=i)).unwrap_or_default();
+        }
+        for line in read.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
