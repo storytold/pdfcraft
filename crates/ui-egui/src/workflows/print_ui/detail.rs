@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Match printer resolution: the printer's resolution read off the UI thread, and the part of the sheet in the preview
 //! window's view drawn finer, page by page, for the window to show over its preview.
 
