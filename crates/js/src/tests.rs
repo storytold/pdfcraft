@@ -3185,7 +3185,7 @@ mod runtime_highlight {
     }
 
     /// `xfa.host.calculationsEnabled` reads the form's setting and what the script last set, and
-    /// the outcome says how the script left it, only when that is a change. XFA writes a boolean
+    /// the outcome says how the script left it, once it turned them on or off. XFA writes a boolean
     /// as 0 or 1, so the text "0" turns the calculations off too.
     #[test]
     fn xfa_calculations_enabled_reads_the_setting_and_reports_a_change() {
@@ -3196,7 +3196,7 @@ mod runtime_highlight {
             (XfaDoc::default(), "", "true", None),
             (XfaDoc::default(), "xfa.host.calculationsEnabled = false;", "false", Some(false)),
             (XfaDoc::default(), "xfa.host.calculationsEnabled = '0';", "false", Some(false)),
-            (XfaDoc::default(), "xfa.host.calculationsEnabled = 0; xfa.host.calculationsEnabled = 1;", "true", None),
+            (XfaDoc::default(), "xfa.host.calculationsEnabled = 0; xfa.host.calculationsEnabled = 1;", "true", Some(true)),
             (paused.clone(), "", "false", None),
             (paused, "xfa.host.calculationsEnabled = '1';", "true", Some(true)),
         ] {

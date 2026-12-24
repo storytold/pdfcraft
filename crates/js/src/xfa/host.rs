@@ -114,6 +114,8 @@ pub(crate) struct XHost {
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
+    /// What the script last turned the calculations to ([`super::XfaOutcome::calculations_enabled`]).
+    pub(crate) calculations_enabled: Option<bool>,
 }
 
 impl XHost {
@@ -159,6 +161,7 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+            calculations_enabled: None,
         }
     }
 
@@ -204,10 +207,12 @@ impl XHost {
         }
     }
 
-    /// Whether the script left the calculations on or off, when `doc`, which it started from, had
-    /// them the other way ([`super::XfaOutcome::calculations_enabled`]).
-    pub(crate) fn calculations_changed(&self, doc: &XfaDoc) -> Option<bool> {
-        (self.doc.calculations_paused != doc.calculations_paused).then_some(!self.doc.calculations_paused)
+    /// `xfa.host.calculationsEnabled = on`.
+    pub(crate) fn set_calculations(&mut self, on: bool) {
+        if self.doc.calculations_paused == on {
+            self.doc.calculations_paused = !on;
+            self.calculations_enabled = Some(on);
+        }
     }
 
     /// Record an effect: values, presence and access set again on the same object replace the

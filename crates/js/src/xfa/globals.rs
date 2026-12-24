@@ -59,7 +59,7 @@ fn set_calculations_enabled(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         Some(t) => !matches!(t.to_std_string_lossy().trim(), "" | "0" | "false"),
         None => v.to_boolean(),
     };
-    host(ctx)?.borrow_mut().doc.calculations_paused = !on;
+    host(ctx)?.borrow_mut().set_calculations(on);
     Ok(JsValue::undefined())
 }
 

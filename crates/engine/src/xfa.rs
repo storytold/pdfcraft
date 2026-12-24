@@ -133,6 +133,27 @@ impl Changes {
     }
 }
 
+/// Whether an open form's calculations are paused, or owed since a pause.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Calculations {
+    /// A script turned them off (`xfa.host.calculationsEnabled`): none run until one turns them on.
+    pub paused: bool,
+    /// They were turned on again and have not all run since: the next event with scripts runs them.
+    pub owed: bool,
+    /// A script of the edit being made turned them on or off.
+    pub set: bool,
+}
+
+impl Calculations {
+    /// What the document holds after an edit that ended with `self`, when it holds `now`. They
+    /// differ when another script turned the calculations on or off while the edit waited (a click
+    /// asking a question): that stays, unless the edit set them too. What the edit changed while
+    /// they were off is then owed.
+    pub fn over(self, now: Self) -> Self {
+        if self.set || self.paused == now.paused { self } else { Calculations { owed: !now.paused, ..now } }
+    }
+}
+
 /// What a run of the form's scripts shares with the edit around it.
 pub(crate) struct XfaRun<'a> {
     pub page_count: usize,
@@ -143,9 +164,8 @@ pub(crate) struct XfaRun<'a> {
     pub ran_away: bool,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
     pub highlight: bool,
-    /// A script turned the form's calculations off (`xfa.host.calculationsEnabled`), in this
-    /// event or an earlier one: none run until a script turns them on again.
-    pub calculations_paused: bool,
+    /// Whether the form's calculations are paused or owed, from earlier events and after this one.
+    pub calculations: Calculations,
     /// What every time limit of the scripts is multiplied by (the event's budget, the engine's
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
@@ -629,9 +649,8 @@ struct Runner<'a, 'b> {
     /// it): while layout:ready scripts run, a value written to one is dropped, so each page keeps
     /// the number the layout gave it.
     numbered: HashSet<String>,
-    /// Every calculation is owed: a script turned them on again after a pause, or asked for them
-    /// (`recalculate`) during one.
-    calculations_owed: bool,
+    /// A script asked for the calculations (`recalculate`) while they were paused: they run once.
+    calculations_asked: bool,
     /// A field embedded in rich text (a floating field) took a new value since the form was
     /// last laid out: the text that shows it is laid out again when the event ends.
     embedded_changed: bool,
@@ -674,7 +693,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
-            calculations_owed: false,
+            calculations_asked: false,
             embedded_changed: false,
         }
     }
@@ -693,7 +712,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             page: 0,
             page_count: self.run.page_count,
             highlight: self.run.highlight,
-            calculations_paused: self.run.calculations_paused,
+            calculations_paused: self.run.calculations.paused,
         };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
@@ -1157,17 +1176,22 @@ impl<'a, 'b> Runner<'a, 'b> {
                 // Every calculation runs after the event's scripts anyway, unless they are paused:
                 // asking for them by name runs them once even so. A calculation can't ask for
                 // itself.
-                XfaEffect::Recalculate => self.calculations_owed |= self.run.calculations_paused && ev.activity != "calculate",
+                XfaEffect::Recalculate => self.calculations_asked |= self.run.calculations.paused && ev.activity != "calculate",
                 XfaEffect::Relayout => relayout = true,
             }
         }
         Ok(relayout)
     }
 
+    /// No more scripts run in this event.
+    fn out_of_budget(&self) -> bool {
+        self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away
+    }
+
     /// Run one event script against the form as it is now. `None`: it was skipped because
     /// the event's budget is spent, or its target is absent or inactive.
     fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
-        if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
+        if self.out_of_budget() {
             self.skipped += 1;
             return Ok(None);
         }
@@ -1224,8 +1248,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.error(format!("{} ({}): {e}", ev.som, ev.activity));
         }
         if let Some(on) = o.calculations_enabled {
-            self.calculations_owed |= on;
-            self.run.calculations_paused = !on;
+            // Turned on by a calculation, they are running already: the ones after it follow.
+            let owed = on && (ev.activity != "calculate" || self.run.calculations.owed);
+            self.run.calculations = Calculations { paused: !on, owed, set: true };
             // The session's scripts read the setting it started with, as for the highlight.
             self.session = None;
         }
@@ -1240,17 +1265,19 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Every calculate script, in document order: the field takes the script's result unless
-    /// the script set a value itself. None while a script has them turned off, unless they are
-    /// owed even so ([`Self::calculations_owed`]).
+    /// the script set a value itself. None while a script has them turned off, unless one asked for
+    /// them even so. Those owed after a pause stay owed when the event's limits cut them short.
     fn calculates(&mut self) -> Result<(), String> {
-        let owed = std::mem::take(&mut self.calculations_owed);
-        if self.run.calculations_paused && !owed {
+        let asked = std::mem::take(&mut self.calculations_asked) && self.run.calculations.paused;
+        if self.run.calculations.paused && !asked {
             return Ok(());
         }
+        let owed = std::mem::take(&mut self.run.calculations.owed);
+        let skipped = self.skipped;
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
             // One of them turned the calculations off: the rest wait.
-            if self.run.calculations_paused && !owed {
+            if self.run.calculations.paused && !asked {
                 break;
             }
             let Some(o) = self.run(ev, "")? else { continue };
@@ -1261,6 +1288,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 self.set_value(&ev.som, &result);
             }
         }
+        self.run.calculations.owed |= owed && self.skipped > skipped;
         Ok(())
     }
 
@@ -1334,7 +1362,9 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Run the calculations a script left owed after the event's own round of them (one that runs
     /// last, as on layout:ready, or an event with no such round).
     fn owed_calculations(&mut self) -> Result<(), String> {
-        if self.calculations_owed { self.calculates() } else { Ok(()) }
+        // Cut short in this event already, and reported: they wait for the next one.
+        let cut_short = self.skipped > 0 && self.out_of_budget();
+        if self.calculations_asked || (self.run.calculations.owed && !cut_short) { self.calculates() } else { Ok(()) }
     }
 
     /// End the event: run the calculations still owed, lay the form out if a capped relayout is
@@ -1754,7 +1784,7 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     for ev in events {
         r.run(&ev, &value)?;
     }
-    if !r.changes.is_empty() || r.calculations_owed {
+    if !r.changes.is_empty() || r.calculations_asked || r.run.calculations.owed {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
         r.calculates()?;
@@ -1967,6 +1997,48 @@ mod tests {
             assert!(Arc::ptr_eq(&x.props, &y.props) && Arc::ptr_eq(&x.props, &z.props));
         }
         assert_eq!(a.children[0].props.elements[1].children[1].children[0].attrs, [("value".to_string(), "1,2,3".to_string())]);
+    }
+
+    /// Turning the calculations on again owes every one of them: when the event's limits cut that
+    /// short, the next event with scripts runs them, though it changes nothing itself.
+    #[test]
+    fn calculations_cut_short_after_a_pause_run_in_the_next_event() {
+        let xdp = pdfcraft_xfa::fixtures::scripted_template()
+            .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, "qty.rawValue = 3; xfa.host.calculationsEnabled = true;")
+            .replace(r#"<event activity="change">"#, r#"<event activity="enter"><script contentType="application/x-javascript">var nothing = 1;</script></event><event activity="change">"#);
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&xdp))).unwrap();
+        crate::xfa_layout(&mut doc).unwrap();
+        let tpl = pdfcraft_xfa::template_of(&doc).unwrap();
+        let total = |doc: &pdfcraft_cos::Document| {
+            pdfcraft_xfa::data_of(doc)
+                .and_then(|d| d.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].total[0]")).map(str::to_owned))
+                .unwrap_or_default()
+        };
+        let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+        let mut run = XfaRun {
+            page_count: 1,
+            out: &mut out,
+            datasets: None,
+            ran_away: false,
+            highlight: false,
+            calculations: Calculations { paused: true, ..Default::default() },
+            time_scale: 10,
+            answers: Default::default(),
+            relaid: false,
+            instances_removed: &mut gone,
+        };
+        let mut r = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+        for ev in r.events_of("form[0].page1[0].hello[0]", "click") {
+            r.run(&ev, "").unwrap();
+        }
+        r.runs = MAX_SCRIPTS_PER_EVENT;
+        r.calculates().unwrap();
+        r.finish().unwrap();
+        assert!(run.out.errors.iter().any(|e| e.contains("skipped")), "{:?}", run.out.errors);
+        assert_eq!(total(&doc), "", "none ran");
+        on_focus(&mut doc, &tpl, "form[0].page1[0].more[0]", "enter", &mut run).unwrap();
+        assert_eq!(total(&doc), "15");
+        assert!(!run.calculations.owed, "and once is enough");
     }
 
     /// A form's copies of its property trees are its own: kept for its later snapshots, and

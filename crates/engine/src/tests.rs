@@ -8939,7 +8939,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         datasets: None,
         ran_away: true,
         highlight: false,
-        calculations_paused: false,
+        calculations: Default::default(),
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
@@ -8954,7 +8954,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         datasets: None,
         ran_away: false,
         highlight: false,
-        calculations_paused: false,
+        calculations: Default::default(),
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
@@ -14483,6 +14483,10 @@ fn a_later_xfa_edit_in_a_batch_reads_the_highlight_an_earlier_one_set() {
 /// A form with `qty`, `total` (which a calculation makes twice `qty`), a `seen` field and a button
 /// for each of `buttons` (name, script type, click script). `init` is the form's initialize script.
 fn paused_calculations_form(init: &str, buttons: &[(&str, &str, &str)]) -> Arc<Vec<u8>> {
+    Arc::new(pdfcraft_xfa::fixtures::shell(&paused_calculations_xdp(init, buttons)))
+}
+
+fn paused_calculations_xdp(init: &str, buttons: &[(&str, &str, &str)]) -> String {
     let buttons: String = buttons
         .iter()
         .map(|(name, kind, script)| {
@@ -14491,7 +14495,7 @@ fn paused_calculations_form(init: &str, buttons: &[(&str, &str, &str)]) -> Arc<V
             )
         })
         .collect();
-    Arc::new(pdfcraft_xfa::fixtures::shell(&format!(
+    format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -14506,7 +14510,7 @@ fn paused_calculations_form(init: &str, buttons: &[(&str, &str, &str)]) -> Arc<V
 </template>
 </xdp:xdp>
 "##
-    )))
+    )
 }
 
 /// `xfa.host.calculationsEnabled = false` stops the calculate scripts for the events that follow,
@@ -14566,6 +14570,103 @@ fn xfa_calculations_off_from_opening_run_when_a_script_asks() {
     assert_eq!(field_text(&s, id, "total"), "8", "asked for by name");
     type_qty(&mut s, "5");
     assert_eq!(field_text(&s, id, "total"), "8", "and off again after that");
+}
+
+/// A calculation that turns them off stops the ones after it, also when they run because a script
+/// has just turned them on. When a script asks for them by name during a pause, they all run.
+#[test]
+fn an_xfa_calculation_that_pauses_them_stops_the_rest_of_a_catch_up() {
+    let js = "javascript";
+    let brake = r#"<field name="brake" w="1in" h="0.3in"><ui><numericEdit/></ui></field><field name="stop" w="1in" h="0.3in"><ui><numericEdit/></ui><calculate><script contentType="application/x-javascript">if (brake.rawValue == 1) xfa.host.calculationsEnabled = false; qty.rawValue</script></calculate></field><field name="total""#;
+    let buttons = [
+        ("off", js, "xfa.host.calculationsEnabled = false;"),
+        ("on", js, "xfa.host.calculationsEnabled = true;"),
+        ("work", js, "xfa.form.recalculate(1);"),
+    ];
+    let xdp = paused_calculations_xdp("", &buttons).replace(r#"<field name="total""#, brake);
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let click = |s: &mut Session, name: &str| assert_eq!(s.run_javascript(id, "", Some(name)).unwrap().error, None, "{name}");
+    let set =
+        |s: &mut Session, name: &str, v: &str| s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(v.into()) }).unwrap();
+    set(&mut s, "qty", "3");
+    click(&mut s, "off");
+    set(&mut s, "brake", "1");
+    set(&mut s, "qty", "4");
+    click(&mut s, "on");
+    assert_eq!(field_text(&s, id, "stop"), "4", "the catch-up began");
+    assert_eq!(field_text(&s, id, "total"), "6", "and stopped there");
+    click(&mut s, "work");
+    assert_eq!(field_text(&s, id, "total"), "8", "asked for by name, they all run");
+}
+
+/// A layout:ready script that turns the calculations off, changes a field and turns them on again
+/// has the values that depend on it brought up to date, though the setting ends as it began.
+#[test]
+fn xfa_calculations_catch_up_after_a_pause_within_one_script() {
+    let ready = r#"<event activity="ready" ref="$layout"><script contentType="application/x-javascript">xfa.host.calculationsEnabled = false; qty.rawValue = Number(qty.rawValue) + 1; xfa.host.calculationsEnabled = true;</script></event><field name="qty""#;
+    let xdp = paused_calculations_xdp("", &[("again", "javascript", "xfa.layout.relayout();")]).replace(r#"<field name="qty""#, ready);
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let number = |s: &Session, name: &str| field_text(s, id, name).parse::<f64>().unwrap();
+    let before = number(&s, "qty");
+    assert_eq!(s.run_javascript(id, "", Some("again")).unwrap().error, None);
+    assert!(number(&s, "qty") > before, "the layout ran the script");
+    assert_eq!(number(&s, "total"), 2.0 * number(&s, "qty"));
+}
+
+/// A click waiting for its message box to be answered doesn't undo a pause another script made
+/// meanwhile, as it leaves the field highlight; and what it changed while they were off is caught
+/// up with when they were turned on meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_waiting_xfa_click_keeps_what_another_script_did_to_the_calculations() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let js = "javascript";
+    let (off, on) = ("xfa.host.calculationsEnabled = false;", "xfa.host.calculationsEnabled = true;");
+    for (first, meanwhile) in [(on, off), (off, on)] {
+        let buttons = [
+            ("ask", js, r#"xfa.host.messageBox("Go on?"); qty.rawValue = 4;"#),
+            ("set", js, first),
+            ("peek", js, "seen.rawValue = String(xfa.host.calculationsEnabled);"),
+        ];
+        let enter = format!(
+            r#"<event activity="enter"><script contentType="application/x-javascript">{meanwhile}</script></event><event activity="exit"><script contentType="application/x-javascript">var nothing = 1;</script></event></field>"#
+        );
+        let xdp = paused_calculations_xdp("", &buttons);
+        let at = xdp.find(r#"<field name="seen""#).unwrap();
+        let xdp = format!("{}{}", &xdp[..at], xdp[at..].replacen("</field>", &enter, 1));
+        let mut s = Session::new();
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+        assert_eq!(s.run_javascript(id, "", Some("set")).unwrap().error, None);
+        let p = s.start_javascript_target(id, "", Some("ask"), None).unwrap();
+        let InteractiveEvent::Prompt(Prompt::Alert(_), reply) = next_event(&p) else { panic!("asks") };
+        s.field_focus(id, "seen", 0, crate::js::FieldFocus::Enter).unwrap();
+        reply.send(None).unwrap();
+        let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+        s.finish_javascript(p, out).unwrap();
+        assert_eq!(field_text(&s, id, "qty"), "4", "{meanwhile}: the click is kept");
+        s.field_focus(id, "seen", 0, crate::js::FieldFocus::Exit).unwrap();
+        assert_eq!(field_text(&s, id, "total"), "8", "{meanwhile}: what the click changed is caught up with");
+        assert_eq!(s.run_javascript(id, "", Some("peek")).unwrap().error, None);
+        assert_eq!(field_text(&s, id, "seen"), (meanwhile == on).to_string());
+    }
+}
+
+/// A pause made by opening scripts whose changes could not be kept goes with them.
+#[test]
+fn a_pause_from_a_failed_opening_is_not_kept() {
+    // A value longer than its field takes can't be written.
+    let xdp = paused_calculations_xdp(r#"xfa.host.calculationsEnabled = false; seen.rawValue = "too long";"#, &[]);
+    let at = xdp.find(r#"<field name="seen""#).unwrap();
+    let xdp = format!("{}{}", &xdp[..at], xdp[at..].replacen("</field>", r#"<value><text maxChars="2"/></value></field>"#, 1));
+    let form = Arc::new(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, form, None).expect("opens");
+    let errors = s.take_js_output(id).errors;
+    assert!(errors.iter().any(|e| e.contains("could not run")), "the opening scripts fail: {errors:?}");
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("3".into()) }).unwrap();
+    assert_eq!(field_text(&s, id, "total"), "6");
 }
 
 /// Field scripts of one edit read the field highlight an earlier one set: `on`'s calculation turns
