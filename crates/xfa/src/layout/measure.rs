@@ -5,6 +5,20 @@ use super::{
     Subform, Ui, Value, data_path, text,
 };
 
+/// A question beside or above/below a group of radio buttons (XFA 3.3 pp. 643–645).
+pub(super) struct GroupCaption<'a> {
+    pub cap: &'a crate::model::Caption,
+    pub style: Ctx,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl GroupCaption<'_> {
+    pub fn beside(&self) -> bool {
+        matches!(self.cap.placement, Placement::Left | Placement::Right)
+    }
+}
+
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
 /// its place in the packed container's box.
 pub(super) type Packed = (Vec<(usize, usize)>, Rect);
@@ -69,7 +83,18 @@ impl Layouter<'_> {
             None => match node {
                 Node::Subform(_) | Node::ExclGroup(_) | Node::Area(_) => {
                     let inner = (avail_w - c.margin.horizontal()).max(1.0);
-                    (self.content_width(node, inner, ctx, depth) + c.margin.horizontal()).min(avail_w)
+                    let content = self.content_width(node, inner, ctx, depth);
+                    let width = match node {
+                        Node::ExclGroup(g) if let Some(q) = self.group_caption(g, inner, ctx, outer_para) => {
+                            if q.beside() {
+                                content + q.width
+                            } else {
+                                content.max(q.width)
+                            }
+                        }
+                        _ => content,
+                    };
+                    (width + c.margin.horizontal()).min(avail_w)
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
@@ -123,7 +148,11 @@ impl Layouter<'_> {
         match node {
             Node::Draw(d) => self.value_height(&d.value, inner_w, ctx),
             Node::Field(f) => self.field_height(f, inner_w, ctx, outer_para),
-            Node::ExclGroup(g) => self.group_height(g, inner_w, ctx, depth),
+            Node::ExclGroup(g) => match self.group_caption(g, inner_w, ctx, outer_para) {
+                Some(q) if q.beside() => self.group_height(g, (inner_w - q.width).max(0.0), ctx, depth).max(q.height),
+                Some(q) => self.group_height(g, inner_w, ctx, depth) + q.height,
+                None => self.group_height(g, inner_w, ctx, depth),
+            },
             Node::Area(a) => self.positioned_height(&a.children, inner_w, ctx, depth),
             Node::Subform(s) => match s.layout {
                 Layout::Positioned => self.positioned_height(&s.children, inner_w, ctx, depth),
@@ -357,6 +386,29 @@ impl Layouter<'_> {
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
         text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+    }
+
+    /// Measure the question in the group's font and the surrounding paragraph.
+    /// An invisible label still takes space, while a hidden label takes none.
+    pub(super) fn group_caption<'a>(&self, g: &'a ExclGroup, w: f64, ctx: &Ctx, outer_para: &Para) -> Option<GroupCaption<'a>> {
+        let cap = g.caption.as_ref()?;
+        if !cap.presence.occupies()
+            || (cap.value.is_empty() && cap.reserve.is_none())
+            || cap.placement == Placement::Inline
+            || !matches!(cap.value, Value::Text(_) | Value::Rich(_) | Value::Empty)
+        {
+            return None;
+        }
+        let style = Ctx { font: ctx.font.apply(&cap.font), para: outer_para.apply(&cap.para), som: ctx.som.clone() };
+        let natural = || self.natural_width(&cap.value, &style.font, &style.para).map_or(0.0, |t| t + 2.0);
+        let (width, height) = match cap.placement {
+            Placement::Top | Placement::Bottom => (natural().min(w), cap.reserve.unwrap_or_else(|| self.value_height(&cap.value, w, &style))),
+            _ => {
+                let width = cap.reserve.unwrap_or_else(natural).min(w);
+                (width, self.value_height(&cap.value, width.max(1.0), &style))
+            }
+        };
+        Some(GroupCaption { cap, style, width, height })
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked

@@ -224,6 +224,7 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
 {}{}{}
 <draw w="2in" h="0.3in"><value>{}</value></draw>
 <field name="f" w="2in" h="0.3in"><ui><textEdit/></ui><caption><value>{}</value></caption><value>{}</value></field>
+<exclGroup name="pick"><caption><value>{}</value></caption></exclGroup>
 </subform></subform></template>"#,
         ready("sheet", "this.rawValue = xfa.layout.sheet(this) + 1"),
         ready("sheets", "this.rawValue = xfa.layout.sheetCount()"),
@@ -231,9 +232,10 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
         rich("inDraw"),
         rich("inCaption"),
         rich("inValue"),
+        rich("inGroup"),
     );
     let (tpl, _) = parse(&tpl).unwrap();
-    assert_eq!(tpl.embedded.iter().map(String::as_str).collect::<Vec<_>>(), ["inCaption", "inDraw", "inValue"]);
+    assert_eq!(tpl.embedded.iter().map(String::as_str).collect::<Vec<_>>(), ["inCaption", "inDraw", "inGroup", "inValue"]);
     assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
 }
 
@@ -4198,6 +4200,61 @@ fn a_radio_button_sits_where_a_check_box_would() {
         let fx = 36.0 + i as f64 * 1.6 * 72.0;
         assert!((w.rect.x - fx - x * 72.0).abs() < 0.01, "{name}: box x {} in, expected {x}", (w.rect.x - fx) / 72.0);
         assert!((w.rect.y - 36.0 - y * 72.0).abs() < 0.01, "{name}: box y {} in, expected {y}", (w.rect.y - 36.0) / 72.0);
+    }
+}
+
+#[test]
+fn radio_group_caption_reserves_space_for_the_question_and_moves_following_content() {
+    let layout = |placement: &str, presence: &str| {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="2in">
+        <caption placement="{placement}" reserve="24pt" presence="{presence}"><value><text>Pick</text></value></caption>
+        <field name="Yes" w="1in" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup><draw w="2in" h="15pt"><value><text>Next</text></value></draw>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let page = &form.pages[0];
+        let button = widgets(page)[0].rect;
+        (button, baseline_of(page, "Pick"), baseline_of(page, "Next").unwrap())
+    };
+    let (base, hidden, after) = layout("top", "hidden");
+    assert_eq!(hidden, None);
+    let (button, label, next) = layout("top", "visible");
+    assert!(label.unwrap() < button.y);
+    assert_eq!(button.y - base.y, 24.0);
+    assert!((next - after - 24.0).abs() < 0.01);
+    assert_eq!(layout("top", "invisible"), (button, None, next));
+    let (below, bottom, following) = layout("bottom", "visible");
+    assert_eq!(below, base);
+    assert!(bottom.unwrap() > below.bottom() && bottom.unwrap() < following);
+    assert_eq!(following, next);
+}
+
+#[test]
+fn radio_group_caption_keeps_a_side_strip_when_the_group_sizes_to_its_choices() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb">
+        <caption placement="{placement}"><value><text>Pick</text></value></caption>
+        <field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let page = &form.pages[0];
+        let button = widgets(page)[0].rect;
+        let label = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(s) if s.text == "Pick" => Some(s),
+                _ => None,
+            })
+            .expect("question text");
+        if placement == "left" {
+            assert!(label.x + label.face.width(&label.text) <= button.x);
+        } else {
+            assert!(label.x >= button.right());
+        }
     }
 }
 
