@@ -41,6 +41,23 @@ fn help_prints_usage_and_exits() {
 }
 
 #[test]
+fn help_describes_direct_launches_on_this_platform() {
+    let out = run(&["--help"], Stdio::piped());
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let option = |flag: &str| text.lines().map(str::trim_start).find(|line| line.starts_with(flag)).unwrap();
+    let window = option("--new-window ");
+    let combine = option("--combine files… ");
+    if cfg!(target_os = "macos") {
+        assert!(window.ends_with("open a new window (the default for direct launches on macOS)"), "{window}");
+        assert!(combine.ends_with("add the files to the Combine files tab in a new window"), "{combine}");
+    } else {
+        assert!(window.contains("instead of passing the files to a running PdfCraft"), "{window}");
+        assert!(combine.contains("of a running PdfCraft if there is one"), "{combine}");
+    }
+}
+
+#[test]
 fn version_prints_the_version_and_exits() {
     let out = run(&["--version"], Stdio::piped());
     assert!(out.status.success(), "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
