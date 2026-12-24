@@ -574,6 +574,7 @@ impl JsRunner {
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
+            word_source: None,
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,
@@ -1225,6 +1226,7 @@ impl Session {
         let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
+        runner.doc.word_source = Some(crate::js::word_source(doc));
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
@@ -1430,6 +1432,49 @@ impl Session {
 /// text around them).
 fn detection_words(text: &pdfcraft_render::PageText, info: &pdfcraft_render::PageInfo) -> Vec<pdfcraft_forms::detect::Word> {
     page_words(text, info).into_iter().map(|(text, rect)| pdfcraft_forms::detect::Word { text, rect }).collect()
+}
+
+/// A script sees only the displayed revision. A structural edit inside a batch
+/// replaces the snapshot, dropping the reader until the new pages are available.
+pub(crate) fn word_source(doc: &crate::Document) -> pdfcraft_js::WordSource {
+    if !doc.allows_copying() {
+        return pdfcraft_js::WordSource::new(|_| Err("this document does not allow copying text".into()));
+    }
+    let bytes = doc.display.clone();
+    let config = doc.config.clone();
+    let pages: Vec<_> = doc.info.pages.iter().map(|p| pdfcraft_render::PageInfo { label: String::new(), ..*p }).collect();
+    pdfcraft_js::WordSource::new(move |page| {
+        let info = pages.get(page).ok_or("page outside the document")?;
+        let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone());
+        let text = renderer.filtered_text(page, Default::default())?;
+        let categories = icu_properties::CodePointMapData::<icu_properties::props::GeneralCategory>::new();
+        let trim = |c: char| c.is_whitespace() || icu_properties::props::GeneralCategoryGroup::Punctuation.contains(categories.get(c));
+        let mut result = Vec::new();
+        let mut i = 0;
+        while let Some(glyph) = text.glyphs.get(i) {
+            if glyph.text.trim().is_empty() {
+                i += 1;
+                continue;
+            }
+            // Bound the extra snapshot even for pages made up of single-letter words.
+            if result.len() >= 100_000 {
+                return Err("too many words on this page for a script".into());
+            }
+            let (_, last) = text.word_at(i).ok_or("missing word")?;
+            let end = &text.glyphs[last];
+            // Glyphs go around the em box starting at the lower left. Text
+            // markup takes the upper edge first, both edges in reading order.
+            let points = [glyph.quad[3], end.quad[2], glyph.quad[0], end.quad[1]];
+            let quad = points.map(|[x, y]| info.view_to_user_f64(x.into(), y.into())).as_flattened().try_into().map_err(|_| "invalid word quad")?;
+            let word = text.text_of(i..last + 1);
+            let left = word.trim_start_matches(trim);
+            let start = word.len() - left.len();
+            let stripped = start..start + left.trim_end_matches(trim).len();
+            result.push(pdfcraft_js::PageWord { text: word, stripped, quad });
+            i = last + 1;
+        }
+        Ok(result)
+    })
 }
 
 /// A page's words in reading order, in user space ([x0, y0, x1, y1]); runs of underscores are
@@ -1844,6 +1889,7 @@ impl Session {
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
         // show them (#169).
+        runner.doc.word_source = Some(crate::js::word_source(doc));
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
@@ -1952,6 +1998,7 @@ impl Session {
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
+        runner.doc.word_source = Some(crate::js::word_source(doc));
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
