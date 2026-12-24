@@ -1098,16 +1098,17 @@ pub(super) fn gap_is_crossed(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: u
             && sc.bbox[1] < bottom + h * 1.1
             && sc.barcode == sp.barcode
             && (sc.cy() - sp.cy()).abs() >= sp.h.min(ss.h) * 0.5
-            && {
-                // Each walk is paid for before it is made: the runs and, for every run, the segment's scripts it is
-                // looked up in, and then the glyphs the sum visits.
-                spend(work, sc.run_count() * (sc.script_count() + 1))
-                    && spend(work, sc.runs().map(Run::len).sum::<usize>())
-                    && sc.covered(glyphs, x0, x1) > (x1 - x0) * 0.5
-            }
+            && pay_for_walk(sc, work)
+            && sc.covered(glyphs, x0, x1) > (x1 - x0) * 0.5
     });
     // A line that crosses the gap is only evidence of a justified line when no line next to the pair shows a gutter.
-    crossed && spend(work, segs.len()) && !gutter_is_shown_empty(segs, p, s, work)
+    crossed && spend(work, segs.len()) && !gutter_is_shown_empty(segs, glyphs, p, s, work)
+}
+
+/// Pays for one [`Seg::covered`] walk of `sc` before it is made: the runs and, for every run, the segment's scripts it
+/// is looked up in, and then the glyphs the sum visits.
+fn pay_for_walk(sc: &Seg, work: &mut usize) -> bool {
+    spend(work, sc.run_count() * (sc.script_count() + 1)) && spend(work, sc.runs().map(Run::len).sum::<usize>())
 }
 
 /// Whether one line above or below the pair `segs[p]`, `segs[s]` (within the same reach as [`gap_is_crossed`]) has text
@@ -1115,9 +1116,10 @@ pub(super) fn gap_is_crossed(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: u
 /// overlaps `p`'s columns, and one starting after it that overlaps `s`'s, on one baseline, with no segment overlapping
 /// the middle half on that baseline. That is a row of two columns; a justified line has its own gap elsewhere, and its
 /// other words cross this one. The evidence has to come from one line: text left of the gap on the line above and text
-/// right of it on the line below show no gutter that either line has. One scan of the segments, which the caller has
-/// paid for, then a sort of the segments that matter, paid for here before it is made.
-fn gutter_is_shown_empty(segs: &[Seg], p: usize, s: usize, work: &mut usize) -> bool {
+/// right of it on the line below show no gutter that either line has. Text is ink, as [`Seg::covered`] counts it: spaces
+/// in the gap leave it empty, and spaces beside it are not text there. One scan of the segments, which the caller has
+/// paid for, then the glyph walks and a sort of the segments that matter, each paid for here before it is made.
+fn gutter_is_shown_empty(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: usize, work: &mut usize) -> bool {
     let (Some(sp), Some(ss)) = (segs.get(p), segs.get(s)) else { return false };
     let (left, right) = (sp.bbox[2], ss.bbox[0]);
     let (x0, x1) = (left + (right - left) * 0.25, right - (right - left) * 0.25);
@@ -1134,14 +1136,24 @@ fn gutter_is_shown_empty(segs: &[Seg], p: usize, s: usize, work: &mut usize) -> 
         {
             continue;
         }
-        let flags = if sc.bbox[0] < x1 && sc.bbox[2] > x0 {
+        // Whether the segment has ink in `from..to`: only what its box reaches is walked, and `None` is a walk that
+        // cannot be paid for, refused as the sort below is (the pair is not joined).
+        let mut inked = |from: f32, to: f32| {
+            if sc.bbox[0] >= to || sc.bbox[2] <= from {
+                return Some(false);
+            }
+            pay_for_walk(sc, work).then(|| sc.covered(glyphs, from, to) > 0.0)
+        };
+        // The middle first: ink there settles it, whatever stands beside it.
+        let Some(across) = inked(x0, x1) else { return true };
+        let flags = if across {
             [false, false, true]
-        } else if sc.bbox[2] <= x0 && sc.bbox[2] > sp.bbox[0] {
-            [true, false, false]
-        } else if sc.bbox[0] >= x1 && sc.bbox[0] < ss.bbox[2] {
-            [false, true, false]
         } else {
-            continue;
+            let (Some(before), Some(after)) = (inked(sp.bbox[0], x0), inked(x1, ss.bbox[2])) else { return true };
+            if !before && !after {
+                continue;
+            }
+            [before, after, false]
         };
         shown.push((sc.bbox[3] - 0.2 * sc.h, flags));
     }

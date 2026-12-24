@@ -2001,6 +2001,36 @@ fn middle_ink_on_a_neighbouring_row_does_not_veto_a_crossing() {
 }
 
 #[test]
+fn spaces_on_a_neighbouring_row_are_not_text_there() {
+    use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
+    // Whether `b` is joined to `a` across 90..130, with the crossing line `c` below and `above` as one row's segments.
+    let joined = |above: &[&[TextGlyph]]| {
+        let mut glyphs = vec![g("a", 0.0, 100.0, 90.0), g("b", 130.0, 100.0, 220.0), g("c", 0.0, 112.0, 220.0)];
+        let mut segs: Vec<_> = glyphs.iter().enumerate().map(|(i, g)| Seg::new(Run { start: i, end: i + 1 }, g.rect, 10.0, g.rect[2])).collect();
+        for &pieces in above {
+            let start = glyphs.len();
+            glyphs.extend_from_slice(pieces);
+            let mut bbox = pieces[0].rect;
+            bbox[2] = pieces[pieces.len() - 1].rect[2];
+            segs.push(Seg::new(Run { start, end: glyphs.len() }, bbox, 10.0, bbox[2]));
+        }
+        let refs: Vec<_> = glyphs.iter().collect();
+        let mut work = CROSSING_WORK;
+        gap_is_crossed(&segs, &refs, 0, 1, &mut work)
+    };
+    let piece = |t: &str, x0: f32, x1: f32| g(t, x0, 86.0, x1);
+    let (l, r) = ([piece("L", 0.0, 50.0)], [piece("R", 170.0, 220.0)]);
+    assert!(!joined(&[&l, &r]), "the row shows a gutter");
+    assert!(joined(&[&l, &[piece("M", 97.0, 102.0)], &r]), "ink in the middle of the gap");
+    assert!(!joined(&[&l, &[piece(" ", 97.0, 102.0)], &r]), "a space in the middle of the gap");
+    assert!(!joined(&[&[piece("L", 0.0, 50.0), piece(" ", 50.0, 105.0)], &r]), "trailing spaces reach into the gap");
+    assert!(!joined(&[&l, &[piece(" ", 115.0, 170.0), piece("R", 170.0, 220.0)]]), "leading spaces reach into the gap");
+    assert!(!joined(&[&[piece("L", 0.0, 50.0), piece(" ", 50.0, 170.0), piece("R", 170.0, 220.0)]]), "spaces span the gap");
+    assert!(joined(&[&[piece(" ", 0.0, 50.0)], &r]), "a space before the gap is not text before it");
+    assert!(joined(&[&l, &[piece(" ", 170.0, 220.0)]]), "a space after the gap is not text after it");
+}
+
+#[test]
 fn glyph_layout_advances_past_a_non_finite_neighbour_baseline() {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -2111,14 +2141,17 @@ fn crossing_check_is_charged_before_it_walks_a_line() {
     line.attach(seg(4, &glyphs[4]));
     let segs = vec![line, seg(5, &glyphs[5]), seg(6, &glyphs[6])];
     let refs: Vec<&TextGlyph> = glyphs.iter().collect();
-    // The scan of the segments (3), the runs looked up in the scripts (5 * (1 + 1)), the glyphs summed (5), and the
-    // scan of the segments for a gutter next to the line that crosses the gap (3).
-    let cost = 3 + 5 * 2 + 5 + 3;
+    // The scan of the segments (3), the runs looked up in the scripts (5 * (1 + 1)), the glyphs summed (5), the scan of
+    // the segments for a gutter next to the line that crosses the gap (3), and that line walked again for ink in the
+    // middle of the gap (5 * (1 + 1) + 5).
+    let walk = 5 * 2 + 5;
+    let cost = 3 + walk + 3 + walk;
     let mut work = cost;
     assert!(gap_is_crossed(&segs, &refs, 1, 2, &mut work));
     assert_eq!(work, 0, "every walk is counted");
-    // One unit short of the gutter scan, and of the glyph sum: refused, and nothing is left for the next call.
-    for short in [cost - 1, cost - 3 - 1] {
+    // One unit short of the gutter walk, of the gutter scan, and of the glyph sum: refused, and nothing is left for the
+    // next call.
+    for short in [cost - 1, cost - walk - 1, cost - walk - 3 - 1] {
         let mut work = short;
         assert!(!gap_is_crossed(&segs, &refs, 1, 2, &mut work));
         assert_eq!(work, 0, "a refused check spends the rest");
