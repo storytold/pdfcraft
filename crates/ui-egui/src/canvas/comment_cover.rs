@@ -102,7 +102,13 @@ impl Rendered {
         }
         match image {
             Some(image) => self.pixels = Some((cover_store(ctx).put(ctx, key, Revision::new(tile.request.tag), image), tile)),
-            None => self.failed = true,
+            // Not asked again, at any scale: the comment stays the drag layers' to draw, rather
+            // than passing back and forth while a retry is on its way.
+            None => {
+                self.failed = true;
+                self.source = None;
+                self.pixels = None;
+            }
         }
     }
 }
@@ -651,9 +657,11 @@ impl Preview {
     }
 
     /// The comment drawn here while it is changed, which the drag layers leave alone.
+    /// Not once a picture of the page under it couldn't be made: nothing is laid then.
     fn drawing(&self) -> Option<(usize, usize)> {
         let (_, page, index) = self.key?;
-        (self.going.is_some() && (self.changing || self.settling)).then_some((page, index))
+        let lost = self.under.failed || self.later.iter().any(|l| l.under.failed);
+        (self.going.is_some() && (self.changing || self.settling) && !lost).then_some((page, index))
     }
 
     /// Lays the pictures over the page `placed`: the page under the old box, then the comment as
@@ -848,5 +856,63 @@ mod tests {
         assert_eq!(crowded(&far), [true, true], "3 pt apart, tiles at half a pixel a point");
         let near = [changing(a, 4.0), changing(b, 4.0)].iter().map(Preview::boxes).collect::<Vec<_>>();
         assert_eq!(crowded(&near), [false, false], "3 pt apart, tiles at four pixels a point");
+    }
+
+    /// A preview of the one comment of a small page, being changed, its page under it asked for as `tile`.
+    fn changing_one(tile: Tile) -> Preview {
+        let ap = "1 0 0 rg 0 0 50 50 re f";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".to_owned(),
+            "<< /Type /Annot /Subtype /Square /Rect [50 50 100 100] /C [1 0 0] /AP << /N 5 0 R >> >>".to_owned(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 50 50] /Length {} >>\nstream\n{ap}\nendstream", ap.len()),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (n, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", n + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open("one.pdf", None, Arc::new(pdf), None).expect("opens");
+        let doc = session.get(id).expect("open");
+        let shape = doc.comment_shape(0, 0).expect("copies").expect("has a copy");
+        let going = Going { shape, base: [50.0, 50.0, 100.0, 100.0], generation: 1, change: ShapeChange::None, picture: None, drawn: None };
+        let under = Rendered { source: doc.comment_under(0, 0), asked: Some(tile), ..Rendered::default() };
+        Preview {
+            key: Some((1, 0, 0)),
+            serial: 7,
+            changing: true,
+            from: Some([50.0, 50.0, 100.0, 100.0]),
+            under,
+            going: Some(going),
+            ..Preview::default()
+        }
+    }
+
+    /// The page under a comment that can't be rendered whole: the comment is left to the drag
+    /// layers, which move its look, and stays theirs when its page is asked for at another zoom,
+    /// rather than passing back and forth.
+    #[test]
+    fn a_comment_whose_page_under_it_fails_is_left_to_the_drag_layers() {
+        let tile = |scale: f32| Tile { request: RenderRequest { scale, ..Default::default() }, norm: [0.0; 4] };
+        let mut preview = changing_one(tile(1.0));
+        assert_eq!(preview.drawing(), Some((0, 0)), "drawn here while its page under it is on its way");
+        let ctx = egui::Context::default();
+        let key = (preview.serial, Picture::Under);
+        let mut finished = HashMap::from([(key, (tile(1.0), None))]);
+        preview.under.receive(&ctx, key, &mut finished);
+        assert_eq!(preview.drawing(), None, "its page under it failed");
+        let jobs: Arc<dyn Jobs> = Arc::new(craft::host::ManualJobs::new());
+        let queue: TileQueue = JobQueue::new(jobs, Wake::none(), QueueOptions::default());
+        preview.under.ask(tile(2.0), key, &queue, Priority::VISIBLE);
+        assert_eq!(preview.drawing(), None, "asked for at another zoom");
     }
 }
