@@ -179,7 +179,10 @@ impl PdfCraftApp {
                 let current = self.session.get(doc).is_some_and(|d| d.edit_generation() == edit_generation);
                 if organize {
                     self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
-                } else if current && let Some(i) = self.views.iter().position(|view| view.id == doc && view.view_key() == view_key) {
+                } else if current
+                    && let Some(i) = self.views.iter().position(|view| view.id == doc && view.view_key() == view_key)
+                    && self.active == Some(i)
+                {
                     if self.views.get(i).is_some_and(|view| view.organize) {
                         self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
                     } else {

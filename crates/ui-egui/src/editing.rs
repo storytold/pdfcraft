@@ -283,6 +283,7 @@ impl PdfCraftApp {
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
                 view.session.applied_draft = None;
+                view.session.applied_composer = None;
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
@@ -389,6 +390,12 @@ impl PdfCraftApp {
                     {
                         view.session.content.draft = Some(TextDraft { focus: true, ..draft });
                         view.session.content.select_added = select_added;
+                    }
+                    // A failed batch keeps the posted comment in its composer for retry.
+                    if let Some(composer) = view.session.applied_composer.take()
+                        && view.session.comments.composer.is_none()
+                    {
+                        view.session.comments.composer = Some(composer);
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
@@ -1290,6 +1297,11 @@ impl PdfCraftApp {
                 .any(|edit| matches!(edit, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }))
         });
         let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
+        if let Some(composer) = view.session.applied_composer.take()
+            && view.session.comments.composer.is_none()
+        {
+            view.session.comments.composer = Some(composer);
+        }
         view.session.pending_text_open = None;
         view.session.pending_edit = None;
         view.session.fill_signature = None;

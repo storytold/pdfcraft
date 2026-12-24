@@ -391,6 +391,8 @@ pub struct PageSession {
     /// The added-text box whose edit was just queued: restored, with its selection and original
     /// item identity, if the edit fails.
     pub(crate) applied_draft: Option<(crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>)>,
+    /// The comment composer whose Post was queued: restored if the edit fails.
+    pub(crate) applied_composer: Option<crate::comments::Composer>,
     /// The box a click switched to while another paragraph was being edited: it opens once the
     /// queued edit has applied, so its index and geometry come from the document it now is (#2022).
     /// It is held as the paragraph's text and box, not an index: the edit can regroup the page.
@@ -491,6 +493,7 @@ impl PageSession {
             line_editor: None,
             applied_editor: None,
             applied_draft: None,
+            applied_composer: None,
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
@@ -2198,7 +2201,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let view = &mut app.views[index];
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
+    let composer_before = view.session.comments.composer.clone();
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
+        view.session.applied_composer = composer_before;
         view.session.pending_edit = Some(match view.session.pending_edit.take() {
             Some(first) => Edit::Batch { label: "Edit comment".into(), edits: vec![first, e] },
             None => e,
