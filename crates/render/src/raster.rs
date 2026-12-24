@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Background page rasterization.
 //!
 //! A `RenderPool` parses lazily once and shares that immutable parser between workers. Render
