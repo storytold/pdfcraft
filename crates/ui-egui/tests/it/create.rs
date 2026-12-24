@@ -170,7 +170,7 @@ fn a_hidden_resolution_does_not_stretch_a_fitted_image() {
     let mut img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, vec![120u8; 8 * 4 * 3]).unwrap();
     img.meta.dpi = Some((72.0, 144.0));
     let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
-    let proportions = |before: Option<&str>, size: &str| {
+    let drawn_size = |before: Option<&str>, size: &str| {
         let mut h = import_on_a4(png.clone(), before);
         h.get_by_label(size).click();
         h.run_steps(2);
@@ -178,14 +178,17 @@ fn a_hidden_resolution_does_not_stretch_a_fitted_image() {
         h.get_by_role_and_label(Role::Button, "Create").click();
         h.run_steps(4);
         let [left, bottom, right, top] = h.state().session.docs()[0].page_images(0)[0].rect;
-        (right - left) / (top - bottom)
+        (right - left, top - bottom)
     };
-    let own = proportions(None, "Fit to page");
+    let proportions = |(width, height): (f64, f64)| width / height;
+    let own = proportions(drawn_size(None, "Fit to page"));
     assert!((own - 4.0).abs() < 0.01, "{own}");
-    for chosen in ["Use 72 DPI (one point per pixel)", "Use custom DPI"] {
-        let (fitted, original) = (proportions(Some(chosen), "Fit to page"), proportions(Some(chosen), "Original size"));
+    for (chosen, dpi) in [("Use 72 DPI (one point per pixel)", 72.0), ("Use custom DPI", 300.0)] {
+        let fitted = proportions(drawn_size(Some(chosen), "Fit to page"));
         assert!((fitted - own).abs() < 0.01, "{chosen}: {fitted} is not the image's own {own}");
-        assert!((original - own / 2.0).abs() < 0.01, "{chosen}: {original}");
+        let (width, height) = drawn_size(Some(chosen), "Original size");
+        let points = |pixels: f64| pixels / dpi * 72.0;
+        assert!((width - points(8.0)).abs() < 0.01 && (height - points(4.0)).abs() < 0.01, "{chosen}: {width} x {height}");
     }
 }
 
