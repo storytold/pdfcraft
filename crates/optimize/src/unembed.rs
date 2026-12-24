@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Unembed fonts: take the embedded program out of simple fonts a reader can substitute from the
 //! font dictionary alone (ISO 32000-2 §9.5, §9.8.1), to make the file smaller.
 //!
