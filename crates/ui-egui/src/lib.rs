@@ -767,8 +767,9 @@ pub struct PdfCraftApp {
     recovered_paths: std::collections::HashSet<DocId>,
     /// The Mark-of-the-Web (#3990) of documents that have no file to read it from: a PDF
     /// attachment opened in a tab records its parent's zone, or the Internet zone (#7888), and
-    /// pages extracted into a tab record their document's (#9118). The files written from the tab
-    /// carry that zone. Empty off Windows.
+    /// pages extracted into a tab record their document's (#9118). A recovered document records its
+    /// recovery copy's, since the path its sidecar names is only a suggestion. The files written
+    /// from the tab carry that zone. Empty off Windows.
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// The Mark-of-the-Web (#3990) the file of a document had when the document was read from it:
     /// at opening and at each reload. The files Split, Extract, the Office exports and Print ▸

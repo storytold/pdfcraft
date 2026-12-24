@@ -294,6 +294,8 @@ impl PdfCraftApp {
                         }
                         if let Some(path) = pending.path.as_deref() {
                             self.watch.known_as(id, std::path::Path::new(path), pending.stamp);
+                            #[cfg(windows)]
+                            self.distrust_replaced_source(id, std::path::Path::new(path), pending.stamp);
                             if pending.reopen {
                                 self.forget_closed_tab(path);
                             }
@@ -700,6 +702,16 @@ impl PdfCraftApp {
             None => {
                 self.source_zones.remove(&id);
             }
+        }
+    }
+
+    /// Windows: `stamp` is the version of `path` that document `id` was read from. When another one
+    /// is there once the document opens (a password prompt can wait long), the zone just recorded
+    /// is that one's: the zone of the version read is unknown, so it counts as from the internet.
+    #[cfg(windows)]
+    fn distrust_replaced_source(&mut self, id: DocId, path: &std::path::Path, stamp: Option<FileStamp>) {
+        if stamp.is_some() && FileStamp::at(path) != stamp {
+            self.source_zones.insert(id, pdfcraft_platform::zone::INTERNET_ZONE.as_bytes().to_vec());
         }
     }
 

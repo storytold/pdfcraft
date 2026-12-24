@@ -151,6 +151,40 @@ fn a_crashed_session_is_offered_and_recovered_unsaved() {
     assert_eq!(files_in(&dir), 2, "the entry stays until the document is saved or closed");
 }
 
+/// Windows: pages extracted from a downloaded document into a tab keep its Mark-of-the-Web through
+/// a crash, so their first save after recovering carries it (#9118).
+#[cfg(windows)]
+#[test]
+fn a_recovered_extract_keeps_its_documents_zone() {
+    let dir = folder("zone");
+    let source = std::env::temp_dir().join(format!("pdfcraft-recovery-zone-source-{}.pdf", std::process::id()));
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/report.pdf\r\n";
+    std::fs::write(&source, fixture(2)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", source.display()), zone).unwrap();
+    {
+        let (app, rig) = new_app(&dir);
+        let mut h = harness_of(app);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "report.pdf", Some(source.to_string_lossy().into_owned()), fixture(2)).unwrap();
+        settle(&mut h, &rig, "the document opening", |app| app.views.len() == 1);
+        h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions::default());
+        settle(&mut h, &rig, "the extract opening", |app| app.views.len() == 2);
+        h.state_mut().autosave_now();
+        // Dropped without a clean quit: the recovery entry stays.
+    }
+    assert_eq!(leftovers(&dir).len(), 1, "only the extract has unsaved work");
+
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "the recovered extract", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().attachment_zone(id), Some(zone.as_bytes()), "the recovered tab has the zone");
+    let copy = format!("{}:Zone.Identifier", file_with(&dir, "pdf").display());
+    assert_eq!(std::fs::read(copy).unwrap(), zone.as_bytes(), "the copy keeps it for another crash");
+    let _ = std::fs::remove_file(source);
+}
+
 #[test]
 fn discarding_removes_the_autosaves() {
     let dir = folder("discard");

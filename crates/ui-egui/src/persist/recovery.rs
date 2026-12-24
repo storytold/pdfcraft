@@ -116,7 +116,14 @@ impl PdfCraftApp {
                             revision,
                             protected: snap.encrypted,
                         };
-                        store.write(id, &meta, &snap.bytes).map_err(|e| e.to_string())
+                        let written = store.write(id, &meta, &snap.bytes);
+                        // The copy keeps the document's Mark-of-the-Web, for a recovery to restore (#9118).
+                        if written.is_ok()
+                            && let Some(zone) = self.output_zone(pdfcraft_engine::DocId(id))
+                        {
+                            Self::mark_written(&store.dir().join(format!("{}.pdf", store.key(id))), &zone);
+                        }
+                        written.map_err(|e| e.to_string())
                     }
                     None => Err("the document could not be copied without its password fields".to_string()),
                 };
@@ -258,6 +265,11 @@ impl PdfCraftApp {
         if path.is_some() {
             self.recovered_paths.insert(id);
         }
+        // Read before the copy is written again below, which drops it (#9118).
+        #[cfg(windows)]
+        if let Some(zone) = pdfcraft_platform::zone::read_zone(&entry.path) {
+            self.attachment_zones.insert(id, zone);
+        }
         let revision = self.session.autosave_docs().find(|d| d.0 == id).map_or(0, |d| d.1);
         // The copy is already on disk: the timer waits for the next edit.
         self.autosave.mark_autosaved(id.0, revision);
@@ -270,6 +282,8 @@ impl PdfCraftApp {
             Ok(bytes) => {
                 if let Err(e) = store.write(id.0, &meta, &bytes) {
                     log::warn!("couldn't replace recovery metadata of {}: {e}", entry.path.display());
+                } else if let Some(zone) = self.output_zone(id) {
+                    Self::mark_written(&entry.path, &zone);
                 }
             }
             Err(e) => log::warn!("couldn't read recovery copy {}: {e}", entry.path.display()),

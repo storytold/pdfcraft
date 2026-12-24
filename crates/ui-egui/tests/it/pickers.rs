@@ -1311,6 +1311,88 @@ fn files_made_from_a_downloaded_document_carry_its_zone() {
     }
 }
 
+/// Splits the active document into the new `folder`, one page a file, and returns the files' zones.
+#[cfg(windows)]
+fn split_zones(h: &mut Rig, folder: &std::path::Path) -> Vec<Option<Vec<u8>>> {
+    std::fs::create_dir(folder).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+    h.answer(Picked::Paths(vec![folder.to_path_buf()]));
+    let zones = std::fs::read_dir(folder).unwrap().map(|e| zone_of(&e.unwrap().path())).collect::<Vec<_>>();
+    assert!(!zones.is_empty(), "Split wrote nothing into {folder:?}");
+    zones
+}
+
+/// Windows: a document reloaded from its file takes the new version's zone, also in a tab that
+/// recorded one of its own, as a saved extract's does (#9118).
+#[cfg(windows)]
+#[test]
+fn a_reloaded_document_takes_its_new_files_zone() {
+    let dir = AttachmentDir::new();
+    let first = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/first.pdf\r\n";
+    let second = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/second.pdf\r\n";
+    let source = dir.0.join("report.pdf");
+    std::fs::write(&source, fixture(2)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", source.display()), first).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "report.pdf", Some(source.to_string_lossy().into_owned()), fixture(2)).unwrap();
+    h.steps(2);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions::default());
+    h.steps(2);
+    let extract = dir.0.join("extract.pdf");
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
+    h.answer(Picked::Saved { path: extract.clone(), file_type: None });
+    assert_eq!(zone_of(&extract).as_deref(), Some(first.as_bytes()), "the saved extract has its document's zone");
+
+    // A local file takes the extract's place.
+    std::fs::write(&extract, fixture(3)).unwrap();
+    let _ = std::fs::remove_file(format!("{}:Zone.Identifier", extract.display()));
+    assert!(zone_of(&extract).is_none(), "the new file is local");
+    h.steps(10);
+    assert_eq!(pages(h.state(), 1), 3, "the extract's tab is reloaded");
+    for zone in split_zones(&mut h, &dir.0.join("from the extract")) {
+        assert_eq!(zone, None, "the extract's old zone is gone");
+    }
+
+    // Another download takes the source's.
+    std::fs::write(&source, fixture(3)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", source.display()), second).unwrap();
+    h.steps(10);
+    assert_eq!(pages(h.state(), 0), 3, "the source's tab is reloaded");
+    h.state_mut().active = Some(0);
+    h.steps(2);
+    for zone in split_zones(&mut h, &dir.0.join("from the source")) {
+        assert_eq!(zone.as_deref(), Some(second.as_bytes()), "the new download's zone");
+    }
+}
+
+/// Windows: a file replaced between its reading and its tab opening leaves the zone of the version
+/// read unknown, so what is made from it is marked as from the internet (#9118).
+#[cfg(windows)]
+#[test]
+fn a_file_replaced_while_it_opens_counts_as_from_the_internet() {
+    let dir = AttachmentDir::new();
+    let source = dir.0.join("report.pdf");
+    std::fs::write(&source, fixture(2)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", source.display()), pdfcraft_platform::zone::INTERNET_ZONE).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    // Watching would reload the replacement, and take its zone.
+    h.state_mut().reload_changed_files = false;
+    h.state_mut().open_path(&source.to_string_lossy());
+    h.jobs.run_all();
+    std::fs::write(&source, fixture(3)).unwrap();
+    let _ = std::fs::remove_file(format!("{}:Zone.Identifier", source.display()));
+    assert!(zone_of(&source).is_none(), "the replacement is local");
+    h.steps(4);
+    assert_eq!(pages(h.state(), 0), 2, "the version read first is open");
+    for zone in split_zones(&mut h, &dir.0.join("split")) {
+        assert_eq!(zone.as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()));
+    }
+}
+
 /// Windows: the zone an attachment's tab recorded goes when the tab closes its document, so the
 /// record doesn't outlive it (#7888).
 #[cfg(windows)]
