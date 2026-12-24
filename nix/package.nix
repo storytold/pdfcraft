@@ -4,15 +4,21 @@
 #   nix build          # → ./result/bin/pdfcraft, ./result/bin/pdfcraft-cli
 #
 # Kept in step with the release workflow (.github/workflows/release.yml) and packaging/:
-#   * `Cargo.lock` drives the dependencies (`cargoLock`), so there is no vendorHash to bump. The
-#     git sources (storytold/craft-libs) are fetched at the revision the lock file pins;
+#   * `Cargo.lock` drives the dependencies (`importCargoLock`), so there is no vendorHash to bump. The git
+#     sources (craft-libs, egui, winit, ...) are fetched at the revision it pins
+#     (`allowBuiltinFetchGit`);
 #   * the desktop file, hicolor icons, MIME types and AppStream metadata are the same files the
 #     .deb/.rpm ship (packaging/linux/), so `apt` and NixOS users see one identical PdfCraft;
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
 #     the revision the release workflow uses); without it everything builds and runs, but some
 #     scripts (e.g. Japanese, Chinese) have no glyphs;
+#   * `CRAFT_I18N_DIR` embeds the translations from storytold/craft-i18n at the revision in
+#     `craft-i18n.rev`; without it the interface is English only;
 #   * `doCheck` is off: the test suite needs corpora and a GPU the Nix sandbox cannot provide
 #     (`cargo xtask ci` is the gate). `pkgs.pdfcraft.overrideAttrs { doCheck = true; }` runs it.
+#
+# Not included: the OCR models, which the release packages download with `cargo xtask models`. Text
+# recognition stays off until `PDFCRAFT_MODELS` points at a folder holding them.
 #
 # Everything in the product is pure Rust, so this needs no build system beyond cargo plus the
 # libraries winit/wgpu `dlopen` at run time (see `runtimeLibs`).
@@ -51,6 +57,8 @@
   autoAddDriverRunpath ? null,
   # storytold/craft-fonts checkout (flake input). `null` builds without the embedded fonts.
   craft-fonts ? null,
+  # storytold/craft-i18n checkout at the SHA in craft-i18n.rev. `null` builds English only.
+  craft-i18n ? null,
   # Release date for the AppStream metadata (YYYY-MM-DD); the flake derives it from its own commit.
   buildDate ? "1970-01-01",
 }:
@@ -99,18 +107,48 @@ rustPlatform.buildRustPackage {
     # The Nix files are not part of the build: editing them must not rebuild any Rust.
     filter =
       path: _type:
-      !(builtins.elem (baseNameOf path) [
+      let
+        # Relative to the source root, so only the top-level Nix files are dropped.
+        rel = lib.removePrefix "${toString root}/" (toString path);
+      in
+      !(builtins.elem rel [
         "flake.nix"
         "flake.lock"
         "nix"
       ]);
   };
 
-  cargoLock = {
-    lockFile = root + "/Cargo.lock";
-    # The git dependencies are pinned by revision in Cargo.lock.
-    allowBuiltinFetchGit = true;
-  };
+  # The git dependencies are pinned by revision in Cargo.lock, which has winprint 0.2.1 at two of them.
+  # nixpkgs links every crate as `<name>-<version>` in one directory, where the two collide, so give
+  # each git source a directory of its own.
+  cargoDeps =
+    (rustPlatform.importCargoLock {
+      lockFile = root + "/Cargo.lock";
+      allowBuiltinFetchGit = true;
+    }).overrideAttrs
+      (old: {
+        buildCommand =
+          lib.replaceStrings
+            [
+              "ln -s \"$crate\" $out/"
+              "cat \"$crate/.cargo-config\" >> $out/.cargo/config.toml"
+            ]
+            [
+              ''
+                source=
+                if [ -e "$crate/.cargo-config" ]; then
+                  source=git-$(sha256sum < "$crate/.cargo-config" | cut -c 1-16)
+                  mkdir -p "$out/$source"
+                fi
+                ln -s "$crate" $out/$source/''
+              ''
+                {
+                  sed "s/\"vendored-sources\"/\"$source\"/" "$crate/.cargo-config"
+                  printf '\n[source.%s]\ndirectory = "cargo-vendor-dir/%s"\n' "$source" "$source"
+                } >> $out/.cargo/config.toml''
+            ]
+            old.buildCommand;
+      });
 
   # Both binaries, as the .deb/.rpm install them (`packaging/linux/package.sh`).
   cargoBuildFlags = [
@@ -122,6 +160,22 @@ rustPlatform.buildRustPackage {
   ];
 
   doCheck = false;
+
+  # Cargo.toml `[patch]`es that nothing uses (listed as `[[patch.unused]]` in Cargo.lock, e.g. the
+  # egui demo crates) are not vendored by `cargoLock`, so cargo would fail to resolve them offline.
+  # Drop them from the build copy of Cargo.toml and Cargo.lock; the used packages are unchanged.
+  preBuild = ''
+    # nixpkgs' cargo hook asks aws-lc-sys for a system AWS-LC. Build the vendored one, as the release
+    # packages do: .cargo/config.toml turns off its static initializer.
+    export AWS_LC_SYS_USE_SYSTEM=0
+
+    names=$(awk '/^\[\[patch.unused\]\]/ { u = 1; next } u && /^name = / { gsub(/"/, "", $3); print $3; u = 0 }' Cargo.lock)
+    for n in $names; do
+      sed -i "/^$n = { git = /d" Cargo.toml
+    done
+    awk 'BEGIN { RS = ""; ORS = "\n\n" } !/^\[\[patch.unused\]\]/' Cargo.lock > Cargo.lock.new
+    mv Cargo.lock.new Cargo.lock
+  '';
 
   strictDeps = true;
 
@@ -146,16 +200,23 @@ rustPlatform.buildRustPackage {
     libxrandr
   ];
 
-  env = lib.optionalAttrs (craft-fonts != null) {
-    CRAFT_FONTS_DIR = toString craft-fonts;
-    # A malformed font input must fail the build rather than silently ship without glyphs.
-    CRAFT_FONTS_REQUIRED = "1";
-  };
+  env =
+    lib.optionalAttrs (craft-fonts != null) {
+      CRAFT_FONTS_DIR = toString craft-fonts;
+      # A malformed font input must fail the build rather than silently ship without glyphs.
+      CRAFT_FONTS_REQUIRED = "1";
+    }
+    // lib.optionalAttrs (craft-i18n != null) {
+      CRAFT_I18N_DIR = toString craft-i18n;
+      # A malformed translations input must fail the build rather than silently ship English only.
+      CRAFT_I18N_REQUIRED = "1";
+    };
 
   postInstall = ''
     # Desktop integration: byte-for-byte the files the .deb/.rpm/.AppImage install.
     install -Dm644 packaging/linux/${appId}.desktop $out/share/applications/${appId}.desktop
     install -Dm644 packaging/linux/${appId}.mime.xml $out/share/mime/packages/${appId}.xml
+    mkdir -p $out/share/icons
     cp -r assets/app-icon/hicolor $out/share/icons/
     install -d $out/share/metainfo
     substitute packaging/linux/${appId}.metainfo.xml.in \
@@ -165,12 +226,10 @@ rustPlatform.buildRustPackage {
 
     # Licences for everything embedded in the binaries.
     doc=$out/share/doc/pdfcraft
-    for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/ATTRIBUTION.md; do
+    for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/*/OFL*.txt assets/*/LICENSE-*.txt; do
       if [ -f "$f" ]; then install -Dm644 "$f" "$doc/$(basename "$f")"; fi
     done
-    for f in assets/fonts/OFL-*.txt; do
-      if [ -f "$f" ]; then install -Dm644 "$f" "$doc/$(basename "$f")"; fi
-    done
+    if [ -d licenses ]; then cp -r licenses $doc/; fi
   ''
   + lib.optionalString (craft-fonts != null) ''
     for lic in ${toString craft-fonts}/fonts/*/OFL.txt; do
@@ -201,12 +260,15 @@ rustPlatform.buildRustPackage {
       for AI agents.
     '';
     homepage = "https://getartcraft.com/apps/pdfcraft";
-    license = with lib.licenses; [
-      mit
-      asl20
-    ];
+    license =
+      with lib.licenses;
+      [
+        mit
+        asl20
+      ]
+      ++ lib.optional (craft-fonts != null) ofl;
     sourceProvenance = with lib.sourceTypes; [ fromSource ];
-    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+    platforms = lib.platforms.linux;
     # `nix run` and the desktop entry both start the GUI.
     mainProgram = "pdfcraft";
   };

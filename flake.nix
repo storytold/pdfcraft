@@ -1,25 +1,18 @@
 {
-  description = "PdfCraft — PDF reader, organiser and security toolkit, a free alternative to Acrobat, in pure Rust";
+  description = "PdfCraft: open-source PDF reader, organiser and security toolkit in Rust";
 
   inputs = {
     # PdfCraft needs edition 2024 and rustc ≥ 1.95, so the flake tracks unstable. Consumers on a
     # release channel can retarget it: `inputs.pdfcraft.inputs.nixpkgs.follows = "nixpkgs";`
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # nixpkgs' rustc is linked to an older LLVM than the one this rustc release targets, which breaks
-    # the AVX512-VNNI kernels of rten-gemm (`intrinsic signature mismatch for llvm.x86.avx512.vpdpbusd`).
-    # The official toolchain (bundled LLVM, what CI builds with) does not have the problem.
-    rust-overlay = {
-      url = "git+https://github.com/oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
     # is set. Official releases always build with them; without them everything works but some
-    # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
-    # (`nix flake update craft-fonts`).
+    # scripts have no glyphs. Pinned to `craft-fonts-ref` in
+    # .github/workflows/release.yml: when that moves, change the URL here and run
+    # `nix flake update craft-fonts`.
     craft-fonts = {
-      url = "github:storytold/craft-fonts/3d9ab3a132ed0eff457e424226a435a901da30d3";
+      url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
       flake = false;
     };
   };
@@ -28,7 +21,6 @@
     {
       self,
       nixpkgs,
-      rust-overlay,
       craft-fonts,
     }:
     let
@@ -37,7 +29,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "aarch64-darwin"
       ];
 
       # The AppStream metadata carries a release date. The flake source's own commit date is
@@ -51,39 +42,25 @@
         else
           "1970-01-01";
 
-      packageArgs = {
-        inherit craft-fonts buildDate;
+      # The translations the build embeds, at the revision the release workflow uses: `craft-i18n.rev`
+      # is the only pin, so there is nothing to bump here.
+      craft-i18n = builtins.fetchGit {
+        url = "https://github.com/storytold/craft-i18n";
+        rev = lib.trim (builtins.readFile ./craft-i18n.rev);
+        shallow = true;
       };
 
-      # The latest stable release of the official Rust toolchain, as a rustPlatform for `pkgs`.
-      rustPlatformFor =
-        pkgs:
-        let
-          toolchain = pkgs.rust-bin.stable.latest.minimal;
-        in
-        pkgs.makeRustPlatform {
-          cargo = toolchain;
-          rustc = toolchain;
-        };
+      packageArgs = {
+        inherit craft-fonts craft-i18n buildDate;
+      };
 
-      mkPackage =
-        pkgs: pkgs.callPackage ./nix/package.nix (packageArgs // { rustPlatform = rustPlatformFor pkgs; });
-
-      forAllSystems =
-        f:
-        lib.genAttrs systems (
-          system:
-          f (import nixpkgs {
-            inherit system;
-            overlays = [ rust-overlay.overlays.default ];
-          }) system
-        );
+      forAllSystems = f: lib.genAttrs systems (system: f (import nixpkgs { inherit system; }) system);
     in
     {
       packages = forAllSystems (
         pkgs: _:
         let
-          pdfcraft = mkPackage pkgs;
+          pdfcraft = pkgs.callPackage ./nix/package.nix packageArgs;
         in
         {
           inherit pdfcraft;
@@ -93,7 +70,7 @@
 
       # `nixpkgs.overlays = [ inputs.pdfcraft.overlays.default ]` → `pkgs.pdfcraft` everywhere.
       overlays.default = final: _prev: {
-        pdfcraft = mkPackage (final.extend rust-overlay.overlays.default);
+        pdfcraft = final.callPackage ./nix/package.nix packageArgs;
       };
 
       apps = forAllSystems (
@@ -101,6 +78,7 @@
           default = {
             type = "app";
             program = lib.getExe self.packages.${system}.pdfcraft;
+            meta.description = self.packages.${system}.pdfcraft.meta.description;
           };
         }
       );
@@ -130,6 +108,10 @@
               # Embedded fonts in `cargo run` too; build.rs reads this as CRAFT_FONTS_DIR.
               CRAFT_FONTS_DIR = toString craft-fonts;
             }
+            // {
+              # Embedded translations in `cargo run` too; build.rs reads these.
+              CRAFT_I18N_DIR = toString craft-i18n;
+            }
           );
         }
       );
@@ -138,7 +120,7 @@
         pkgs: system: {
           pdfcraft = self.packages.${system}.pdfcraft;
 
-          # `nix fmt` formats the flake; this keeps it formatted.
+          # `nix fmt` formats the tree; this keeps the Nix files formatted.
           formatting = pkgs.runCommand "pdfcraft-nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
             nixfmt --check ${./flake.nix} ${./nix}
             touch $out
@@ -146,6 +128,7 @@
         }
       );
 
-      formatter = forAllSystems (pkgs: _: pkgs.nixfmt);
+      # `nix fmt` formats the whole tree (treefmt-based, nixfmt for *.nix); explicit paths also work.
+      formatter = forAllSystems (pkgs: _: pkgs.nixfmt-tree);
     };
 }
