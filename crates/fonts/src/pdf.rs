@@ -50,6 +50,8 @@ pub struct Metrics {
     pub ascent: f64,
     pub descent: f64,
     pub composite: bool,
+    /// Type 3 glyphs use their own drawing procedures and cannot form a text clip.
+    pub type3: bool,
     /// Code → Unicode text.
     unicode: Unicode,
     /// `/BaseFont` (or Type 3 descriptor's `/FontName`), and whether it is a subset (`ABCDEF+Name`: other glyphs are missing).
@@ -1094,6 +1096,7 @@ impl Metrics {
             ascent: 0.9,
             descent: -0.25,
             composite: false,
+            type3: false,
             unicode: Unicode { encoding: (32..127u8).map(|c| (u32::from(c), char::from(c).to_string())).collect(), ..Unicode::default() },
             base_font: "Helvetica".into(),
             subset: false,
@@ -1180,7 +1183,9 @@ impl Metrics {
     fn read_metrics(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Self {
         let mut m = Metrics::fallback();
         m.std14 = None;
-        let subtype = font.name(b"Subtype").unwrap_or(b"Type1").to_vec();
+        let subtype = font.get(b"Subtype").map(|kind| doc.resolve(kind));
+        let subtype = subtype.as_deref().and_then(Object::as_name).unwrap_or(b"Type1");
+        m.type3 = subtype == b"Type3";
         let descriptor;
         // A Type 3 font measured from its glyph descriptions' `d1` boxes or its `/FontBBox` (see below).
         let mut type3_measured = false;
@@ -2194,6 +2199,31 @@ mod encoding_tests {
 
     /// The glyph list specification's hex forms: `uni` and groups of exactly four uppercase
     /// digits, `u` and four to six.
+    /// An indirect Type 0 subtype still selects the descendant's CID widths and two-byte codes.
+    #[test]
+    fn indirect_type0_subtype_keeps_cid_metrics() {
+        let (mut doc, mut font) = simple("Composite", None, Some(Object::name("Identity-H")));
+        let subtype = doc.add(Object::name("Type0"));
+        let mut descendant = Dict::new();
+        descendant.set(b"DW".to_vec(), Object::Int(625));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(descendant)]));
+        let metrics = Metrics::from_dict(&doc, &font);
+        assert!(metrics.composite);
+        assert_eq!(metrics.codes(&[0x01, 0x02]), [(0x0102, 2)]);
+        assert_eq!(metrics.width(0x0102), 0.625);
+    }
+
+    /// An indirect Type 3 subtype is still read as Type 3, and other subtypes are not.
+    #[test]
+    fn indirect_type3_subtype_sets_the_type3_flag() {
+        let (mut doc, mut font) = simple("Glyphs", None, None);
+        assert!(!Metrics::from_dict(&doc, &font).type3);
+        let subtype = doc.add(Object::name("Type3"));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        assert!(Metrics::from_dict(&doc, &font).type3);
+    }
+
     #[test]
     fn glyph_names_take_uppercase_hex_in_whole_groups() {
         assert_eq!(glyph_text("uni20ac"), None, "the specification's hex digits are uppercase");
