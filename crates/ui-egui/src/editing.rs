@@ -494,6 +494,12 @@ impl PdfCraftApp {
         // A restack changes indexes by reordering the page's content: note the single tool's
         // selection first, and follow it to its new index below.
         let generation_before = self.session.get(id).map(|d| d.edit_generation());
+        // Follow an open paragraph editor to the page that holds its content after a page edit.
+        let editor_page_obj = self
+            .views
+            .get(i)
+            .and_then(|view| view.session.line_editor.as_ref())
+            .and_then(|editor| self.session.get(id)?.page_objects()?.get(editor.page).copied());
         let restacked =
             self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
@@ -502,6 +508,13 @@ impl PdfCraftApp {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
                 let info = &doc.info;
                 let view = &mut self.views[i];
+                if !matches!(edit, Edit::ReversePages { .. })
+                    && let Some(object) = editor_page_obj
+                    && let Some(page) = doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object))
+                    && let Some(editor) = view.session.line_editor.as_mut()
+                {
+                    editor.page = page;
+                }
                 view.session.applied_editor = None;
                 let unchanged = generation_before.is_some_and(|g| g == doc.edit_generation());
                 // Where the engine put each object it moved tells apart pictures that look alike.
