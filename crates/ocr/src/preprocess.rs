@@ -45,7 +45,8 @@ pub struct Preprocessed {
     pub inverse_transform: InverseTransform,
     /// The image's resolution in dots per inch: 300 after normalization (only when a step is
     /// on), or the source's own
-    /// when it already rendered at 300 or more.
+    /// when it already rendered at 300 or more. Also 300, with the pixels left as they were, when
+    /// the caller gave 300 because [`dpi_within_limits`] found the raster too large to enlarge.
     pub dpi: f32,
 }
 
