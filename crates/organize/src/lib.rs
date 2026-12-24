@@ -48,8 +48,8 @@ pub use outline::{
 };
 pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
 pub use print_presets::{
-    EffectivePrint, MAX_PRINT_COPIES, PresetBoundary, PresetDuplex, PresetNote, PresetScaling, PrintPresets, PrintRequest, PrintScale,
-    merge_print_presets, print_presets,
+    EffectivePrint, MAX_PRINT_COPIES, MAX_PRINT_SELECTED, PresetBoundary, PresetDuplex, PresetNote, PresetScaling, PrintPresets, PrintRequest,
+    PrintScale, merge_print_presets, print_presets,
 };
 pub use scale::{
     MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, MAX_RATIO_CHARS, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures,

@@ -105,3 +105,18 @@ fn a_malformed_enforce_is_reported_to_the_caller() {
     assert_eq!(r["presets"]["enforced"], false);
     assert_eq!(r["presets"]["ignored"], json!(["Enforce: not an array"]));
 }
+
+#[test]
+fn the_organize_selection_limit_is_the_print_limit() {
+    assert_eq!(pdfcraft_organize::MAX_PRINT_SELECTED, pdfcraft_engine::print::range::MAX_SELECTED);
+}
+
+#[test]
+fn an_empty_position_list_prints_every_page() {
+    let (d, mut a, doc) = open("<< /NumCopies 2 >>");
+    let eff = tool(&mut a, "doc_print_presets", json!({ "doc": doc }));
+    assert_eq!(eff["effective"]["page_positions"], json!([]));
+    let r = tool(&mut a, "doc_print", json!({ "doc": doc, "page_positions": [], "path": "all.pdf" }));
+    assert_eq!(r["pages"].as_u64(), Some(3), "{r}");
+    let _ = d;
+}

@@ -10,7 +10,7 @@ use pdfcraft_cos::{Dict, Document, Object};
 #[path = "print_merge.rs"]
 mod merge;
 
-pub use merge::{EffectivePrint, MAX_PRINT_COPIES, PresetNote, PrintRequest, PrintScale, merge_print_presets};
+pub use merge::{EffectivePrint, MAX_PRINT_COPIES, MAX_PRINT_SELECTED, PresetNote, PrintRequest, PrintScale, merge_print_presets};
 
 /// Most `/PrintPageRange` entries read; the rest are dropped and reported.
 const MAX_RANGE_ENTRIES: usize = 1024;

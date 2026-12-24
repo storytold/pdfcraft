@@ -321,6 +321,8 @@ impl Automation {
         let reverse = a.opt_bool("reverse")?.unwrap_or(false);
         let pages = match a.get("page_positions") {
             Some(_) if a.get("pages").is_some() => return Err(bad("give pages or page_positions, not both")),
+            // No usable preset range: an empty list is no selection, so the job prints every page.
+            Some(v) if v.as_array().is_some_and(Vec::is_empty) => print::select_pages(count, None, &labels, subset, reverse),
             Some(v) => print::select_listed(count, &position_list(v, count)?, subset, reverse),
             None => print::select_pages(count, a.opt_str("pages")?, &labels, subset, reverse),
         }

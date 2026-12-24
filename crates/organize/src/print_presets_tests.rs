@@ -236,3 +236,11 @@ fn a_hand_built_copy_count_stays_within_the_documented_range() {
     p.copies = Some(7);
     assert_eq!(merge_print_presets(PrintRequest::default(), &p, 1, false).copies, 7);
 }
+
+#[test]
+fn ranges_selecting_more_pages_than_a_job_takes_are_reported_and_kept() {
+    let many = "1 200 ".repeat(512);
+    let job = merge_print_presets(PrintRequest::default(), &presets(&format!("<< /PrintPageRange [{many}] >>")), 200, false);
+    assert_eq!(job.preset_positions.len(), 512, "positions are kept, not truncated");
+    assert!(job.notes.contains(&PresetNote::SelectionTooLarge { selected: 512 * 200, limit: crate::MAX_PRINT_SELECTED }), "{:?}", job.notes);
+}

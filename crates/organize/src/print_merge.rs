@@ -23,6 +23,10 @@ pub enum PrintScale {
 /// Most copies a print job may ask for (what `doc_print` accepts).
 pub const MAX_PRINT_COPIES: u16 = 999;
 
+/// Most pages one print job selects; mirrors `print::range::MAX_SELECTED`, which the automation
+/// crate's tests pin it to (this crate does not depend on `print`).
+pub const MAX_PRINT_SELECTED: usize = 100_000;
+
 /// The options a preset can fill, as the job gave them: `None` means "not chosen".
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrintRequest {
@@ -78,6 +82,11 @@ pub enum PresetNote {
         last: u32,
         page_count: u32,
     },
+    /// The preset ranges together select more pages than a job may, so the job cannot be printed as given.
+    SelectionTooLarge {
+        selected: usize,
+        limit: usize,
+    },
     Copies(u16),
     Duplex(PresetDuplex),
     PickTrayBySize,
@@ -116,6 +125,10 @@ pub fn merge_print_presets(req: PrintRequest, presets: &PrintPresets, page_count
         && let Some((spec, positions)) = ranges(&presets.page_ranges, page_count, &mut eff.notes)
     {
         eff.notes.push(PresetNote::Pages(spec.clone()));
+        let selected = positions.iter().fold(0usize, |n, &(a, b)| n.saturating_add((b - a) as usize + 1));
+        if selected > MAX_PRINT_SELECTED {
+            eff.notes.push(PresetNote::SelectionTooLarge { selected, limit: MAX_PRINT_SELECTED });
+        }
         eff.pages = Some(spec);
         eff.preset_positions = positions;
     }

@@ -37,6 +37,9 @@ fn note_text(n: &PresetNote) -> String {
         PresetNote::RangesPastEnd { count, first, last, page_count } => {
             format!("{count} page ranges skipped, the first {first}-{last}: the document has {page_count} pages")
         }
+        PresetNote::SelectionTooLarge { selected, limit } => {
+            format!("the ranges select {selected} pages, past the {limit} a print job takes: it cannot be printed as given")
+        }
         PresetNote::Copies(n) => format!("{n} copies set by the document"),
         PresetNote::Duplex(d) => format!("sides ({}) set by the document", duplex_name(*d)),
         PresetNote::PickTrayBySize => "paper tray chosen by page size, as the document asks".into(),
