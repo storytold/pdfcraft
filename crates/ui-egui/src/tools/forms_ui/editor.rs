@@ -21,7 +21,10 @@ use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
 use pdfcraft_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
 use pdfcraft_render::DocInfo;
 
-use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
+use super::{
+    FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, align_as_appearance, commit, editable_combo, field_screen_font, focused_field, list_pick_edit,
+    widget_rect,
+};
 use crate::canvas::{PageGeometry, PageSession};
 use crate::tools::caret_rows;
 
@@ -84,7 +87,10 @@ impl FieldLayout {
         if multiline {
             job.halign = align;
         }
-        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        if multiline {
+            align_as_appearance(&mut galley, align);
+        }
 
         // A line starts where the cursor placed on the next line is lower than the one before it.
         let chars: Vec<char> = text.chars().collect();
@@ -519,6 +525,26 @@ mod tests {
             }
             assert!(laid.x_of(10, 1) > laid.x_of(0, 0), "/Q {q}: the short line starts further right");
         }
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    /// A right-aligned line wrapped at a space ends at the box's margin, without that space, as the last line does
+    /// and as the saved appearance draws it (#10233).
+    #[test]
+    fn the_editor_leaves_the_break_space_off_a_wrapped_line() {
+        let mut f = comb();
+        f.flags = field_flags::MULTILINE;
+        f.max_len = None;
+        f.quadding = 2;
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let upright = Rect::from_min_size(pos2(50.0, 30.0), vec2(50.0, 100.0));
+        let geo = Geometry { frame: TextFrame { upright, turn: 0 }, zoom: 1.0 };
+        let laid = FieldLayout::build(&ctx, &f, &f.widgets[0], geo, "AAAA AAAA", 0);
+        assert_eq!(laid.rows.len(), 2, "wraps at the space");
+        let (first, last) = (laid.x_of(4, 0), laid.x_of(9, 1));
+        assert!((first - last).abs() < 1.0, "{first} and {last}");
+        assert!((laid.x_of(5, 0) - first).abs() < 1.0, "the caret after the break space stays at the line's end");
         ctx.end_pass().textures_delta.clear();
     }
 
