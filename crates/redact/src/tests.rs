@@ -6006,12 +6006,12 @@ fn a_tag_walk_cut_short_is_refused() {
     let page = ObjRef::new(3, 0);
     let changed: std::collections::HashSet<i64> = [0].into();
     let mut doc = pdf(objs.clone());
-    assert_eq!(crate::tags::clean_within(&mut doc, page, None, &changed, &Default::default(), 100).unwrap(), 1);
+    assert_eq!(crate::tags::clean_within(&mut doc, page, &Default::default(), None, &changed, &Default::default(), 100).unwrap(), 1);
     let figure = doc.get(ObjRef::new(8, 0)).as_dict().cloned().unwrap();
     assert!(figure.contains(b"Alt"), "a walk that finishes keeps an unrelated element's text");
 
     let mut doc = pdf(objs);
-    assert!(matches!(crate::tags::clean_within(&mut doc, page, None, &changed, &Default::default(), 1), Err(RedactError::Tags)));
+    assert!(matches!(crate::tags::clean_within(&mut doc, page, &Default::default(), None, &changed, &Default::default(), 1), Err(RedactError::Tags)));
 }
 
 /// #2532 follow-up: an element reached only through the parent tree or the ID tree, not from
@@ -8033,7 +8033,10 @@ fn a_shared_kids_array_of_repeats_is_refused_not_expanded() {
     assert!(matches!(crate::tags::drop_object_refs_within(&mut doc, &gone, 10_000), Err(RedactError::Tags)));
     let page = pdfcraft_model::pages(&doc)[0].obj;
     let changed: HashSet<i64> = [0].into_iter().collect();
-    assert!(matches!(crate::tags::clean_within(&mut doc, page, None, &changed, &Default::default(), 10_000), Err(RedactError::Tags)));
+    assert!(matches!(
+        crate::tags::clean_within(&mut doc, page, &Default::default(), None, &changed, &Default::default(), 10_000),
+        Err(RedactError::Tags)
+    ));
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }
 

@@ -176,7 +176,8 @@ line once. Invalid or excessive appearances return `RedactError::OverlayLimit` w
 the document. Reduce the marked area, disable repeated text, or apply fewer pages at a time.
 This limits appearance generation; it is not a limit on the input PDF or the whole process's memory.
 
-Structure cleanup resolves named MCIDs and indirect content references. Form content
+Structure cleanup resolves named MCIDs and indirect content references. A reference to the page's
+own content may name one of its content streams in `/Stm` or leave `/Stm` out. Form content
 references are updated to the cleaned copy; unchanged sibling descriptions remain. The structure
 tree's object references (`/OBJR`) to the annotations and form fields `apply` removes are dropped,
 as Sanitize drops them, so a full rewrite of a tagged PDF can't keep a removed comment or field value.
