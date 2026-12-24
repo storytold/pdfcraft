@@ -143,6 +143,10 @@ pub struct CommentView {
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,
     pub composer: Option<Composer>,
+    /// The card was left with text typed: it is posted at the end of the pass.
+    pub(crate) card_left: bool,
+    /// The card's text field while it has the focus.
+    pub(crate) card_field: Option<egui::Id>,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).

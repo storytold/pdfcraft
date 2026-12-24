@@ -653,6 +653,10 @@ fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
 /// A placement opens its composer draft (a note, a text box, a callout, an insertion), or asks for an attachment's
 /// file, and leaves nothing selected.
 fn place(p: &Placement, map: &PageMap<'_>, view: &mut CommentView) {
+    // The click that leaves a card with text typed posts it, and starts no other.
+    if view.card_typed(map.info) {
+        return;
+    }
     let mut at = map.to_user(p.page, p.at);
     let kind = match p.kind {
         AnnotationKind::Note => ComposerKind::Note,

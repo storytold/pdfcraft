@@ -103,6 +103,10 @@ impl PdfCraftApp {
         if let Some(pasted) = &fired.pasted {
             self.offer_clip_content(pasted);
         }
+        // A command closes a comment's open card: what is typed there is in the document before it runs.
+        if let Some(i) = self.active {
+            self.post_card(ctx, i, true);
+        }
         let id = fired.command.id.as_str();
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.

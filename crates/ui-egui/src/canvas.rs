@@ -2175,6 +2175,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
 
     let refused = view.session.objects.notice.take();
     let form_notice = view.session.forms.notice.take();
+    // A click, a drag or the page's menu leaves a comment's card; the Hand tool's drag only moves the pages.
+    let left = matches!(out.canvas.press.phase, PressPhase::Release { click, .. } if click || chosen != QuickTool::Hand);
+    if (left || body_out.context.is_some()) && view.session.comments.card_typed(info) {
+        view.session.comments.card_left = true;
+    }
     let mut tool = app.quick_tool;
     if tool != QuickTool::EditText {
         view.session.image_selection = None;

@@ -633,6 +633,7 @@ impl PdfCraftApp {
     }
 
     fn process_pending_edits_inner(&mut self, ctx: &egui::Context) -> bool {
+        self.post_left_card(ctx);
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
@@ -1749,6 +1750,7 @@ impl PdfCraftApp {
                 || v.session.content.draft.is_some()
                 || v.session.line_editor.as_ref().is_some_and(|ed| ed.has_changes())
                 || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
+                || v.session.comments.composer.is_some()
         });
         if self.active != Some(i) {
             if !typing {
@@ -1756,7 +1758,10 @@ impl PdfCraftApp {
             }
             self.active = Some(i);
         }
-        self.commit_form_typing(ctx) && self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id)
+        self.commit_form_typing(ctx)
+            && self.commit_open_fill_text(ctx, i, id)
+            && self.commit_open_text_edits(ctx, i, id)
+            && self.post_card(ctx, i, true)
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
@@ -1864,6 +1869,7 @@ impl PdfCraftApp {
             || v.session.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
             || new_text_typed(v)
+            || v.session.comments.card_typed(&doc.info)
             || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
     }
 }
