@@ -245,7 +245,7 @@ impl Automation {
         let found = same_page.then_some(()).and_then(|()| keys.get(i)).and_then(|key| key.find_unique(blocks));
         found.ok_or_else(|| {
             ToolError::InvalidArgs(format!(
-                "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
+                "paragraph {k} of page {} is no longer a paragraph of its own: an edit or a full save changed it, or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
             ))
         })
@@ -304,11 +304,7 @@ impl Automation {
         if keys.len() == after.len() && keys.iter().zip(after).all(|(key, block)| key.matches(block)) {
             return Vec::new();
         }
-        keys.iter()
-            .enumerate()
-            .filter(|(i, key)| key.find_unique(after).is_none() && !after.get(*i).is_some_and(|block| key.matches(block)))
-            .map(|(i, _)| i + 1)
-            .collect()
+        keys.iter().enumerate().filter(|(_, key)| key.find_unique(after).is_none()).map(|(i, _)| i + 1).collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).

@@ -165,7 +165,10 @@ An explicit `text` is used verbatim, including with `width`. Without `width`, a 
 paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
 visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
-same contract applies to `text_edit`. For a single-style paragraph with no `text`, `width` or
+same contract applies to `text_edit`, except for a whole-paragraph `bold` or `font` change
+without `width`, `ranges` or `font_resource`: that selects the single-style rewrite path,
+which does not restore `editor_text` row breaks; pass the paragraph's `editor_text` as `text`
+to preserve its visual rows with those overrides. For a single-style paragraph with no `text`, `width` or
 `ranges`, `text_edit_layout` selects `editor_text` while `text_edit` selects the joined text,
 which can rewrap its rows; pass the measured `draft_text` as `text` to `text_edit` to preserve
 the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
