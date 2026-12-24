@@ -1915,6 +1915,24 @@ mod formcalc {
     }
 
     #[test]
+    fn within_keeps_a_blank_field_distinct_from_zero() {
+        assert_eq!(calc("Within(total, -1, 1) == null"), "1");
+        assert_eq!(calc("Within(null, 2, 5) == null"), "1");
+        assert_eq!(calc("Within(0, -1, 1)"), "1");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 n endfunc Within(null, Inc(), Inc()) n"), "2");
+    }
+
+    #[test]
+    fn wordnum_propagates_only_supplied_nulls() {
+        for script in ["WordNum(total)", "WordNum(1, null)", "WordNum(1, 2, total)"] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"WordNum(0, 0, "en_US")"#), calc("WordNum(0)"));
+        assert_eq!(calc("WordNum(0) == null"), "0");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 n endfunc WordNum(null, Inc(), Inc()) n"), "2");
+    }
+
+    #[test]
     fn round_keeps_huge_values_finite() {
         assert_eq!(calc("Round(1e300, 12) == 1e300"), "1");
         assert_eq!(calc("Round(1.2345, 2)"), "1.23");
