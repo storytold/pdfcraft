@@ -203,7 +203,8 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
                 }
             })
             .footer_note(note)
-    });
+    })
+    .held_ok();
     crate::dialogs::host::open(app, dialog);
 }
 
@@ -213,9 +214,25 @@ pub(crate) fn open_kind(app: &PdfCraftApp) -> Option<ExportKind> {
     ExportKind::ALL.into_iter().find(|k| app.dialogs.get_by_id::<HostedParamDialog>(dialog_id(k.key())).is_some())
 }
 
+/// Answers a pressed Export: a list typed or pasted in the same pass as its Enter is only checked here. Without
+/// pages the dialog stays open, and its notice says why.
+fn answer_ok(app: &mut PdfCraftApp, kind: ExportKind) {
+    let key = dialog_id(kind.key());
+    let Some(pressed) = app.dialogs.get_mut_by_id::<HostedParamDialog>(key).and_then(|d| d.take_ok()) else { return };
+    let mut chosen = ExportDraft::default();
+    chosen.read_pages(&pressed.fields);
+    let has_pages = app.active_ids().is_none_or(|(view, id)| {
+        let (count, view) = (app.session.get(id).map_or(0, |d| d.info.pages.len()), &app.views[view]);
+        !chosen.pages(count, view.current(), &view.target_pages()).is_empty()
+    });
+    let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(key) else { return };
+    if has_pages { dialog.answer_ok(Ok(())) } else { dialog.withdraw_ok() }
+}
+
 /// Takes what the Export dialogs answered this pass: OK stores the values and starts the export.
 pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
     for kind in ExportKind::ALL {
+        answer_ok(app, kind);
         let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(kind.key())) else { continue };
         let f = &result.fields;
         let d = &mut app.export_draft;

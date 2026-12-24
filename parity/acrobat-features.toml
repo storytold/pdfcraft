@@ -7436,7 +7436,7 @@ milestone = "M10"
 status = "shipped"
 commands = ["export.image"]
 tools = ["doc_export_images", "page_render"]
-evidence = ["crates/ui-egui/tests/it/export.rs::export_dialogs_write_images_and_text", "crates/engine/src/tests.rs::export_images_and_text_follow_the_working_file", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools", "crates/ui-egui/tests/it/export.rs::export_to_image_takes_a_typed_page_list", "crates/ui-egui/tests/it/export.rs::export_takes_the_pages_selected_in_the_pages_panel"]
+evidence = ["crates/ui-egui/tests/it/export.rs::export_dialogs_write_images_and_text", "crates/engine/src/tests.rs::export_images_and_text_follow_the_working_file", "crates/automation/tests/it/automation.rs::exporting_images_and_text_through_tools", "crates/ui-egui/tests/it/export.rs::export_to_image_takes_a_typed_page_list", "crates/ui-egui/tests/it/export.rs::export_takes_the_pages_selected_in_the_pages_panel", "crates/ui-egui/tests/it/export.rs::enter_with_a_page_list_that_has_no_pages_keeps_the_export_dialog_open"]
 notes = "PNG at 72–600 dpi; pages: all, the current page, the pages selected in the Pages panel, a From-To range, odd or even only, or a typed list of page numbers such as 2, 4, 6-9 (#10723); includes unsaved edits; background thread with progress"
 
 [[feature]]

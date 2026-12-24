@@ -271,6 +271,17 @@ impl Rig {
         self.h.run_steps(2);
     }
 
+    /// Puts `edit` over what the list holds and presses Enter in one pass, as input queued behind a slow frame comes.
+    fn enter_with(&mut self, edit: egui::Event) {
+        self.click(Role::TextInput, "Page ranges");
+        self.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h.run_steps(1);
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        self.h.input_mut().events.extend([edit, enter(true), enter(false)]);
+        self.h.run_steps(4);
+    }
+
     fn holds_export(&self) -> bool {
         self.h.get_by_role_and_label(Role::Button, "Export").accesskit_node().is_disabled()
     }
@@ -323,6 +334,33 @@ fn export_to_image_takes_a_typed_page_list() {
     // The next export starts from the range again.
     rig.open("export.image");
     assert_eq!(rig.export(), (1..=9).collect::<Vec<_>>());
+}
+
+/// Enter in the same pass as the edit that leaves no pages keeps the dialog open with its reason, and asks for no folder.
+#[test]
+fn enter_with_a_page_list_that_has_no_pages_keeps_the_export_dialog_open() {
+    let mut rig = Rig::new(labelled_pages());
+    for command in ["export.image", "export.text", "export.all_images"] {
+        rig.open(command);
+        rig.toggle_list();
+        for refused in [egui::Event::Text("0".into()), egui::Event::Paste("2, 12".into())] {
+            rig.type_list("2");
+            assert!(!rig.holds_export());
+            rig.enter_with(refused.clone());
+            assert!(rig.files.requests().is_empty(), "{command}: {refused:?} opens the folder picker");
+            assert!(rig.holds_export() && rig.says("Enter valid page numbers"), "{command}: {refused:?} says why it can't export");
+        }
+        rig.h.key_press(egui::Key::Escape);
+        rig.h.run_steps(4);
+    }
+    // A list with pages is exported from the same pass.
+    rig.open("export.image");
+    rig.toggle_list();
+    rig.type_list("2");
+    rig.enter_with(egui::Event::Paste("4".into()));
+    rig.jobs.run_all();
+    rig.h.run_steps(4);
+    assert_eq!(rig.files.written(), [PathBuf::from("/out/doc_page_4.png")]);
 }
 
 /// #10723: every Export dialog opens on the selected pages and takes all of them, whatever subset was used last.
