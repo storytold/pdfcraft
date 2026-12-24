@@ -161,13 +161,13 @@ fn same_object(doc: &Document, a: ObjRef, b: ObjRef) -> bool {
         })
 }
 
-/// The most references followed to a stream, as `Document::resolve` does.
+/// The most references followed after the first to reach a stream, as `Document::resolve` does.
 const MAX_CHAIN: usize = 32;
 
 /// The stream `r` names, through any object that is only a reference: its object number, and
 /// whether it says it is a form XObject. `None` when it names no stream the document can read.
 fn stream_of(doc: &Document, mut r: ObjRef) -> Option<(u32, bool)> {
-    for _ in 0..MAX_CHAIN {
+    for _ in 0..=MAX_CHAIN {
         match &*doc.get(r) {
             Object::Ref(next) => r = *next,
             Object::Stream(s) => return Some((r.num, crate::subtype(doc, &s.dict).as_deref() == Some(b"Form"))),
@@ -271,9 +271,10 @@ pub(crate) fn clean_within(
     let mut pages = HashMap::new();
     let mut parents = Parents::new();
     let mut hits: Vec<(ObjRef, Dict, Option<ObjRef>, bool)> = Vec::new();
-    // Whether marked content `x` (a kid on page `pg`) is one this cleanup must change.
+    // Whether marked content `x` (a kid on page `pg`) is one this cleanup must change. Content that
+    // was empty before too is not in `changed`: nothing was removed from it.
     let touches = |doc: &Document, x: &Object, pg: Option<ObjRef>| {
-        mcid_of(doc, x, pg, page, own, stream).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
+        mcid_of(doc, x, pg, page, own, stream).is_some_and(|m| stream.is_some() || changed.contains(&m))
     };
     let mut steps = 0usize;
     while let Some((k, pg, above)) = todo.pop() {
