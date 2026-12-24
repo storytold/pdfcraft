@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::grouping::{across, indent_edges, is_centred, opens_with_marker, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -810,9 +810,10 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
     break_before
 }
 
+/// Wraps `chars` into rows; `room` is the width of the row with that number.
 fn wrap_styled_rows(
     chars: &[StyledChar],
-    width: f64,
+    room: impl Fn(usize) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
@@ -866,7 +867,7 @@ fn wrap_styled_rows(
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 {
+        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > room(rows.len()) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -1456,6 +1457,11 @@ impl<'a> RowSpacing<'a> {
             follow_source: style.line_spacing.is_none() && style.size.is_none(),
             previous: None,
         })
+    }
+
+    /// The source row output row `row_index` starts, if any.
+    fn source_of(&self, row_index: usize) -> Option<usize> {
+        self.sources.get(row_index).copied().flatten().filter(|row| *row < self.block.rows.len())
     }
 
     fn run_of(&self, row: usize) -> Option<&'a TextLine> {
@@ -2115,7 +2121,12 @@ pub(crate) fn rewrite_styled_block(
         }
         Ok(width)
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
+    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    let keeps_edges = !centered && style.width.is_none() && style.align.is_none();
+    let indent = indent_edges(block, lines, first.size).filter(|_| keeps_edges);
+    // An indented row wraps at the paragraph's right edge, measured from where it starts.
+    let room = |row: usize| indent.map_or(width, |[first, rest]| block.rect[2] - if row == 0 { first } else { rest });
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, room, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2165,7 +2176,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)
@@ -2212,7 +2222,13 @@ pub(crate) fn rewrite_styled_block(
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
-        let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        // An added row starts where the rows after the first one do, but a typed list item where the item above does.
+        let typed = !row_soft.get(row_index).copied().unwrap_or(false);
+        let source_row = indent.map_or(row_index, |[first, rest]| {
+            let new_item = first < rest && typed && opens_with_marker(&row.iter().map(|c| c.0).collect::<String>());
+            spacing.source_of(row_index).unwrap_or(usize::from(!new_item))
+        });
+        let original_rect = block.rows.get(source_row).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left

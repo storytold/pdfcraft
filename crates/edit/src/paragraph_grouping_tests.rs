@@ -379,3 +379,107 @@ fn separates_a_heading_from_a_body_with_a_first_line_indent() {
 
     assert_eq!(blocks.first().map(|b| b.text.as_str()), Some("Public notice"));
 }
+
+/// Edits the only paragraph on the page and gives where each row's words start and end, before and after.
+fn row_edges_around_edit(content: &str, from: &str, to: &str) -> [Vec<[f64; 2]>; 2] {
+    let edges = |doc: &Document| -> Vec<[f64; 2]> {
+        let (blocks, lines) = (text::text_blocks(doc, 0).unwrap(), text::text_lines(doc, 0).unwrap());
+        assert_eq!(blocks.len(), 1, "{to:?}: still one paragraph: {:?}", blocks.iter().map(|b| &b.editor_text).collect::<Vec<_>>());
+        let ink = |row: &Vec<usize>| {
+            let words = row.iter().flat_map(|i| &lines[*i].ink);
+            words.fold([f64::MAX, f64::MIN], |edge, ink| [edge[0].min(ink[0]), edge[1].max(ink[2])])
+        };
+        blocks[0].rows.iter().map(ink).collect()
+    };
+    let mut doc = page(content, "Helvetica");
+    let before = edges(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    assert!(draft.contains(from), "{draft:?}");
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft.replacen(from, to, 1)), &text::BlockStyle::default()).unwrap();
+    [before, edges(&reopen(&doc))]
+}
+
+/// The first row starts where it did, the others where the second did, and none ends past the right edge.
+fn assert_keeps_indent([before, after]: &[Vec<[f64; 2]>; 2], edit: &str) {
+    let right = before.iter().map(|row| row[1]).fold(f64::MIN, f64::max);
+    assert!((after[0][0] - before[0][0]).abs() < 0.5, "{edit:?}: {before:?} became {after:?}");
+    assert!(after[1..].iter().all(|row| (row[0] - before[1][0]).abs() < 0.5), "{edit:?}: {before:?} became {after:?}");
+    assert!(after.iter().all(|row| row[1] < right + 0.5), "{edit:?}: rows end past {right}: {after:?}");
+}
+
+/// A clause as a word processor justifies it (#7213): its label is a text object of its own, its rows hang beside it.
+const CLAUSE: &str = "BT /F1 10 Tf 72 700 Td (A.) Tj ET \
+    BT /F1 10 Tf 2.263 Tw 90 700 Td (Submit the product data of the manufacturer for each type of) Tj ET \
+    BT /F1 10 Tf 0.541 Tw 90 688 Td (product shown in the drawings, with the standard details and the) Tj ET \
+    BT /F1 10 Tf 1.836 Tw 90 676 Td (installation instructions that apply to the project, and keep one) Tj ET \
+    BT /F1 10 Tf 0 Tw 90 664 Td (copy at the site.) Tj ET";
+
+#[test]
+fn a_row_added_to_a_hanging_paragraph_hangs_with_the_others() {
+    for (from, to) in [
+        ("manufacturer", "manufacturer and of the seller for it"),
+        ("standard details", "standard and other details"),
+        ("keep one", "keep one or two"),
+        ("at the site.", "at the site, and send all of the others to the owner before the work starts."),
+        ("details and", "details.\nAnd"),
+    ] {
+        let edges = row_edges_around_edit(CLAUSE, from, to);
+        assert!(edges[1].len() > edges[0].len(), "{to:?} adds a row: {edges:?}");
+        assert_keeps_indent(&edges, to);
+    }
+}
+
+/// With a last row nearly as long as the others, the clause's rows share one centre, as centred rows do.
+#[test]
+fn a_hanging_paragraph_whose_last_row_is_full_is_not_centred() {
+    let clause = CLAUSE.replace("copy at the site.", "copy at the site for as long as the work goes on, and then hand it in.");
+    assert_keeps_indent(&row_edges_around_edit(&clause, "manufacturer", "manufacturer for it"), "a full last row");
+}
+
+#[test]
+fn a_row_removed_from_a_hanging_paragraph_leaves_the_others_hanging() {
+    let edges = row_edges_around_edit(CLAUSE, "product shown in the drawings, with the standard details and the\n", "");
+    assert_eq!(edges[1].len() + 1, edges[0].len());
+    assert_keeps_indent(&edges, "a row less");
+}
+
+#[test]
+fn a_list_item_typed_below_a_hanging_paragraph_starts_under_its_label() {
+    let mut doc = page(CLAUSE, "Helvetica");
+    let draft = format!("{}\nB. Then the next.", text::text_blocks(&doc, 0).unwrap()[0].editor_text);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
+    let item = blocks.iter().find(|block| block.text.starts_with("B.")).expect("an item of its own");
+    assert!((item.rect[0] - blocks[0].rect[0]).abs() < 0.5, "{:?} and {:?}", blocks[0].rect, item.rect);
+}
+
+#[test]
+fn a_first_line_indent_stays_on_the_first_row_alone() {
+    let source = "BT /F1 10 Tf 90 700 Td (The first row starts further right than the ones) Tj \
+        -18 -12 Td (after it, which start at the left margin of the page, and) Tj 0 -12 Td (the last one is short.) Tj ET";
+    for (from, to) in
+        [("starts", "of it starts a good deal"), ("left margin", "left margin or edge"), ("last one is short", "last one is also short")]
+    {
+        assert_keeps_indent(&row_edges_around_edit(source, from, to), to);
+    }
+}
+
+/// Rows with one left edge, and two right-aligned rows, wrap at the paragraph's whole width and from its left edge.
+#[test]
+fn a_paragraph_without_an_indent_wraps_at_its_whole_width() {
+    let flush = "BT /F1 10 Tf 72 700 Td (A paragraph with one left edge, and words enough) Tj 0 -12 Td (to fill two of its rows.) Tj ET";
+    // A row can end in a space, which takes no part in the right edge.
+    let right_aligned = "BT /F1 10 Tf 72 700 Td (A paragraph with one right edge, and words ) Tj 101.2 -12 Td (enough for two rows.) Tj ET";
+    let added = "with a good many more words in it than there were, enough to fill the row after it as well, and";
+    for source in [flush, right_aligned] {
+        let mut doc = page(source, "Helvetica");
+        let before = text::text_lines(&doc, 0).unwrap();
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("with", added, 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        let after = text::text_lines(&reopen(&doc), 0).unwrap();
+        let (rects, was): (Vec<_>, _) = (after.iter().map(|line| line.rect).collect(), before[0].rect);
+        assert!(rects.len() > before.len() + 1, "{rects:?}");
+        assert!(rects[..2].iter().all(|row| row[2] - row[0] > (was[2] - was[0]) * 0.8), "rows as wide as before: {was:?} became {rects:?}");
+        assert!((rects[rects.len() - 1][0] - was[0]).abs() < 0.5, "{was:?} became {rects:?}");
+    }
+}

@@ -34,6 +34,10 @@ moved because an earlier row wrapped, are rewritten, and formatting a selection 
 only the rows it covers. Changing the whole paragraph's formatting, width or position rewrites
 every row.
 
+In a paragraph with a hanging or a first-line indent, an added row starts at the left edge the
+rows after the first one share, and every row wraps at the paragraph's right edge. A justified
+paragraph isn't justified again: the words that no longer fit get a short row of their own.
+
 Add Text also opens existing text when it is clicked; a blank-space click starts a new item.
 Both text tools retype an added text item with one click. Draft boxes grow to the page edge
 before wrapping, and the saved item uses that width. A single visual source row grows across font/style boundaries;

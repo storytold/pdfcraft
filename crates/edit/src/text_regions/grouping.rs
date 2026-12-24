@@ -138,11 +138,35 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     if block.rows.len() > 1 {
         let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
         return left_span > size * 0.5
+            && !is_justified_with_indent(block, lines, size)
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
     lefts.first().is_some_and(|left| {
         (centre - page_centre).abs() < size && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
     })
+}
+
+/// Where a row starts, and where its last word ends: the space a row can end in is not counted.
+fn row_edges(row: &[usize], lines: &[TextLine]) -> Option<[f64; 2]> {
+    let ink = row.iter().filter_map(|i| lines.get(*i)).flat_map(|line| &line.ink);
+    Some([row_rect(row, lines)?[0], ink.map(|word| word[2]).reduce(f64::max)?])
+}
+
+/// Where the first row and the rows after it start, when `block` has a hanging or a first-line indent.
+pub(super) fn indent_edges(block: &TextBlock, lines: &[TextLine], size: f64) -> Option<[f64; 2]> {
+    let rows: Vec<_> = block.rows.iter().filter_map(|row| row_edges(row, lines)).collect();
+    let [first, second, rest @ ..] = rows.as_slice() else { return None };
+    let level = |a: f64, b: f64| (a - b).abs() < size * 0.25;
+    let indented = !level(first[0], second[0]) && rest.iter().all(|row| level(row[0], second[0]));
+    // Two rows that end near each other can be a right-aligned paragraph.
+    let right_aligned = rest.is_empty() && (first[1] - second[1]).abs() < size;
+    (indented && !right_aligned).then_some([first[0], second[0]])
+}
+
+/// Whether `block` has an indent and its first two rows end together, which centred rows of two widths don't.
+fn is_justified_with_indent(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
+    let end = |row: usize| block.rows.get(row).and_then(|row| row_edges(row, lines)).map(|edges| edges[1]);
+    indent_edges(block, lines, size).is_some() && end(0).zip(end(1)).is_some_and(|(a, b)| (a - b).abs() < size * 0.25)
 }
 
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
@@ -238,7 +262,7 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
 /// Does a row open with a list marker? A bullet or a dash, or an ordered marker — digits (or a
 /// single letter) followed by `.` or `)` and then a space or the row's end, so prose such as
 /// `1.5` or `Dr. Smith` is left alone.
-fn opens_with_marker(text: &str) -> bool {
+pub(super) fn opens_with_marker(text: &str) -> bool {
     let Some(first) = text.chars().next() else { return false };
     if matches!(first, '•' | '◦' | '▪' | '‣' | '⁃' | '*' | '-' | '–' | '—') {
         return true;
@@ -352,7 +376,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let hanging = frame[0] > pr[0]
                 && frame[0] - pr[0] <= tol * 3.0
                 && block.lines.first().and_then(|&i| lines.get(i)).is_some_and(|l| opens_with_marker(l.text.trim_start()));
-            let aligned = (pr[0] - frame[0]).abs() < tol
+            // A row an edit wrote after a break continues its paragraph, at its own indent and letter width.
+            let continues = first.soft_break || first.hard_break;
+            let aligned = continues
+                || (pr[0] - frame[0]).abs() < tol
                 || ((pr[0] + pr[2] - frame[0] - frame[2]) / 2.0).abs() < tol
                 || (pr[2] - frame[2]).abs() < tol
                 || hanging;
@@ -432,7 +459,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                && (continues || (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6)
                 && aligned
                 && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8
