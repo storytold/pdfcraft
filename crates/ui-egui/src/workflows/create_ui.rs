@@ -12,7 +12,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDia
 use craft::ui::runtime::env::UnitKind;
 use pdfcraft_engine::optimize::ReduceQuality;
 use pdfcraft_engine::print::PAPERS;
-use pdfcraft_engine::{ImagePage, ImageSize};
+use pdfcraft_engine::{ImagePage, ImageResolution, ImageSize};
 
 use crate::PdfCraftApp;
 use crate::pageboxes::unit_kind;
@@ -110,6 +110,21 @@ fn image_page_of(fields: &DialogFields, unit: Unit) -> ImagePage {
     ImagePage::Fixed { width, height, turn, size, margins: MARGINS.map(|key| fields.number(key).unwrap_or(0.0) / unit.per_point()) }
 }
 
+/// Whether the resolution sets how large images are on `page`: one fitted to the paper fills it at any.
+fn sized_by_resolution(page: ImagePage) -> bool {
+    !matches!(page, ImagePage::Fixed { size: ImageSize::Fit, .. })
+}
+
+/// The resolution the dialog's rows ask for. The rows are hidden for images fitted to `page`, so one chosen before
+/// that doesn't count: it would stretch an image whose own resolution differs across and down.
+fn image_resolution_of(fields: &DialogFields, page: ImagePage) -> ImageResolution {
+    match fields.text("resolution").filter(|_| sized_by_resolution(page)) {
+        Some("72") => ImageResolution::Dpi(72.0),
+        Some("custom") => ImageResolution::Dpi(fields.int("dpi").unwrap_or(300) as f64),
+        _ => ImageResolution::Embedded,
+    }
+}
+
 /// The page and resolution dialog over `count` staged images, with margins in `unit`. The values are the host's;
 /// `build` makes the dialog over them each pass.
 fn image_import_dialog(ctx: &egui::Context, count: usize, unit: Unit) -> HostedParamDialog {
@@ -123,8 +138,6 @@ fn image_import_dialog(ctx: &egui::Context, count: usize, unit: Unit) -> HostedP
             ("custom".to_string(), tl!("Use custom DPI").into()),
         ];
         let page = image_page_of(fields, unit);
-        // An image fitted to the paper is as large whatever its resolution.
-        let sized_by_dpi = !matches!(page, ImagePage::Fixed { size: ImageSize::Fit, .. });
         let resolution = [
             Param::new("resolution", tl!("Resolution"), ParamKind::radio(options, Some("image".to_string()))),
             Param::read_only_text("embedded", tl!("Image resolution"), tl!("Use each image's embedded DPI; use 72 DPI when it is absent.")),
@@ -136,7 +149,7 @@ fn image_import_dialog(ctx: &egui::Context, count: usize, unit: Unit) -> HostedP
             crate::i18n::fmt(tl!("Selected image files: {count}"), &[("count", &count.to_string())]),
         )];
         params.extend(sheet_rows(unit));
-        params.extend(resolution.map(|row| row.shown(sized_by_dpi)));
+        params.extend(resolution.map(|row| row.shown(sized_by_resolution(page))));
         // Every other row is bounded, so only the margins can make a page the engine refuses.
         let refusal = page.check().is_err().then(|| tl!("The margins leave no room for the image."));
         let note = match (refusal, page) {
@@ -156,6 +169,16 @@ fn image_import_dialog(ctx: &egui::Context, count: usize, unit: Unit) -> HostedP
             None => dialog,
         }
     })
+    .held_ok()
+}
+
+/// Answers a pressed Create: margins typed or pasted in the same pass as its Enter are only checked here. When they
+/// leave no room the dialog stays open with its images, and its notice says why.
+fn answer_create(app: &mut PdfCraftApp) {
+    let Some(unit) = app.image_import.as_ref().map(|import| import.unit) else { return };
+    let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
+    let Some(pressed) = dialog.take_ok() else { return };
+    if image_page_of(&pressed.fields, unit).check().is_ok() { dialog.answer_ok(Ok(())) } else { dialog.withdraw_ok() }
 }
 
 fn reduce_dialog(ctx: &egui::Context, quality: ReduceQuality) -> HostedParamDialog {
@@ -199,15 +222,12 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
         }
     }
+    answer_create(app);
     let Some(result) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
     let Some(draft) = app.image_import.take() else { return };
     let DialogResult::Ok(answer) = result else { return };
-    let resolution = match answer.fields.text("resolution") {
-        Some("72") => pdfcraft_engine::ImageResolution::Dpi(72.0),
-        Some("custom") => pdfcraft_engine::ImageResolution::Dpi(answer.fields.int("dpi").unwrap_or(300) as f64),
-        _ => pdfcraft_engine::ImageResolution::Embedded,
-    };
-    app.create_from_images_with(draft.images, resolution, image_page_of(&answer.fields, draft.unit));
+    let page = image_page_of(&answer.fields, draft.unit);
+    app.create_from_images_with(draft.images, image_resolution_of(&answer.fields, page), page);
 }
 
 impl PdfCraftApp {
@@ -352,7 +372,12 @@ impl PdfCraftApp {
 
     /// One new document from images (tests and automation call this directly).
     pub fn create_from_images(&mut self, images: Vec<(String, Vec<u8>)>) {
-        self.create_from_images_with(images, pdfcraft_engine::ImageResolution::Embedded, ImagePage::Image);
+        self.create_from_images_with_resolution(images, ImageResolution::Embedded);
+    }
+
+    /// [`create_from_images`](Self::create_from_images) at the requested resolution, without the dialog.
+    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: ImageResolution) {
+        self.create_from_images_with(images, resolution, ImagePage::Image);
     }
 
     /// Stage selected images for the page and DPI chooser; no document is created until confirmed.
@@ -383,7 +408,7 @@ impl PdfCraftApp {
     }
 
     /// Create directly at the requested resolution and page.
-    fn create_from_images_with(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pdfcraft_engine::ImageResolution, page: ImagePage) {
+    fn create_from_images_with(&mut self, images: Vec<(String, Vec<u8>)>, resolution: ImageResolution, page: ImagePage) {
         if images.is_empty() {
             return;
         }
