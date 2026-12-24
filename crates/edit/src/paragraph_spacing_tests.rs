@@ -134,7 +134,7 @@ fn a_row_wrapped_by_a_new_size_takes_the_scaled_step() {
             let style = text::BlockStyle { width: Some(120.0), ..sized(draft, 20.0, as_range) };
             text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
             // Runs of one row are 0 apart.
-            let s: Vec<f64> = steps(&doc).into_iter().filter(|step| *step > 0.5).collect();
+            let s: Vec<f64> = steps(&doc).into_iter().filter(|step| step.abs() > 0.5).collect();
             assert!(s.len() > 1 && s.iter().all(|step| (step - 24.0).abs() < 0.5), "{source:?}, as a range {as_range}: {s:?}");
         }
     }

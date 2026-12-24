@@ -1459,10 +1459,16 @@ impl<'a> RowSpacing<'a> {
     /// How much a chosen size grows the text of source row `row`, and so the step down to it. The size most of its
     /// characters have counts, not that of a small raised mark that starts it or of one large word in it.
     fn growth(&self, row: usize) -> f64 {
-        let runs: Vec<_> = self.block.rows.get(row).into_iter().flatten().filter_map(|i| self.lines.get(*i)).collect();
-        let characters = |size: f64| runs.iter().filter(|run| (run.size - size).abs() < 0.01).map(|run| run.text.chars().count()).sum::<usize>();
-        let source = self.block.phrase_size().or_else(|| runs.iter().map(|run| run.size).max_by_key(|size| characters(*size)));
-        self.size.zip(source.filter(|source| *source > 0.0)).map_or(1.0, |(size, source)| size / source)
+        let Some(size) = self.size else { return 1.0 };
+        let source = self.block.phrase_size().or_else(|| self.most_used_size(row));
+        source.filter(|source| *source > 0.0).map_or(1.0, |source| size / source)
+    }
+
+    fn most_used_size(&self, row: usize) -> Option<f64> {
+        let mut runs: Vec<_> = self.block.rows.get(row)?.iter().filter_map(|i| self.lines.get(*i)).collect();
+        runs.sort_by(|a, b| a.size.total_cmp(&b.size));
+        let one_size = runs.chunk_by(|a, b| (a.size - b.size).abs() < 0.01);
+        one_size.max_by_key(|runs| runs.iter().map(|run| run.text.chars().count()).sum::<usize>())?.first().map(|run| run.size)
     }
 
     /// The baseline of output row `row_index`, given the one the row above ended on (`baseline`),
@@ -1496,6 +1502,17 @@ impl<'a> RowSpacing<'a> {
         }
         self.previous = Some(baseline);
         (baseline, anchor.or_else(|| self.run_of(row_index)).unwrap_or(self.first))
+    }
+
+    /// The baselines of `rows` output rows from `top` down, with `step` below a row styled from the run it is given.
+    fn place_rows(&mut self, rows: usize, top: f64, step: impl Fn(&TextLine) -> f64) -> Vec<f64> {
+        let mut next = top;
+        let place = |row_index| {
+            let (baseline, anchor) = self.place(row_index, next);
+            next = baseline - step(anchor);
+            baseline
+        };
+        (0..rows).map(place).collect()
     }
 }
 
@@ -2205,24 +2222,22 @@ pub(crate) fn rewrite_styled_block(
     const LINE_EM: f64 = 1.2;
     let pitch = leading.max(row_step(style, largest, leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
+    let top = first.origin.baseline - first.rise();
+    let placed = spacing.place_rows(rows.len(), top, |anchor| sized_step.unwrap_or_else(|| row_step(style, anchor.size, leading)));
+    let lowest = placed.iter().copied().fold(top, f64::min);
     let reach = crate::Reach {
         rect: source_block.rect,
         offset: style.offset.unwrap_or_default(),
         width: widest,
-        rows: rows.len(),
+        height: top - lowest + pitch,
         pitch,
         upright: first.upright(),
     };
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
-    let mut baseline = first.origin.baseline - first.rise();
-    for (row_index, row) in rows.iter().enumerate() {
-        let anchor;
-        (baseline, anchor) = spacing.place(row_index, baseline);
+    for ((row_index, row), baseline) in rows.iter().enumerate().zip(placed) {
         if kept.get(row_index).copied().unwrap_or(false) {
-            // Kept rows only occur without spacing or size changes, so this is the step below.
-            baseline -= leading;
             continue;
         }
         if !row.is_empty() && row_index > 0 {
@@ -2331,7 +2346,6 @@ pub(crate) fn rewrite_styled_block(
             x += segment_width;
             pos = end;
         }
-        baseline -= sized_step.unwrap_or_else(|| row_step(style, anchor.size, leading));
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));

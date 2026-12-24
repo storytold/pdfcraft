@@ -1325,7 +1325,8 @@ pub(crate) fn rewrite_block_from(
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let widest = wrapped.iter().map(|(l, _, _)| advance.of(l)).fold(width, f64::max);
-    let reach = crate::Reach { rect: b.rect, offset: [dx, dy], width: widest, rows: wrapped.len(), pitch: lead * k, upright };
+    let height = (lead * wrapped.len() as f64 + gaps.iter().sum::<f64>()) * k;
+    let reach = crate::Reach { rect: b.rect, offset: [dx, dy], width: widest, height, pitch: lead * k, upright };
     let over = crate::revealed_under_paint(doc, page, b.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
