@@ -3585,6 +3585,43 @@ fn a_rounded_box_cut_by_a_page_break_keeps_its_corners_on_each_page() {
     assert!((first[0].rect.h + last[0].rect.h - 12.0 * 72.0).abs() < 0.01, "the two parts make the whole box");
 }
 
+#[test]
+fn border_hand_places_each_stroke_relative_to_its_own_side() {
+    for (attr, shift) in [("", 0.0), (r#"hand="even""#, 0.0), (r#"hand="right""#, 1.0), (r#"hand="left""#, -1.0)] {
+        let body = format!(r#"<draw w="2in" h="1in"><border {attr}><edge thickness="4pt"/><edge thickness="6pt"/></border></draw>"#);
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let lines: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Line { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        // Content starts at (36,36). The border is traced clockwise.
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            [lines[0].0.1, lines[1].0.0, lines[2].0.1, lines[3].0.0],
+            [36.0 + shift * 2.0, 180.0 - shift * 3.0, 108.0 - shift * 2.0, 36.0 + shift * 3.0],
+            "{attr}"
+        );
+        assert!(lines[0].0.0 <= lines[3].0.0 && lines[0].1.0 >= lines[1].0.0, "the top must reach both sides");
+    }
+}
+
+#[test]
+fn border_hand_moves_the_rounded_rectangle_stroke_and_keeps_the_fill() {
+    for (hand, x) in [("left", 34), ("even", 36), ("right", 38)] {
+        let body = format!(
+            r#"<draw w="2in" h="1in"><value><rectangle hand="{hand}"><edge thickness="4pt"/><corner join="round" radius="18pt"/><fill><color value="255,0,0"/></fill></rectangle></value></draw>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let ops = crate::pdf::rounded(rounded(&form.pages[0])[0], 792.0);
+        assert!(ops.contains("rg 36 738 m "), "{ops}");
+        assert!(ops.contains(&format!("4 w {x} 738 m ")), "{ops}");
+    }
+}
+
 /// A rounded box is written as one path: filled along its curves, then edged half its width
 /// inside, the curves as quarter circles. An inverted corner curves into the box, and the edge
 /// of a box a page break cut doesn't close across the cut.
@@ -3593,6 +3630,7 @@ fn rounded_boxes_are_written_as_curved_paths() {
     use crate::layout::Rounded;
     // A 2-by-1-inch box at the page's top left, on a page 792pt tall.
     let shape = |inverted: [bool; 4], edge: bool, open: (bool, bool)| Rounded {
+        hand: BorderHand::Right,
         rect: Rect::new(36.0, 36.0, 144.0, 72.0),
         radii: [18.0; 4],
         inverted,

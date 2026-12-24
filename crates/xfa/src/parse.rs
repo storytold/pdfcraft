@@ -161,7 +161,18 @@ fn parse_border(n: Option<XmlNode>) -> Option<Border> {
     let n = n?;
     let edges: Vec<Edge> = children(n, "edge").take(4).map(parse_edge).collect();
     let four = std::array::from_fn(|i| drawn_side(edges.len(), i).and_then(|k| edges.get(k).copied()).unwrap_or_default());
-    Some(Border { presence: Presence::parse(n.attribute("presence")), edges: four, corners: parse_corners(n), fill: parse_fill(child(n, "fill")) })
+    let hand = match n.attribute("hand") {
+        Some("left") => crate::model::BorderHand::Left,
+        Some("right") => crate::model::BorderHand::Right,
+        _ => crate::model::BorderHand::Even,
+    };
+    Some(Border {
+        hand,
+        presence: Presence::parse(n.attribute("presence")),
+        edges: four,
+        corners: parse_corners(n),
+        fill: parse_fill(child(n, "fill")),
+    })
 }
 
 /// Which of the `listed` edges (or corners) of a border is drawn on side `index`: edges go

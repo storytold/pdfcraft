@@ -108,21 +108,22 @@ pub(super) fn all_faces() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The content that draws rounded box `r` on a page `page_h` tall: its fill along its curves,
-/// then its edge inside it. A side a page break cut has no edge.
+/// then its edge according to its hand. A side a page break cut has no edge.
 pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
     let mut c = String::new();
     if let Some(color) = r.fill {
         c.push_str(&format!("{} rg {}f\n", rgb(color), outline(r.rect, r.radii, r.inverted, (false, false), page_h)));
     }
     if let Some((w, color, dashed)) = r.edge {
-        // The edge's centre line, half its width inside the box, so the edge stays in: a corner
-        // curving around the box tightens by as much, and one curving into it widens.
-        let inset = Rect::new(r.rect.x + w / 2.0, r.rect.y + w / 2.0, (r.rect.w - w).max(0.0), (r.rect.h - w).max(0.0));
+        // The fill stays on the box. Moving the stroke inward tightens an outer
+        // curve and widens an inverted one. Moving it outward does the reverse.
+        let d = r.hand.inset(w);
+        let inset = Rect::new(r.rect.x + d, r.rect.y + d, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - 2.0 * d).max(0.0));
         let most = inset.w.min(inset.h) / 2.0;
         let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
             (v, _) if v <= 0.0 => 0.0,
-            (v, true) => (v + w / 2.0).min(most),
-            (v, false) => (v - w / 2.0).clamp(0.0, most),
+            (v, true) => (v + d).clamp(0.0, most),
+            (v, false) => (v - d).clamp(0.0, most),
         });
         let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
         c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), if dashed { "[2 2] 0 d " } else { "" }));
