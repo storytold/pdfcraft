@@ -637,8 +637,8 @@ struct Runner<'a, 'b> {
     changes: Changes,
     /// `changes` when they were last written ([`Self::flush`]).
     written: Changes,
-    /// Every field as it was before a reset since then: a reset writes the fields at once.
-    before_reset: Option<HashMap<String, FieldInfo>>,
+    /// The document as it was before a reset since then: a reset writes the fields at once.
+    before_reset: Option<pdfcraft_cos::Document>,
     /// How often the data took none of the changes ([`Self::refuse_changes`]).
     refusals: usize,
     /// Fields the layout numbers (a field whose own layout:ready script puts a page number in
@@ -947,18 +947,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.refusals += 1;
         self.pending_removals.clear();
         self.field_changes.clear();
-        self.fields = None;
         if let Some(before) = self.before_reset.take() {
-            use pdfcraft_forms::FieldKind as K;
-            let now = self.fields();
-            let changes: Vec<pdfcraft_forms::FieldChange> = before
-                .into_iter()
-                .filter(|(name, f)| !matches!(f.kind, K::PushButton | K::Signature) && now.get(name).is_some_and(|n| n.value != f.value))
-                .map(|(name, f)| pdfcraft_forms::FieldChange { name, value: Some(f.value), ..Default::default() })
-                .collect();
-            pdfcraft_forms::apply_script_changes(self.doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
-            self.fields = None;
+            *self.doc = before;
         }
+        self.fields = None;
         for f in &mut self.focus_requests {
             f.som.clone_from(&f.written);
         }
@@ -1044,7 +1036,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
         if widgets {
             if self.before_reset.is_none() {
-                self.before_reset = Some(self.fields().clone());
+                self.before_reset = Some(self.doc.clone());
             }
             pdfcraft_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
         }
@@ -1266,7 +1258,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             limits: limits_for(&ev.activity),
             timeout: timeout_for(&ev.activity).saturating_mul(self.run.time_scale),
         };
-        let o = self.session().run(script);
+        let mut o = self.session().run(script);
         if o.abandoned {
             self.run.ran_away = true;
             // The thread is left to the runaway script: nothing more is sent to it.
@@ -1285,12 +1277,19 @@ impl<'a, 'b> Runner<'a, 'b> {
         if let Some(e) = &o.error {
             self.error(format!("{} ({}): {e}", ev.som, ev.activity));
         }
+        let refusals = self.refusals;
         if self.apply_effects(ev, &o.effects)? {
             if self.defer_relayout {
                 self.relayout_owed = true;
             } else {
                 self.relayout()?;
             }
+        }
+        // What it returned (a calculation's result, a validation's verdict) goes with the changes
+        // it made: it was worked out from them.
+        if self.refusals != refusals {
+            o.result = None;
+            o.result_bool = None;
         }
         Ok(Some(o))
     }
@@ -1300,12 +1299,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn calculates(&mut self) -> Result<(), String> {
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
-            let refusals = self.refusals;
             let Some(o) = self.run(ev, "")? else { continue };
-            // The result goes with the changes the script made: it was worked out from them.
-            if self.refusals != refusals {
-                continue;
-            }
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
                 continue;
             }
@@ -2212,6 +2206,62 @@ mod tests {
             assert_eq!(refused, merge_work == 0, "{:?}", out.errors);
             assert_eq!(price(&doc) == price(&laid_out), refused, "the field shows {:?}", price(&doc));
             assert_eq!(pdfcraft_xfa::data_of(&doc) == pdfcraft_xfa::data_of(&laid_out), refused);
+        }
+    }
+
+    /// The reset is taken back exactly, also where the field held what typing could not put there: a
+    /// text longer than it takes, or the second of two options with one export value.
+    #[test]
+    fn a_reset_is_taken_back_to_what_the_field_held() {
+        use pdfcraft_cos::{Object, PdfString};
+        let text = |t: &str| Object::String(PdfString::literal(t.as_bytes().to_vec()));
+        let option = |export: &str, shown: &str| Object::Array(vec![text(export), text(shown)]);
+        let long = vec![("MaxLen", Object::Int(1)), ("V", text("too long"))];
+        let second = vec![
+            ("FT", Object::name("Ch")),
+            ("Ff", Object::Int(1 << 17)),
+            ("Opt", Object::Array(vec![option("x", "A"), option("x", "B"), option("5", "C")])),
+            ("V", text("x")),
+            ("I", Object::Array(vec![Object::Int(1)])),
+        ];
+        for keys in [long, second] {
+            let mut before = laid_out_rows("");
+            let tpl = pdfcraft_xfa::template_of(&before).unwrap();
+            let price = |doc: &pdfcraft_cos::Document| pdfcraft_forms::fields(doc).into_iter().find(|f| f.name.contains("price")).unwrap();
+            let obj = price(&before).obj;
+            before
+                .update_dict(obj, |d| {
+                    for (k, v) in keys {
+                        d.set(k.as_bytes().to_vec(), v);
+                    }
+                })
+                .unwrap();
+            let mut doc = before.clone();
+            let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+            let mut run = test_run(&mut out, &mut gone);
+            let mut r = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+            r.merge_work = 0;
+            r.reset(&["form[0].page1[0].price[0]".to_string()]).unwrap();
+            assert_ne!(price(r.doc).value, price(&before).value, "the reset wrote the field");
+            assert_eq!(r.finish().map(|c| c.is_empty()), Ok(true));
+            assert!(out.errors.iter().any(|e| e.contains("not kept")), "{:?}", out.errors);
+            assert_eq!(doc.get(obj), before.get(obj));
+        }
+    }
+
+    /// A script's verdict on a value goes with the rows it was worked out from.
+    #[test]
+    fn a_script_whose_removals_were_refused_gives_no_verdict() {
+        let laid_out = laid_out_rows("table._row.removeInstance(0); table._row.removeInstance(0); false");
+        let tpl = pdfcraft_xfa::template_of(&laid_out).unwrap();
+        for (merge_work, verdict) in [(pdfcraft_xfa::MAX_MERGE_WORK, Some(false)), (0, None)] {
+            let mut doc = laid_out.clone();
+            let (mut out, mut gone) = (JsOutput::default(), Vec::new());
+            let mut run = test_run(&mut out, &mut gone);
+            let mut r = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+            r.merge_work = merge_work;
+            let ev = r.events_of("form[0].page1[0].removeRow[0]", "click").remove(0);
+            assert_eq!(r.run(&ev, "").unwrap().unwrap().result_bool, verdict);
         }
     }
 
