@@ -3739,15 +3739,22 @@ fn an_empty_popup_menu_answers_null_without_asking() {
 /// A page request still returns every layer and reports the limitation (#8713).
 #[test]
 fn layer_page_filter_reports_document_wide_results() {
-    let d = DocInfo { layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }], ..doc() };
+    let d = DocInfo {
+        layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }, crate::Layer { name: "Notes".into(), ..Default::default() }],
+        ..doc()
+    };
+    let notice = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
     // Each call runs on its own, so a notice is traced to the argument that made it.
-    for (argument, notices) in [("", 0), ("null", 0), ("undefined", 0), ("-1", 0), ("0", 1)] {
-        let script = format!("getOCGs({argument})[0].name");
+    for (argument, filtered) in [("", false), ("null", false), ("undefined", false), ("-1", false), ("0", true)] {
+        let script = format!("getOCGs({argument}).map(layer => layer.name).join('|')");
         let o = run(&script, &Event::doc("Console"), &d, &[], &[], Default::default());
         assert_eq!(o.error, None, "{script}");
-        assert_eq!(o.result.as_deref(), Some("Plan"), "{script}");
-        assert_eq!(o.console.len(), notices, "{script}: {:?}", o.console);
-        assert!(o.console.iter().all(|line| line.contains("getOCGs")), "{script}: {:?}", o.console);
+        assert_eq!(o.result.as_deref(), Some("Plan|Notes"), "{script}");
+        if filtered {
+            assert_eq!(o.console, [notice], "{script}");
+        } else {
+            assert!(o.console.is_empty(), "{script}: {:?}", o.console);
+        }
         assert!(o.layers.is_empty(), "{script}");
     }
     // Reading page by page reports the limitation once (#10855).
