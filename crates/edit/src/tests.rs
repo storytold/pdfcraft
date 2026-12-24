@@ -795,6 +795,29 @@ fn swapped_sides_are_kept_by_a_save_and_changed_by_update() {
     assert_eq!(streams(&doc, 1), original);
 }
 
+/// Pages that move keep the sides they were drawn with until Update, which draws each page as if the
+/// header and footer had been added where the page is now.
+#[test]
+fn update_sets_the_swapped_sides_again_after_pages_move() {
+    let second_page_first = |doc: &mut Document| {
+        let kids = [4, 3, 5].map(|n| Object::Ref(pdfcraft_cos::ObjRef::new(n, 0))).to_vec();
+        doc.update_dict(pdfcraft_cos::ObjRef::new(2, 0), |d| d.set(b"Kids".to_vec(), Object::Array(kids))).unwrap();
+    };
+    let drawn = |doc: &Document| [0, 1, 2].map(|p| streams(doc, p));
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0, 1, 2], &swapping(), false, &cx()).unwrap();
+    let [first, second, third] = drawn(&doc);
+    second_page_first(&mut doc);
+    let mut doc = reopen(&doc);
+    assert_eq!(drawn(&doc), [second, first, third]);
+
+    let mut added_after = fixture();
+    second_page_first(&mut added_after);
+    add_header_footer(&mut added_after, &[0, 1, 2], &swapping(), false, &cx()).unwrap();
+    update_header_footer(&mut doc, &swapping(), &[0, 1, 2], &swapping(), &cx()).unwrap();
+    assert_eq!(drawn(&reopen(&doc)), drawn(&added_after));
+}
+
 /// The six numbers of the first `… cm` in `content`.
 fn first_cm(content: &str) -> [f64; 6] {
     let line = content.lines().find(|l| l.ends_with(" cm")).unwrap_or_else(|| panic!("no cm in {content:?}"));
