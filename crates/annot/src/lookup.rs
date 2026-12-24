@@ -286,6 +286,15 @@ pub fn isolate_annotation(doc: &mut Document, page: usize, index: usize) -> Resu
     isolate_annotations(doc, page, &[index])
 }
 
+/// Whether the annotation at `index` on page `page` belongs to a layer (optional content, `/OC`),
+/// whose visibility the viewer can turn on or off.
+pub fn annotation_on_layer(doc: &Document, page: usize, index: usize) -> Result<bool, AnnotError> {
+    let p = page_ref(doc, page)?;
+    let list = annots(doc, p);
+    let entry = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    Ok(doc.resolve(entry).as_dict().is_some_and(|d| d.contains(b"OC")))
+}
+
 /// [`isolate_annotation`] for several annotations of one page: those of them with a normal
 /// appearance stay, in their order on the page. `false`, with `doc` unchanged, when none has one.
 /// An index that isn't one of the page's annotations is an error even when the others are, and

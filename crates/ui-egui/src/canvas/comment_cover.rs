@@ -171,6 +171,9 @@ struct Preview {
     added: bool,
     /// Laid over the page in this pass: the page and the screen rectangle the raster fills.
     shown: Option<(usize, Rect)>,
+    /// The place whose page under it is laid: where the page's raster has the comment (`None`:
+    /// where it was, `Some(n)`: `later[n]`).
+    laid: Option<usize>,
     /// Pictures dropped where no context was at hand, freed by the next pass.
     retired: Vec<StoreKey>,
     /// Pictures kept from before it settled, stored under an earlier serial number: freed with it.
@@ -218,6 +221,15 @@ fn change_of(edit: &Edit) -> Option<((usize, usize), ShapeChange)> {
         Edit::ReshapeAnnotation { page, index, points } => Some(((*page, *index), ShapeChange::Reshape { points: points.clone() })),
         Edit::Batch { edits, .. } => edits.first().and_then(change_of),
         _ => None,
+    }
+}
+
+/// The comments whose text `edit` changes: their look (a text box's size) changes with it.
+fn retexted(edit: &Edit) -> Vec<(usize, usize)> {
+    match edit {
+        Edit::SetAnnotationContents { page, index, .. } => vec![(*page, *index)],
+        Edit::Batch { edits, .. } => edits.iter().flat_map(retexted).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -288,6 +300,20 @@ impl CommentCover {
         self.retired.extend(done.into_iter().flat_map(Preview::dropped));
         self.settling = kept;
         self.active.prepare(ctx, cx, queue, &mut finished);
+        // Two previews whose boxes meet: the page under each was rendered with the other where it
+        // was, so laid there it would show the other back at its old place. Neither is laid; both
+        // show where the page has them, until it is drawn again.
+        let boxes: Vec<(usize, Vec<[f32; 4]>)> = self.settling.iter().chain([&self.active]).map(Preview::boxes).collect();
+        let meet = |a: &(usize, Vec<[f32; 4]>), b: &(usize, Vec<[f32; 4]>)| {
+            a.0 == b.0 && a.1.iter().any(|x| b.1.iter().any(|y| x[0] <= y[2] + 1.0 && y[0] <= x[2] + 1.0 && x[1] <= y[3] + 1.0 && y[1] <= x[3] + 1.0))
+        };
+        let crowded: Vec<bool> =
+            boxes.iter().enumerate().map(|(i, a)| !a.1.is_empty() && boxes.iter().enumerate().any(|(j, b)| i != j && meet(a, b))).collect();
+        for (preview, crowded) in self.settling.iter_mut().chain([&mut self.active]).zip(crowded) {
+            if crowded {
+                preview.shown = None;
+            }
+        }
     }
 
     /// An edit was applied. The comment's own change keeps its preview until the page is drawn
@@ -295,9 +321,19 @@ impl CommentCover {
     /// they are; any other edit ends them.
     pub fn committed(&mut self, edit: &Edit, generation: u64) {
         if only_adds(edit) {
+            // A comment whose text changed looks different now: its preview ends. The others have the
+            // page under them rendered again.
+            let retexted = retexted(edit);
             for preview in self.settling.iter_mut().chain([&mut self.active]) {
-                preview.added_to(generation);
+                if preview.comment().is_some_and(|c| retexted.contains(&c)) {
+                    preview.reset();
+                } else {
+                    preview.added_to(generation);
+                }
             }
+            let (kept, done): (Vec<Preview>, Vec<Preview>) = std::mem::take(&mut self.settling).into_iter().partition(|p| p.settling);
+            self.retired.extend(done.into_iter().flat_map(Preview::dropped));
+            self.settling = kept;
             return;
         }
         let moved = change_of(edit).map(|(at, _)| at);
@@ -409,6 +445,9 @@ impl Preview {
                 if let Some(going) = &mut self.going {
                     going.change = change;
                 }
+            } else if let Some(going) = self.going.as_mut().filter(|g| g.generation == generation) {
+                // Taken again and let go of with nothing applied (Escape): it is where the document has it.
+                going.change = ShapeChange::None;
             }
         }
         if !self.settling {
@@ -535,6 +574,7 @@ impl Preview {
             && let Some((_, laid)) = tile_for(ctx, p, from, placed)
         {
             self.shown = Some((page, laid));
+            self.laid = at;
         }
     }
 
@@ -578,6 +618,14 @@ impl Preview {
         }
     }
 
+    /// Its page and the boxes (user space) its pictures stand for, while it is changed or settling:
+    /// where the comment was, the places it was put since, and where it goes.
+    fn boxes(&self) -> (usize, Vec<[f32; 4]>) {
+        let (Some((_, page, _)), true) = (self.key, self.changing || self.settling) else { return (0, Vec::new()) };
+        let going = self.going.as_ref().and_then(|g| g.drawn);
+        (page, self.from.into_iter().chain(self.later.iter().map(|l| l.rect)).chain(going).collect())
+    }
+
     /// The comment drawn here while it is changed, which the drag layers leave alone.
     fn drawing(&self) -> Option<(usize, usize)> {
         let (_, page, index) = self.key?;
@@ -601,12 +649,15 @@ impl Preview {
             [(l, t), (r, t), (r, b), (l, b)].map(|(u, v)| on.norm_to_screen(u, v))
         };
         draw.clipped(xf.rect, |draw| {
-            // Every place the comment has been at that the page under it is in for: whichever the
-            // raster shows it at, it is covered; at the others the page is the same either way.
-            let unders = std::iter::once(&self.under).chain(self.later.iter().map(|l| &l.under));
-            let unders = unders.filter_map(|r| r.pixels.as_ref()).map(|(texture, tile)| (corners(tile.norm), texture));
+            // Only where the raster has the comment: elsewhere the page may have changed since (a comment
+            // added or moved there), which an older picture would hide.
+            let under = match self.laid {
+                Some(n) => self.later.get(n).map(|l| &l.under),
+                None => Some(&self.under),
+            };
+            let unders = under.and_then(|r| r.pixels.as_ref()).map(|(texture, tile)| (corners(tile.norm), texture));
             let comment = comment.as_ref().map(|(texture, tile)| (corners(tile.norm), texture));
-            for (corners, texture) in unders.chain(comment) {
+            for (corners, texture) in unders.into_iter().chain(comment) {
                 if corners.iter().all(|c: &Pos2| c.is_finite()) {
                     draw.texture_quad(corners, texture.id, texture.uv());
                 }

@@ -194,6 +194,9 @@ pub struct CommentView {
     /// The move, resize or reshape just released, while its edit waits to be applied: the
     /// overlay shows the comment's frame where it went, not for a frame where it was (#9534).
     pub(crate) released: Option<AnnotationEdit>,
+    /// The cursor of the handle the open press took, kept for its drag: a corner dragged along one
+    /// side still shows the corner's arrows.
+    pub(crate) held_cursor: Option<craft::behavior::CursorIcon>,
     /// The annotation tool took the open press (it did not answer `Ignored`): the drag, release and cancel are its,
     /// not the text selection's.
     pub(crate) tool_pressed: bool,

@@ -259,11 +259,15 @@ impl CommentShape {
 impl Document {
     /// The comment `index` on `page` alone, to move, resize or reshape as it is dragged, drawn as
     /// on screen (one without an appearance of its own gets the one the page view draws). `None`
-    /// when it doesn't exist or has nothing to draw. It copies the document once.
+    /// when it doesn't exist, has nothing to draw, or is on a layer: the copy numbers its objects
+    /// anew, so the layers the viewer turned on or off can't be told there. It copies the document
+    /// once.
     pub fn comment_shape(&self, page: usize, index: usize) -> Result<Option<CommentShape>, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-            if !self.info.annotations.iter().any(|a| a.page == page && a.index == index) {
+            if !self.info.annotations.iter().any(|a| a.page == page && a.index == index)
+                || pdfcraft_annot::annotation_on_layer(&editor.cos, page, index).map_err(|e| e.to_string())?
+            {
                 return Ok(None);
             }
             let mut alone = pdfcraft_annot::with_missing_appearances(&editor.cos).unwrap_or_else(|| editor.cos.clone());
@@ -272,7 +276,10 @@ impl Document {
             }
             // The page alone, with nothing on it but the comment: a document of a few objects.
             let doc = pdfcraft_organize::extract_pages(&alone, &[page]).map_err(|e| e.to_string())?;
-            Ok(Some(CommentShape { doc, config: self.config.clone() }))
+            // The layers the viewer turned on or off are named by the document's object numbers, which
+            // the copy doesn't keep.
+            let config = RenderConfig { layers: Arc::default(), print_layers: None, ..self.config.clone() };
+            Ok(Some(CommentShape { doc, config }))
         })?
     }
 }
