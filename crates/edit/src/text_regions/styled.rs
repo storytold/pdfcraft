@@ -2389,16 +2389,45 @@ fn same_font_resource(fonts: &Dict, a: &str, b: &str) -> bool {
     }
 }
 
+/// A source run as the paragraph's whole-run overrides draw it. The original lines stay untouched
+/// for calibration, while coalescing compares the properties the rewrite actually paints.
+fn effective_drawing(line: &TextLine, style: &BlockStyle) -> TextLine {
+    let mut line = line.clone();
+    if let Some(color) = style.color {
+        line.color = color;
+        line.origin.state.fill = vec![Op::new("rg", color.map(Object::Real).to_vec())];
+    }
+    if let Some(size) = style.size {
+        line.size = size;
+    }
+    if let Some(spacing) = style.char_spacing {
+        line.origin.state.char_spacing = spacing / line.origin.k.max(1e-6);
+    }
+    if let Some(scale) = style.scale {
+        line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
+    }
+    if let Some((family, bold, italic)) = style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic))) {
+        let base = family.base_font(bold, italic);
+        line.font = format!("PCRange{}", base.replace('-', ""));
+        line.base_font = base.to_owned();
+        line.bold = bold;
+        line.italic = italic;
+    }
+    if let Some(resource) = &style.resource {
+        line.font = resource.clone();
+    }
+    line
+}
+
 /// Two source runs drawn alike: one resource at one size, in one text and graphics state, colour and
 /// orientation. Only their position differs, which the layout replaces.
-fn same_drawing(fonts: &Dict, a: &TextLine, b: &TextLine) -> bool {
+fn same_drawing(fonts: &Dict, a: &TextLine, b: &TextLine, style: &BlockStyle) -> bool {
+    let (a, b) = (effective_drawing(a, style), effective_drawing(b, style));
     let linear = |line: &TextLine| Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
-    let (la, lb) = (linear(a), linear(b));
+    let (la, lb) = (linear(&a), linear(&b));
     same_font_resource(fonts, &a.font, &b.font)
-        && a.base_font == b.base_font
+        && (style.resource.is_some() || (a.base_font == b.base_font && a.bold == b.bold && a.italic == b.italic))
         && a.size == b.size
-        && a.bold == b.bold
-        && a.italic == b.italic
         && a.color == b.color
         && a.origin.k == b.origin.k
         && same_state(&a.origin.state, &b.origin.state)
@@ -2414,6 +2443,7 @@ fn coalesce_contextual_sources(
     fonts: &Dict,
     lines: &[TextLine],
     draft: &str,
+    style: &BlockStyle,
     sources: Vec<(std::ops::Range<usize>, usize)>,
     compatible: impl Fn(usize, usize) -> bool,
 ) -> Vec<(std::ops::Range<usize>, usize)> {
@@ -2431,7 +2461,7 @@ fn coalesce_contextual_sources(
                 && !draft.get(prev.clone()).is_some_and(|text| text.ends_with(row_break))
                 && !draft.get(next.clone()).is_some_and(|text| text.starts_with(row_break))
                 && (sources[start].1 == next_source
-                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b)));
+                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b, style)));
             if !joinable {
                 break;
             }
@@ -2670,7 +2700,7 @@ fn base_styled_sources(
     chosen.sort_unstable();
     chosen.dedup();
     let factors: HashMap<usize, f64> = chosen.into_iter().map(|index| (index, effective_factor(index))).collect();
-    Ok(coalesce_contextual_sources(&fonts, lines, draft, base, |previous, next| {
+    Ok(coalesce_contextual_sources(&fonts, lines, draft, style, base, |previous, next| {
         (factors.get(&previous).copied().unwrap_or(1.0) - factors.get(&next).copied().unwrap_or(1.0)).abs() <= 1e-9
             && base_faces.get(&previous) == base_faces.get(&next)
     }))

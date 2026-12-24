@@ -18923,6 +18923,14 @@ fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
     assert_eq!(reflow, "กา ขา", "the red row must group into the same paragraph");
     let error = text::rewrite_block(&mut mixed, 0, 0, Some(&reflow), &style).unwrap_err().to_string();
     assert!(error.contains("mixed contextual runs"), "{error}");
+    // A whole-paragraph colour override draws both rows alike, so an omitted-text reflow can join them.
+    let mut overridden = build("1 0 0 rg");
+    let black = BlockStyle { width: Some(200.0), color: Some([0.0, 0.0, 0.0]), ..Default::default() };
+    text::rewrite_block(&mut overridden, 0, 0, None, &black).unwrap();
+    let reopened = reopen(&overridden);
+    let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
+    assert!(!joined.contains('\n'), "the rows did not reflow into one: {joined:?}");
+    assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา");
 }
 
 /// As above, with the second row placed by `0 -19.2 TD`, which also sets its leading: the leading
