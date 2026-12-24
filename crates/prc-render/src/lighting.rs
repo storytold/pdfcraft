@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The named lighting schemes a 3D view may select, as sets of infinite lights plus an ambient term.
 //!
 //! Source: ISO 32000-1 §13.6.4.5, Tables 309 and 310 (ISO 32000-2 §13.6.4.5, Tables 320 and 321), with
