@@ -49,6 +49,14 @@ pub struct Preprocessed {
     pub dpi: f32,
 }
 
+/// The resolution to give [`preprocess`] for a `width` x `height` raster rendered at
+/// `source_dpi`: that one, or 300 when enlarging the raster to 300 dpi would pass [`MAX_SIDE`] or
+/// [`MAX_PIXELS`]. The steps then work on a large sheet as it was rendered, instead of the page
+/// being refused.
+pub fn dpi_within_limits(width: u32, height: u32, source_dpi: f32) -> f32 {
+    if source_dpi < 300.0 && scaled_size(width, height, f64::from(300.0 / source_dpi)).is_err() { 300.0 } else { source_dpi }
+}
+
 /// Preprocess `image` (rendered at `source_dpi`) per `options`, in the fixed order. The image
 /// is consumed: the common path (every step off, or a no-op) hands the raster back without
 /// copying it, and a step that rewrites pixels replaces it.

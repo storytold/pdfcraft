@@ -166,7 +166,7 @@ const ALREADY_ON_PAGE: f32 = 0.5;
 /// is a resolution on paper this size or smaller.
 const SHEET: f32 = 842.0;
 
-/// The most pixels per point a page's image may have and still be taken for a page box given in
+/// The most pixels per point a page's main image may have and still be taken for a page box given in
 /// pixels (#1848), with room for rounding the page box to whole points.
 const PIXEL_BOX: f32 = 1.01;
 
@@ -186,6 +186,14 @@ fn rendered_scale(width: f32, height: f32, scale: f32) -> f32 {
         s *= 0.9999;
     }
     s
+}
+
+/// The pixels per point of a page's main image, from the `(area, pixels per point)` of each image:
+/// the finest of those at least half as large as the largest. A small logo or signature does not
+/// count, however sharp; the layers of one scan (a coarse background under a sharp mask) do.
+fn main_resolution(images: &[(f64, f32)]) -> Option<f32> {
+    let largest = images.iter().map(|i| i.0).reduce(f64::max)?;
+    images.iter().filter(|i| i.0 >= largest / 2.0).map(|i| i.1).reduce(f32::max)
 }
 
 /// The text of `page`'s own: its glyphs, without the words drawn as outlines or pictures that only
@@ -672,6 +680,8 @@ pub struct OcrJob {
     /// Per page: the render scale (pixels per point) that shows its images at their own
     /// resolution, if it has any.
     native: Vec<Option<f32>>,
+    /// The pixels per point of each page's main image ([`main_resolution`]).
+    main_native: Vec<Option<f32>>,
     pub pages: Vec<usize>,
     pub settings: OcrSettings,
     /// What to check before applying this job's result.
@@ -734,8 +744,9 @@ impl OcrJob {
         let Some(native) = self.native.get(page).copied().flatten() else { return wanted };
         // A scan finer than one pixel per point has a real paper size: a drawing on A1 or A0 is
         // read at its own resolution like an A4 page. Measured as if shrunk to a sheet, an A0
-        // scanned at 200 dpi was read at 50 dpi and its lettering was lost (#9498).
-        if native > PIXEL_BOX {
+        // scanned at 200 dpi was read at 50 dpi and its lettering was lost (#9498). The main image
+        // tells: a sharper logo on a page box given in pixels does not make it real paper.
+        if self.main_native.get(page).copied().flatten().is_some_and(|main| main > PIXEL_BOX) {
             return native.min(wanted);
         }
         // A scan whose page is larger than a sheet (often a box given in pixels, one point per
@@ -857,10 +868,11 @@ impl OcrSteps {
         // Preprocessing sits between the page raster and recognition; its word boxes come
         // back in processed coordinates and are mapped to the ORIGINAL raster's before
         // placement. The render dpi is the real one (pixels per point × 72), never a
-        // fixed value.
+        // fixed value, except for a sheet too large to enlarge to 300 dpi: it is read as rendered.
+        let dpi = pdfcraft_ocr::preprocess::dpi_within_limits(image.width(), image.height(), scale * 72.0);
         let pre = pdfcraft_ocr::preprocess::preprocess(
             image,
-            scale * 72.0,
+            dpi,
             &pdfcraft_ocr::preprocess::PreprocessOptions {
                 auto_rotate: settings.auto_rotate,
                 deskew: settings.deskew,
@@ -1023,24 +1035,35 @@ impl Session {
             }
             deduped
         };
-        let native = (0..all)
+        let (native, main_native): (Vec<_>, Vec<_>) = (0..all)
             .map(|p| {
                 if seen.get(p) != Some(&true) {
-                    return None;
+                    return (None, None);
                 }
-                doc.page_images(p)
+                let drawn = doc.page_images(p);
+                let images: Vec<(f64, f32)> = drawn
                     .iter()
                     .filter(|i| i.width > 1 && i.height > 1)
                     .map(|i| {
                         let m = i.matrix;
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
-                        (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
+                        (w * h, (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32)
                     })
-                    .reduce(f32::max)
+                    .collect();
+                (images.iter().map(|i| i.1).reduce(f32::max), main_resolution(&images))
             })
-            .collect();
+            .unzip();
         let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
-        Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })
+        Some(OcrJob {
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            infos: doc.info.pages.clone(),
+            native,
+            main_native,
+            pages,
+            settings,
+            guard,
+        })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
@@ -2414,11 +2437,12 @@ mod tests {
         assert!(job.render_scale(0) < 1.0, "a page box in pixels is still measured as a sheet: {}", job.render_scale(0));
     }
 
-    /// One `page` pt sheet covered by a blank scan of `image` pixels (1 bit, uncompressed).
-    fn scanned_sheet(page: [u32; 2], image: [u32; 2]) -> Vec<u8> {
+    /// One `page` pt sheet covered by a blank scan of `image` pixels (1 bit, uncompressed), with
+    /// the same image drawn again at each of the `again` sizes, in points.
+    fn scanned_sheet(page: [u32; 2], image: [u32; 2], again: &[[u32; 2]]) -> Vec<u8> {
         let ([pw, ph], [iw, ih]) = (page, image);
         let data = vec![0u8; iw.div_ceil(8) as usize * ih as usize];
-        let content = format!("q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q");
+        let content: String = [page].iter().chain(again).map(|[w, h]| format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q\n")).collect();
         let image = format!(
             "<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} /ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0] /Length {} >>\nstream\n",
             data.len()
@@ -2460,7 +2484,7 @@ mod tests {
             ("a0.pdf", [3370, 2384], [9362, 6622], [3000.0, 1000.0, 3300.0, 1100.0]),
         ];
         for (name, page, image, region) in sheets {
-            let id = s.open(name, None, Arc::new(scanned_sheet(page, image)), None).unwrap();
+            let id = s.open(name, None, Arc::new(scanned_sheet(page, image, &[])), None).unwrap();
             let job = s.ocr_job(id, &[], OcrSettings { dpi: 200.0, ..Default::default() }).unwrap();
             let scale = job.render_scale(0);
             let mut r = PageRenderer::new(s.get(id).unwrap().bytes.clone(), RenderConfig::default());
@@ -2472,6 +2496,55 @@ mod tests {
             let (w, h) = (shot.width, shot.height);
             assert!(px[2] <= w as f32 && clamp_region(px, w, h).is_some(), "{name}: {px:?} on {w}x{h}");
         }
+    }
+
+    /// A page box given in pixels (#1848) with a small sharper picture on it, a logo, is still
+    /// measured as a sheet: "Downsample to" shrinks it, and the scan is not enlarged to the logo's
+    /// resolution. A second layer nearly as large as the page is no logo: it does tell the paper size.
+    #[test]
+    fn a_small_sharper_picture_does_not_make_a_page_box_in_pixels_real_paper() {
+        let mut s = Session::new();
+        let mut across = |again: [u32; 2], dpi: f32| {
+            let id = s.open("scan.pdf", None, Arc::new(scanned_sheet([2480, 3508], [2480, 3508], &[again])), None).unwrap();
+            2480.0 * s.ocr_job(id, &[], OcrSettings { dpi, ..Default::default() }).unwrap().render_scale(0)
+        };
+        let logo = [248, 351];
+        let (low, mid, full) = (across(logo, 72.0), across(logo, 150.0), across(logo, 300.0));
+        assert!(low < mid && mid < full, "a lower choice gives a smaller bitmap: {low}, {mid}, {full}");
+        assert!(full <= 2481.0, "the scan is not enlarged: {full} pixels across");
+        let layer = across([2200, 3100], 300.0);
+        assert!(layer > 2481.0, "a layer of the scan is read at its own resolution: {layer} pixels across");
+    }
+
+    /// With a clean-up step on, a sheet too large to enlarge to 300 dpi is read as it was
+    /// rendered, not skipped as too large: a page with no scan at the default 300 dpi (its
+    /// one-pixel image is not counted as one), which the renderer draws at less, and a scan at
+    /// 200 dpi. A page with room for it is still enlarged.
+    #[test]
+    fn a_large_sheet_is_not_skipped_when_a_clean_up_step_is_on() {
+        let mut s = Session::new();
+        let mut prepared = |name: &str, page: [u32; 2], image: [u32; 2], dpi: f32| {
+            let id = s.open(name, None, Arc::new(scanned_sheet(page, image, &[])), None).unwrap();
+            let job = s.ocr_job(id, &[], OcrSettings { dpi, deskew: true, ..Default::default() }).unwrap();
+            let rendered = page[0] as f32 * job.render_scale(0);
+            match job.steps().next_page() {
+                Some(Ok(shot)) => (shot.image().unwrap().width() as f32, rendered),
+                Some(Err(skipped)) => panic!("{name} skipped: {:?}", skipped.skipped),
+                None => panic!("{name}: no page"),
+            }
+        };
+        let (a1, a0) = ([2384, 1684], [3370, 2384]);
+        for (name, page, image, dpi) in [
+            ("a1-no-scan.pdf", a1, [1, 1], 300.0),
+            ("a0-no-scan.pdf", a0, [1, 1], 300.0),
+            ("a1-scan.pdf", a1, [6622, 4678], 200.0),
+            ("a0-scan.pdf", a0, [9362, 6622], 200.0),
+        ] {
+            let (width, rendered) = prepared(name, page, image, dpi);
+            assert!((width - rendered).abs() <= 1.0, "{name}: {width} pixels wide, rendered {rendered}");
+        }
+        let (width, rendered) = prepared("a4-scan.pdf", [595, 842], [1653, 2339], 200.0);
+        assert!(width > 1.2 * rendered, "an A4 scan is enlarged for the steps: {width}, rendered {rendered}");
     }
 
     /// The first and last letters of a line are read: ocrs' own 3-pixel margin clipped them at
