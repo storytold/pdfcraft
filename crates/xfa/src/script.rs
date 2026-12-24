@@ -61,6 +61,8 @@ pub struct FormNode {
 /// A script the template runs for an event of one node instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
+    /// The field receiving focus or losing it, when another object owns the script.
+    pub source: Option<String>,
     pub som: String,
     /// `initialize`, `calculate`, `validate`, `click`, `change`, `exit`, …
     pub activity: String,
@@ -68,6 +70,13 @@ pub struct ScriptEvent {
     pub formcalc: bool,
     /// Validate scripts: the message shown when they fail.
     pub message: Option<String>,
+}
+
+impl ScriptEvent {
+    /// Match the source of a dispatched event without changing the owner of the script.
+    pub fn listens_to(&self, som: &str, activity: &str) -> bool {
+        self.activity == activity && self.source.as_deref().unwrap_or(&self.som) == som
+    }
 }
 
 /// The live form as [`form_tree`] builds it.
@@ -235,7 +244,17 @@ impl Walker<'_> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            let owned = s.text.len().saturating_add(som.len()).saturating_add(activity.len()).saturating_add(message.map_or(0, str::len));
+            let source = s.focus_ref.as_ref().map(|(name, index)| {
+                let parent = som.rsplit_once('.').map_or("", |(parent, _)| parent);
+                child_som(parent, Some(name), *index)
+            });
+            let owned = s
+                .text
+                .len()
+                .saturating_add(som.len())
+                .saturating_add(activity.len())
+                .saturating_add(message.map_or(0, str::len))
+                .saturating_add(source.as_ref().map_or(0, String::len));
             if self.events.len() >= MAX_EVENTS {
                 self.truncated = true;
                 return;
@@ -244,6 +263,7 @@ impl Walker<'_> {
                 return;
             }
             self.events.push(ScriptEvent {
+                source,
                 som: som.to_string(),
                 activity: activity.to_string(),
                 script: s.text.clone(),

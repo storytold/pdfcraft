@@ -88,6 +88,7 @@ pub(crate) struct XHost {
     pub(super) added: usize,
     /// Index of `this`.
     pub(crate) current: usize,
+    pub(crate) event_target: usize,
     /// Where the effect setting a property of an object is in `effects`, by (property, SOM):
     /// setting it again replaces that effect (the last value wins) unless something that
     /// depends on order (rows added or removed, a reset) came after it.
@@ -117,6 +118,16 @@ pub(crate) struct XHost {
 }
 
 impl XHost {
+    pub(crate) fn for_event(root: Arc<XfaNode>, reuse: bool, event: &super::model::XfaEvent, doc: &XfaDoc) -> XHost {
+        let mut h = Self::new(root, reuse, &event.target, doc);
+        if let Some(source) = &event.source
+            && let Some(index) = h.nodes.iter().position(|n| &*n.som == source && n.kind != XfaKind::Form)
+        {
+            h.event_target = index;
+        }
+        h
+    }
+
     /// The host for a script on `root` (the template's root subform), with `this` at the node
     /// named by `target`. `xfa.form` is a synthetic root whose child is the root subform.
     /// With `reuse`, the flattened form is kept on this thread for the next script given the
@@ -145,6 +156,7 @@ impl XHost {
             doc: doc.clone(),
             added: 0,
             current,
+            event_target: current,
             set_at: HashMap::new(),
             barrier: 0,
             alerts: 0,

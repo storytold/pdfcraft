@@ -2325,6 +2325,25 @@ fn huge_som_indices_are_capped_not_built() {
     assert!(d.get(&som_to_path("form1[0].row[2]")).is_some(), "the instances in between exist, empty");
 }
 
+#[test]
+fn sibling_focus_references_stay_in_their_row() {
+    let xml = one_area_form(
+        "",
+        r#"<subform name="row"><occur min="2" max="2"/>
+        <field name="source"/><field name="source"/>
+        <field name="label"><event activity="enter" ref="source[1]"><script>$ = 1</script></event>
+        <event activity="exit" ref="source[*]"><script>$ = 2</script></event></field></subform>"#,
+    );
+    let (tpl, warnings) = parse(&xml).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("unsupported focus reference")));
+    let form = form_tree(&tpl, None, &Overrides::default());
+    assert_eq!(form.events.len(), 2);
+    for (i, event) in form.events.iter().enumerate() {
+        assert_eq!(event.som, format!("form[0].row[{i}].label[0]"));
+        assert!(event.listens_to(&format!("form[0].row[{i}].source[1]"), "enter"));
+    }
+}
+
 /// The live form tree carries each object's SOM path, value, presence and access, one instance of
 /// a repeating row without data, and the template's event, calculate and validate scripts (FormCalc
 /// when no content type is given). Data adds rows and values, and an override changes presence.

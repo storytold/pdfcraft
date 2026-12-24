@@ -613,6 +613,8 @@ pub struct ChoiceList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
+    /// A sibling field named by an enter or exit event, relative to each instance.
+    pub focus_ref: Option<(String, usize)>,
     pub activity: String,
     pub text: String,
     /// FormCalc (the default language), not JavaScript.

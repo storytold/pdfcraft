@@ -836,7 +836,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .or_else(|| value_el.and_then(|v| child(v, "exData")).and_then(|e| e.attribute("maxLength")).and_then(|m| m.trim().parse::<usize>().ok()))
         // Preserve the existing zero/unbounded convention of generated form fields.
         .filter(|m| *m > 0);
-    let scripts = parse_events(n);
+    let scripts = parse_events(n, warnings);
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
     let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
@@ -907,11 +907,31 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        focus_ref: None,
+        activity: activity.to_string(),
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
+}
+
+/// A single relative SOM name, optionally with an absolute occurrence index.
+fn focus_sibling(reference: &str) -> Option<(String, usize)> {
+    let (name, index) = match reference.split_once('[') {
+        Some((name, suffix)) => {
+            let digits = suffix.strip_suffix(']')?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (name, digits.parse().ok()?)
+        }
+        None => (reference, 0),
+    };
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))).then(|| (name.to_string(), index))
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
-fn parse_events(n: XmlNode) -> Vec<Script> {
+fn parse_events(n: XmlNode, warnings: &mut Vec<String>) -> Vec<Script> {
     let mut scripts = Vec::new();
     for ev in children(n, "event").take(64) {
         if let Some(s) = child(ev, "script") {
@@ -919,7 +939,18 @@ fn parse_events(n: XmlNode) -> Vec<Script> {
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form
             // is laid out) and form:ready (`$form`).
             let activity = if activity == "ready" && ev.attribute("ref").is_some_and(|r| r.trim() == "$layout") { "layoutReady" } else { activity };
-            scripts.push(parse_script(s, activity));
+            let mut script = parse_script(s, activity);
+            if matches!(activity, "enter" | "exit")
+                && let Some(reference) = ev.attribute("ref").map(str::trim).filter(|r| !matches!(*r, "" | "$"))
+            {
+                // An unresolved reference must not turn into a handler on the owner.
+                let Some(sibling) = focus_sibling(reference) else {
+                    warnings.push(format!("an {activity} script with an unsupported focus reference was skipped"));
+                    continue;
+                };
+                script.focus_ref = Some(sibling);
+            }
+            scripts.push(script);
         }
     }
     scripts
@@ -1057,7 +1088,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         common,
         layout,
         children: children_out,
-        scripts: parse_events(n),
+        scripts: parse_events(n, warnings),
         page_set,
         occur: parse_occur(child(n, "occur")),
         break_before_page: break_to_page("breakBefore")
@@ -1107,7 +1138,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             layout: Layout::parse(c.attribute("layout")),
             fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-            scripts: parse_events(c),
+            scripts: parse_events(c, warnings),
             required: must_be_filled(child(c, "validate")),
         })),
         _ => return None,

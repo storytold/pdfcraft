@@ -60,6 +60,8 @@ pub struct XfaNode {
 pub struct XfaEvent {
     /// `click`, `calculate`, `validate`, `initialize`, `change`, `exit`, …
     pub activity: String,
+    /// The event source when it differs from the script owner.
+    pub source: Option<String>,
     /// The SOM of `this`.
     pub target: String,
     pub new_text: String,

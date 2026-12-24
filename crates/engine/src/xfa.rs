@@ -1157,7 +1157,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         // A preceding script can remove the object or make it or an ancestor inactive.
         // Check the current tree when firing each event, including queued calculations.
-        if !has_active_node(&self.live().root, &ev.som, 0) {
+        if !has_active_node(&self.live().root, &ev.som, 0) || ev.source.as_deref().is_some_and(|som| !has_active_node(&self.live().root, som, 0)) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1167,6 +1167,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let event = XfaEvent {
             activity: ev.activity.clone(),
             target: ev.som.clone(),
+            source: ev.source.clone(),
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
@@ -1255,7 +1256,7 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The `activity` scripts of the object at `som` in the live form.
     fn events_of(&mut self, som: &str, activity: &str) -> Vec<ScriptEvent> {
-        self.live().events.iter().filter(|e| e.som == som && e.activity == activity).cloned().collect()
+        self.live().events.iter().filter(|e| e.listens_to(som, activity)).cloned().collect()
     }
 
     /// Every script of `activity`, in document order (parents before their children).
@@ -1740,7 +1741,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.listens_to(som, activity))
 }
 
 /// The SOM path of a generated field whose template has a click script.
@@ -1755,7 +1756,7 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
     let som = object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    live.events.iter().any(|e| e.listens_to(&som, activity)).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
