@@ -5981,8 +5981,8 @@ fn box_handles(top_left: Pos2, bottom_right: Pos2) -> Vec<(Pos2, egui::Vec2, egu
 /// shows the move cursor moves it. The cursor shows within the theme's hit reach of a handle, while a press used to
 /// take a handle within the press slop only: a press a few points inside a handle moved the comment, and one just
 /// outside did nothing. Every handle of an unfilled rectangle, pressed from 8 points outside to 8 points inside its
-/// centre and dragged outwards: what the cursor showed is what the drag did, and a resize moves that handle's edges
-/// by the drag, with no jump.
+/// centre and dragged outwards: within the theme's hit reach the pointer shows the handle's resize, what the cursor
+/// showed is what the drag did, and a resize moves that handle's edges by the drag, with no jump.
 #[test]
 fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
     let (mut h, index) = selected_rectangle([100.0, 60.0, 180.0, 120.0]);
@@ -5990,6 +5990,8 @@ fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
     let (top_left, bottom_right) = (at(&h, r0[0], r0[3]), at(&h, r0[2], r0[1]));
     // Screen points per page point.
     let scale = (bottom_right.x - top_left.x) / (r0[2] - r0[0]);
+    // How far from a handle a press still takes it, by the theme the harness runs with.
+    let reach = craft::ui::runtime::frame::resolved_hit(&craft::theme::AppSizes::default()).target;
     for (handle, side, icon) in box_handles(top_left, bottom_right) {
         // The edges that handle moves: left, bottom, right, top (user space, y up).
         let edges = [side.x < 0.0, side.y > 0.0, side.x > 0.0, side.y < 0.0];
@@ -5998,6 +6000,11 @@ fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
             let (shown, moved) = press_and_drag(&mut h, index, handle - side * k as f32, d);
             let what = format!("{k} points inside the handle at {side:?}, where the pointer showed {shown:?}: the edges moved by {moved:?}");
             let by = [d.x / scale, -d.y / scale, d.x / scale, -d.y / scale];
+            // Within the theme's hit reach of the handle (less a point for rounding to the page), the pointer shows
+            // its resize: a narrower cursor with a press to match fails here.
+            if (k.unsigned_abs() as f32) + 1.0 <= reach {
+                assert_eq!(shown, icon, "{k} points inside the handle at {side:?}, within the theme's hit reach of {reach}");
+            }
             if shown == icon {
                 for n in 0..4 {
                     let want = if edges[n] { by[n] } else { 0.0 };
