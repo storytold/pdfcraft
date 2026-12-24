@@ -4023,6 +4023,36 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <subform name="body" layout="tb">
+          <field name="note" h="20pt" w="2in"><ui><textEdit/></ui><assist><toolTip>Original</toolTip><speak>Spoken</speak></assist></field>
+          <exclGroup name="pick" h="20pt" w="2in"><field name="one" w="20pt" h="20pt"><ui><checkButton/></ui></field></exclGroup>
+          <field name="clear" h="20pt" w="2in"><assist><toolTip>Old</toolTip></assist></field>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><subform name="body">
+          <field name="note"><assist><toolTip>Saved</toolTip></assist></field>
+          <exclGroup name="pick"><assist><toolTip>Pick one</toolTip></assist></exclGroup>
+          <field name="clear"><assist><toolTip/></assist></field>
+        </subform></subform></form></xdp:xdp>"#,
+    );
+    let tips = |xdp: &str| layout_xml(xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.tooltip.clone()).collect::<Vec<_>>();
+    assert_eq!(tips(&xml), [Some("Saved".into()), Some("Pick one".into()), None]);
+    assert_eq!(tips(&xml.replace("auto", "manual")), [Some("Original".into()), None, Some("Old".into())]);
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let note = node_at(&tree.root, "form[0].body[0].note[0]").unwrap();
+    let assist = note.props.elements.iter().find(|p| p.tag == "assist").unwrap();
+    let text = |tag: &str| assist.children.iter().find(|p| p.tag == tag).unwrap().text.as_deref();
+    assert_eq!((text("toolTip"), text("speak")), (Some("Saved"), Some("Spoken")));
+}
+
+#[test]
 fn a_text_field_without_a_border_of_its_own_has_no_box() {
     let body = r#"<subform name="body" layout="tb" w="7.5in"><field name="plain" w="3in" h="0.4in"><ui><textEdit/></ui></field><field name="boxed" w="3in" h="0.4in"><ui><textEdit><border><edge/></border></textEdit></ui></field><field name="tick" w="3in" h="0.4in"><ui><checkButton/></ui></field></subform>"#;
     let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();

@@ -1397,7 +1397,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1443,12 +1443,37 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// A saved plain tooltip replaces the template text for the widget and for
+/// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
+fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<String>) {
+    let Some(node) = child(saved, "assist").and_then(|a| child(a, "toolTip")) else { return };
+    if node.children().any(|c| c.is_element()) {
+        return;
+    }
+    let text = text_of(node);
+    let text = text.trim();
+    if text.len() > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
+        let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
+            list.push(Prop { tag: tag.into(), ..Default::default() });
+            list.len() - 1
+        });
+        &mut list[i]
+    }
+    *tooltip = (!text.is_empty()).then(|| text.to_string());
+    let props = std::sync::Arc::make_mut(&mut common.props);
+    let assist = property(&mut props.elements, "assist");
+    property(&mut assist.children, "toolTip").text = tooltip.as_deref().map(std::sync::Arc::from);
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1472,13 +1497,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1);
+                apply_saved_state(&mut s.children, c, depth + 1, auto);
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1);
+                apply_saved_state(&mut a.children, c, depth + 1, auto);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1486,6 +1511,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
                 if let Some(a) = parse_access(c.attribute("access")) {
                     f.access = a;
+                }
+                if auto && c.tag_name().name() == "field" {
+                    saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
@@ -1499,6 +1527,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
             }
             Node::ExclGroup(g) => {
+                if auto && c.tag_name().name() == "exclGroup" {
+                    saved_tooltip(c, &mut g.common, &mut g.tooltip);
+                }
                 if let Some(p) = presence {
                     g.common.presence = p;
                 }
