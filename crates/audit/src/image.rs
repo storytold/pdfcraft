@@ -12,11 +12,35 @@ pub(crate) type Polygon = Vec<Point>;
 pub(crate) const MAX_COORD: f64 = 1.0e9;
 const MAX_PIXELS: usize = 1_000_000;
 const MAX_VERTICES: usize = 100_000;
+// Bound combined sample-region/clip comparisons even when no vertices survive.
+// Ordinary rectangle clipping fits within the existing pixel allowance.
+const MAX_CLIP_WORK: usize = 50_000_000;
 
-#[derive(Default)]
 pub(crate) struct Budget {
     pixels: usize,
     vertices: usize,
+    clip_work_left: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self { pixels: 0, vertices: 0, clip_work_left: MAX_CLIP_WORK }
+    }
+}
+
+impl Budget {
+    #[cfg(test)]
+    pub(crate) fn with_clip_work(clip_work_left: usize) -> Self {
+        Self { clip_work_left, ..Self::default() }
+    }
+
+    fn clip_tile(&mut self, polygon: Polygon, clip: &[Point]) -> Result<Polygon, AuditError> {
+        // A convex polygon gains at most one vertex per clip edge. Charge a conservative
+        // upper bound before starting, including the clip's initial geometry check.
+        let cost = clip.len().saturating_mul(polygon.len().saturating_add(clip.len()).saturating_add(1));
+        self.clip_work_left = self.clip_work_left.checked_sub(cost).ok_or_else(|| incomplete("image clipping work bound exceeded"))?;
+        Ok(intersection(polygon, clip))
+    }
 }
 
 /// Report an unsupported or invalid image as an incomplete audit, never a clean result.
@@ -443,7 +467,7 @@ pub(crate) fn collect(
                 return Err(incomplete("image transform overflow"));
             }
             if let Some(clip) = &state.clip {
-                polygon = intersection(polygon, clip);
+                polygon = work.clip_tile(polygon, clip)?;
             }
             if !signed_area(&polygon).is_finite() {
                 return Err(incomplete("image geometry overflow"));
@@ -562,6 +586,20 @@ mod tests {
         let page = rectangle(Matrix::IDENTITY, [0.0, 0.0, 100.0, 100.0]);
         let point = rectangle(Matrix::IDENTITY, [1.0, 1.0, 1.0, 1.0]);
         assert!(intersection(page, &point).is_empty());
+    }
+
+    #[test]
+    fn clipped_away_image_region_spends_work_before_intersection() {
+        use super::Budget;
+        let tile = rectangle(Matrix::IDENTITY, [0.0, 0.0, 1.0, 1.0]);
+        let clip = rectangle(Matrix::IDENTITY, [2.0, 2.0, 3.0, 3.0]);
+        let cost = clip.len() * (tile.len() + clip.len() + 1);
+        let mut budget = Budget { clip_work_left: cost, ..Budget::default() };
+        assert!(budget.clip_tile(tile.clone(), &clip).unwrap().is_empty());
+        assert_eq!(budget.vertices, 0);
+        assert_eq!(budget.clip_work_left, 0);
+        assert!(matches!(budget.clip_tile(tile, &clip), Err(crate::AuditError::Image(reason))
+            if reason == "image clipping work bound exceeded"));
     }
 
     #[test]

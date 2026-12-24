@@ -54,7 +54,8 @@ the partial document text. Automation preserves the failure status but keeps est
 text whose operators straddle an image also errors when run order cannot be established. Pages
 combining images with form text also error: the text extractor does not audit form text. A page
 is limited to one million decoded image/mask pixels, 100,000 coverage vertices and a coordinate
-range of ±1 billion points, in addition to the shared page decode and comparison budgets;
+range of ±1 billion points, in addition to bounded clipping work (including discarded regions)
+and the shared page decode and comparison budgets;
 exceeding a bound errors. Translucent samples
 follow the existing audit policy for translucent fills and are not flagged.
 

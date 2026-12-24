@@ -1476,7 +1476,7 @@ pub fn filled_rects(
     blank_clips: &HashSet<usize>,
     crop: [f64; 4],
 ) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
-    filled_rects_with_context(doc, page, blank_clips, crop, off_layers(doc), DecodeBudget::page())
+    filled_rects_with_context(doc, page, blank_clips, crop, off_layers(doc), DecodeBudget::page(), image::Budget::default())
 }
 
 pub(super) fn filled_rects_with_context(
@@ -1486,6 +1486,7 @@ pub(super) fn filled_rects_with_context(
     crop: [f64; 4],
     (off_layers, view_error): (HashSet<ObjRef>, Option<String>),
     mut budget: DecodeBudget,
+    image_budget: image::Budget,
 ) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents = page.get(b"Contents").map(|entry| resolve_content(doc, entry)).transpose()?;
@@ -1520,7 +1521,7 @@ pub(super) fn filled_rects_with_context(
         off_layers,
         view_visibility_unknown,
         blank_clips,
-        images: Some(ImageAudit { error: view_error, ..ImageAudit::default() }),
+        images: Some(ImageAudit { budget: image_budget, error: view_error, ..ImageAudit::default() }),
         lookups: HashMap::new(),
         other_paint: false,
     };

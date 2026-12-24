@@ -18,31 +18,50 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
         Err(pdfcraft_audit::AuditError::PartialOutput { findings }) => (findings, Some(pdfcraft_audit::AuditError::TooMuchOutput.to_string())),
         Err(error) => return Err(format!("{path}: {error}").into()),
     };
-    // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
-    // reports them; the page geometry is read only when there is something to place.
-    let info = if findings.is_empty() {
-        None
-    } else {
-        let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
-        Some(inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?)
-    };
-    let items: Vec<serde_json::Value> = findings
-        .into_iter()
-        .map(|f| {
-            let rect = f.rect.map(|v| v as f32);
-            serde_json::json!({
-                "page": f.page + 1,
-                "kind": f.kind.id(),
-                "rect": info.as_ref().map_or(rect, |i| pdfcraft_automation::view_rect(i, f.page, rect)),
-                "covered_text": f.covered_text,
+    finish_audit(path, incomplete, findings.len(), || {
+        // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
+        // reports them; the page geometry is read only when there is something to place.
+        let info = if findings.is_empty() {
+            None
+        } else {
+            let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
+            Some(inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?)
+        };
+        let items: Vec<serde_json::Value> = findings
+            .into_iter()
+            .map(|f| {
+                let rect = f.rect.map(|v| v as f32);
+                serde_json::json!({
+                    "page": f.page + 1,
+                    "kind": f.kind.id(),
+                    "rect": info.as_ref().map_or(rect, |i| pdfcraft_automation::view_rect(i, f.page, rect)),
+                    "covered_text": f.covered_text,
+                })
             })
-        })
-        .collect();
-    println!("{}", serde_json::json!({ "file": path, "findings": items, "count": items.len() }));
-    if let Some(reason) = incomplete {
-        return Err(format!("{path}: {reason}").into());
+            .collect();
+        stdout_line(format_args!("{}", serde_json::json!({ "file": path, "findings": items, "count": items.len() })))
+    })
+}
+
+fn finish_audit(path: &str, incomplete: Option<String>, count: usize, report: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
+    let failure =
+        incomplete.map(|reason| format!("{path}: {reason}")).or_else(|| (count > 0).then(|| format!("audit: {count} faux redaction(s) found")));
+    super::run::terminal_output(failure, report)
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_audit_keeps_its_diagnostic_when_report_fails() {
+    let reason = "injected incomplete audit";
+    let renderer = || Err(CliError::Message("injected renderer error".into()));
+    let writer = || Err(CliError::Stdout(std::io::ErrorKind::BrokenPipe.into()));
+    let reports: [fn() -> Result<(), CliError>; 2] = [renderer, writer];
+    for report in reports {
+        assert!(matches!(finish_audit("example.pdf", Some(reason.into()), 1, report),
+            Err(CliError::Message(message)) if message == format!("example.pdf: {reason}")));
     }
-    if items.is_empty() { Ok(()) } else { Err(format!("audit: {} faux redaction(s) found", items.len()).into()) }
+    assert!(matches!(finish_audit("example.pdf", None, 1, writer), Err(CliError::Message(_))));
+    assert!(matches!(finish_audit("example.pdf", None, 0, renderer), Err(CliError::Message(message)) if message == "injected renderer error"));
 }
 
 /// Child-process body for `check`: prints one JSON line.

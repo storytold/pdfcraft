@@ -107,7 +107,7 @@ fn run_script_report(auto: &mut pdfcraft_automation::Automation, steps: &[serde_
 }
 
 /// A failed tool remains failed even when the result channel cannot receive its output.
-fn terminal_output(failure: Option<String>, write: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
+pub(super) fn terminal_output(failure: Option<String>, write: impl FnOnce() -> Result<(), CliError>) -> Result<(), CliError> {
     let output = write();
     match failure {
         Some(message) => Err(CliError::Message(message)),
@@ -140,7 +140,13 @@ fn terminal_output_keeps_tool_failure_when_writer_fails() {
     let closed = || Err(CliError::Stdout(std::io::ErrorKind::BrokenPipe.into()));
     for message in ["incomplete audit", "step 2 (doc_audit_redactions): incomplete audit"] {
         assert!(matches!(terminal_output(Some(message.into()), closed), Err(CliError::Message(reason)) if reason == message));
-        assert!(matches!(terminal_output(Some(message.into()), || Ok(())), Err(CliError::Message(reason)) if reason == message));
+        let calls = std::cell::Cell::new(0);
+        let counted = || {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert!(matches!(terminal_output(Some(message.into()), counted), Err(CliError::Message(reason)) if reason == message));
+        assert_eq!(calls.get(), 1);
     }
     assert!(matches!(terminal_output(None, closed), Err(CliError::Stdout(error)) if error.kind() == std::io::ErrorKind::BrokenPipe));
 }

@@ -2620,6 +2620,7 @@ fn unknown_view_visibility_keeps_only_unconditional_paint() {
         crop,
         (Default::default(), Some(diagnostic.clone())),
         pdfcraft_cos::DecodeBudget::page(),
+        Default::default(),
     )
     .expect("known covers still walked");
     assert_eq!(error, Some(diagnostic));
@@ -2644,6 +2645,7 @@ fn insufficient_decode_allowance_keeps_the_readable_prefix() {
         crop,
         (Default::default(), None),
         pdfcraft_cos::DecodeBudget::new(first.len(), 1),
+        Default::default(),
     )
     .expect("walk decoded prefix");
     assert!(error.is_some(), "unread suffix must not give a clean audit");
@@ -2681,8 +2683,30 @@ fn shared_form_decode_refusal_keeps_confirmed_covers() {
         page.crop(&doc),
         (Default::default(), None),
         pdfcraft_cos::DecodeBudget::new(content.len(), 2),
+        Default::default(),
     )
     .expect("readable prefix");
     assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
     assert!(error.is_some());
+}
+
+#[test]
+fn clipping_work_refusal_keeps_existing_cover_and_incomplete_diagnostic() {
+    // One ordinary rectangle and a one-sample image. Use an injected tiny work
+    // allowance instead of a document that exhausts the production bound.
+    let doc = open(gray_image(b"0 g 30 30 20 20 re f q 100 100 10 10 re W n /Im Do Q", 0));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::page(),
+        crate::image::Budget::with_clip_work(0),
+    )
+    .expect("readable prefix");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+    assert_eq!(error.as_deref(), Some("image clipping work bound exceeded"));
 }

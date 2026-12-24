@@ -440,4 +440,20 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn reading_lines_actual_text_last_paint_agrees_across_streams() {
+        let mut doc = crate::paragraph_spacing_tests::page("");
+        let pieces = [b"BT /F1 12 Tf 72 700 Td /Span <</ActualText (Hello)>> BDC (A) Tj ".as_slice(), b"(B) Tj (C) Tj EMC ET"];
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let refs = pieces.into_iter().map(|data| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), data))))).collect();
+        doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(refs))).unwrap();
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let glyph_last = glyph_text_lines(&doc, page).unwrap().iter().map(TextLine::last_paint_pos).max().unwrap();
+        let (reading, incomplete) = lines::reading_lines(&doc, 0).unwrap();
+        assert!(!incomplete);
+        assert_eq!(reading.len(), 1);
+        assert_eq!(reading[0].text, "Hello");
+        assert_eq!(reading[0].last_paint_pos(), glyph_last);
+        assert!(reading[0].last_paint_pos().0 > reading[0].first_paint_pos().0);
+    }
 }
