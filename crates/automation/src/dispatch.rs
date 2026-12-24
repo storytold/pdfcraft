@@ -545,10 +545,11 @@ impl Automation {
             "text_paragraphs" => {
                 let page = self.page(&a)?;
                 let doc = self.doc_to_copy(&a)?;
-                let info = &doc.info.pages[page];
+                let info = doc.info.pages[page].clone();
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
-                let current = doc.text_blocks(page);
+                let current = doc.text_blocks_checked(page);
                 let id = doc.id;
+                let current = self.record_checked_listing(id, page, current)?;
                 let blocks: Vec<Value> = current
                     .iter()
                     .enumerate()
@@ -571,7 +572,6 @@ impl Automation {
                         p
                     })
                     .collect();
-                self.record_listing(id, page, &current);
                 json!({ "page": page + 1, "count": blocks.len(), "paragraphs": blocks })
             }
             "text_font_files" => {

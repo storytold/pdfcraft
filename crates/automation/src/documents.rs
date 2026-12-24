@@ -203,14 +203,21 @@ impl Automation {
     /// Most pages whose paragraph listing is remembered.
     const MAX_LISTINGS: usize = 256;
 
-    /// Remember the paragraphs `text_paragraphs` just listed for `page`, so their numbers can be
-    /// resolved against that listing.
-    pub(crate) fn record_listing(&mut self, doc: DocId, page: usize, blocks: &[TextBlock]) {
+    /// Remember only a successful paragraph read, so numbers can be resolved against that
+    /// listing. A refused read is not an empty page and must not overwrite a prior listing.
+    pub(crate) fn record_checked_listing(
+        &mut self,
+        doc: DocId,
+        page: usize,
+        blocks: std::result::Result<Vec<TextBlock>, String>,
+    ) -> Result<Vec<TextBlock>> {
+        let blocks = blocks.map_err(|_| ToolError::Failed(format!("Could not read editable text on page {}.", page + 1)))?;
         if self.listed.len() >= Self::MAX_LISTINGS && !self.listed.contains_key(&(doc, page)) {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
         }
         self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
+        Ok(blocks)
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -1081,5 +1088,27 @@ impl Automation {
         let mut out = self.apply(a, Edit::Protect(p))?;
         out["security"] = security(self.doc(a)?);
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod paragraph_listing_tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_paragraph_page_does_not_record_an_empty_listing() {
+        let mut a = Automation::new();
+        let id = DocId(1);
+        // Inject a failed bounded read; no oversized PDF or altered limit is needed.
+        let failed = a.record_checked_listing(id, 1, Err("reader refused".into()));
+        assert!(matches!(failed, Err(ToolError::Failed(message)) if message == "Could not read editable text on page 2."));
+        assert!(!a.listed.contains_key(&(id, 1)));
+
+        assert!(a.record_checked_listing(id, 1, Ok(Vec::new())).unwrap().is_empty());
+        assert!(a.listed.get(&(id, 1)).is_some_and(Vec::is_empty));
+        // A later refusal neither records a new page nor evicts the existing valid listing.
+        assert!(a.record_checked_listing(id, 2, Err("reader refused".into())).is_err());
+        assert!(!a.listed.contains_key(&(id, 2)));
+        assert!(a.listed.contains_key(&(id, 1)));
     }
 }
