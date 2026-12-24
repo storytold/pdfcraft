@@ -355,14 +355,13 @@ fn colour_and_fill(h: &Harness<'static, PdfCraftApp>, index: usize) -> (Option<[
 fn selected_red_rectangle() -> Harness<'static, PdfCraftApp> {
     use pdfcraft_ui_egui::comments::CommentTool;
 
-    let mut h = harness(|app| {
-        // The shape tool stays for the next shape, or with its bar for the shape just drawn, while the quick bar's pin keeps it.
-        app.comment_prefs.pinned = true;
-        app.set_option(&egui::Context::default(), "quick", "square").unwrap();
-    });
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
     h.state_mut().comment_prefs.set_fill(CommentTool::Rectangle, Some([1.0, 0.0, 0.0]));
     h.run_steps(2);
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+    // The tool hands back to Select after one shape: picked again, its bar is for the shape just drawn.
+    h.set_option("quick", "square").unwrap();
+    h.run_steps(2);
     assert!(colour_and_fill(&h, 0).1.is_some(), "the new rectangle is filled");
     assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)], "the new rectangle is selected");
     h
@@ -525,13 +524,12 @@ fn the_quick_bar_colour_changes_the_selected_arrow() {
     use pdfcraft_ui_egui::comments::CommentTool;
 
     // Arrows are saved as Line annotations; the Arrow tool's colour must still reach them.
-    let mut h = visible_page_harness(|app| {
-        // The shape tool stays for the next shape, or with its bar for the shape just drawn, while the quick bar's pin keeps it.
-        app.comment_prefs.pinned = true;
-        app.set_option(&egui::Context::default(), "quick", "arrow").unwrap();
-    });
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "arrow").unwrap());
     drag_pt(&mut h, (20.0, 20.0), (120.0, 30.0));
     assert_eq!(comments(&h)[0].subtype, "Line");
+    // The tool hands back to Select after one shape: picked again, its bar is for the shape just drawn.
+    h.set_option("quick", "arrow").unwrap();
+    h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Comment(CommentTool::Arrow), "the arrow tool is still active");
     assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)], "the new arrow is selected");
 
