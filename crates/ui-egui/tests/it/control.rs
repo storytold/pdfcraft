@@ -1544,7 +1544,7 @@ fn a_level_line_on_a_turned_page_reads_level_while_drawn_and_saved() {
 
 /// #10804: the measurement picked in the panel is read again after an edit: its direction follows
 /// its page when that is turned, it stays the one shown when another is deleted, and it goes with
-/// its own deletion.
+/// its own deletion, or with an undo, as the comment selection does.
 #[test]
 fn a_picked_measurement_is_read_again_after_an_edit() {
     use pdfcraft_engine::{
@@ -1584,6 +1584,15 @@ fn a_picked_measurement_is_read_again_after_an_edit() {
     h.run_steps(3);
     assert_eq!(shown(&h), Some(turned), "the first measurement went, not the picked one");
     assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    h.run_steps(3);
+    assert_eq!(shown(&h), None);
+
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    h.get_by_label_contains("Second segment").click();
+    h.run_steps(3);
+    assert!(shown(&h).is_some(), "picked again");
+    h.state_mut().undo(&ctx);
     h.run_steps(3);
     assert_eq!(shown(&h), None);
 }

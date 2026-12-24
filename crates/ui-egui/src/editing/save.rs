@@ -661,11 +661,22 @@ impl PdfCraftApp {
         }
     }
 
+    /// Read the measurement picked in each view of document `id` again.
+    fn follow_picked_measurements(&mut self, id: DocId) {
+        let Some(doc) = self.session.get(id) else { return };
+        for view in self.views.iter_mut().filter(|view| view.id == id) {
+            view.session.measure.follow_picked(doc);
+        }
+    }
+
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
         let old_path = self.session.get(id).and_then(|d| d.path.clone());
-        match self.session.mark_saved(id, bytes, path.clone()) {
+        self.follow_picked_measurements(id);
+        let marked = self.session.mark_saved(id, bytes, path.clone());
+        self.follow_picked_measurements(id);
+        match marked {
             Ok(()) => {
                 if let Some(new) = path {
                     self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
@@ -979,6 +990,31 @@ mod delivery_tests {
         assert!(!app.views[0].saved_redactions_cut_off);
         assert_eq!(app.views[0].redactions_downloaded, 0, "the older delivery must not record its redactions in the replacement");
         assert!(app.views[0].redactions_delivered_lineage.is_empty(), "the older delivery must not record its lineage in the replacement");
+    }
+
+    /// A save that numbers the objects anew, between two edits the Measure panel isn't drawn for:
+    /// the measurement picked in it, which has no name, is still the one read.
+    #[test]
+    fn a_picked_measurement_follows_edits_around_a_rewriting_save() {
+        use pdfcraft_engine::Edit;
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let plan = crate::measure_ui::tests::measured_pdf(&[("", 40, 1), ("", 80, 2)]);
+        app.open_bytes(&ctx, "plan.pdf", None, plan).unwrap();
+        app.host_save = Some(Box::new(|_, _, _| Ok(())));
+        let id = app.views[0].id;
+        let doc = app.session.get(id).unwrap();
+        let measure = &mut app.views[0].session.measure;
+        measure.refresh_listing(doc);
+        measure.pick(doc.measurements().unwrap().measurements.pop());
+        let reading = measure.reading.clone();
+        assert!(reading.is_some());
+
+        assert!(app.apply_edit(&ctx, Edit::MoveAnnotation { page: 0, index: 1, dx: 5.0, dy: 7.0 }));
+        assert_eq!(app.save_to_host(&ctx, id, "plan.pdf", SaveTarget::As), Some(true));
+        assert!(app.apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+        app.views[0].session.measure.refresh_listing(app.session.get(id).unwrap());
+        assert_eq!(app.views[0].session.measure.reading, reading);
     }
 
     #[test]
