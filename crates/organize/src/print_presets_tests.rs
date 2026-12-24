@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 use std::sync::Arc;
 
 use pdfcraft_cos::Document;
@@ -188,6 +190,17 @@ fn ranges_are_clipped_to_the_document() {
     assert!(job.notes.contains(&PresetNote::RangesPastEnd { count: 1, first: 7, last: 8, page_count: 5 }));
     let none = merge_print_presets(PrintRequest::default(), &presets("<< /PrintPageRange [9 9] >>"), 5, false);
     assert_eq!(none.pages, None);
+}
+
+#[test]
+fn a_hand_built_range_that_is_not_one_is_left_out_with_a_note() {
+    let mut p = presets("<< /PrintPageRange [1 1] >>");
+    p.page_ranges = vec![(0, 2), (3, 2), (2, 2), (4, 5)];
+    let job = merge_print_presets(PrintRequest::default(), &p, 5, false);
+    assert_eq!(job.pages.as_deref(), Some("(2),(4)-(5)"));
+    assert_eq!(job.preset_positions, [(2, 2), (4, 5)]);
+    let unusable = job.notes.iter().filter(|n| matches!(n, PresetNote::Unusable(_))).count();
+    assert_eq!(unusable, 2, "{:?}", job.notes);
 }
 
 #[test]

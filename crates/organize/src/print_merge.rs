@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The merge of a print job's own options with the document's print presets (ISO 32000-2
 //! §12.2 Tables 147 and 148). A preset fills only an option the job left unset, and every preset
 //! used is reported as a [`PresetNote`]. The exception is `/Enforce [/PrintScaling]`: the
@@ -165,6 +167,10 @@ fn ranges(ranges: &[(u32, u32)], page_count: usize, notes: &mut Vec<PresetNote>)
     let mut positions = Vec::new();
     let mut past: Option<(usize, u32, u32)> = None;
     for &(a, b) in ranges {
+        if a == 0 || a > b {
+            notes.push(PresetNote::Unusable(format!("PrintPageRange: pair {a} {b} is not a 1-based range")));
+            continue;
+        }
         if a > last {
             past = Some(past.map_or((1, a, b), |(n, f, l)| (n.saturating_add(1), f, l)));
             continue;

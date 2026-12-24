@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The print presets a document carries in its catalog's `/ViewerPreferences` (ISO 32000-2
 //! §12.2 Tables 147 and 148; the same keys in ISO 32000-1 Table 150). Read only: a malformed
 //! entry reads as absent and is named in [`PrintPresets::ignored`] so a caller can say what it did
@@ -207,7 +209,7 @@ fn read_ranges(doc: &Document, o: &Object, out: &mut PrintPresets) {
     if !nums.len().is_multiple_of(2) {
         out.ignore("PrintPageRange: odd number of entries; the last is unused".into());
     }
-    for pair in nums.chunks_exact(2) {
+    for pair in nums.as_chunks::<2>().0 {
         if let [Some(a), Some(b)] = *pair
             && a >= 1
             && a <= b
