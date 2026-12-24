@@ -2050,6 +2050,8 @@ fn the_smooth_lines_schema_offers_only_a_positive_number_or_false() {
     let alts = prop["oneOf"].as_array().expect("oneOf");
     assert!(alts.iter().any(|a| a["type"] == "number" && a["exclusiveMinimum"] == 0), "{prop}");
     assert!(alts.iter().any(|a| a["const"] == false), "{prop}");
+    assert_eq!(alts.len(), 2, "exactly a positive number and false are offered: {prop}");
+    assert!(alts.iter().all(|a| a["const"] != true && a["type"] != "boolean"), "true must not be offered: {prop}");
 }
 
 #[cfg(feature = "mcp")]
