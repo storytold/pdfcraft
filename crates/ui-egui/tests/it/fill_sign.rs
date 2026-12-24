@@ -824,7 +824,13 @@ fn the_type_box_stays_where_the_text_goes_in_a_turned_view() {
                         astray.push(format!("{case}: the editor {editor:?} is not over the placed text {placed:?}"));
                     }
                     let (centre, reach) = (placed.center(), placed.width() / 2.0);
-                    let inside = |line: &egui::Rect| [line.left_center(), line.right_center()].iter().all(|p| p.distance(centre) < reach);
+                    // Every corner where the text is centred on the circle. An unturned view starts it at the
+                    // typing point instead, a little above and left of the centre, so there its lines' ends.
+                    let inside = |line: &egui::Rect| {
+                        let corners = [line.left_top(), line.right_top(), line.right_bottom(), line.left_bottom()];
+                        let ends = [line.left_center(), line.right_center()];
+                        if view_rotation == 0 { &ends[..] } else { &corners[..] }.iter().all(|p| p.distance(centre) < reach)
+                    };
                     if shape == BorderShape::Circle && !lines.iter().all(inside) {
                         astray.push(format!("{case}: the lines {lines:?} leave the circle around {centre:?}, {reach} px out"));
                     }
