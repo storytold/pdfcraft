@@ -267,6 +267,7 @@ impl Session {
         }
         cx.xfa_time_scale = xfa_time_scale;
         cx.xfa_answers = xfa_answers;
+        cx.xfa_calculations_paused = doc.xfa_calculations_paused;
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
         cx.today = today;
@@ -329,6 +330,7 @@ impl Session {
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
+            doc.xfa_calculations_paused = cx.xfa_calculations_paused;
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
@@ -413,6 +415,7 @@ impl Session {
                     datasets: cx.xfa_datasets,
                     ran_away: false,
                     highlight,
+                    calculations_paused: cx.xfa_calculations_paused,
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
@@ -426,6 +429,7 @@ impl Session {
                     .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
+                cx.xfa_calculations_paused = run.calculations_paused;
                 cx.xfa_relaid |= run.relaid;
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
@@ -563,6 +567,7 @@ impl Session {
             doc.js_output.append(js.output);
         }
         doc.record_xfa_removals(cx.xfa_instances_removed);
+        doc.xfa_calculations_paused = cx.xfa_calculations_paused;
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }
@@ -976,6 +981,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         datasets: cx.xfa_datasets,
         ran_away: false,
         highlight,
+        calculations_paused: cx.xfa_calculations_paused,
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,
@@ -984,6 +990,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;
     cx.xfa_ran_away |= run.ran_away;
+    cx.xfa_calculations_paused = run.calculations_paused;
     cx.xfa_relaid |= run.relaid;
     cx.pages = run.page_count;
     let on = run.highlight;

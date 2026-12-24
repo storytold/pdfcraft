@@ -173,6 +173,7 @@ pub(crate) fn run_here(
     if let Some(h) = ctx.remove_data::<Shared>() {
         let h = h.into_inner();
         out.notes = h.notes();
+        out.calculations_enabled = h.calculations_changed(doc);
         out.effects = h.effects;
         out.console = h.console;
         out.messages = h.messages;

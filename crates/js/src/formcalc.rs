@@ -189,6 +189,7 @@ pub(crate) fn run_formcalc_at(
         };
     }
     out.notes = host.notes();
+    out.calculations_enabled = host.calculations_changed(doc);
     out.effects = host.effects;
     out.console = host.console;
     out.messages = host.messages;

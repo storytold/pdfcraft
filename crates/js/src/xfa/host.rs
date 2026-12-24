@@ -204,6 +204,12 @@ impl XHost {
         }
     }
 
+    /// Whether the script left the calculations on or off, when `doc`, which it started from, had
+    /// them the other way ([`super::XfaOutcome::calculations_enabled`]).
+    pub(crate) fn calculations_changed(&self, doc: &XfaDoc) -> Option<bool> {
+        (self.doc.calculations_paused != doc.calculations_paused).then_some(!self.doc.calculations_paused)
+    }
+
     /// Record an effect: values, presence and access set again on the same object replace the
     /// earlier one; past [`MAX_EFFECTS`] (or [`MAX_ALERTS`] message boxes, or [`MAX_PAYLOAD`]
     /// bytes of text) effects are counted and dropped.

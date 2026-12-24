@@ -68,6 +68,10 @@ pub struct Document {
     pub(crate) xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
     pub(crate) xfa_scripts_off: bool,
+    /// A script of the XFA form turned its calculations off (`xfa.host.calculationsEnabled`) and
+    /// none has turned them on again. The viewer's state, as the highlight is: kept while the
+    /// document is open, neither undone nor saved.
+    pub(crate) xfa_calculations_paused: bool,
     /// SOM paths of the XFA fields whose exit scripts ran with a value change ([`xfa::on_changes`])
     /// since they last gained focus: their exit on losing focus has run already
     /// ([`Session::field_focus`]).

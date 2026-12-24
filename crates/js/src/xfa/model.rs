@@ -89,6 +89,8 @@ pub struct XfaDoc {
     pub page_count: usize,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
+    /// A script turned the form's calculations off (`xfa.host.calculationsEnabled = false`).
+    pub calculations_paused: bool,
 }
 
 /// Something a script changed or asked for.
@@ -152,6 +154,8 @@ pub struct XfaOutcome {
     /// Limits the script ran into (too many effects, message boxes or console lines): what
     /// was left out, for the caller to report.
     pub notes: Vec<String>,
+    /// The script left `xfa.host.calculationsEnabled` other than it found it: what it is now.
+    pub calculations_enabled: Option<bool>,
     /// The script ran past its time limit and was left running on its own thread (the engine
     /// can't interrupt it): the caller should run no more of this form's scripts.
     pub abandoned: bool,

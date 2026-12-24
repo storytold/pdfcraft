@@ -143,6 +143,9 @@ pub(crate) struct XfaRun<'a> {
     pub ran_away: bool,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
     pub highlight: bool,
+    /// A script turned the form's calculations off (`xfa.host.calculationsEnabled`), in this
+    /// event or an earlier one: none run until a script turns them on again.
+    pub calculations_paused: bool,
     /// What every time limit of the scripts is multiplied by (the event's budget, the engine's
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
@@ -626,6 +629,9 @@ struct Runner<'a, 'b> {
     /// it): while layout:ready scripts run, a value written to one is dropped, so each page keeps
     /// the number the layout gave it.
     numbered: HashSet<String>,
+    /// Every calculation is owed: a script turned them on again after a pause, or asked for them
+    /// (`recalculate`) during one.
+    calculations_owed: bool,
     /// A field embedded in rich text (a floating field) took a new value since the form was
     /// last laid out: the text that shows it is laid out again when the event ends.
     embedded_changed: bool,
@@ -668,6 +674,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
+            calculations_owed: false,
             embedded_changed: false,
         }
     }
@@ -681,7 +688,13 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info = XfaDoc {
+            file_name: String::new(),
+            page: 0,
+            page_count: self.run.page_count,
+            highlight: self.run.highlight,
+            calculations_paused: self.run.calculations_paused,
+        };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
@@ -1141,7 +1154,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                     self.session = None;
                     self.run.out.requests.push(Request::Highlight(*on));
                 }
-                XfaEffect::Recalculate => {}
+                // Every calculation runs after the event's scripts anyway, unless they are paused:
+                // asking for them by name runs them once even so. A calculation can't ask for
+                // itself.
+                XfaEffect::Recalculate => self.calculations_owed |= self.run.calculations_paused && ev.activity != "calculate",
                 XfaEffect::Relayout => relayout = true,
             }
         }
@@ -1207,6 +1223,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         if let Some(e) = &o.error {
             self.error(format!("{} ({}): {e}", ev.som, ev.activity));
         }
+        if let Some(on) = o.calculations_enabled {
+            self.calculations_owed |= on;
+            self.run.calculations_paused = !on;
+            // The session's scripts read the setting it started with, as for the highlight.
+            self.session = None;
+        }
         if self.apply_effects(ev, &o.effects)? {
             if self.defer_relayout {
                 self.relayout_owed = true;
@@ -1218,10 +1240,19 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Every calculate script, in document order: the field takes the script's result unless
-    /// the script set a value itself.
+    /// the script set a value itself. None while a script has them turned off, unless they are
+    /// owed even so ([`Self::calculations_owed`]).
     fn calculates(&mut self) -> Result<(), String> {
+        let owed = std::mem::take(&mut self.calculations_owed);
+        if self.run.calculations_paused && !owed {
+            return Ok(());
+        }
         let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "calculate").cloned().collect();
         for ev in &events {
+            // One of them turned the calculations off: the rest wait.
+            if self.run.calculations_paused && !owed {
+                break;
+            }
             let Some(o) = self.run(ev, "")? else { continue };
             if o.error.is_some() || o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { som, .. } if *som == ev.som)) {
                 continue;
@@ -1300,15 +1331,23 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// End the event: lay the form out if a capped relayout is owed, run the layout:ready scripts
-    /// again if the form was laid out again (once: what they lay out doesn't run them a third
-    /// time), write what is left, and report what the limits cut.
+    /// Run the calculations a script left owed after the event's own round of them (one that runs
+    /// last, as on layout:ready, or an event with no such round).
+    fn owed_calculations(&mut self) -> Result<(), String> {
+        if self.calculations_owed { self.calculates() } else { Ok(()) }
+    }
+
+    /// End the event: run the calculations still owed, lay the form out if a capped relayout is
+    /// owed, run the layout:ready scripts again if the form was laid out again (once: what they
+    /// lay out doesn't run them a third time), write what is left, and report what the limits cut.
     fn finish(mut self) -> Result<Changes, String> {
         #[cfg(test)]
         self.check_live();
+        self.owed_calculations()?;
         self.owed_relayout()?;
         if self.laid_out {
             self.layout_ready()?;
+            self.owed_calculations()?;
             self.owed_relayout()?;
         }
         self.flush()?;
@@ -1701,8 +1740,9 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
 }
 
 /// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
-/// they changed something, the calculations. Returns what changed; nothing (and no error) when
-/// the field has no such script, so a focus change with nothing to run leaves the form alone.
+/// they changed something or turned the calculations on again, the calculations. Returns what
+/// changed; nothing (and no error) when the field has no such script, so a focus change with
+/// nothing to run leaves the form alone.
 pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
@@ -1714,7 +1754,7 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     for ev in events {
         r.run(&ev, &value)?;
     }
-    if !r.changes.is_empty() {
+    if !r.changes.is_empty() || r.calculations_owed {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
         r.calculates()?;

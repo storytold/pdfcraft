@@ -218,6 +218,7 @@ impl Session {
         // Acrobat; what they change is one more revision, still nothing to save.
         let mut script_output = js::JsOutput::default();
         let mut ran_away = false;
+        let mut calculations_paused = false;
         let xfa_template = match (&xfa, &cos) {
             (Some(_), Ok(Ok(c))) => xfa::template(c),
             _ => None,
@@ -234,6 +235,7 @@ impl Session {
                             datasets: None,
                             ran_away: false,
                             highlight: context.highlight,
+                            calculations_paused: false,
                             time_scale: context.xfa_time_scale,
                             answers: Default::default(),
                             relaid: false,
@@ -243,6 +245,7 @@ impl Session {
                         if run.ran_away {
                             ran_away = true;
                         }
+                        calculations_paused = run.calculations_paused;
                         changes
                     })
                     .unwrap_or_else(|m| Err(format!("its scripts failed unexpectedly ({m})")));
@@ -305,6 +308,7 @@ impl Session {
         );
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
+        document.xfa_calculations_paused = calculations_paused;
         document.js_output.append(script_output);
         if ran_away {
             document.xfa_scripts_off = true;
@@ -418,6 +422,7 @@ impl Session {
             xfa,
             xfa_template: None,
             xfa_scripts_off: false,
+            xfa_calculations_paused: false,
             xfa_exited: Default::default(),
             xfa_ran_away: Default::default(),
             fonts_stale: false,
