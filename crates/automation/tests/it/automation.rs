@@ -18052,6 +18052,7 @@ fn extract_page_ranges_and_subsets_preserve_source_and_explicit_order() {
         (json!({"range":"2-3", "subset":"odd"}), "Page 3"),
         (json!({"range":"3-1, 3", "subset":"odd"}), "Page 3\nPage 1"),
         (json!({"pages":[3,1,3]}), "Page 3\nPage 1\nPage 3"),
+        (json!({"pages":[3,2,1,3], "subset":"odd"}), "Page 3\nPage 1\nPage 3"),
     ] {
         let mut args = selector;
         args["doc"] = json!(doc);
@@ -18061,6 +18062,41 @@ fn extract_page_ranges_and_subsets_preserve_source_and_explicit_order() {
     }
     assert!(std::sync::Arc::ptr_eq(&before, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
     assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+}
+
+/// The flat MCP schema advertises the cross-field selection contract in its descriptions;
+/// the runtime enforces it because top-level combinators are not portable across MCP clients.
+#[cfg(feature = "mcp")]
+#[test]
+fn extract_selection_schema_describes_the_runtime_contract() {
+    let mut server = McpServer::new(Automation::new());
+    let list = rpc(&mut server, 1, "tools/list", json!({}));
+    let tool = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "page_extract").unwrap();
+    let props = &tool["inputSchema"]["properties"];
+    assert!(tool["inputSchema"]["description"].as_str().is_some_and(|d| d.contains("At least one") && d.contains("not both")));
+    assert_eq!(props["range"]["minLength"], 1);
+    assert!(props["pages"]["description"].as_str().is_some_and(|d| d.contains("instead of range")));
+    assert!(props["range"]["description"].as_str().is_some_and(|d| d.contains("instead of pages")));
+    assert!(props["subset"]["description"].as_str().is_some_and(|d| d.contains("alone or")));
+
+    let dir = workdir("extract-schema-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (selector, accepted) in [
+        (json!({}), false),
+        (json!({ "pages": null, "range": null, "subset": null }), false),
+        (json!({ "pages": [1, 2] }), true),
+        (json!({ "range": "1-2" }), true),
+        (json!({ "subset": "odd" }), true),
+        (json!({ "pages": [1, 2], "subset": "odd" }), true),
+        (json!({ "range": "1-2", "subset": "odd" }), true),
+        (json!({ "pages": [1, 2], "range": "1-2" }), false),
+        (json!({ "pages": [1, 2], "range": "1-2", "subset": "odd" }), false),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        assert_eq!(a.call("page_extract", &args).is_ok(), accepted, "{args}");
+    }
 }
 
 /// Bad selectors fail before file/directory creation or deletion, including an empty parity result.
