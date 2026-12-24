@@ -691,28 +691,50 @@ fn only_a_shape_that_becomes_an_edit_settles_and_hands_back() {
     assert_eq!(cv.settling.len(), 1, "the shape is kept on screen until its page is drawn");
 }
 
-/// A just-drawn shape goes along with a move of its comment, alone or in a batch of moves, and stays through a move of
-/// another comment; any other edit, a resize of it included, drops it, as main does for every edit but a creation.
+/// A just-drawn shape becomes the comment its own creation adds, not a note added in the same pass; it goes along
+/// with a move of that comment and stays through a move of another; any other edit, a resize of it or a batch of
+/// moves included, drops it, as main does for every edit but a creation.
 #[test]
 fn a_just_drawn_shape_follows_the_moves_of_its_comment() {
+    let info = |n: usize| DocInfo {
+        annotations: (0..n).map(|index| Annotation { index, ..annotation("Square", None, false) }).collect(),
+        ..Default::default()
+    };
+    let drawn = |committed, made| super::state::Settling {
+        page: 0,
+        tool: CommentTool::Rectangle,
+        points: vec![[11.0, 11.0], [59.0, 39.0]],
+        since: 0.0,
+        committed,
+        made,
+    };
     let after = |edit: &Edit| {
         let mut cv = CommentView::default();
-        let points = vec![[11.0, 11.0], [59.0, 39.0]];
-        cv.settling.push(super::state::Settling { page: 0, tool: CommentTool::Rectangle, points, since: 0.0, committed: true, made: Some((0, 0)) });
-        cv.drawings_after(edit, &DocInfo::default());
+        cv.settling.push(drawn(true, Some((0, 0))));
+        cv.drawings_after(edit, &info(1));
         cv.settling.first().map(|s| s.points.clone())
     };
     let moved = Edit::MoveAnnotation { page: 0, index: 0, dx: 5.0, dy: -5.0 };
     assert_eq!(after(&moved), Some(vec![[16.0, 6.0], [64.0, 34.0]]));
     let other = Edit::MoveAnnotation { page: 0, index: 3, dx: 1.0, dy: 1.0 };
-    assert_eq!(after(&Edit::Batch { label: String::new(), edits: vec![other.clone(), moved.clone()] }), Some(vec![[16.0, 6.0], [64.0, 34.0]]));
     assert_eq!(after(&other), Some(vec![[11.0, 11.0], [59.0, 39.0]]), "another comment's move");
     assert_eq!(after(&Edit::ResizeAnnotation { page: 0, index: 0, rect: [10.0, 10.0, 110.0, 90.0] }), None, "a resize, as on main");
-    assert_eq!(after(&Edit::Batch { label: String::new(), edits: vec![moved, Edit::DeleteAnnotation { page: 0, index: 3 }] }), None);
+    assert_eq!(after(&Edit::Batch { label: String::new(), edits: vec![moved] }), None, "a batch, as on main");
+
+    let style = CommentPrefs::default().style(CommentTool::Rectangle);
+    let added = |shape| {
+        Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page: 0, shape, style: style.clone(), contents: String::new(), author: String::new() })
+    };
+    let mut cv = CommentView::default();
+    cv.settling.push(drawn(false, None));
+    cv.drawings_after(&added(Shape::Note { at: [5.0, 5.0], icon: NoteIcon::Comment }), &info(1));
+    assert_eq!((cv.settling[0].committed, cv.settling[0].made), (false, None), "a note added in the same pass is not the drawing");
+    cv.drawings_after(&added(Shape::Rectangle { rect: [11.0, 11.0, 59.0, 39.0] }), &info(2));
+    assert_eq!((cv.settling[0].committed, cv.settling[0].made), (true, Some((0, 1))), "its own creation");
 }
 
-/// In the frame of a release the overlay paints the move made but not yet applied as a move in flight: the comments it
-/// moves are drawn, frame and handles included, where the applied move will put them.
+/// In the frame of a release the overlay paints the move made but not yet applied as a move in flight: the comment is
+/// drawn, frame and handles included, where the applied move will put it.
 #[test]
 fn a_pending_move_is_painted_where_it_will_put_the_comment() {
     let page = PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
@@ -727,8 +749,6 @@ fn a_pending_move_is_painted_where_it_will_put_the_comment() {
     let want = shown([55.0, 50.0, 85.0, 70.0]).rect;
     let close = |a: craft::behavior::kurbo::Rect| (a.origin() - want.origin()).hypot() + (a.size() - want.size()).to_vec2().hypot() < 1e-6;
     assert!(close(live(&moved)), "moved up and right, as applied");
-    let batch = Edit::Batch { label: String::new(), edits: vec![Edit::MoveAnnotation { page: 0, index: 5, dx: 15.0, dy: 30.0 }, moved] };
-    assert!(close(live(&batch)), "a batch of moves by one amount");
     let resized = Edit::ResizeAnnotation { page: 0, index: 0, rect: [40.0, 10.0, 90.0, 40.0] };
-    assert!(bridge::pending_move(&resized, &map).is_none(), "only moves are painted live");
+    assert!(bridge::pending_move(&resized, &map).is_none(), "only a move is painted live");
 }
