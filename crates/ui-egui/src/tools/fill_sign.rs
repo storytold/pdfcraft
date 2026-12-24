@@ -239,6 +239,12 @@ pub fn typed_rect(at: [f64; 2], text: &str, size: f64, rotation: i64, border: Te
     pdfcraft_engine::placed_text_rect(typed_box(at, text, size, rotation, border), rotation, text, size, shape, width)
 }
 
+/// The bytes of `text` on each line the text placed by [`typed_with`] is laid out in. The type box
+/// breaks its lines there while the text is typed.
+pub(crate) fn typed_lines(at: [f64; 2], text: &str, size: f64, rotation: i64, border: TextBorder) -> Vec<std::ops::Range<usize>> {
+    pdfcraft_engine::placed_text_lines(typed_box(at, text, size, rotation, border), rotation, text, size, typed_border(border).0)
+}
+
 /// The width and shape of typed text's border: no shape but a rectangle without one.
 fn typed_border(border: TextBorder) -> (f64, BorderShape) {
     let width = valid_text_border(border.width).unwrap_or(0.0);

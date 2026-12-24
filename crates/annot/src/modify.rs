@@ -826,8 +826,12 @@ pub(crate) fn shape_text_box(d: &mut Dict, tb: [f64; 4], shape: BorderShape, wid
 /// laid out turned by `turn` (its `/PCTextRotate`) in `style`: a circle goes around the text as
 /// the box lays it out (`style` `None`: around the box).
 pub(crate) fn shaped_rect(tb: [f64; 4], shape: BorderShape, width: f64, text: &str, turn: i64, style: Option<TextStyle>) -> [f64; 4] {
-    let wrap = displayed_sides_at(turn, tb).0 - 2.0 * (2.0 + width.max(0.0));
-    shape.around(tb, width, style.map(|style| text_extent(text, wrap, style)))
+    shape.around(tb, width, style.map(|style| text_extent(text, wrap_width(tb, width, turn), style)))
+}
+
+/// How wide the text box `tb`, with a border `width` wide, wraps its text laid out turned by `turn`.
+pub(crate) fn wrap_width(tb: [f64; 4], width: f64, turn: i64) -> f64 {
+    displayed_sides_at(turn, tb).0 - 2.0 * (2.0 + width.max(0.0))
 }
 
 /// Give FreeText `d`, whose text box is `tb`, the border `shape` taking `outer`: `/Rect`, `/RD`

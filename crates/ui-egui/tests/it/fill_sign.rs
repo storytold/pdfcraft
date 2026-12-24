@@ -844,6 +844,138 @@ fn the_type_box_stays_where_the_text_goes_in_a_turned_view() {
     assert!(astray.is_empty(), "typed away from where the text goes:\n{}", astray.join("\n"));
 }
 
+/// The lines of the text being typed, as the type box draws them: what they say and where they are on screen.
+fn typed_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, text: &str, within: egui::Rect, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, text, within, out)),
+            egui::Shape::Text(t) if !t.galley.text().is_empty() && text.contains(t.galley.text()) => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                if within.contains(rect.left_center()) {
+                    out.push((t.galley.text().to_owned(), rect));
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = &h.state().views[0].session.fill_text.as_ref().expect("an open type box").text;
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, text, type_box_rect(h), &mut out));
+    out
+}
+
+/// The lines the page's only annotation draws its text in, read from the appearance that is saved.
+fn placed_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    let saved = h.state().session.save_bytes(h.state().views[0].id).unwrap();
+    let doc = pdfcraft_cos::Document::open(saved).unwrap();
+    let pages = pdfcraft_model::pages(&doc);
+    let annots = doc.resolve(pages[0].dict.get(b"Annots").unwrap());
+    let annot = doc.resolve(&annots.as_array().unwrap()[0]);
+    let appearance = doc.resolve(annot.as_dict().unwrap().get(b"AP").unwrap());
+    let normal = doc.get(appearance.as_dict().unwrap().reference(b"N").unwrap());
+    let pdfcraft_cos::Object::Stream(stream) = &*normal else { panic!("the appearance is not a stream: {normal:?}") };
+    let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    content.lines().filter_map(|line| line.strip_suffix(") Tj")?.split_once('(')).map(|(_, shown)| shown.to_owned()).collect()
+}
+
+const WRAPPING: &str = "A line of text far too long for the widest box a circle can go around, so it wraps";
+
+/// #10939: text too long for the widest box it can be placed in wraps while it is typed, where the placed
+/// text wraps, and stays inside its box or its circle. The breaks are not written into the text.
+#[test]
+fn typed_lines_break_where_the_placed_text_breaks() {
+    use pdfcraft_engine::BorderShape;
+    let unbroken = format!("One line\n{WRAPPING}\n{}", "unbroken".repeat(12));
+    let mut wrong = Vec::new();
+    for view_rotation in [0, 90] {
+        for (width, shape) in [(0.0, BorderShape::Rectangle), (1.0, BorderShape::Circle)] {
+            for text in [WRAPPING, unbroken.as_str()] {
+                let mut h = harness();
+                {
+                    let s = h.state_mut();
+                    s.views[0].view.rotation = view_rotation;
+                    (s.fill_text_border, s.fill_text_border_shape) = (width, shape);
+                }
+                h.run_steps(4);
+                h.execute("sign.fill.text");
+                click(&mut h, 40.0, 250.0);
+                h.event(egui::Event::Paste(text.into()));
+                h.run_steps(3);
+                let (typed, editor) = (typed_lines(&h), type_box_rect(&h));
+                commit_typed_text(&mut h);
+                let case = format!("view {view_rotation}°, {shape:?} {width} pt, {text:?}");
+                assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))], "{case}: the text is kept as typed");
+                let r = h.state().session.get(h.state().views[0].id).unwrap().info.annotations[0].rect;
+                let placed = egui::Rect::from_two_pos(at(&h, r[0], r[1]), at(&h, r[2], r[3]));
+                // The view turns the placed text, not the text being typed.
+                let across = if view_rotation == 0 { placed.width() } else { placed.height() };
+                let (lines, said) = (placed_lines(&h), typed.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>());
+                assert!(lines.len() > text.lines().count(), "{case}: the placed text wraps: {lines:?}");
+                if said != lines {
+                    wrong.push(format!("{case}: typed as {said:?}, placed as {lines:?}"));
+                }
+                for (line, rect) in &typed {
+                    let inside = match shape {
+                        BorderShape::Circle => [rect.left_center(), rect.right_center()].iter().all(|p| p.distance(placed.center()) < across / 2.0),
+                        _ => rect.width() <= across,
+                    };
+                    if !inside || !editor.expand(1.0).contains_rect(*rect) {
+                        wrong.push(format!("{case}: {line:?} at {rect:?} leaves the editor {editor:?} or the placed {placed:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "typed in other lines than placed:\n{}", wrong.join("\n"));
+}
+
+/// #10939: the caret moves, and a click lands, on the lines a wrap makes: Up, Down, Home and End, also where the wrap
+/// breaks a word and the end of one line and the start of the next are the same place in the text.
+#[test]
+fn the_caret_moves_over_wrapped_lines() {
+    fn caret(h: &Harness<'static, PdfCraftApp>) -> usize {
+        h.state().views[0].session.fill_selection.caret
+    }
+    /// The line the caret is drawn on, from where the input method is told it is.
+    fn caret_line(h: &Harness<'static, PdfCraftApp>, lines: &[(String, egui::Rect)]) -> Option<usize> {
+        let at = h.output().platform_output.ime.as_ref()?.cursor_rect.center();
+        lines.iter().position(|(_, rect)| rect.expand(2.0).x_range().contains(at.x) && rect.y_range().contains(at.y))
+    }
+    for view_rotation in [0, 90] {
+        for text in [WRAPPING.to_owned(), "unbroken".repeat(12)] {
+            let mut h = harness();
+            h.state_mut().views[0].view.rotation = view_rotation;
+            h.run_steps(4);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.event(egui::Event::Text(text.clone()));
+            h.run_steps(3);
+            let lines = typed_lines(&h);
+            let case = format!("view {view_rotation}°, {text:?}: {lines:?}");
+            assert_eq!(lines.len(), 2, "{case}");
+            let first = lines[0].0.chars().count();
+            let second = text.chars().count() - lines[1].0.chars().count();
+            assert_eq!(caret_line(&h, &lines), Some(1), "{case}: typing goes on on the last line");
+
+            let p = lines[1].1.left_center() + egui::vec2(1.0, 0.0);
+            h.hover_at(p);
+            h.drag_at(p);
+            h.run_steps(1);
+            h.drop_at(p);
+            h.run_steps(3);
+            assert_eq!((caret(&h), caret_line(&h, &lines)), (second, Some(1)), "{case}: a click at the start of the second line");
+            fill_key(&mut h, egui::Key::ArrowUp);
+            assert_eq!((caret(&h), caret_line(&h, &lines)), (0, Some(0)), "{case}: Up");
+            fill_key(&mut h, egui::Key::End);
+            assert_eq!((caret(&h), caret_line(&h, &lines)), (first, Some(0)), "{case}: End stays on the line");
+            fill_key(&mut h, egui::Key::Home);
+            assert_eq!((caret(&h), caret_line(&h, &lines)), (0, Some(0)), "{case}: Home goes back");
+            fill_key(&mut h, egui::Key::ArrowDown);
+            assert_eq!((caret(&h), caret_line(&h, &lines)), (second, Some(1)), "{case}: Down");
+        }
+    }
+}
+
 /// Border ▸ None takes an oval or a circle away with its line, from the selected text and for new
 /// text: without one, the text's box stayed grown around a shape that isn't drawn.
 #[test]

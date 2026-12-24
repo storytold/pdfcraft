@@ -1,6 +1,6 @@
 use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
-use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, set_shape, shaped_rect};
+use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, set_shape, shaped_rect, wrap_width};
 use super::text_style::TextStyle;
 use super::types::{
     BorderShape, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup,
@@ -583,14 +583,32 @@ fn placed_text_rects(
 /// (its shape's), `font_size` points in the face new text gets, on a page turned by `rotation`
 /// (its `/Rotate`) and with the border `shape` `width` wide: what a preview of it draws.
 pub fn placed_text_rect(rect: [f64; 4], rotation: i64, text: &str, font_size: f64, shape: BorderShape, width: f64) -> [f64; 4] {
-    let size = text_size(font_size);
-    let turn = rotation.rem_euclid(360);
-    let turn = if turn % 90 == 0 { turn } else { 0 };
-    // `free_text_da` names Helvetica, which a circle measures the text in, at the size it
-    // records (rounded to three decimals); Thai ink is fitted at the size asked for, as placing does.
-    let recorded = n(size).parse().unwrap_or(size);
-    let style = (shape == BorderShape::Circle).then_some(TextStyle { face: pdfcraft_fonts::Std14::Helvetica, size: recorded, color: [0.0; 3] });
+    // Thai ink is fitted at the size asked for, as placing does.
+    let (size, turn) = (text_size(font_size), quarter_turn(rotation));
+    let style = (shape == BorderShape::Circle).then(|| new_text_style(size));
     placed_text_rects(normalize(rect), turn, text, size, shape, width.max(0.0), style).1
+}
+
+/// The bytes of `text` on each line [`add_annotation`] lays it out in, as text box or typewriter
+/// text with the box `rect` (its shape's), `font_size` points in the face new text gets, on a page
+/// turned by `rotation` (its `/Rotate`) and with a border `width` wide: where a preview of it
+/// breaks its lines.
+pub fn placed_text_lines(rect: [f64; 4], rotation: i64, text: &str, font_size: f64, width: f64) -> Vec<std::ops::Range<usize>> {
+    let TextStyle { face, size, .. } = new_text_style(text_size(font_size));
+    let wrap = wrap_width(rect, width, quarter_turn(rotation)).max(1.0);
+    pdfcraft_fonts::wrap_ranges_with(text, size, wrap, |s, size| appearance::text_width_in(face, s, size))
+}
+
+/// How far a page's `/Rotate` turns new text: not at all unless by whole quarters.
+fn quarter_turn(rotation: i64) -> i64 {
+    let turn = rotation.rem_euclid(360);
+    if turn % 90 == 0 { turn } else { 0 }
+}
+
+/// The style of new text asking for `size`: `free_text_da` names Helvetica, at the size it records
+/// (rounded to three decimals).
+fn new_text_style(size: f64) -> TextStyle {
+    TextStyle { face: pdfcraft_fonts::Std14::Helvetica, size: n(size).parse().unwrap_or(size), color: [0.0; 3] }
 }
 
 fn fit_thai_ink(tb: [f64; 4], turn: i64, text: &str, size: f64, pad: f64) -> [f64; 4] {

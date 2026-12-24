@@ -98,32 +98,43 @@ pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
 /// A line measures as the sum of its words, the spaces between them and the characters of a broken
 /// word, each measured once, so the work stays linear in `text` however much fits on a line.
 pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) -> f64) -> Vec<String> {
+    wrap_ranges_with(text, size, width, measure).into_iter().filter_map(|line| text.get(line)).map(str::to_owned).collect()
+}
+
+/// The bytes of `text` on each line of [`wrap_with`]. What lies between two lines is what the break
+/// between them takes the place of: a line break of the text, or the spaces a wrap drops (nothing
+/// where a word is broken).
+pub fn wrap_ranges_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) -> f64) -> Vec<std::ops::Range<usize>> {
     let mut lines = Vec::new();
     let space = measure(" ", size);
-    // A CRLF pair is one break, a lone CR or LF is one break each.
-    for para in text.replace("\r\n", "\n").split(['\n', '\r']) {
-        let mut line = String::new();
+    let mut para_start = 0;
+    loop {
+        let rest = text.get(para_start..).unwrap_or_default();
+        let para = rest.split(['\n', '\r']).next().unwrap_or_default();
+        let mut line = para_start..para_start;
         let mut line_width = 0.0;
         // No word is on the line yet; an empty word (a leading space) still starts it.
         let mut fresh = true;
+        let mut next_word = para_start;
         for word in para.split(' ') {
+            let word_start = next_word;
+            next_word += word.len() + 1;
             let word_width = measure(word, size);
             let candidate = if fresh { word_width } else { line_width + space + word_width };
             if candidate <= width {
-                if !fresh {
-                    line.push(' ');
+                if fresh {
+                    line.start = word_start;
                 }
-                line.push_str(word);
+                line.end = word_start + word.len();
                 line_width = candidate;
                 fresh = false;
                 continue;
             }
             // Indentation alone is not a line: drop it before an over-long word.
-            if line.trim().is_empty() {
-                line.clear();
-            } else {
-                lines.push(std::mem::take(&mut line));
+            if !text.get(line.clone()).unwrap_or_default().trim().is_empty() {
+                lines.push(line);
             }
+            line = word_start..word_start;
             line_width = 0.0;
             // Broken between characters, but never before a Thai mark: it stays on its letter.
             let mut start = 0;
@@ -138,17 +149,25 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
             for unit in units {
                 let unit_width = measure(unit, size);
                 if !line.is_empty() && line_width + unit_width > width {
-                    lines.push(std::mem::take(&mut line));
+                    let next = line.end..line.end;
+                    lines.push(std::mem::replace(&mut line, next));
                     line_width = 0.0;
                 }
-                line.push_str(unit);
+                line.end += unit.len();
                 line_width += unit_width;
             }
             fresh = line.is_empty();
         }
         lines.push(line);
+        // A CRLF pair is one break, a lone CR or LF is one break each.
+        let after = rest.get(para.len()..).unwrap_or_default();
+        para_start += para.len()
+            + match after.as_bytes() {
+                [b'\r', b'\n', ..] => 2,
+                [_, ..] => 1,
+                [] => return lines,
+            };
     }
-    lines
 }
 
 /// The first character of `s` the standard fonts (Helvetica and the rest of the standard 14, in
