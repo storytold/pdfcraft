@@ -69,10 +69,62 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
+/// At most this many values and bytes of text of a measurement's scale are written (a scale in
+/// feet and inches takes about 1,000).
+const MAX_SCALE_SIZE: usize = 8 * 1024;
+
+/// `o` with its references into this document followed, so it means the same in another one.
+/// `None` for a stream, and past the depth [`portable`] allows or the size `left`.
+fn detached(doc: &Document, o: &Object, depth: usize, left: &mut usize) -> Option<Object> {
+    let o = doc.resolve(o);
+    let text = match &*o {
+        Object::String(s) => s.bytes.len(),
+        Object::Name(n) => n.len(),
+        _ => 0,
+    };
+    *left = left.checked_sub(text.saturating_add(1))?;
+    Some(match &*o {
+        Object::Array(a) if depth < 4 => Object::Array(a.iter().map(|o| detached(doc, o, depth + 1, left)).collect::<Option<_>>()?),
+        Object::Dict(d) if depth < 4 => {
+            let mut out = Dict::new();
+            for (k, o) in d.iter() {
+                *left = left.checked_sub(k.len())?;
+                out.set(k.clone(), detached(doc, o, depth + 1, left)?);
+            }
+            Object::Dict(out)
+        }
+        Object::Array(_) | Object::Dict(_) | Object::Stream(_) | Object::Ref(_) => return None,
+        plain => plain.clone(),
+    })
+}
+
+/// Whether a comment of this subtype can be a measurement (`/Measure`, ISO 32000-2 Tables 178
+/// and 181).
+fn can_measure(subtype: Option<&[u8]>) -> bool {
+    matches!(subtype, Some(b"Line" | b"PolyLine" | b"Polygon"))
+}
+
+/// Whether `o`, which holds no references, is a rectilinear measure dictionary (ISO 32000-2
+/// §12.9): X, distance and area units (and Y ones, if given), each a label and a usable factor.
+fn is_scale(o: &Object) -> bool {
+    let Some(d) = o.as_dict() else { return false };
+    let is_unit = |o: &Object| {
+        o.as_dict().is_some_and(|f| {
+            f.get(b"U").and_then(Object::as_string).is_some() && f.get(b"C").and_then(Object::as_f64).is_some_and(|c| (1e-12..=1e12).contains(&c))
+        })
+    };
+    let has_units = |key: &[u8]| d.get(key).and_then(Object::as_array).is_some_and(|a| (1..=8).contains(&a.len()) && a.iter().all(is_unit));
+    let rectilinear = !d.contains(b"Subtype") || d.name(b"Subtype") == Some(b"RL".as_slice());
+    rectilinear && has_units(b"X") && has_units(b"D") && has_units(b"A") && (!d.contains(b"Y") || has_units(b"Y"))
+}
+
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
-/// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
-fn own_keys(d: &Dict) -> Option<String> {
+/// angle, …) as one PDF dictionary, for a copy that is what the original was; without `all`, only
+/// what a measurement needs (`/PCMeasure…`). A measurement's scale (`/Measure`) goes with them:
+/// it has no attribute this writer knows, and without it the comment measures nothing. Other
+/// values that point into this document stay behind.
+fn own_keys(doc: &Document, d: &Dict, all: bool) -> Option<String> {
+    let prefix: &[u8] = if all { b"PC" } else { b"PCMeasure" };
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
     let writes_as_text = |v: &Object| {
@@ -80,8 +132,13 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
+    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(prefix) && portable(v, 0) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
+    }
+    if can_measure(d.name(b"Subtype"))
+        && let Some(scale) = d.get(b"Measure").and_then(|m| detached(doc, m, 0, &mut { MAX_SCALE_SIZE })).filter(is_scale)
+    {
+        keys.set(b"Measure".to_vec(), scale);
     }
     if keys.is_empty() {
         return None;
@@ -91,8 +148,9 @@ fn own_keys(d: &Dict) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys only, with
-/// values that mean the same here. Anything malformed is skipped.
+/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys and, on a
+/// comment that can have one, a well-formed scale (see [`is_scale`]) only, with values that mean
+/// the same here. Anything malformed is skipped.
 fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     let mut keys_text = None;
     for (k, v) in &node.attrs {
@@ -110,7 +168,9 @@ fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     }
     let Some(text) = keys_text.filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
     let Ok(Object::Dict(keys)) = pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object() else { return };
-    for (k, v) in keys.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0)) {
+    let measures = can_measure(d.name(b"Subtype"));
+    let wanted = |k: &[u8], v: &Object| k.starts_with(b"PC") || (k == b"Measure" && measures && is_scale(v));
+    for (k, v) in keys.iter().filter(|(k, v)| portable(v, 0) && wanted(k, v)) {
         if !d.contains(k) {
             d.set(k.clone(), v.clone());
         }
@@ -351,7 +411,8 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
     }
 }
 
-/// `own`: write each comment's PdfCraft keys too (see [`own_keys`]), for a copy and paste.
+/// `own`: write each comment's PdfCraft keys too (see [`own_keys`]), for a copy and paste. A
+/// measurement's are always written.
 fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, usize)>>, own: bool) {
     let pages = pdfcraft_model::pages(doc);
     // NM of every annotation, for inreplyto. A selected or replied-to annotation without one
@@ -439,7 +500,11 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if let Some(irt) = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| names.get(&r)) {
                 let _ = write!(attrs, " inreplyto=\"{}\"", esc(irt));
             }
-            if own && let Some(keys) = own_keys(&d) {
+            if let Some(keys) = own_keys(doc, &d, own) {
+                // A file for other programs names the namespace only where it is used.
+                if !own {
+                    let _ = write!(attrs, " xmlns:pdfcraft=\"{PDFCRAFT_NS}\"");
+                }
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
             let _ = write!(out, "<{tag}{attrs}>");
@@ -1310,7 +1375,16 @@ pub(crate) fn import_xfdf_with(
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
+            if !d.contains(b"Measure") && matches!(d.name(b"IT"), Some(b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension")) {
+                report.without_scale.push(node.attr("name").unwrap_or(&tag).to_string());
+            }
+            // Another program's measurement (no `/PCMeasureValue`) is not redrawn once it has a
+            // scale, so one that comes without its appearance is drawn before it gets the scale.
+            let scale_after = if d.contains(b"PCMeasureValue") || d.contains(b"AP") { None } else { d.remove(b"Measure") };
             let r = place(doc, page, d)?;
+            if let Some(scale) = scale_after {
+                doc.update_dict(r, |d| d.set(b"Measure".to_vec(), scale))?;
+            }
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
             // By the name the file gives it, which is what a reply's `inreplyto` holds.

@@ -22,6 +22,12 @@ let report = import(&mut doc, &bytes)?;                 // XFDF, FDF, XML, CSV o
   captions (`leaderLength`, `leaderExtend`, `leader-offset`, `caption`, `caption-style`,
   `caption-offset-h`/`-v`), the caret `symbol` and redaction `overlay-text`/`overlay-text-repeat`.
   The intent (`/IT`) is written as both `intent` and `IT`, and either is read.
+- **Measurements**: a line's, polyline's or polygon's scale (`/Measure`) and PdfCraft's own
+  measurement keys (`/PCMeasure…`) travel in a `pdfcraft:keys` attribute in PdfCraft's own
+  namespace, a PDF dictionary as text. This is a PdfCraft extension, not XFDF: other programs skip
+  it, and the scale element XFDF 3.0 has of its own is neither written nor read. Import takes only
+  a well-formed rectilinear scale; a measurement that comes without one is listed in
+  `Report::without_scale` (the engine puts it in the repair log).
 - **Appearances** (`<appearance>`, `appearance.rs`): a stamp's `/AP`, as XFDF 3.0 defines it for
   stamps, base 64 of the dictionary written as `DICT`/`STREAM`/`ARRAY`/`NAME`/`INT`/`FIXED`/`BOOL`/
   `STRING`/`NULL` elements with stream data in `DATA` (XFDF 3.0 "Stream encoding": `filtered`/`ascii`

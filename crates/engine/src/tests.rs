@@ -18106,6 +18106,47 @@ fn a_dropped_comment_action_is_said_in_its_own_repair_log_line() {
     assert!(!log.iter().any(|l| l.contains("without the appearance")), "{log:?}");
 }
 
+/// Measurements exported to an XFDF file and imported into another copy of the document measure
+/// what they did, with nothing said to be missing (#10800).
+#[test]
+fn measurements_keep_their_scale_through_an_xfdf_file() {
+    use measure::Kind;
+    let (mut from, id) = session_with(1);
+    for (kind, points) in [
+        (Kind::Distance, vec![[10.0, 20.0], [40.0, 60.0]]),
+        (Kind::Perimeter, vec![[10.0, 20.0], [40.0, 20.0], [40.0, 60.0]]),
+        (Kind::Area, vec![[10.0, 20.0], [40.0, 20.0], [40.0, 60.0]]),
+        (Kind::Angle, vec![[10.0, 20.0], [40.0, 60.0], [70.0, 20.0]]),
+    ] {
+        let scale = measure::Scale::new(0.0352, "m", 2).unwrap();
+        let new = measure::NewMeasurement { page: 0, kind, points, scale, style: Style::default(), label: "Façade".into(), author: "Tester".into() };
+        from.apply(id, Edit::AddMeasurement(new)).unwrap();
+    }
+    let measured = |s: &Session, id: DocId| {
+        let listing = s.get(id).unwrap().measurements().unwrap();
+        assert!(listing.unsupported.is_empty(), "{:?}", listing.unsupported);
+        listing.measurements.into_iter().map(|m| (m.reading.kind, m.reading.label, m.label, m.scale)).collect::<Vec<_>>()
+    };
+    let originals = measured(&from, id);
+    assert_eq!(originals.len(), 4);
+    let xfdf = from.export_data(id, DataFormat::Xfdf, true, false).unwrap();
+    let (mut to, id) = session_with(1);
+    to.apply(id, Edit::ImportData { name: "plan.xfdf".into(), bytes: Arc::new(xfdf) }).unwrap();
+    assert_eq!(measured(&to, id), originals);
+    let log = to.get(id).unwrap().repair_log();
+    assert!(!log.iter().any(|l| l.contains("without a scale")), "{log:?}");
+}
+
+/// A measurement whose file gives no scale is imported, and the repair log says what it lacks.
+#[test]
+fn a_measurement_imported_without_a_scale_is_said_in_the_repair_log() {
+    let xfdf = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><line page="0" name="wall" rect="10,10,110,60" start="20,20" end="100,20" IT="LineDimension"/></annots></xfdf>"#;
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "plan.xfdf".into(), bytes: Arc::new(xfdf.as_bytes().to_vec()) }).unwrap();
+    let log = s.get(id).unwrap().repair_log();
+    assert_eq!(log.iter().filter(|l| l.contains("1 measurement without a scale") && l.contains("\"wall\"")).count(), 1, "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]

@@ -318,6 +318,20 @@ fn note_rejected(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Repor
     ));
 }
 
+/// The measurements an import took without a scale, in the repair log as one line of their own:
+/// they came in as comments, but no longer measure anything.
+fn note_without_scale(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    let count = report.without_scale.len();
+    if count == 0 {
+        return;
+    }
+    doc.note_repair(format!(
+        "imported {count} measurement{} without a scale (the file gives none that PdfCraft can read): {}",
+        if count == 1 { "" } else { "s" },
+        listed_names(&report.without_scale)
+    ));
+}
+
 /// At most this many characters of one skipped comment's description in the repair log.
 const SKIPPED_CHARS: usize = 200;
 
@@ -785,6 +799,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             note_skipped(doc, &report);
             note_actions_dropped(doc, &report);
+            note_without_scale(doc, &report);
         }
         Edit::AddCustomStamp { page, rect, name, file, author, line } => {
             let src = mark_source(doc, file)?;
@@ -1301,6 +1316,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             }
                             note_skipped(&mut data, &report);
                             note_actions_dropped(&mut data, &report);
+                            note_without_scale(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;
                         }

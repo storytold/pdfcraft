@@ -942,7 +942,7 @@ impl Automation {
         let mut out = self.apply(a, Edit::ImportData { name, bytes: std::sync::Arc::new(bytes) })?;
         let doc = self.doc(a)?;
         // What this import added to the repair log (values the form refused, comments taken
-        // without their appearance): the log is otherwise only in `doc_info`.
+        // without their appearance, measurements without their scale): the log is otherwise only in `doc_info`.
         out["import_repairs"] = json!(doc.repair_log().into_iter().skip(repairs_before).collect::<Vec<_>>());
         out["comments"] = json!(doc.info.annotations.len() as i64 - before.0 as i64);
         out["filled_fields"] = json!(doc.form.iter().filter(|f| !f.value.is_empty()).count());
