@@ -268,6 +268,22 @@ fn another_tab_posts_the_card_to_its_own_document() {
     }
 }
 
+/// Split view: the click that leaves a card for the other pane starts no card there either.
+#[test]
+fn a_click_in_the_other_pane_posts_the_card_and_starts_no_other() {
+    for pinned in [false, true] {
+        let mut h = app(move |app| app.comment_prefs.pinned = pinned);
+        support::fire_menu(&mut h, "view.split");
+        h.run_steps(4);
+        click_pt(&mut h, 150.0, 100.0);
+        tool_card(&mut h, "note", "One pane");
+        let other = h.state().views[1].page_screen_rect(0).expect("the other pane's page").center();
+        click(&mut h, other);
+        let cards = h.state().views.iter().filter(|v| v.session.comments.composer.is_some()).count();
+        assert_eq!((texts(&h), cards), (vec!["Boxed".into(), "One pane".into()], 0), "pinned {pinned}");
+    }
+}
+
 /// A card the document refuses stays with its text, and is not posted again on every pass.
 #[test]
 fn a_refused_card_is_posted_once_and_kept() {

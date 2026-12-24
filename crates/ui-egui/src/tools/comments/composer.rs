@@ -197,7 +197,15 @@ impl PdfCraftApp {
         if (asked || (tab, tool) != now)
             && let Some(i) = tab.and_then(|key| self.tab_with_key(key))
         {
+            let typed = self.views.get(i).and_then(|v| v.session.comments.composer.as_ref()).is_some_and(|c| !c.text.is_empty());
             self.post_card(ctx, i, tool == self.quick_tool);
+            // Split view: the click that left the card for the other pane starts none there.
+            if typed
+                && self.active != Some(i)
+                && let Some(view) = self.active.and_then(|a| self.views.get_mut(a))
+            {
+                view.session.comments.composer.take_if(|c| c.text.is_empty());
+            }
         }
     }
 
