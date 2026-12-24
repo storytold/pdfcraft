@@ -238,12 +238,15 @@ struct PrefsDraft {
     reload_changed_files: bool,
     update_check_at_start: bool,
     show_secured_notice: bool,
+    show_signature_badges: bool,
     recent_limit: usize,
     system_title_bar: bool,
     show_page_edge_shadows: bool,
     reading_colors: pdfcraft_render::ReadingColors,
     // The picker stays editable even when the custom palette currently equals a preset.
     custom_reading_colors: bool,
+    /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
+    custom_reading_params: Option<pdfcraft_render::ReadingParams>,
     default_mode: Mode,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
@@ -280,11 +283,13 @@ impl PrefsDraft {
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
             show_secured_notice: app.show_secured_notice,
+            show_signature_badges: app.show_signature_badges,
             recent_limit: app.recent_limit,
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
             show_page_edge_shadows: app.show_page_edge_shadows,
             reading_colors: app.reading_colors,
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
+            custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
@@ -326,11 +331,13 @@ impl PrefsDraft {
             reload_changed_files: true,
             update_check_at_start: true,
             show_secured_notice: true,
+            show_signature_badges: true,
             recent_limit: crate::RECENT_FILES_DEFAULT,
             system_title_bar: false,
             show_page_edge_shadows: true,
             reading_colors: Default::default(),
             custom_reading_colors: false,
+            custom_reading_params: None,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
@@ -675,6 +682,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
+            ("general.signature_badges", PrefValue::Bool(v)) => d.show_signature_badges = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
@@ -682,11 +690,21 @@ impl PreferencesModel for Prefs<'_> {
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
+                    // The custom colours chosen before come back; without any, Custom starts
+                    // from the preset shown, or black on white from Off.
+                    if !d.custom_reading_colors
+                        && let Some(params) = d.custom_reading_params
+                    {
+                        d.reading_colors = pdfcraft_render::ReadingColors { params: Some(params) };
+                    }
                     d.custom_reading_colors = true;
                     if d.reading_colors.params.is_none() {
                         d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
                     }
                 } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
+                    if d.custom_reading_colors {
+                        d.custom_reading_params = d.reading_colors.params;
+                    }
                     d.custom_reading_colors = false;
                     d.reading_colors = colors;
                 }
@@ -815,6 +833,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
                 d.show_secured_notice = fresh.show_secured_notice;
+                d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
                 d.system_title_bar = fresh.system_title_bar;
             }
@@ -823,6 +842,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.show_page_edge_shadows = fresh.show_page_edge_shadows;
                 d.reading_colors = fresh.reading_colors;
                 d.custom_reading_colors = fresh.custom_reading_colors;
+                d.custom_reading_params = fresh.custom_reading_params;
                 d.highlight_fields = fresh.highlight_fields;
             }
             "documents" => {
@@ -872,6 +892,11 @@ impl PreferencesDraft for Prefs<'_> {
         let mut saved = PrefsDraft::from_app(self.app);
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
+        // While Custom is chosen the palette being edited is `reading_colors`; the remembered one follows it when it
+        // is applied, so it is no change of its own.
+        if self.draft.custom_reading_colors {
+            saved.custom_reading_params = self.draft.custom_reading_params;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents.as_deref().is_some_and(|agents| agents.edited() != agents.saved) {
             return true;
@@ -918,6 +943,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
         self.app.show_secured_notice = d.show_secured_notice;
+        self.app.show_signature_badges = d.show_signature_badges;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
         let title_bar = if d.system_title_bar { TitleBarPref::System } else { TitleBarPref::Integrated };
@@ -928,6 +954,7 @@ impl PreferencesDraft for Prefs<'_> {
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.set_reading_colors(d.reading_colors);
+        self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
@@ -941,7 +968,8 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
-        self.app.comment_prefs.author = d.author;
+        // A name of only spaces is no name, as it is when the settings are read back.
+        self.app.comment_prefs.author = d.author.trim().to_string();
         self.app.comment_prefs.hide_empty_highlight_hover = d.hide_empty_highlight_hover;
         self.app.flatten_fill_sign_on_save = d.flatten_fill_sign_on_save;
         self.app.ask_to_lock_signatures = d.ask_to_lock_signatures;
@@ -1016,6 +1044,12 @@ impl Prefs<'_> {
             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
+        // Viewer chrome only: validation and the Signatures panel are the same either way (#4221).
+        rows.push(RowSpec::new(
+            "general.signature_badges",
+            tl!("Show validation marks over signed signatures"),
+            RowKind::Bool(d.show_signature_badges),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         rows.push(
             RowSpec::new("general.recent", tl!("Recent files to keep"), RowKind::int(d.recent_limit as i64, 0..=crate::RECENT_FILES_MAX as i64))
@@ -1023,9 +1057,13 @@ impl Prefs<'_> {
         );
         rows.push(
             RowSpec::new("general.title_bar", tl!("Use system title bar"), RowKind::Bool(d.system_title_bar))
-                .help(tl!(
-                    "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
-                ))
+                .help(if cfg!(target_os = "linux") {
+                    tl!(
+                        "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
+                    )
+                } else {
+                    tl!("Show a basic title bar for the window buttons instead of the tab strip.")
+                })
                 .visible(self.app.system_title_bar_available(self.ctx)),
         );
         PageSpec::new("general", tl!("General & Interface"), rows)

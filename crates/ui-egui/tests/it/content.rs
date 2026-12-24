@@ -4,7 +4,7 @@
 use craft::pages::ui::view::GoTo;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 use crate::gpu;
@@ -303,6 +303,47 @@ fn read_mode_over_refused_text_keeps_the_text_and_puts_add_text_down() {
     assert!(texts(&h).is_empty(), "nothing was written to the page");
 }
 
+/// #4863: the quick bar's pin keeps Add text selected after Done, so the next click starts another
+/// box; with the pin off, Done goes back to Select.
+#[test]
+fn the_pin_keeps_add_text_selected_after_done() {
+    let _gpu = gpu();
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    // The same button the comment tools have, shared with them.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(h.state().comment_prefs.pinned);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    for (i, word) in ["First", "Second"].into_iter().enumerate() {
+        let p = at(&h, 40.0, 300.0 - 60.0 * i as f32);
+        click(&mut h, p);
+        assert!(h.state().views[0].session.content.draft.is_some(), "{word}: the editor opened");
+        h.input_mut().events.push(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        h.get_by_label("Done adding text").click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::AddText, "{word}: still adding text");
+    }
+    assert_eq!(texts(&h), ["First", "Second"]);
+    // Unpinned, Done goes back to selecting.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(!h.state().comment_prefs.pinned);
+    let p = at(&h, 40.0, 120.0);
+    click(&mut h, p);
+    h.input_mut().events.push(egui::Event::Text("Third".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    assert_eq!(texts(&h), ["First", "Second", "Third"]);
+}
+
 #[test]
 fn typing_moving_styling_and_deleting_added_content() {
     let mut h = harness();
@@ -422,6 +463,87 @@ fn a_picture_on_the_clipboard_is_pasted_onto_the_page() {
     h.event(egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([30, 20], egui::Color32::GRAY))));
     h.run_steps(3);
     assert_eq!(images(&h), 2, "Prepare Form pastes fields");
+}
+
+/// #9016: the default Add Text style accepts Greek and commits the typed text.
+#[test]
+fn add_text_accepts_greek_with_the_default_font() {
+    let _gpu = gpu();
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let point = at(&h, 40.0, 300.0);
+    click(&mut h, point);
+    let word = "Δοκιμή ελληνικού κειμένου";
+    h.event(egui::Event::Text(word.into()));
+    h.run_steps(3);
+    let draft = h.state().views[0].session.content.draft.as_ref().expect("Greek draft is open");
+    assert_eq!(draft.text, word);
+    assert!(draft.style.font_resource.is_none(), "the default style has no selected document font");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), [word]);
+}
+
+/// Release dfda6973e: a font refusal after Done or a click away must not consume the typing.
+#[test]
+fn a_refused_selected_font_draft_stays_editable_and_can_be_retried() {
+    let _gpu = gpu();
+    refused_selected_font_draft("Δοκιμή ελληνικού κειμένου", "U+0394");
+}
+
+/// #10737 leaves shaped text to the drawing-time check; this refusal still needs restoration.
+#[test]
+fn a_refused_shaped_selected_font_draft_stays_editable_and_can_be_retried() {
+    let _gpu = gpu();
+    refused_selected_font_draft("Cafe\u{0301}", "no embedded font program");
+}
+
+fn refused_selected_font_draft(word: &str, reason: &str) {
+    for done in [false, true] {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Resources << /Font << /R8 << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >> >> >> >>")
+            .build();
+        let mut h = harness_bytes(pdf);
+        assert!(h.execute("edit.text"));
+        h.run_steps(2);
+        let point = at(&h, 40.0, 300.0);
+        click(&mut h, point);
+        h.state_mut().views[0].session.content.draft.as_mut().unwrap().style.font_resource = Some("R8".into());
+        h.event(egui::Event::Text(word.into()));
+        h.run_steps(3);
+        let before = h.state().views[0].session.content.draft.clone().unwrap();
+        if done {
+            h.get_by_label("Done adding text").click();
+            h.run_steps(3);
+        } else {
+            let elsewhere = at(&h, 40.0, 150.0);
+            click(&mut h, elsewhere);
+        }
+        let draft = h.state().views[0].session.content.draft.as_ref().expect("refused typing stays open");
+        assert_eq!(draft.text, before.text);
+        assert_eq!(draft.rect, before.rect);
+        assert_eq!(draft.style, before.style);
+        assert!(texts(&h).is_empty(), "the refused edit adds nothing");
+        assert_eq!(h.state().views[0].session.content.select_added, None);
+        assert_eq!(h.state().quick_tool, QuickTool::AddText, "a refused Done does not leave the text tool");
+        assert!(h.query_by_label_contains(reason).is_some(), "the refusal explains why the font cannot draw it");
+
+        let ctx = h.ctx.clone();
+        h.state_mut().use_files(
+            &ctx,
+            pdfcraft_ui_egui::FilePurpose::TextFont { page: 0 },
+            vec![("Inter.ttf".into(), pdfcraft_fonts::INTER_REGULAR.to_vec())],
+        );
+        h.run_steps(3);
+        h.get_by_label("Done adding text").click();
+        h.run_steps(3);
+        assert!(h.state().views[0].session.content.draft.is_none());
+        assert_eq!(texts(&h), [word]);
+        assert_eq!(h.state().quick_tool, QuickTool::Select);
+    }
 }
 
 /// #125: text the standard fonts can't draw stays in the editor with a warning instead of being

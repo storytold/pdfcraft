@@ -126,7 +126,10 @@ fn tool_grid(ui: &mut egui::Ui, name: &str, groups: &[&'static ToolGroup], unpin
 /// Draw the Home page: the welcome text, community card, tools, recent files and pinned folders.
 pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     #[cfg(not(target_arch = "wasm32"))]
-    app.refresh_pinned(ui.input(|i| i.time));
+    {
+        app.refresh_pinned(ui.input(|i| i.time));
+        app.schedule_pinned_rescan(ui.ctx());
+    }
 
     let files: Vec<RecentFile> = app
         .recent
