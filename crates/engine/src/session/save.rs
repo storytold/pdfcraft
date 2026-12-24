@@ -223,7 +223,14 @@ impl Session {
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
         doc.next_save_generation = next_save_generation;
-        doc.allocate_save_generation();
+        let epoch = doc.allocate_save_generation();
+        // Opening actions may already have recorded undo snapshots; they belong to the
+        // replacement document's numbering, not to epoch 0 of a fresh open.
+        if let Some(editor) = doc.editor.as_mut() {
+            for snapshot in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+                snapshot.5 = epoch;
+            }
+        }
         doc.content_generation = content_generation + 1;
         doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.

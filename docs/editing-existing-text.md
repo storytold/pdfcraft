@@ -180,7 +180,9 @@ that draft equals the paragraph's joined text: then they fall back to `editor_te
 alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
 `editor_text` rows instead of the legacy range draft. Send the measured `draft_text` as `text` to measure or apply ranges
 against the draft you chose, and keep `width` when that draft was measured with it: without
-`width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ.
+`width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ. When
+adding `ranges` to an alignment preview or edit, measure the draft with those ranges and
+recalculate the range offsets if the returned `draft_text` differs.
 All file inputs respect CLI root confinement; importing a font and applying text are undoable.
 
 On a scanned page, recognised text (Scan & OCR) is an invisible layer over the picture. Edit
