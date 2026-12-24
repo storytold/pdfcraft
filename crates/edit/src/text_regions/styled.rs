@@ -883,15 +883,15 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     Ok(ranges)
 }
 
-pub(crate) fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
+pub(crate) fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle, width: bool) -> Result<&'a str, EditError> {
     let draft = match text {
         // An explicit text is the caller's draft, including a width handle's `reflow_text` and the
         // editor's typed text: width never replaces what the caller supplied, whatever ranges it
         // has. The paragraph's own joined text with no width is a style-only change and keeps the
         // rows; with style ranges and no new text, the old rows keep the range offsets the caller
         // addressed. With no text at all, width reflows the paragraph's own joined text.
-        Some(text) if style.width.is_some() || text != block.text => text,
-        None if style.width.is_some() && style.ranges.is_empty() && style.sources.is_empty() => &block.reflow_text,
+        Some(text) if width || text != block.text => text,
+        None if width && style.ranges.is_empty() && style.sources.is_empty() => &block.reflow_text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {
@@ -2667,7 +2667,7 @@ pub(crate) fn rewrite_styled_block(
 ) -> Result<LineEdit, EditError> {
     let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
-    let draft = replacement_text(block, text, style)?;
+    let draft = replacement_text(block, text, style, style.width.is_some())?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
     }

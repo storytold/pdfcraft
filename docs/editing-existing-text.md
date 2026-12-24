@@ -164,8 +164,11 @@ its `draft_text` says which draft the ranges were measured against (when copying
 An explicit `text` is used verbatim, including with `width`. Without `width`, a mixed-style
 paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
-visual row coordinates, or omit `text` for the default draft. The same contract applies to
-`text_edit`. When `width` is given with `ranges`, no `text`, and no `aligns`, both
+visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
+same contract applies to `text_edit`. For a single-style paragraph with no `text`, `width` or
+`ranges`, `text_edit_layout` selects `editor_text` while `text_edit` selects the joined text,
+which can rewrap its rows; pass the measured `draft_text` as `text` to `text_edit` to preserve
+the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
 `text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
 that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
 alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the

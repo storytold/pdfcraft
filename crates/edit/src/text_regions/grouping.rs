@@ -451,7 +451,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (rewritten_region || (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6)
                 && aligned
                 && (rewritten_region || super::super::row_style::compatible(prev_row, row, lines))
-                && gap > first.size.min(prev.size) * 0.8
+                // A rewritten row can start with a smaller run after a reflow; keep it in its
+                // marked paragraph instead of reading that size step as a new paragraph.
+                && (rewritten_region || gap > first.size.min(prev.size) * 0.8)
                 && gap < max_gap
         });
         if !joins {

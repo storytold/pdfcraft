@@ -1124,7 +1124,9 @@ pub(crate) fn rewrite_block_from(
         ));
     }
     // An alignment for a one-row paragraph is laid out across the column it sits in, as a
-    // paragraph of that width moved to its left edge.
+    // paragraph of that width moved to its left edge. The width it adds is for layout only: the
+    // caller did not ask for a width, so it must not change which draft is selected.
+    let caller_width = style.width.is_some();
     let framed;
     let style = match alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text)) {
         Some([left, right]) => {
@@ -1156,18 +1158,15 @@ pub(crate) fn rewrite_block_from(
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
     if dispatch.use_styled_path {
-        let draft = replacement_text(&b, text, style)?.to_owned();
+        let draft = replacement_text(&b, text, style, caller_width)?.to_owned();
         return rewrite_styled_block(doc, page, &b, &lines, Some(&draft), style, max_glyphs).map(|edit| (edit, draft));
     }
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let text = paragraph_text(text.unwrap_or(if style.width.is_some() && style.ranges.is_empty() && style.sources.is_empty() {
-        &b.reflow_text
-    } else {
-        &b.text
-    }));
+    let text =
+        paragraph_text(text.unwrap_or(if caller_width && style.ranges.is_empty() && style.sources.is_empty() { &b.reflow_text } else { &b.text }));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;

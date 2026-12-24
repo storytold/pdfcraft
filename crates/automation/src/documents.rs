@@ -304,7 +304,11 @@ impl Automation {
         if keys.len() == after.len() && keys.iter().zip(after).all(|(key, block)| key.matches(block)) {
             return Vec::new();
         }
-        keys.iter().enumerate().filter(|(_, key)| key.find_unique(after).is_none()).map(|(i, _)| i + 1).collect()
+        keys.iter()
+            .enumerate()
+            .filter(|(i, key)| key.find_unique(after).is_none() && !after.get(*i).is_some_and(|block| key.matches(block)))
+            .map(|(i, _)| i + 1)
+            .collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).
