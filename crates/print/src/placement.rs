@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Where a page sits on the paper: displacements the user chose from where the layout places a page
 //! of a one-page-per-sheet print (Fit, Actual size, Shrink or a custom scale), so that a page printed
 //! too large for its sheet can be moved to choose what is cut off.
