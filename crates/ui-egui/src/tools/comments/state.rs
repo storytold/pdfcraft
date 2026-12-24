@@ -257,9 +257,6 @@ impl CommentView {
         }) {
             self.composer = None;
         }
-        if self.callout.tip.is_some_and(|(page, _)| page >= page_count) {
-            self.callout = CalloutClicks::default();
-        }
         // A drawing on a page that is gone ends with nothing made.
         if !self.tool.drawing().is_empty() && self.tool.page >= page_count {
             self.tool.cancel_drawing();
@@ -412,10 +409,8 @@ impl CommentView {
     /// Undo or Redo just ran. Either may have put annotations back or taken them away, on any
     /// page, so a (page, index) held here may now name another one. The selection and the inline
     /// editor close, its unsaved text with it, rather than Save writing that text over whatever
-    /// took its place; so do the pop-ups' unsaved text and drags. A pointed callout arrow is dropped too: the step may
-    /// have moved pages, and the arrow belongs to the page it was pointed on.
+    /// took its place; so do the pop-ups' unsaved text and drags.
     pub(crate) fn history_stepped(&mut self) {
-        self.callout = CalloutClicks::default();
         self.clear_selection();
         self.panel.editing = None;
         self.popup_drafts.clear();

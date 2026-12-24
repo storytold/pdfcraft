@@ -85,20 +85,12 @@ fn new_text_typed(v: &crate::DocView) -> bool {
 
 /// Clear an unfinished page-anchored drawing or composer when a page edit shifts or removes `page`.
 fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usize) {
-    clear_moved_page_comment_state(view, |page| page >= shifted_from);
-}
-
-/// [`clear_shifted_page_comment_state`] for the pages `moved` names: an edit that puts another page at their index.
-fn clear_moved_page_comment_state(view: &mut crate::DocView, moved: impl Fn(usize) -> bool) {
     // The shape being clicked out is on the tool's page.
-    if !view.session.comments.tool.drawing().is_empty() && moved(view.session.comments.tool.page) {
+    if !view.session.comments.tool.drawing().is_empty() && view.session.comments.tool.page >= shifted_from {
         view.session.comments.tool.cancel_drawing();
     }
-    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && moved(c.page)) {
+    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
         view.session.comments.composer = None;
-    }
-    if view.session.comments.callout.tip.is_some_and(|(page, _)| moved(page)) {
-        view.session.comments.callout = crate::comments::CalloutClicks::default();
     }
 }
 
@@ -126,12 +118,6 @@ fn select_after_edit(
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
-        // The copies go after the last page copied: the pages behind it move down.
-        Edit::DuplicatePages { pages, at: None } => {
-            if let Some(&last) = pages.iter().max() {
-                clear_shifted_page_comment_state(view, last + 1);
-            }
-        }
         Edit::InsertBlankPage { at, .. } => {
             clear_shifted_page_comment_state(view, *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
@@ -142,15 +128,6 @@ fn select_after_edit(
             }
             view.clear_page_selection(None);
         }
-        // Pages swapped, or others put in front of them, change which page an index names. A reversal keeps the page in
-        // the middle of an odd number of pages, and every page it doesn't list.
-        Edit::ReversePages { pages } => {
-            let mut slots = pages.clone();
-            slots.sort_unstable();
-            slots.dedup();
-            clear_moved_page_comment_state(view, |page| slots.iter().position(|s| *s == page).is_some_and(|i| i != slots.len() - 1 - i));
-        }
-        Edit::InsertPagesFrom { at, .. } | Edit::SpawnTemplate { at, .. } => clear_shifted_page_comment_state(view, *at),
         // A stroke drawn with the pen stays unselected, so the selection box and
         // author popup don't sit over the next stroke (#429).
         Edit::AddAnnotation(a)

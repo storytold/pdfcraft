@@ -5981,22 +5981,31 @@ fn a_pointed_callout_keeps_a_typed_comment_and_goes_with_its_page_and_tool() {
     let ctx = h.ctx.clone();
     assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
     assert!(!tip(&h), "its page moved");
-
-    h.set_option("quick", "callout").unwrap();
+    h.run_steps(3);
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    undo(&mut h);
+    assert!(!tip(&h), "undone, another page has its place");
+    h.run_steps(3);
     click_pt(&mut h, (40.0, 40.0));
     assert!(tip(&h));
     assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1] }));
-    assert!(!tip(&h), "its page swapped places");
-    h.set_option("quick", "callout").unwrap();
-    click_pt(&mut h, (40.0, 40.0));
-    assert!(tip(&h));
-    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DuplicatePages { pages: vec![0], at: None }));
-    assert!(tip(&h), "the copy goes behind its page, which stays where it was");
-    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![1, 2] }));
-    assert!(tip(&h), "a page the reversal leaves alone keeps its arrow");
-    h.state_mut().undo(&ctx);
-    h.run_steps(2);
-    assert!(!tip(&h), "Undo may have moved its page");
+    assert!(!tip(&h), "the pages were reversed");
+
+    // A press held while the pages change is no click.
+    h.run_steps(3);
+    let p = at(&h, 40.0, 40.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        if pressed {
+            assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1] }));
+        }
+    }
+    assert!(!tip(&h), "pressed on another page than it was let go on");
+
     h.set_option("quick", "callout").unwrap();
     click_pt(&mut h, (40.0, 40.0));
     assert!(tip(&h));
@@ -6006,4 +6015,25 @@ fn a_pointed_callout_keeps_a_typed_comment_and_goes_with_its_page_and_tool() {
         h.run_steps(2);
     }
     assert!(!tip(&h), "the tool changed while organizing");
+}
+
+/// Reversing, duplicating and inserting pages keep the text being typed for a new comment.
+#[test]
+fn page_edits_keep_a_typed_comment() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    click_pt(&mut h, (200.0, 160.0));
+    h.get_by_label("Add a comment").type_text("Keep me");
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    for at in [1, 2] {
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::InsertBlankPage { at, width: 300.0, height: 200.0 }));
+    }
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![1, 2] }));
+    let typed = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+    assert_eq!(typed(&h), Some((0, "Keep me".to_owned())), "on a page before them");
+    h.state_mut().views[0].session.comments.composer.as_mut().unwrap().page = 1;
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1, 2] }));
+    assert_eq!(typed(&h), Some((1, "Keep me".to_owned())), "on the middle one");
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DuplicatePages { pages: vec![0], at: None }));
+    assert_eq!(typed(&h).map(|(_, text)| text).as_deref(), Some("Keep me"), "with a page duplicated before it");
 }

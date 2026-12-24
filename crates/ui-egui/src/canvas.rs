@@ -744,6 +744,8 @@ impl DocView {
         // A Snapshot area names a page by its index and a rectangle on it: after pages were
         // deleted or moved it would outline, print and save a different page.
         self.session.area_pick = None;
+        // So does the arrow of a callout waiting for its box.
+        self.session.comments.callout = comments::CalloutClicks::default();
         self.view.go_to = None;
         self.session.flash = None;
         // Thumbnail drags hold page indexes from before the change.
