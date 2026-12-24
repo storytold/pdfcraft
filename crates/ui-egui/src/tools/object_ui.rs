@@ -719,7 +719,9 @@ fn graphic_box(
     let b = bounds(&after);
     let (a, c) = (view.to_screen(Point::new(b.x0, b.y0)), view.to_screen(Point::new(b.x1, b.y1)));
     let rect = user_box(xf, info, page, Rect::from_two_pos(a, c));
-    let moved = rect.iter().zip(object.rect).any(|(x, y)| (x - y).abs() > 1e-3);
+    // The handles were drawn from `box_rect` (the painted members), so a drag back to the
+    // cropped visible box is still a real change.
+    let moved = rect.iter().zip(box_rect).any(|(x, y)| (x - y).abs() > 1e-3);
     ((moved && rect[2] > rect[0] && rect[3] > rect[1]).then_some(Edit::ResizePageGraphic { page, index: object.target.index, rect }), shown.discard)
 }
 

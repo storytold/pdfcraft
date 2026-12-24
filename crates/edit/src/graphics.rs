@@ -4599,6 +4599,13 @@ fn transformed_dashed_bounds(
     let mut out: Option<[f64; 4]> = None;
     for (i, run) in runs.iter().enumerate() {
         let b = if let Some(run) = run {
+            // Charge the path traversal before allocating the transformed segments, so a long
+            // path cannot be copied once per fitting pass without hitting the shared budget.
+            let charged = work.get().saturating_add(run.segs.len());
+            if charged > MAX_CLIP_WORK {
+                return Err(EditError::Invalid("a dashed stroke on this page can't be measured".into()));
+            }
+            work.set(charged);
             let segs: Vec<Seg> = run.segs.iter().map(|seg| transform_seg(seg, sx, sy, tx, ty)).collect();
             let mut local = work.get();
             let measured = dashed_stroke_bounds(&segs, &run.dash, run.phase, run.closed, run.reach, &run.dash_matrix, run.cap, &mut local);
@@ -4695,7 +4702,10 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
     let Some(expected) = intersection(rect, crop) else {
         return Err(EditError::Invalid("the resized graphic would be entirely off the page".into()));
     };
-    if (0..4).all(|i| (rect[i] - graphic.rect[i]).abs() <= 1e-9) {
+    // Compare against the box the handles were drawn from: the painted members (limited by a
+    // clip that moves with the graphic), not the visible box clipped to the page crop.
+    let resize_box = graphic.resize_rects().into_iter().reduce(union).unwrap_or(graphic.rect);
+    if (0..4).all(|i| (rect[i] - resize_box[i]).abs() <= 1e-9) {
         return Err(EditError::Invalid("the graphic already has this size and place".into()));
     }
     let ops = page_ops(doc, page)?;
@@ -4860,10 +4870,9 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
         let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
         (sx, sy, Matrix([sx, 0.0, 0.0, sy, rect[0] - sx * x0, rect[1] - sy * y0]))
     };
-    // A side handle of a graphic cut by the crop or a fixed clip drags one axis while the requested
-    // box keeps the other at its listed bounds: preserve that axis instead of fitting the whole
-    // painted extent into the clipped span.
-    let unchanged = |edge: usize| (rect[edge] - graphic.rect[edge]).abs() <= 1e-3;
+    // A side handle drags one axis while the requested box keeps the other at the bounds the
+    // handles were drawn from: preserve that axis instead of fitting the whole painted extent.
+    let unchanged = |edge: usize| (rect[edge] - resize_box[edge]).abs() <= 1e-3;
     if !miter_joint && !dashed_joint && unchanged(0) && unchanged(2) {
         sx = 1.0;
         change.0[0] = 1.0;
