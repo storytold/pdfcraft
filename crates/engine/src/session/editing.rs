@@ -546,6 +546,7 @@ impl Session {
             Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
         }
         doc.edit_notices = notices;
+        doc.xfa_lost = std::mem::take(&mut cx.xfa_lost);
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
         doc.xfa_exited.clear();

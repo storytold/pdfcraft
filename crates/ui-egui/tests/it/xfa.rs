@@ -524,6 +524,16 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
         let s = h.state();
         assert!(s.session.get(s.views[0].id).unwrap().dirty);
     }
+    // Its bare template binds none of the data, so both of the data's values count as shown by no
+    // field and go with the XFA: the app says so, and leaves out that the packets are gone.
+    let said = |h: &Harness<'static, PdfCraftApp>| shown_notices(h).join("\n");
+    assert!(
+        said(&h).contains(
+            "Converted to a static form. Some of the XFA form is gone:\n2 value(s) the form's XFA data held that no field showed are gone with it."
+        ) && !said(&h).contains("packet"),
+        "{:?}",
+        shown_notices(&h)
+    );
     h.undo();
     h.run_steps(2);
     assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static), "one undo brings the XFA back");
@@ -537,6 +547,7 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
     h.run_steps(2);
     assert_eq!(xfa(&h), None);
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().form.len(), fields);
+    assert!(!said(&h).contains("Converted to a static form."), "its layout binds every value: nothing to say: {:?}", shown_notices(&h));
 
     // An ordinary form, a dynamic form with nothing laid out and an XFA form without fields don't
     // offer it, and each says why. The dynamic one has fields and asks to be rendered in its

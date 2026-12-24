@@ -5369,6 +5369,23 @@ fn assert_stripping_handles_unbound_data_and_shared_field_tree() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
+/// A form with no datasets packet had no data to lose: stripping it says nothing about data, and
+/// only an XDP that doesn't read leaves that unknown.
+#[test]
+fn stripping_a_form_without_data_loses_no_data() {
+    use crate::pdf::strip;
+    let mut doc = Document::open(Arc::new(shell(&template(2)))).unwrap();
+    render_into(&mut doc).unwrap();
+    assert!(crate::script::data_of(&doc).is_none(), "the fixture has no datasets");
+    let r = strip(&mut doc).unwrap();
+    assert_eq!(r.unbound_data, Some(0), "{r:?}");
+    assert!(r.losses().iter().all(|n| !n.contains("could not be read")), "{:?}", r.losses());
+
+    let mut doc = Document::open(Arc::new(shell_bytes(b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template>"))).unwrap();
+    let r = strip(&mut doc).unwrap();
+    assert_eq!(r.unbound_data, None, "an XDP that doesn't read may have held data: {r:?}");
+}
+
 #[test]
 fn strip_marks_document_as_requiring_full_save() {
     use crate::pdf::strip;

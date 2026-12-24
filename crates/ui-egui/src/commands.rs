@@ -399,6 +399,19 @@ impl PdfCraftApp {
         done
     }
 
+    /// After Convert to a static form: what went with the XFA that the form doesn't show it lost
+    /// (data no field showed, buttons that ran scripts, values that differed from the data). The
+    /// form still looks complete, so without this the user would save it unaware. Nothing is
+    /// said when nothing of the sort was lost.
+    fn say_what_the_conversion_lost(&mut self) {
+        let lost = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.xfa_lost.clone()).unwrap_or_default();
+        if !lost.is_empty() {
+            let message = lost.iter().map(|w| format!("{w}.")).collect::<Vec<_>>().join("\n");
+            self.posted_notices
+                .push(craft::ui::notices::PostedNotice::new(tl!("Converted to a static form. Some of the XFA form is gone:")).message(message));
+        }
+    }
+
     /// Why Convert to a static form can't run on the front document: its security, an XFA form
     /// with nothing a static form could keep, or no XFA form at all.
     fn no_xfa_to_convert(&self) -> String {
@@ -1019,8 +1032,8 @@ impl PdfCraftApp {
             }
             "form.xfa_to_static" => {
                 // What is typed in a field goes into the static form too; a refused value converts nothing.
-                if self.commit_form_typing(ctx) {
-                    self.apply_edit(ctx, Edit::XfaToStatic);
+                if self.commit_form_typing(ctx) && self.apply_edit(ctx, Edit::XfaToStatic) {
+                    self.say_what_the_conversion_lost();
                 }
             }
             "form.clear" => {

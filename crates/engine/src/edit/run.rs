@@ -363,6 +363,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
+    /// The part of `xfa_removed` the form doesn't show it lost ([`pdfcraft_xfa::Stripped::losses`]).
+    pub(crate) xfa_lost: Vec<String>,
     /// Pages in the document, for `xfa.layout.pageCount()`.
     pub(crate) pages: usize,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
@@ -439,6 +441,7 @@ impl EditCtx {
             xfa_relaid: false,
             xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
+            xfa_lost: Vec::new(),
             pages: 0,
             highlight: false,
             date: now.map(pdfcraft_cos::pdf_date),

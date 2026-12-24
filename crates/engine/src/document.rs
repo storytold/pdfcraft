@@ -87,6 +87,11 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// What the last successful [`Session::apply`](crate::Session::apply) took out with the XFA
+    /// that the form doesn't show it lost: data no field showed, buttons that ran scripts, values
+    /// that differed from the data. Empty when it kept the XFA or lost nothing of the sort. The
+    /// interface says it after a conversion, since the form still looks complete.
+    pub xfa_lost: Vec<String>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }

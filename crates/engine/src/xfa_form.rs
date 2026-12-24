@@ -158,10 +158,13 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
         .count();
     let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
+    cx.xfa_lost.extend(r.losses());
     if differ > 0 {
-        cx.xfa_removed.push(format!(
+        let note = format!(
             "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
-        ));
+        );
+        cx.xfa_removed.push(note.clone());
+        cx.xfa_lost.push(note);
     }
     Ok(())
 }

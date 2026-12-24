@@ -62,6 +62,15 @@ impl Stripped {
         if !self.packets.is_empty() {
             out.push(format!("The XFA was taken out of the form: its {} packet(s) are gone from the saved file", self.packets.join(", ")));
         }
+        out.extend(self.losses());
+        out
+    }
+
+    /// [`Self::notes`] without the line about the packets: what the form lost that it doesn't
+    /// show (data, working buttons, layout, rights) or now holds differently, which a user
+    /// looking at the result would not notice.
+    pub fn losses(&self) -> Vec<String> {
+        let mut out = Vec::new();
         match self.unbound_data {
             Some(n) if n > 0 => out.push(format!("{n} value(s) the form's XFA data held that no field showed are gone with it")),
             None => out.push("The template could not be read, so data the fields didn't show may be gone with the XFA".into()),
@@ -333,9 +342,13 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
 }
 
 /// Values in the datasets that no field of the laid-out form holds (leaf text nodes whose
-/// data path no field binds to). `None` when the template can't be read.
+/// data path no field binds to). `None` when the packets or the template can't be read; `Some(0)`
+/// when the form has no data (no datasets packet, or one without `xfa:data`): nothing to lose.
 fn unbound_data(doc: &Document) -> Option<usize> {
-    let data = crate::script::data_of(doc)?;
+    let packets = crate::read_packets(doc).ok().flatten()?;
+    let Some(data) = crate::data::parse_datasets(&packets.xdp) else {
+        return crate::data::xdp_reads(&packets.xdp).then_some(0);
+    };
     let tpl = crate::script::template_of(doc).ok()?;
     let bound: std::collections::HashSet<crate::data::DataPath> =
         crate::script::fields_by_som(doc).keys().map(|som| crate::data::data_path(&tpl, som)).collect();
