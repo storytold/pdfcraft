@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a finished print says about its resolution: the clause added to its notice when a page
 //! printed at less than asked, or a sheet kept transparency it was to lose.
 
