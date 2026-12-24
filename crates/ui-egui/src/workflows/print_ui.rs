@@ -97,6 +97,9 @@ pub(crate) struct PrintTasks {
     /// The papers and default paper, by printer (`read_papers_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
     papers: JobQueue<String, PaperInfo>,
+    /// The installed colour profiles, read once (`read_colour_profiles_in_background`).
+    #[cfg(not(target_arch = "wasm32"))]
+    profiles: JobQueue<(), Vec<print::colour::InstalledProfile>>,
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
@@ -138,6 +141,7 @@ impl PrintTasks {
                 lists: JobQueue::new(jobs.clone(), wake.clone(), options("print-printers")),
                 options: JobQueue::new(jobs.clone(), wake.clone(), options("print-options")),
                 papers: JobQueue::new(jobs.clone(), wake.clone(), options("print-papers")),
+                profiles: JobQueue::new(jobs.clone(), wake.clone(), options("print-colour-profiles")),
                 two_sided: JobQueue::new(
                     jobs.clone(),
                     wake.clone(),
@@ -367,6 +371,18 @@ impl PdfCraftApp {
         });
     }
 
+    /// List the installed colour profiles off the GUI thread: the folders can be slow to read. The
+    /// dialog offers Color Handling once `poll_print` has stored them. A read already under way
+    /// is left to finish.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_colour_profiles_in_background(&mut self) {
+        if self.print_tasks.profiles.contains(&()) {
+            return;
+        }
+        // A read that died lists none; the dialog then offers no profiles.
+        self.print_tasks.profiles.submit((), Priority::VISIBLE, |_| pdfcraft_engine::guard(print::colour::installed_profiles).unwrap_or_default());
+    }
+
     /// The papers and default paper read for `printer` arrived.
     #[cfg(not(target_arch = "wasm32"))]
     fn receive_papers(&mut self, printer: String, papers: Vec<spool::Paper>, default_paper: Option<spool::Paper>) {
@@ -422,6 +438,9 @@ impl PdfCraftApp {
             while let Some(done) = self.print_tasks.papers.try_recv() {
                 let (papers, default_paper) = done.result;
                 self.receive_papers(done.key, papers, default_paper);
+            }
+            while let Some(done) = self.print_tasks.profiles.try_recv() {
+                self.print_draft.colour_profiles = Some(done.result);
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);
@@ -1027,6 +1046,23 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    /// The installed colour profiles are listed on a background job, not while the dialog builds:
+    /// nothing is listed until the job runs, and `poll_print` then stores them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_installed_colour_profiles_are_read_off_the_gui_thread() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        app.read_colour_profiles_in_background();
+        app.read_colour_profiles_in_background();
+        app.poll_print();
+        assert!(app.print_draft.colour_profiles.is_none(), "the folders have not been read yet");
+        jobs.run_all();
+        app.poll_print();
+        assert!(app.print_draft.colour_profiles.is_some(), "the finished read is stored");
     }
 
     /// A job being spooled holds the print progress card, counting its sheets as the spooler
