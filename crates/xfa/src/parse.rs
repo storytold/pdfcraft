@@ -1404,8 +1404,10 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
+    let record_name = root_sf.common.name.as_ref().and_then(|name| crate::data::single_record(root).filter(|r| r != name));
     let mut tpl = Template {
         root: root_sf,
+        record_name,
         page_roles,
         embedded,
         embedded_paths: Default::default(),

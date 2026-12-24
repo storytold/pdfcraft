@@ -35,6 +35,7 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use passwords::{clear_password_values, has_password_values};
+pub(crate) use path::single_record;
 pub use path::{data_path, parse_datasets, som_to_path};
 pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
 pub(crate) use times::{canonical_to_pattern, is_time_field, pattern_to_canonical, time_letters, time_pattern, time_pattern_is_ambiguous};

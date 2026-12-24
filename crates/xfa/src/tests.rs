@@ -9142,3 +9142,36 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn a_named_root_binds_to_the_single_record_without_renaming_the_form() {
+    let record = DATA.replace("<form>", r#"<r:Return xmlns:r="urn:record">"#).replace("</form>", "</r:Return>").replace("<agree>1</agree>", "");
+    let xml = template_with_data(1, &record);
+    let form = layout_xml(&xml).unwrap();
+    let row = form.pages.iter().flat_map(widgets).find(|w| w.som == "form[0].table[0].row[2].where0[0]").unwrap();
+    assert_eq!(row.value.as_deref(), Some("Ottawa"));
+
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let family = fields.iter_mut().find(|f| f.name == "familyName").unwrap();
+    assert_eq!(family.data, FieldData::Text("Singh".into()));
+    family.data = FieldData::Text("Patel".into());
+    fields.iter_mut().find(|f| f.name == "agree").unwrap().data = FieldData::Check(true);
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    let saved = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let packet = read_packets(&saved).unwrap().unwrap();
+    let data = parse_datasets(&packet.xdp).unwrap();
+    assert_eq!(data.children.len(), 1);
+    assert_eq!(data.text_at(&som_to_path("Return.head.familyName")), Some("Patel"));
+    assert_eq!(data.text_at(&som_to_path("Return.head.agree")), Some("1"));
+    assert_eq!(data.text_at(&som_to_path("Return.table.row[2].where0")), Some("Ottawa"));
+}
+
+#[test]
+fn root_binding_leaves_scalar_and_multiple_data_nodes_alone() {
+    for data in ["<note>unrelated</note>", "<other><head/></other><form><head/></form>"] {
+        let (tpl, _) = parse(&template_with_data(1, data)).unwrap();
+        assert_eq!(data_path(&tpl, "form[0].head[0].familyName[0]"), som_to_path("form.head.familyName"));
+    }
+}

@@ -51,6 +51,31 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
     Some(to_node(data, 0))
 }
 
+/// The default single record in an XDP packet. A scalar or a collection of records
+/// cannot be treated as one group. Only inspect the packet beside the template.
+pub(crate) fn single_record(root: crate::xml::Node) -> Option<String> {
+    if root.tag_name().name() != "xdp" {
+        return None;
+    }
+    let packet = |n: &crate::xml::Node, name: &str| {
+        n.is_element() && n.tag_name().name() == name && n.tag_name().namespace().is_none_or(|ns| ns == XFA_DATA_NS)
+    };
+    let datasets = root.children().find(|n| packet(n, "datasets"))?;
+    let data = datasets.children().find(|n| packet(n, "data"))?;
+    let mut records = data.children().filter(|n| n.is_element());
+    let record = records.next()?;
+    if records.next().is_some() {
+        return None;
+    }
+    let group = match record.attribute((XFA_DATA_NS, "dataNode")) {
+        Some(kind) => kind == "dataGroup",
+        None => record.children().any(|n| n.is_element()),
+    };
+    // This name is copied into every field path. Bound the amplification from a large tag.
+    let name = record.tag_name().name();
+    (group && name.len() <= 256).then(|| name.to_string())
+}
+
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
 /// Unnamed containers (`#subform`) have no data node.
 pub fn som_to_path(som: &str) -> DataPath {
@@ -97,6 +122,9 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
             Some(Container::Area(children)) => level = Some(children),
             Some(Container::Children(children)) => {
                 level = Some(children);
+                // XFA 3.3, Basic Data Binding. The root subform binds to the current
+                // record even if their names differ. Only replace the matched root.
+                let name = if i == 0 { tpl.record_name.clone().unwrap_or(name) } else { name };
                 out.push((name, index));
             }
             None => {
