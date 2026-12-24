@@ -632,6 +632,8 @@ pub enum Access {
 pub struct Field {
     pub common: Common,
     pub ui: Ui,
+    /// EAN-8, EAN-13, UPC-A or UPC-E. These symbologies only accept decimal digits.
+    pub retail_barcode: bool,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,
     pub ui_margin: Margin,
