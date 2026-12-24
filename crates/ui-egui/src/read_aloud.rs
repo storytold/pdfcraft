@@ -33,6 +33,9 @@ pub struct ReadAloud {
     pub error: Option<String>,
     pub empty_pages: Vec<usize>,
     pub(crate) source: Option<(DocId, Arc<Vec<u8>>)>,
+    /// Active document last observed for explicit-switch cancellation. Closing a
+    /// view can change selection without explicitly switching documents.
+    pub(crate) active_doc: Option<DocId>,
     preparation: Option<Preparation>,
 }
 
@@ -48,6 +51,7 @@ impl Default for ReadAloud {
             error: None,
             empty_pages: Vec::new(),
             source: None,
+            active_doc: None,
             preparation: None,
         }
     }
@@ -97,6 +101,7 @@ impl PdfCraftApp {
             })
             .map_err(|e| format!("could not prepare read-aloud text: {e}"))?;
         self.read_aloud.source = Some(snapshot);
+        self.read_aloud.active_doc = Some(id);
         self.read_aloud.preparation = Some(Preparation { receiver, cancelled, options: self.read_aloud.options.clone() });
         Ok(())
     }
@@ -116,14 +121,20 @@ impl PdfCraftApp {
             self.read_aloud.error = Some(e);
         }
         self.read_aloud.source = None;
+        self.read_aloud.active_doc = None;
     }
 
     /// Stop stale-source playback, collect prepared chunks/errors and schedule bounded UI polling.
     pub(crate) fn poll_read_aloud(&mut self, ctx: &egui::Context) {
+        let active = self.active_ids().map(|(_, id)| id);
         if self.read_aloud.source.as_ref().is_some_and(|(id, bytes)| {
-            self.active_ids().is_none_or(|(_, active)| active != *id) || self.session.get(*id).is_none_or(|d| !Arc::ptr_eq(bytes, &d.bytes))
+            (active != self.read_aloud.active_doc && active != Some(*id)) || self.session.get(*id).is_none_or(|d| !Arc::ptr_eq(bytes, &d.bytes))
         }) {
             self.stop_read_aloud();
+        } else if self.read_aloud.source.as_ref().is_some_and(|(id, _)| active == Some(*id)) {
+            // Returning from a close-selected tab to the surviving source view
+            // is not a switch away from the spoken document.
+            self.read_aloud.active_doc = active;
         }
         let result = self.read_aloud.preparation.as_ref().and_then(|p| match p.receiver.try_recv() {
             Ok(r) => Some(r),
@@ -144,7 +155,7 @@ impl PdfCraftApp {
             }
         }
         let status = self.read_aloud.player.status();
-        if self.read_aloud.preparation.is_some() || matches!(status.state, State::Preparing | State::Speaking) {
+        if self.read_aloud.preparation.is_some() || matches!(status.state, State::Preparing | State::Speaking | State::Stopping) {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.read_aloud.open {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -167,7 +178,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
             let status = app.read_aloud.player.status();
             let max = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(1, |d| d.info.pages.len());
-            let running = app.read_aloud.preparation.is_some() || matches!(status.state, State::Preparing | State::Speaking | State::Paused);
+            let running =
+                app.read_aloud.preparation.is_some() || matches!(status.state, State::Preparing | State::Speaking | State::Paused | State::Stopping);
             ui.add_enabled_ui(!running, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tl!("Pages"));
@@ -208,7 +220,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 {
                     app.read_aloud.error = Some(e);
                 }
-                if ui.add_enabled(running, egui::Button::new(tl!("Stop"))).clicked() {
+                if ui.add_enabled(running && status.state != State::Stopping, egui::Button::new(tl!("Stop"))).clicked() {
                     app.stop_read_aloud();
                 }
             });
@@ -217,6 +229,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
             if let Some(page) = status.page {
                 ui.label(format!("{} {page} · {}/{}", tl!("Page"), status.chunk.saturating_add(1), status.total_chunks));
+            }
+            if status.state == State::Stopping {
+                ui.label(tl!("Stopping…"));
             }
             if status.state == State::Paused {
                 ui.label(tl!("Paused"));

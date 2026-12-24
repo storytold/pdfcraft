@@ -30,6 +30,9 @@ impl Automation {
 
     /// Return extracted chunks and skipped empty pages without starting audio or editing the PDF.
     pub(crate) fn read_aloud_prepare(&self, a: &Args) -> Result<Value> {
+        // Machine-readable output obeys the same copy permission as text_extract.
+        // The separate, local playback path retains assistive reading access.
+        self.doc_to_copy(a)?;
         let plan = self.speech_plan(a)?;
         Ok(
             json!({ "chunks": plan.chunks.iter().map(|c| json!({"page":c.page,"text":c.text})).collect::<Vec<_>>(), "empty_pages":plan.empty_pages, "reading_order":"extracted_page_text", "audio_started":false }),
@@ -45,6 +48,9 @@ impl Automation {
         let plan = self.speech_plan(a)?;
         let empty_pages = plan.empty_pages;
         let count = plan.chunks.len();
+        // An accepted Start revokes the previous generation before the worker
+        // discovers voices or starts its replacement. The new snapshot owns
+        // status and invalidation; old work cannot start another chunk.
         self.speech.start(plan.chunks.into_iter().map(|c| Chunk { page: c.page, text: c.text }).collect(), options).map_err(failed)?;
         self.speech_source = Some(source);
         Ok(json!({"accepted":true,"chunks":count,"empty_pages":empty_pages,"status_tool":"read_aloud_status"}))

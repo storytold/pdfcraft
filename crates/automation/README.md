@@ -270,7 +270,7 @@ including its original mixture. Save/reopen preserves the resulting normalized c
 
 ## Read out loud
 
-Read-aloud preparation is read-only assistive extraction. Playback through local Windows, macOS and Linux voices is explicit and asynchronous; status, voices, pause/resume/stop and a bounded CLI wait are available through the shared tool table. Playback ends with the session. See [Read out loud](../../docs/read-aloud.md) for limits and an executable CLI script example.
+Read-aloud preparation returns read-only text subject to the document copy permission. Local speech playback retains assistive reading access. Playback through local Windows, macOS and Linux voices is explicit and asynchronous; status, voices, pause/resume/stop and a bounded CLI wait are available through the shared tool table. Stop is asynchronous: `stopping` means cleanup is pending and `idle` acknowledges it. Playback ends with the session. See [Read out loud](../../docs/read-aloud.md) for limits and an executable CLI script example.
 
 ## Opening local GoToR links
 

@@ -64,6 +64,8 @@ pub enum State {
     Preparing,
     Speaking,
     Paused,
+    /// Cancellation requested; Idle acknowledges successful backend cleanup.
+    Stopping,
     Completed,
     Error,
 }
@@ -102,10 +104,65 @@ enum Request {
     Start(Vec<Chunk>, Options, u64),
     Pause,
     Resume,
-    Stop,
+    Stop(u64),
 }
 
 type BackendFactory = fn() -> Result<Box<dyn Backend>, String>;
+
+/// The latest accepted request owns the published snapshot. A queued replacement
+/// keeps Preparing until its own worker iteration advances or fails.
+#[derive(Default)]
+struct SharedStatus {
+    value: Status,
+    pending_start: bool,
+}
+
+/// Serializes a backend operation that can start sound/synthesis with adoption of revocations.
+/// The UI never waits for the worker's gate: an arriving request publishes its new epoch
+/// and, if an operation is admitted already, its revocation remains pending until that call
+/// returns. Only the worker acknowledges successful backend cleanup as Idle. A subsequent
+/// operation cannot be admitted under the old epoch, including polling that can start sound.
+#[derive(Default)]
+struct PlaybackGate {
+    requested: AtomicU64,
+    admitted: Mutex<u64>,
+}
+
+impl PlaybackGate {
+    /// The latest requested epoch also owns the asynchronous status snapshot.
+    fn requested(&self) -> u64 {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    /// Request revocation without waiting on native/injected backend code. The gate's
+    /// authoritative epoch cannot change during an admitted operation. If busy, the
+    /// worker adopts this request before admitting another operation.
+    fn request(&self, epoch: u64) {
+        self.requested.store(epoch, Ordering::Release);
+        if let Ok(mut admitted) = self.admitted.try_lock() {
+            *admitted = epoch;
+        }
+    }
+
+    /// Check and admit an operation at a serialized boundary, not a check followed by
+    /// an unguarded call. Do not hold the frontend status mutex while calling the backend.
+    /// None means no current result (not admitted, or a revocation arrived in flight).
+    fn with_current<T>(&self, epoch: u64, operation: impl FnOnce() -> Result<T, String>) -> Result<Option<T>, String> {
+        // A panicking backend can poison this lock. The replacement worker
+        // rebuilds the entire protected value from the authoritative request.
+        let mut admitted = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *admitted = self.requested();
+        self.admitted.clear_poison();
+        if *admitted != epoch {
+            return Ok(None);
+        }
+        let result = operation();
+        // A request received during the admitted call is pending until here. The
+        // worker cancels its resources before publishing Idle or admitting more work.
+        *admitted = self.requested();
+        result.map(|value| (*admitted == epoch).then_some(value))
+    }
+}
 
 /// Keep native construction repeatable without substituting a host's one-shot injected backend.
 enum BackendSource {
@@ -117,10 +174,10 @@ enum BackendSource {
 /// accumulating unbounded PDF text. Dropping the player disconnects and stops its worker.
 pub struct Player {
     sender: Option<mpsc::SyncSender<Request>>,
-    status: Arc<Mutex<Status>>,
+    status: Arc<Mutex<SharedStatus>>,
     backend: BackendSource,
     available: bool,
-    generation: Arc<AtomicU64>,
+    gate: Arc<PlaybackGate>,
 }
 
 impl Default for Player {
@@ -135,16 +192,19 @@ impl Player {
     pub fn new() -> Self {
         Self {
             sender: None,
-            status: Arc::new(Mutex::new(Status::default())),
+            status: Arc::new(Mutex::new(SharedStatus::default())),
             backend: BackendSource::Native(native_backend),
             available: Self::supported(),
-            generation: Arc::new(AtomicU64::new(0)),
+            gate: Arc::new(PlaybackGate::default()),
         }
     }
 
     /// Inject a backend for deterministic tests and hosts with their own speech service.
     pub fn with_backend(backend: Box<dyn Backend + Send>) -> Self {
-        Self { backend: BackendSource::Injected(Some(backend)), available: true, ..Self::new() }
+        let mut player = Self::new();
+        player.backend = BackendSource::Injected(Some(backend));
+        player.available = true;
+        player
     }
 
     /// Report whether this build targets Windows, macOS or Linux; no device/voice probe is performed.
@@ -161,7 +221,7 @@ impl Player {
     pub fn status(&self) -> Status {
         self.status.lock().map_or_else(
             |_| Status { state: State::Error, error: Some("speech worker state is unavailable".into()), ..Status::default() },
-            |s| s.clone(),
+            |s| s.value.clone(),
         )
     }
 
@@ -182,11 +242,11 @@ impl Player {
                 };
                 let (tx, rx) = mpsc::sync_channel(4);
                 let status = self.status.clone();
-                let generation = self.generation.clone();
+                let gate = self.gate.clone();
                 std::thread::Builder::new()
                     .name("pdfcraft-speech".into())
                     .spawn(move || {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(rx, &status, backend, &generation, factory)));
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(rx, &status, backend, &gate, factory)));
                         if result.is_err() {
                             fail(&status, "the speech worker stopped unexpectedly".into());
                         }
@@ -229,10 +289,18 @@ impl Player {
         let count = chunks.len();
         let shared = self.status.clone();
         let mut status = shared.lock().map_err(|_| "speech worker state is unavailable")?;
-        self.send(Request::Start(chunks, options, self.generation.load(Ordering::Relaxed)))?;
-        status.state = State::Preparing;
-        status.total_chunks = count;
-        status.error = None;
+        let next = self.gate.requested().wrapping_add(1);
+        self.send(Request::Start(chunks, options, next))?;
+        // Acceptance disallows more operations from the old request. If one is
+        // admitted/in flight, it is cleaned up before the replacement progresses.
+        // The worker takes this status lock before consuming the new command.
+        self.gate.request(next);
+        status.pending_start = true;
+        status.value.state = State::Preparing;
+        status.value.page = None;
+        status.value.chunk = 0;
+        status.value.total_chunks = count;
+        status.value.error = None;
         Ok(())
     }
 
@@ -262,20 +330,32 @@ impl Player {
             return Ok(());
         }
         // Cancellation bypasses a full queue and invalidates every already queued start.
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        let shared = self.status.clone();
+        let status = shared.lock();
+        let next = self.gate.requested().wrapping_add(1);
+        self.gate.request(next);
+        let Ok(mut status) = status else {
+            // Fail closed even if status storage is unavailable. Wake a waiting
+            // worker so it observes the unusable status and releases its backend.
+            if let Some(sender) = &self.sender {
+                let _ = sender.try_send(Request::Stop(next));
+            }
+            return Err("speech worker state is unavailable".into());
+        };
+        status.pending_start = false;
+        status.value.state = State::Stopping;
+        status.value.error = None;
         if let Some(sender) = &self.sender {
-            match sender.try_send(Request::Stop) {
+            match sender.try_send(Request::Stop(next)) {
                 Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
                 Err(mpsc::TrySendError::Disconnected(_)) => {
                     // The worker has already dropped its backend and stopped audio. Never
                     // report a successful document edit as failed just because speech ended.
                     self.sender = None;
-                    if let Ok(mut s) = self.status.lock() {
-                        s.state = State::Idle;
-                        s.page = None;
-                        s.chunk = 0;
-                        s.total_chunks = 0;
-                    }
+                    status.value.state = State::Idle;
+                    status.value.page = None;
+                    status.value.chunk = 0;
+                    status.value.total_chunks = 0;
                     Ok(())
                 }
             }
@@ -285,11 +365,21 @@ impl Player {
     }
 }
 
-/// Publish a worker error when the shared status lock remains usable.
-fn fail(status: &Mutex<Status>, message: String) {
+impl Drop for Player {
+    fn drop(&mut self) {
+        // Channel disconnection drains buffered commands. Revoke their authority
+        // before closing the channel, so a dropped session cannot start text.
+        self.gate.request(self.gate.requested().wrapping_add(1));
+        self.sender.take();
+    }
+}
+
+/// Publish a terminal worker error; the worker cannot progress a pending start.
+fn fail(status: &Mutex<SharedStatus>, message: String) {
     if let Ok(mut s) = status.lock() {
-        s.state = State::Error;
-        s.error = Some(message);
+        s.pending_start = false;
+        s.value.state = State::Error;
+        s.value.error = Some(message);
     }
 }
 
@@ -297,9 +387,9 @@ fn fail(status: &Mutex<Status>, message: String) {
 /// Publish asynchronous state/errors and stop the backend when the command channel disconnects.
 fn run(
     rx: mpsc::Receiver<Request>,
-    status: &Mutex<Status>,
+    status: &Mutex<SharedStatus>,
     injected: Option<Box<dyn Backend + Send>>,
-    generation: &AtomicU64,
+    gate: &PlaybackGate,
     factory: BackendFactory,
 ) {
     let mut backend = match injected.map(|b| Ok(b as Box<dyn Backend>)).unwrap_or_else(factory) {
@@ -313,9 +403,10 @@ fn run(
     let mut options = Options::default();
     let mut index: usize = 0;
     let mut state = State::Idle;
-    let mut current_generation = generation.load(Ordering::Relaxed);
+    let mut current_generation = gate.requested();
+    let mut finished_while_paused = false;
     loop {
-        let request = if matches!(state, State::Preparing | State::Speaking) {
+        let request = if matches!(state, State::Preparing | State::Speaking | State::Paused) {
             match rx.recv_timeout(Duration::from_millis(30)) {
                 Ok(r) => Some(r),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -327,84 +418,147 @@ fn run(
                 Err(_) => break,
             }
         };
+        // Pair with the acceptance lock in Player::start/stop. A queued Start
+        // cannot be consumed before its generation and Preparing state exist.
+        let accepted = match status.lock() {
+            Ok(_snapshot) => gate.requested(),
+            Err(_) => break,
+        };
+        let started = matches!(&request, Some(Request::Start(_, _, request_generation)) if *request_generation == accepted);
+        let mut voices = None;
         let result = (|| -> Result<(), String> {
-            if current_generation != generation.load(Ordering::Relaxed) {
+            if current_generation != accepted {
                 backend.stop()?;
                 chunks.clear();
                 index = 0;
                 state = State::Idle;
-                current_generation = generation.load(Ordering::Relaxed);
+                finished_while_paused = false;
+                current_generation = accepted;
+            }
+            // Stop/Drop or another accepted replacement may arrive during a
+            // backend call. Recheck before any operation that can start audio.
+            if gate.requested() != accepted {
+                return Ok(());
             }
             match request {
                 Some(Request::Voices) => {
-                    let voices = backend.voices()?;
-                    if let Ok(mut s) = status.lock() {
-                        s.voices = voices;
-                        s.error = None;
-                    }
+                    voices = Some(backend.voices()?);
                 }
-                Some(Request::Start(new, opts, request_generation)) if request_generation == generation.load(Ordering::Relaxed) => {
-                    // Validate the voice before replacing the current playback.
-                    let voices = backend.voices()?;
-                    if opts.voice.as_ref().is_some_and(|id| !voices.iter().any(|v| &v.id == id)) {
+                Some(Request::Start(new, opts, request_generation)) if request_generation == accepted => {
+                    let installed = backend.voices()?;
+                    if gate.requested() != accepted {
+                        return Ok(());
+                    }
+                    if opts.voice.as_ref().is_some_and(|id| !installed.iter().any(|v| &v.id == id)) {
                         return Err("the selected voice is not installed".into());
                     }
                     backend.stop()?;
+                    if gate.requested() != accepted {
+                        return Ok(());
+                    }
                     chunks = new;
                     options = opts;
                     index = 0;
-                    backend.start(&chunks.first().ok_or("no speech text")?.text, &options)?;
-                    state = State::Speaking;
-                    if let Ok(mut s) = status.lock() {
-                        s.voices = voices;
-                        s.error = None;
+                    finished_while_paused = false;
+                    if gate.with_current(accepted, || backend.start(&chunks.first().ok_or("no speech text")?.text, &options))?.is_none() {
+                        return Ok(());
                     }
+                    state = State::Speaking;
+                    voices = Some(installed);
                 }
                 Some(Request::Pause) if state == State::Speaking => {
                     backend.pause()?;
                     state = State::Paused;
                 }
                 Some(Request::Resume) if state == State::Paused => {
-                    backend.resume()?;
+                    if !finished_while_paused && gate.with_current(accepted, || backend.resume())?.is_none() {
+                        return Ok(());
+                    }
                     state = State::Speaking;
                 }
-                Some(Request::Stop) => {
-                    backend.stop()?;
+                Some(Request::Stop(request_generation)) if request_generation == accepted => {
+                    if state != State::Idle {
+                        backend.stop()?;
+                    }
                     chunks.clear();
                     index = 0;
+                    finished_while_paused = false;
                     state = State::Idle;
                 }
                 _ => {}
             }
-            if state == State::Speaking && backend.finished()? {
-                index = index.saturating_add(1);
-                if let Some(chunk) = chunks.get(index) {
-                    backend.start(&chunk.text, &options)?;
-                } else {
-                    backend.stop()?;
-                    state = State::Completed;
+            if gate.requested() != accepted {
+                return Ok(());
+            }
+            // Poll a paused synthesis as well, so backend deadlines and output
+            // limits remain active. A completed chunk waits for Resume.
+            if matches!(state, State::Speaking | State::Paused) {
+                // Both native backends can begin audible playback in finished(),
+                // so polling, Resume and initial/next synthesis share this gate.
+                let Some(finished) = gate.with_current(accepted, || backend.finished())? else { return Ok(()) };
+                let finished = finished || finished_while_paused;
+                finished_while_paused = finished && state == State::Paused;
+                if finished && state == State::Speaking {
+                    index = index.saturating_add(1);
+                    if let Some(chunk) = chunks.get(index) {
+                        if gate.with_current(accepted, || backend.start(&chunk.text, &options))?.is_none() {
+                            return Ok(());
+                        }
+                    } else {
+                        backend.stop()?;
+                        state = State::Completed;
+                    }
                 }
             }
             Ok(())
         })();
+        let result = if result.is_ok() && gate.requested() != accepted {
+            // Cancel an admitted operation as soon as it returns, before receiving
+            // another command (or publishing any completion from the old request).
+            // Stop/Drop can arrive even if the bounded command channel is full.
+            let stopped = backend.stop();
+            chunks.clear();
+            index = 0;
+            finished_while_paused = false;
+            state = State::Idle;
+            current_generation = gate.requested();
+            stopped
+        } else {
+            result
+        };
         let mut stop_failed = false;
-        if let Err(e) = result {
+        let error = result.err();
+        if error.is_some() {
             stop_failed = backend.stop().is_err();
             chunks.clear();
             index = 0;
+            finished_while_paused = false;
             state = State::Error;
-            fail(status, e);
-        }
-        if let Ok(mut s) = status.lock() {
-            s.state = state;
-            s.page = chunks.get(index).map(|c| c.page);
-            s.chunk = index;
-            s.total_chunks = chunks.len();
         }
         if stop_failed {
-            // Native Drop closes the audio handles even if Stop could not establish silence.
-            // Disconnect the request queue as well: no queued text may restart this backend.
+            // The queue is about to disconnect. No pending request can run.
+            fail(status, error.unwrap_or_else(|| "the speech backend stopped unexpectedly".into()));
             return;
+        }
+        if let Ok(mut s) = status.lock()
+            && gate.requested() == accepted
+        {
+            if let Some(installed) = voices {
+                s.value.voices = installed;
+                s.value.error = None;
+            }
+            // Old completions or control events cannot replace Preparing for
+            // a newer, accepted request before that request has been consumed.
+            if !s.pending_start || started {
+                s.pending_start = false;
+                s.value.state = state;
+                s.value.page = chunks.get(index).map(|c| c.page);
+                s.value.chunk = index;
+                s.value.total_chunks = chunks.len();
+                if let Some(error) = error {
+                    s.value.error = Some(error);
+                }
+            }
         }
     }
     let _ = backend.stop();
@@ -536,6 +690,20 @@ mod tests {
             }
             assert!(log.lock().unwrap().is_empty());
         }
+    }
+
+    /// A native backend panic must not disable later playback on the same player.
+    #[test]
+    fn native_worker_recovers_after_a_panic_during_playback() {
+        let mut player = Player::new();
+        player.available = true;
+        player.backend = BackendSource::Native(restored_native_backend);
+        let gate = player.gate.clone();
+        let result = std::panic::catch_unwind(|| gate.with_current(0, || -> Result<(), String> { panic!("synthetic backend panic") }));
+        assert!(result.is_err());
+        player.start(vec![chunk(1, "retry")], Options::default()).unwrap();
+        wait(&player, State::Speaking);
+        assert!(player.status().error.is_none());
     }
 
     /// Both discovery and playback can retry after the local engine becomes available.
@@ -721,5 +889,384 @@ mod tests {
         player.stop().unwrap();
         let error = player.refresh_voices().unwrap_err();
         assert!(error.contains("injected"), "Stop must preserve the backend origin: {error}");
+    }
+
+    /// Silent backend with bounded, single-operation rendezvous for lifecycle tests.
+    struct Scripted {
+        steps: std::collections::VecDeque<&'static str>,
+        entered: mpsc::Sender<&'static str>,
+        release: mpsc::Receiver<bool>,
+        log: Arc<Mutex<Vec<String>>>,
+        paused: bool,
+        fail_paused: Arc<AtomicBool>,
+    }
+
+    impl Scripted {
+        fn record(&self, event: &str) {
+            self.log.lock().unwrap().push(event.into());
+        }
+        fn gate(&mut self, event: &'static str) -> Result<bool, String> {
+            if self.steps.front() != Some(&event) {
+                return Ok(false);
+            }
+            self.steps.pop_front();
+            self.entered.send(event).map_err(|e| e.to_string())?;
+            self.release.recv_timeout(Duration::from_secs(3)).map_err(|e| e.to_string())
+        }
+    }
+    impl Backend for Scripted {
+        fn voices(&mut self) -> Result<Vec<Voice>, String> {
+            self.record("voices");
+            self.gate("voices")?;
+            Ok(Vec::new())
+        }
+        fn start(&mut self, text: &str, _: &Options) -> Result<(), String> {
+            self.gate("start")?;
+            self.record(text);
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            self.paused = true;
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            self.paused = false;
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), String> {
+            self.gate("stop")?;
+            self.record("stop");
+            self.paused = false;
+            Ok(())
+        }
+        fn finished(&mut self) -> Result<bool, String> {
+            self.record("poll");
+            if self.paused && self.fail_paused.load(Ordering::Acquire) {
+                return Err("synthetic paused synthesis failure".into());
+            }
+            self.gate("finished")
+        }
+    }
+    impl Drop for Scripted {
+        fn drop(&mut self) {
+            self.record("dropped");
+        }
+    }
+    struct Script {
+        player: Player,
+        entered: mpsc::Receiver<&'static str>,
+        release: mpsc::Sender<bool>,
+        log: Arc<Mutex<Vec<String>>>,
+        fail_paused: Arc<AtomicBool>,
+    }
+    fn scripted(steps: &[&'static str]) -> Script {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let fail_paused = Arc::new(AtomicBool::new(false));
+        let player = Player::with_backend(Box::new(Scripted {
+            steps: steps.iter().copied().collect(),
+            entered: entered_tx,
+            release: release_rx,
+            log: log.clone(),
+            paused: false,
+            fail_paused: fail_paused.clone(),
+        }));
+        Script { player, entered, release, log, fail_paused }
+    }
+
+    #[test]
+    fn stop_revokes_a_start_before_the_next_backend_operation() {
+        for stage in ["voices", "finished"] {
+            let Script { mut player, entered, release, log, .. } = scripted(&[stage]);
+            player.start(vec![chunk(1, "first"), chunk(2, "second")], Options::default()).unwrap();
+            assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), stage);
+            player.stop().unwrap();
+            assert_eq!(player.status().state, State::Stopping);
+            release.send(true).unwrap();
+            wait(&player, State::Idle);
+            let events = log.lock().unwrap();
+            assert!(!events.iter().any(|e| e == "second"));
+            assert_eq!(events.iter().any(|e| e == "first"), stage == "finished");
+        }
+    }
+
+    #[test]
+    fn paused_synthesis_errors_are_reported_without_advancing_or_resuming() {
+        let Script { mut player, log, fail_paused, .. } = scripted(&[]);
+        player.start(vec![chunk(1, "first"), chunk(2, "second")], Options::default()).unwrap();
+        wait(&player, State::Speaking);
+        player.pause().unwrap();
+        wait(&player, State::Paused);
+        fail_paused.store(true, Ordering::Release);
+        wait(&player, State::Error);
+        assert_eq!(player.status().error.as_deref(), Some("synthetic paused synthesis failure"));
+        assert!(!log.lock().unwrap().iter().any(|e| e == "second"));
+    }
+
+    #[test]
+    fn accepted_replacement_revokes_old_audio_and_owns_status_before_discovery() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["finished", "voices"]);
+        player.start(vec![chunk(1, "old")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "finished");
+        player.start(vec![chunk(2, "new")], Options::default()).unwrap();
+        assert_eq!(player.status().state, State::Preparing);
+        assert_eq!(player.status().page, None);
+        release.send(true).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "voices");
+        assert_eq!(player.status().state, State::Preparing, "the old completion must not replace the new status");
+        {
+            let events = log.lock().unwrap();
+            let old = events.iter().position(|e| e == "old").unwrap();
+            let discovery = events.iter().rposition(|e| e == "voices").unwrap();
+            assert!(events[old + 1..discovery].iter().any(|e| e == "stop"), "old audio stops before successor discovery");
+        }
+        release.send(false).unwrap();
+        wait(&player, State::Speaking);
+        assert_eq!(player.status().page, Some(2));
+    }
+
+    #[test]
+    fn dropping_the_session_revokes_the_pending_start() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["voices"]);
+        player.start(vec![chunk(1, "first")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "voices");
+        player.start(vec![chunk(2, "second")], Options::default()).unwrap();
+        drop(player);
+        release.send(false).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            if log.lock().unwrap().iter().any(|e| e == "dropped") {
+                break;
+            }
+            assert!(Instant::now() < until, "speech worker did not terminate");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!log.lock().unwrap().iter().any(|e| e == "first" || e == "second"));
+    }
+
+    /// Stop returns while an admitted operation is in flight, but acknowledgement
+    /// cannot precede actual cleanup or permit another chunk or audio poll.
+    #[test]
+    fn stop_during_admitted_start_waits_for_backend_cleanup_to_acknowledge() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["start", "stop"]);
+        player.start(vec![chunk(1, "first"), chunk(2, "second")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "start");
+        let (stopped, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            player.stop().unwrap();
+            stopped.send(player).unwrap();
+        });
+        let player = returned.recv_timeout(Duration::from_secs(1)).expect("the control/UI must not wait for backend start");
+        assert_eq!(format!("{:?}", player.status().state), "Stopping", "Stop is not acknowledged while start is in flight");
+        release.send(false).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "stop");
+        assert_eq!(format!("{:?}", player.status().state), "Stopping", "Stop is not acknowledged while cleanup is in flight");
+        release.send(false).unwrap();
+        wait(&player, State::Idle);
+        let events = log.lock().unwrap();
+        assert!(events.iter().any(|e| e == "first"));
+        assert!(!events.iter().any(|e| e == "poll" || e == "second"));
+    }
+
+    /// A request which wins before admission prevents either synthesis or a sound-starting poll.
+    #[test]
+    fn revocation_wins_the_serialized_gate_before_admission() {
+        let gate = PlaybackGate::default();
+        gate.request(1);
+        gate.request(2);
+        let called = std::cell::Cell::new(false);
+        assert_eq!(
+            gate.with_current(1, || {
+                called.set(true);
+                Ok(())
+            })
+            .unwrap(),
+            None
+        );
+        assert!(!called.get());
+        assert_eq!(
+            gate.with_current(2, || {
+                called.set(true);
+                Ok(())
+            })
+            .unwrap(),
+            Some(())
+        );
+        assert!(called.get());
+    }
+
+    /// The same gate protects later chunks: Stop never permits a third chunk
+    /// or a poll that could play the already admitted second synthesis.
+    #[test]
+    fn cancellation_of_admitted_next_chunk_stops_before_another_poll() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["finished", "start", "stop"]);
+        player.start(vec![chunk(1, "first"), chunk(2, "second"), chunk(3, "third")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "finished");
+        release.send(true).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "start");
+        let (stopped, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            player.stop().unwrap();
+            stopped.send(player).unwrap();
+        });
+        let player = returned.recv_timeout(Duration::from_secs(1)).expect("Stop is nonblocking");
+        assert_eq!(player.status().state, State::Stopping);
+        release.send(false).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "stop");
+        assert_eq!(player.status().state, State::Stopping);
+        release.send(false).unwrap();
+        wait(&player, State::Idle);
+        let events = log.lock().unwrap();
+        let second = events.iter().position(|e| e == "second").unwrap();
+        assert!(!events[second + 1..].iter().any(|e| e == "poll" || e == "third"));
+    }
+
+    /// Replacing an admitted synthesis does not block the caller, but the new
+    /// generation cannot progress before old resources are stopped.
+    #[test]
+    fn replacement_during_admitted_start_waits_for_old_cleanup() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["start", "stop", "voices"]);
+        player.start(vec![chunk(1, "old")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "start");
+        let (accepted, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            player.start(vec![chunk(2, "new")], Options::default()).unwrap();
+            accepted.send(player).unwrap();
+        });
+        let player = returned.recv_timeout(Duration::from_secs(1)).expect("replacement acceptance is nonblocking");
+        assert_eq!(player.status().state, State::Preparing);
+        release.send(false).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "stop");
+        assert_eq!(player.status().state, State::Preparing);
+        release.send(false).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "voices");
+        assert_eq!(player.status().state, State::Preparing);
+        {
+            let events = log.lock().unwrap();
+            let old = events.iter().position(|e| e == "old").unwrap();
+            let discovery = events.iter().rposition(|e| e == "voices").unwrap();
+            assert!(events[old + 1..discovery].iter().any(|e| e == "stop"));
+            assert!(!events[old + 1..discovery].iter().any(|e| e == "poll"));
+        }
+        release.send(false).unwrap();
+        wait(&player, State::Speaking);
+        assert_eq!(player.status().page, Some(2));
+    }
+
+    /// Dropping the owner while a synthesis call is admitted invalidates pending
+    /// work and cannot admit a poll or replacement after teardown is requested.
+    #[test]
+    fn drop_during_admitted_start_revokes_all_pending_operations() {
+        let Script { mut player, entered, release, log, .. } = scripted(&["start", "stop"]);
+        player.start(vec![chunk(1, "first")], Options::default()).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "start");
+        let (dropped, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            player.start(vec![chunk(2, "second")], Options::default()).unwrap();
+            drop(player);
+            dropped.send(()).unwrap();
+        });
+        returned.recv_timeout(Duration::from_secs(1)).expect("owner teardown is nonblocking");
+        release.send(false).unwrap();
+        assert_eq!(entered.recv_timeout(Duration::from_secs(3)).unwrap(), "stop");
+        release.send(false).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while !log.lock().unwrap().iter().any(|e| e == "dropped") {
+            assert!(Instant::now() < until, "speech worker did not terminate");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let events = log.lock().unwrap();
+        assert!(!events.iter().any(|e| e == "poll" || e == "second"));
+    }
+
+    /// Failure to revoke an admitted call cannot acknowledge Idle or allow a
+    /// pending replacement (or a queued old chunk) to use the failed backend.
+    #[test]
+    fn failed_pending_cancellation_destroys_backend_without_acknowledging_idle_or_replacement() {
+        struct Failing {
+            entered: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            active: bool,
+            cleanup_entered: Option<mpsc::Sender<()>>,
+            cleanup_release: mpsc::Receiver<()>,
+            log: Arc<Mutex<Vec<&'static str>>>,
+        }
+        impl Backend for Failing {
+            fn voices(&mut self) -> Result<Vec<Voice>, String> {
+                Ok(Vec::new())
+            }
+            fn start(&mut self, _: &str, _: &Options) -> Result<(), String> {
+                self.log.lock().unwrap().push("start");
+                self.entered.send(()).map_err(|e| e.to_string())?;
+                self.release.recv_timeout(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+                self.active = true;
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), String> {
+                self.log.lock().unwrap().push("resume");
+                Ok(())
+            }
+            fn stop(&mut self) -> Result<(), String> {
+                if self.active {
+                    if let Some(entered) = self.cleanup_entered.take() {
+                        entered.send(()).map_err(|e| e.to_string())?;
+                        self.cleanup_release.recv_timeout(Duration::from_secs(3)).map_err(|e| e.to_string())?;
+                    }
+                    Err("synthetic pending cleanup failure".into())
+                } else {
+                    Ok(())
+                }
+            }
+            fn finished(&mut self) -> Result<bool, String> {
+                self.log.lock().unwrap().push("poll");
+                Ok(false)
+            }
+        }
+        impl Drop for Failing {
+            fn drop(&mut self) {
+                self.log.lock().unwrap().push("dropped");
+            }
+        }
+        for replacement in [false, true] {
+            let (entered_tx, entered) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel();
+            let (cleanup_entered, cleanup) = mpsc::channel();
+            let (cleanup_release, cleanup_release_rx) = mpsc::channel();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut player = Player::with_backend(Box::new(Failing {
+                entered: entered_tx,
+                release: release_rx,
+                active: false,
+                cleanup_entered: Some(cleanup_entered),
+                cleanup_release: cleanup_release_rx,
+                log: log.clone(),
+            }));
+            player.start(vec![chunk(1, "old"), chunk(2, "queued")], Options::default()).unwrap();
+            entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            if replacement {
+                player.start(vec![chunk(3, "replacement")], Options::default()).unwrap();
+                assert_eq!(player.status().state, State::Preparing);
+            } else {
+                player.stop().unwrap();
+                assert_eq!(player.status().state, State::Stopping);
+            }
+            release.send(()).unwrap();
+            cleanup.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(player.status().state, if replacement { State::Preparing } else { State::Stopping });
+            cleanup_release.send(()).unwrap();
+            wait(&player, State::Error);
+            assert_eq!(player.status().error.as_deref(), Some("synthetic pending cleanup failure"));
+            let until = Instant::now() + Duration::from_secs(3);
+            while !log.lock().unwrap().contains(&"dropped") {
+                assert!(Instant::now() < until, "failed backend must be destroyed");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*log.lock().unwrap(), ["start", "dropped"], "failed cancellation must not permit polling, resume or another start");
+            assert_eq!(player.status().state, State::Error);
+        }
     }
 }

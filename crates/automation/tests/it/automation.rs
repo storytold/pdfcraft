@@ -40,19 +40,105 @@ fn read_aloud_prepares_bounded_text_without_changing_or_speaking_the_pdf() {
     assert!(source.extract_cancellable(&std::sync::atomic::AtomicBool::new(true)).unwrap_err().contains("cancelled"));
 }
 
-/// Verify assistive reading remains available on a protected PDF that disallows text copying.
+/// Machine-readable preparation is denied by the copy boundary while local
+/// assistive speech still accepts the same document without exposing its text.
 #[test]
-fn read_aloud_accessibility_reading_is_allowed_when_copying_is_forbidden() {
+fn read_aloud_preparation_obeys_copy_permission_but_local_speech_remains_available() {
+    use pdfcraft_platform::speech::{Backend, Options, Player, Voice};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Silent(Arc<AtomicUsize>);
+    impl Backend for Silent {
+        fn voices(&mut self) -> Result<Vec<Voice>, String> {
+            Ok(Vec::new())
+        }
+        fn start(&mut self, _: &str, _: &Options) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn finished(&mut self) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
     let dir = workdir("read-aloud-protected");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
     ok(&mut a, "doc_protect", json!({"doc":doc,"open_password":"open","permissions_password":"owner","changes":"none"}));
     ok(&mut a, "doc_save", json!({"doc":doc,"path":"protected.pdf"}));
-    let mut b = auto(&dir);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let mut b = auto(&dir).with_speech_player(Player::with_backend(Box::new(Silent(starts.clone()))));
     let re = ok(&mut b, "doc_open", json!({"path":"protected.pdf","password":"open"}))["doc"].as_u64().unwrap();
-    assert!(b.call("text_extract", &json!({"doc":re})).is_err());
-    assert_eq!(ok(&mut b, "read_aloud_prepare", json!({"doc":re}))["chunks"][0]["text"], "Page 1");
+    let denied = b.call("text_extract", &json!({"doc":re})).unwrap_err().to_string();
+    assert_eq!(b.call("read_aloud_prepare", &json!({"doc":re})).unwrap_err().to_string(), denied);
+    assert_eq!(starts.load(Ordering::Relaxed), 0);
+    assert_eq!(ok(&mut b, "read_aloud_status", json!({}))["playback"]["state"], "idle");
+    let reply = ok(&mut b, "read_aloud_start", json!({"doc":re}));
+    assert_eq!(reply["accepted"], true);
+    assert!(reply.get("text").is_none());
+    let wait = ok(&mut b, "read_aloud_wait", json!({"seconds":3}));
+    assert_eq!(wait["timed_out"], false);
+    assert_eq!(wait["playback"]["state"], "completed");
+    assert_eq!(starts.load(Ordering::Relaxed), 1);
     assert!(!b.session().get(pdfcraft_engine::DocId(re)).unwrap().dirty);
+}
+
+/// The automation control response acknowledges a request, not completion of Stop.
+/// Wait must not report a finished playback while an admitted silent synthesis is in flight.
+#[test]
+fn read_aloud_stop_stays_pending_until_backend_cleanup_is_acknowledged() {
+    use pdfcraft_platform::speech::{Backend, Options, Player, Voice};
+    use std::{sync::mpsc, time::Duration};
+    struct Gated {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+    impl Backend for Gated {
+        fn voices(&mut self) -> Result<Vec<Voice>, String> {
+            Ok(Vec::new())
+        }
+        fn start(&mut self, _: &str, _: &Options) -> Result<(), String> {
+            self.entered.send(()).map_err(|e| e.to_string())?;
+            self.release.recv_timeout(Duration::from_secs(4)).map_err(|e| e.to_string())
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn resume(&mut self) -> Result<(), String> {
+            Err("cancelled speech must not resume".into())
+        }
+        fn stop(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn finished(&mut self) -> Result<bool, String> {
+            Err("cancelled speech must not poll playback".into())
+        }
+    }
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let dir = workdir("read-aloud-stop-pending");
+    let mut a = auto(&dir).with_speech_player(Player::with_backend(Box::new(Gated { entered: entered_tx, release: release_rx })));
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "read_aloud_start", json!({"doc":doc}))["accepted"], true);
+    entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(ok(&mut a, "read_aloud_control", json!({"action":"stop"}))["accepted"], true);
+    let pending = ok(&mut a, "read_aloud_wait", json!({"seconds":1}));
+    assert_eq!(pending["timed_out"], true);
+    assert_eq!(pending["playback"]["state"], "stopping");
+    release.send(()).unwrap();
+    let done = ok(&mut a, "read_aloud_wait", json!({"seconds":3}));
+    assert_eq!(done["timed_out"], false);
+    assert_eq!(done["playback"]["state"], "idle");
 }
 
 /// Exercise voice/rate forwarding, pause/resume and source invalidation through silent tool calls.

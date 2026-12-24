@@ -15,16 +15,26 @@ Open **View → Read out loud**, or **Prepare for accessibility → Read out lou
 current page or a page range, an installed voice (or the system default), and a speed from 0.5×
 to 2×. Press Read out loud. Pause and Resume preserve the current audio position; Stop cancels
 preparation and playback. Closing the player, closing the source document’s last view, switching
-to another document, or changing the source PDF stops it. Closing one split view keeps playback
-when another view of the same source remains. The controls do not create an Undo step or mark the document dirty. If native cancellation fails,
-the speech worker exits and releases its audio handles; status reports the error.
+to another document, or changing the source PDF requests Stop. Closing one split view keeps
+playback when another view of the same source remains. Closing the last source view or hiding the
+player does not wait synchronously for a native call already admitted by the worker; cleanup is
+acknowledged only after the backend stops. The controls do not create an Undo step or mark the
+document dirty. If native cancellation fails, the speech worker exits and releases its audio
+handles; status reports the error, not a successful Stop.
 
 Text preparation runs off the desktop UI thread. A request is limited to 64 pages, 1 MiB of
 extracted text and 4,096 Unicode-safe chunks of at most 2,048 bytes each. Pages without text are
 listed as skipped. An entirely textless range returns an error directing the user to OCR.
 Preparation checks cancellation between pages; extraction already running on one page must
-return before that worker exits. Playback commands have a bounded queue; Stop invalidates queued
-starts even when the queue is full.
+return before that worker exits. Playback commands have a bounded queue; Stop, session teardown
+and an accepted replacement revoke queued starts even when the queue is full. Backend operations
+that initiate synthesis or sound (including polling a completed synthesis and Resume) are admitted
+through the same serialized gate as revocation. A request received while a backend operation is
+already admitted is asynchronous: that call may finish before cancellation takes effect, but no
+further operation or chunk from the old request is admitted. Stop reports `stopping` until the
+worker has successfully cleaned up the backend, then `idle` acknowledges cancellation. An error
+is not an acknowledgement of successful cleanup. No general UI/status lock is held during native
+backend calls; a pending cancellation does not block the caller.
 
 UI translations come from the shared `storytold/craft-i18n` catalogs, configured with
 `CRAFT_I18N_DIR` at the revision in `craft-i18n.rev`. No local `.tsv` catalogs are maintained here.
@@ -58,9 +68,11 @@ controls the audio sink, rather than suspending a synthesis process or restartin
 ## CLI and MCP
 
 The tools use 1-based pages. `read_aloud_prepare` accepts `{doc, pages?}` and returns the text
-chunks and empty page numbers without initializing audio. Omitted pages mean page 1, not the
-whole document. Pages must be unique and in document order. Assistive reading is allowed when
-copying is prohibited, as specified by ISO 32000-2 §7.6.4.2; this does not change export/copy tools.
+chunks and empty page numbers without initializing audio, subject to the document's copy
+permission. Omitted pages mean page 1, not the whole document. Pages must be unique and in
+document order. Local speech playback retains assistive reading access when copying is prohibited,
+as specified by ISO 32000-2 §7.6.4.2; machine-readable text, including preparation responses,
+obeys the same permission as the existing export/copy tools.
 
 - `read_aloud_voices {}` requests voice discovery without speaking.
 - `read_aloud_start {doc, pages?, voice?, rate?}` explicitly requests audible playback.
@@ -69,7 +81,9 @@ copying is prohibited, as specified by ISO 32000-2 §7.6.4.2; this does not chan
 - `read_aloud_wait {seconds?}` keeps a CLI script alive until playback completes or fails,
   or a 1–60 second timeout (default 30). A persistent MCP session can wait again after a timeout.
 
-Start and control requests are asynchronous. Check status for eventual success or failure.
+Start and control requests are asynchronous. Check status for eventual success or failure. Stop
+is accepted as a request, not a completion receipt; wait for `idle` rather than `stopping` to
+confirm cleanup.
 The player stops when its session exits, so a CLI script must end with `read_aloud_wait` to allow
 audio to finish. For example, with `sample.pdf` inside the chosen root:
 

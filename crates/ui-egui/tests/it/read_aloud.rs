@@ -12,6 +12,7 @@ struct Fake(Arc<Mutex<Vec<String>>>);
 impl Backend for Fake {
     /// Expose deterministic English/Italian voices without querying native services.
     fn voices(&mut self) -> Result<Vec<Voice>, String> {
+        self.0.lock().unwrap().push("voices".into());
         Ok(vec![
             Voice { id: "fake".into(), name: "Test voice".into(), language: "en-US".into() },
             Voice { id: "fake-it".into(), name: "Test Italian voice".into(), language: "it-IT".into() },
@@ -202,7 +203,9 @@ fn read_aloud_source_switch_and_edit_stop_hidden_playback() {
     assert_eq!(log.lock().unwrap().iter().filter(|s| s.as_str() == "Hello").count(), 2);
 }
 
-/// Split views keep their shared source alive until the document's last tab closes.
+/// Split views retain speech when closing a source view selects a different document.
+/// A voice-discovery command sent after the UI poll synchronizes with the speech
+/// worker, so stale Speaking status cannot hide an erroneous earlier Stop.
 #[test]
 fn read_aloud_split_view_close_keeps_audio_until_the_last_source_tab() {
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -211,21 +214,56 @@ fn read_aloud_split_view_close_keeps_audio_until_the_last_source_tab() {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = new_app();
         app.open_bytes(&cc.egui_ctx, "split-voice.pdf", None, PDF.to_vec()).unwrap();
+        app.open_bytes(&cc.egui_ctx, "other.pdf", None, PDF.to_vec()).unwrap();
+        app.active = Some(0);
         app.read_aloud.player = Player::with_backend(Box::new(Fake(backend.clone())));
         app
     });
+    h.run_steps(3);
     let id = h.state().active_ids().unwrap().1;
+    let other = h.state().views[1].id;
     let ctx = h.ctx.clone();
     h.state_mut().split_tab(&ctx, 0, false);
-    assert_eq!(h.state().views.len(), 2);
+    assert_eq!(h.state().views.len(), 3);
+    // Speak from the main-pane view; the other main tab will come forward on close.
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    assert_eq!(h.state().active_ids().unwrap().1, id);
     h.state_mut().start_read_aloud(1, 1).unwrap();
     wait(&mut h, State::Speaking);
-    h.state_mut().close_tab(1);
-    h.run_steps(4);
-    assert!(h.state().session.get(id).is_some());
-    assert_eq!(h.state().read_aloud.player.status().state, State::Speaking);
+    let count = |event: &str| log.lock().unwrap().iter().filter(|s| s.as_str() == event).count();
+    let stops = count("stop");
+    let voices = count("voices");
     h.state_mut().close_tab(0);
+    h.run_steps(4);
+    assert_eq!(h.state().active_ids().unwrap().1, other);
+    assert!(h.state().session.get(id).is_some());
+    // Both worker commands use the same FIFO; a voice discovery queued after
+    // the close/poll must be processed after any intervening Stop.
+    h.state_mut().read_aloud.player.refresh_voices().unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while count("voices") <= voices {
+        assert!(Instant::now() < until, "speech worker did not process synchronization command");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(count("stop"), stops, "closing one source view must not queue Stop");
+    assert_eq!(h.state().read_aloud.player.status().state, State::Speaking);
+    let remaining = h.state().views.iter().position(|v| v.id == id).unwrap();
+    // Returning to the surviving source is not an explicit switch away from it.
+    let voices = count("voices");
+    h.state_mut().active = Some(remaining);
+    h.run_steps(4);
+    h.state_mut().read_aloud.player.refresh_voices().unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while count("voices") <= voices {
+        assert!(Instant::now() < until, "speech worker did not process synchronization command");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(count("stop"), stops);
+    assert_eq!(h.state().read_aloud.player.status().state, State::Speaking);
+    h.state_mut().close_tab(remaining);
     wait(&mut h, State::Idle);
     assert!(h.state().session.get(id).is_none());
-    assert_eq!(log.lock().unwrap().iter().filter(|s| s.as_str() == "Hello").count(), 1);
+    assert!(count("stop") > stops);
+    assert_eq!(count("Hello"), 1);
 }
