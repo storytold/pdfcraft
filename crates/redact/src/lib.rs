@@ -172,7 +172,7 @@ pub enum RedactError {
 fn template_kept_text(template: u32, by: Option<u32>) -> String {
     let holder = by.map_or_else(|| "the document trailer".to_string(), |by| format!("object {by}"));
     format!(
-        "a page template (object {template}) or one of its annotations is still referred to by {holder}, which removing form fields doesn't clean (a structure element that names the template's page, for example), so a saved file would keep the template and what it holds; nothing was removed"
+        "a page template or something on it (object {template}) is still referred to by {holder}, which removing form fields doesn't clean (a structure element that names the template's page, for example), so a saved file would keep the template and what it holds; nothing was removed"
     )
 }
 

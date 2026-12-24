@@ -496,10 +496,11 @@ fn a_template_sharing_what_the_page_names_like_a_pointer_leaves_the_file() {
     // What the page and the template both have beside the font /F1 in their resources, their
     // annotations, and object 9, which some of it goes through.
     let square = "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AS /A /AP << /N << /A 8 0 R >> >> >>]";
-    let shared: [(&str, &str, &str, Vec<u8>); 7] = [
+    let shared: [(&str, &str, &str, Vec<u8>); 8] = [
         ("a font", "/Font << /F1 5 0 R /A 8 0 R >>", "", null()),
         ("a form", "/XObject << /P 8 0 R >>", "", null()),
         ("a property list", "/Properties 9 0 R", "", b"<< /Dest 8 0 R >>".to_vec()),
+        ("an artifact's description", "/Properties << /MC0 9 0 R >>", "", b"<< /Type /Pagination /Contents (Page 1) >>".to_vec()),
         ("a form's own font", "/XObject << /X0 9 0 R >>", "", own_font),
         ("a Type 3 glyph", "/Font << /F1 5 0 R /T3 9 0 R >>", "", type3.to_vec()),
         ("a colorant", "/ColorSpace << /CS0 [/DeviceN [/A] /DeviceGray 6 0 R << /Colorants << /A 8 0 R >> >>] >>", "", null()),
@@ -531,4 +532,193 @@ fn a_template_sharing_what_the_page_names_like_a_pointer_leaves_the_file() {
             assert!(!full_save_holds(&doc, b"TPLNAMED7"), "{name}, {what}: the template is still in the file");
         }
     }
+}
+
+/// `objects` from object 7 on, with a `/Templates` tree nested deeper than it is read that names
+/// object 7 past the cut. `objects` holds exactly four, so the tree starts at object 11.
+fn past_a_depth_cut(objects: [Vec<u8>; 4]) -> Document {
+    const LEVELS: u32 = 40;
+    let first = 11;
+    let mut extra = objects.to_vec();
+    for n in first..first + LEVELS {
+        extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+    }
+    extra.push(b"<< /Names [(t) 7 0 R] >>".to_vec());
+    with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", &format!("<< /Templates {first} 0 R >>"), extra)
+}
+
+/// Sets `key` of object `num` to `value`, given in PDF syntax.
+fn set_entry(doc: &mut Document, num: u32, key: &str, value: &str) {
+    let source = pdf(vec![format!("<< /V {value} >>").into_bytes()]);
+    let value = source.get(pdfcraft_cos::ObjRef::new(1, 0)).as_dict().unwrap().get(b"V").unwrap().clone();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(num, 0), |d| d.set(key.as_bytes().to_vec(), value)).unwrap();
+}
+
+/// A typeless template past a depth cut (object 7), its content stream (object 8) or a widget of
+/// it (object 9) is what an entry of the visible page's resources names. A page, an annotation or
+/// a content stream is no resource, so the entry doesn't show it: the removal must take the
+/// template out of the file or refuse, never report it gone while its text or value stays.
+#[test]
+fn a_resource_entry_naming_part_of_a_template_past_a_cut_does_not_show_it() {
+    let font = "/Font << /F1 5 0 R >>";
+    let entries = [
+        ("a font", "/Font << /F1 5 0 R /F2 7 0 R >>".to_string()),
+        ("a graphics state", format!("{font} /ExtGState << /G0 7 0 R >>")),
+        ("a property list", format!("{font} /Properties << /MC0 7 0 R >>")),
+        ("a property list's entry", format!("{font} /Properties << /MC0 << /Sheet 7 0 R >> >>")),
+        ("a whole map", format!("{font} /ColorSpace 7 0 R")),
+        ("a form that is the content", format!("{font} /XObject << /X0 8 0 R >>")),
+        ("a pattern that is the content", format!("{font} /Pattern << /P0 8 0 R >>")),
+        ("a graphics state that is a widget", format!("{font} /ExtGState << /G0 9 0 R >>")),
+    ];
+    let mut kept = Vec::new();
+    for (what, resources) in entries {
+        // The widget the graphics state names is an object of its own; else it is written in place,
+        // so only the template itself (or its content) can give it away.
+        let widget = "<< /Subtype /Widget /FT /Tx /T (t1) /V (TPLVALUE7731) /Rect [10 10 100 30] >>";
+        let listed = if resources.contains("9 0 R") { "9 0 R" } else { widget };
+        let doc = past_a_depth_cut([
+            format!("<< /Contents 8 0 R /Annots [{listed}] >>").into_bytes(),
+            stream("", b"BT /F1 12 Tf 20 150 Td (TPLSECRET7731) Tj ET"),
+            widget.as_bytes().to_vec(),
+            b"null".to_vec(),
+        ]);
+        for (name, remove) in template_removals() {
+            let mut doc = doc.clone();
+            set_entry(&mut doc, 3, "Resources", &format!("<< {resources} >>"));
+            match remove(&mut doc) {
+                Ok(_) if template_gone(&doc) => {}
+                Ok(_) => kept.push(format!("{name}, {what}")),
+                Err(e) => assert!(matches!(e, RedactError::TemplateKept { .. }), "{name}, {what}: {e:?}"),
+            }
+        }
+    }
+    assert!(kept.is_empty(), "reported done with the template kept: {kept:#?}");
+}
+
+/// Only another application's private data (`/PieceInfo`) names the template. Form fields alone
+/// leaves that data, so it refuses; a removal that takes private data too takes the template out.
+#[test]
+fn a_template_only_private_data_names_leaves_when_that_goes_too() {
+    let doc = || tagged_template("", "/PieceInfo << /App << /LastModified (D:20260101) /Private 7 0 R >> >>", vec![]);
+    let refused = remove_hidden(&mut doc(), &[Hidden::FormFields]);
+    assert!(matches!(refused, Err(RedactError::TemplateKept { template: 7, .. })), "private data stays, and the template with it: {refused:?}");
+    let both: [(&str, Removal); 3] = [
+        ("form fields, then private data", |doc| remove_hidden(doc, &[Hidden::FormFields, Hidden::PrivateData])),
+        ("private data, then form fields", |doc| remove_hidden(doc, &[Hidden::PrivateData, Hidden::FormFields])),
+        ("sanitize", crate::sanitize::sanitize),
+    ];
+    for (name, remove) in both {
+        let mut doc = doc();
+        remove(&mut doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(template_gone(&doc), "{name}: the template is still in the file");
+    }
+}
+
+/// The template page goes, but something else in the document names what only it draws: its
+/// content stream (object 8), its widget's appearance (object 11) or an image or form of it
+/// (object 10). The removal refuses, whether the template is held by reference or written in
+/// place in the tree, rather than report the text gone while a full save writes it.
+#[test]
+fn a_templates_content_something_else_keeps_refuses_the_removal() {
+    let page = "<< /Type /Page /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> /XObject << /X0 10 0 R >> >> /Contents 8 0 R \
+        /Annots [9 0 R] >>";
+    let held = [
+        ("a content stream the catalog names", 1, "Custom", "[8 0 R]"),
+        ("a content stream a visible page's font entry names", 3, "Resources", "<< /Font << /F1 5 0 R /F2 8 0 R >> >>"),
+        ("a form a visible page points at", 3, "Custom", "<< /Form 10 0 R >>"),
+        ("a named appearance", 1, "Names", "<< /AP << /Names [(stamp) 11 0 R] >> /Templates TREE >>"),
+    ];
+    let mut kept = Vec::new();
+    for (template, seven) in [("7 0 R", page), (page, "null")] {
+        for (what, num, key, value) in held {
+            let tree = format!("<< /Names [(t1) {template}] >>");
+            let mut doc = with_names(
+                b"BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+                &format!("<< /Templates {tree} >>"),
+                vec![
+                    seven.as_bytes().to_vec(),
+                    stream("", b"BT /F1 12 Tf 20 150 Td (TPLSECRET7731) Tj ET"),
+                    b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t1) /V (TPLVALUE7731) /Rect [10 10 100 30] /AP << /N 11 0 R >> >>".to_vec(),
+                    stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"BT /F1 12 Tf 1 1 Td (TPLSECRET7731) Tj ET"),
+                    stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"BT /F1 12 Tf 1 1 Td (TPLVALUE7731) Tj ET"),
+                ],
+            );
+            assert_eq!(crate::sanitize::hidden_templates(&doc).0, 1, "{what}: the trees are read whole");
+            set_entry(&mut doc, num, key, &value.replace("TREE", &tree));
+            for (name, remove) in template_removals() {
+                match remove(&mut doc.clone()) {
+                    Err(RedactError::TemplateKept { .. }) => {}
+                    other => kept.push(format!("{name}, {what}, template {template:.5}: {other:?}")),
+                }
+            }
+        }
+    }
+    assert!(kept.is_empty(), "not refused: {kept:#?}");
+}
+
+/// What a template shares with the rest of the document isn't the template's to take: content and
+/// a form the visible page draws too, a layer the catalog lists, an ICC profile the output intent
+/// uses. The template leaves the file and the removal doesn't refuse.
+#[test]
+fn a_template_sharing_content_a_layer_and_a_profile_leaves_the_file() {
+    let resources = "<< /Font << /F1 5 0 R >> /XObject << /X0 8 0 R >> /Properties << /MC0 9 0 R >> /ColorSpace << /CS0 [/ICCBased 10 0 R] >> >>";
+    for (name, remove) in template_removals() {
+        let mut doc = with_names(
+            b"q /X0 Do Q BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+            "<< /Templates << /Names [(t1) 7 0 R] >> >>",
+            vec![
+                format!("<< /Type /Page /MediaBox [0 0 300 200] /Resources {resources} /Contents [4 0 R 11 0 R] >>").into_bytes(),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"BT /F1 12 Tf 1 1 Td (Logo) Tj ET"),
+                b"<< /Type /OCG /Name (Layer) >>".to_vec(),
+                stream("/N 3", b"profile"),
+                stream("", b"BT /F1 12 Tf 20 150 Td (TPLSECRET7731) Tj ET"),
+            ],
+        );
+        set_entry(&mut doc, 3, "Resources", "<< /Font << /F1 5 0 R >> /XObject << /X0 8 0 R >> >>");
+        set_entry(&mut doc, 1, "OCProperties", "<< /OCGs [9 0 R] /D << /Order [9 0 R] >> >>");
+        set_entry(&mut doc, 1, "OutputIntents", "[<< /Type /OutputIntent /S /GTS_PDFA1 /DestOutputProfile 10 0 R >>]");
+        assert!(!template_gone(&doc), "{name}: the template is written before the removal");
+        remove(&mut doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(template_gone(&doc), "{name}: the template is still in the file");
+        assert!(content(&doc, 0).contains("Public"), "{name}: the visible page stays");
+        assert!(full_save_holds(&doc, b"Logo"), "{name}: the form the visible page draws stays");
+    }
+}
+
+/// A link, a bookmark and the document's open action go to the template by the name of a
+/// destination: they lose it with the definition, rather than keep a name that opens nothing, or
+/// another page when the same name is also in the legacy `/Dests` dictionary. What goes to the
+/// visible page by name keeps its destination.
+#[test]
+fn what_goes_to_a_template_by_name_goes_with_the_named_destination() {
+    let remove = |doc: &mut Document| remove_hidden(doc, &[Hidden::FormFields]).unwrap();
+    let entry = |doc: &Document, num: u32, key: &[u8]| {
+        doc.get(pdfcraft_cos::ObjRef::new(num, 0)).as_dict().unwrap().get(key).map(|v| format!("{:?}", doc.resolve(v)))
+    };
+    let names = "/Dests << /Names [(HOME) [3 0 R /Fit] (SPARE) [7 0 R /Fit]] >>";
+    let catalog = "/Outlines 10 0 R /OpenAction << /S /GoTo /D (SPARE) >> /Dests << /SPARE [3 0 R /Fit] /OLD << /D [7 0 R /Fit] >> >>";
+    let mut doc = tagged_template(
+        names,
+        catalog,
+        vec![
+            b"<< /Type /Outlines /First 11 0 R /Last 12 0 R /Count 2 >>".to_vec(),
+            b"<< /Title (Spare) /Parent 10 0 R /Next 12 0 R /Dest (SPARE) >>".to_vec(),
+            b"<< /Title (Home) /Parent 10 0 R /Prev 11 0 R /Dest (HOME) >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /A << /S /GoTo /D (SPARE) >> >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [9 0 18 9] /Dest /OLD >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [18 0 27 9] /A << /S /GoTo /D (HOME) >> >>".to_vec(),
+            // Another document's destination of that name isn't this one's.
+            b"<< /Type /Annot /Subtype /Link /Rect [27 0 36 9] /A << /S /GoToR /F (other.pdf) /D (SPARE) >> >>".to_vec(),
+        ],
+    );
+    set_entry(&mut doc, 3, "Annots", "[13 0 R 14 0 R 15 0 R 16 0 R]");
+    let kept: [(u32, &[u8]); 3] = [(12, b"Dest"), (15, b"A"), (16, b"A")];
+    let before = kept.map(|(num, key)| entry(&doc, num, key));
+    remove(&mut doc);
+    assert!(template_gone(&doc));
+    for (num, key) in [(1, b"OpenAction".as_slice()), (11, b"Dest"), (13, b"A"), (14, b"Dest")] {
+        assert_eq!(entry(&doc, num, key), None, "object {num} still goes to the template's name");
+    }
+    assert_eq!(kept.map(|(num, key)| entry(&doc, num, key)), before, "what goes elsewhere by name is left as it is");
 }
