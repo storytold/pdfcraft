@@ -2293,15 +2293,6 @@ animation effects	Off	ఆఫ్
 	This document is trying to open a local file:	ఈ పత్రం ఒక స్థానిక ఫైల్‌ను తెరవడానికి ప్రయత్నిస్తోంది:
 	Move tag earlier	ట్యాగ్‌ను ముందుకు తరలించు
 	Move tag later	ట్యాగ్‌ను వెనుకకు తరలించు
-
-# Search across open documents; contributor-original translations.
-	Current document	ప్రస్తుత పత్రం
-	Open tabs and edits update the search automatically.	తెరిచిన ట్యాబ్‌లు మరియు సవరణలు శోధనను స్వయంచాలకంగా నవీకరిస్తాయి.
-	Selecting a result applies this query to the destination’s Find.	ఫలితాన్ని ఎంచుకోవడం ఈ ప్రశ్నను లక్ష్య పత్రంలోని వెతుకు సదుపాయానికి వర్తింపజేస్తుంది.
-	Results shown: {n} · Documents: {d}	చూపిన ఫలితాలు: {n} · పత్రాలు: {d}
-	Showing the first 2,000 results — more matches may exist.	మొదటి 2,000 ఫలితాలు చూపబడుతున్నాయి — మరిన్ని సరిపోలికలు ఉండవచ్చు.
-	Search complete.	శోధన పూర్తయింది.
-	{n} pages could not be searched; results are incomplete.	{n} పేజీలలో శోధించలేకపోయాము; ఫలితాలు అసంపూర్ణంగా ఉన్నాయి.
 	Turn upside down (180°)	తలకిందులుగా తిప్పు (180°)
 	4 x 6 in label (101.6 x 152.4 mm)	4 × 6 అం. లేబుల్ (101.6 × 152.4 మి.మీ.)
 	Cuts each page to its printed area, turns it upright and fits it to the sheet without stretching. One label per sheet.	ప్రతి పేజీని ముద్రిత ప్రాంతానికి కత్తిరించి, నిటారుగా తిప్పి, సాగదీయకుండా షీట్‌కు సరిపెడుతుంది. ఒక్కో షీట్‌కు ఒక లేబుల్.

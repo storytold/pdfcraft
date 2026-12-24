@@ -2403,14 +2403,6 @@ animation effects	Off	Вимкнено
 	Move tag earlier	Перемістити тег раніше
 	Move tag later	Перемістити тег пізніше
 
-# Search across open documents; contributor-original translations.
-	Current document	Поточний документ
-	Open tabs and edits update the search automatically.	Відкриті вкладки та зміни автоматично оновлюють пошук.
-	Selecting a result applies this query to the destination’s Find.	Вибір результату застосовує цей запит до пошуку в цільовому документі.
-	Results shown: {n} · Documents: {d}	Показано результатів: {n} · Документи: {d}
-	Showing the first 2,000 results — more matches may exist.	Показано перші 2 000 результатів — можливі інші збіги.
-	Search complete.	Пошук завершено.
-	{n} pages could not be searched; results are incomplete.	Не вдалося виконати пошук на {n} сторінках; результати неповні.
 # Historical snapshot notice bar (View signed version / View revision).
 	You are viewing the signed version of “{from}” (revision {rev}). It is a snapshot: changes here won't affect the original.	Ви переглядаєте підписану версію документа «{from}» (редакція {rev}). Це знімок: зміни тут не вплинуть на оригінал.
 	You are viewing revision {rev} of “{from}”. It is a snapshot: changes here won't affect the original.	Ви переглядаєте редакцію {rev} документа «{from}». Це знімок: зміни тут не вплинуть на оригінал.
