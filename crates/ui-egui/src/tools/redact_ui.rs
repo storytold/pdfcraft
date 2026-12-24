@@ -285,8 +285,39 @@ impl PdfCraftApp {
 
 /// The Apply redactions prompt was confirmed: apply every mark (`apply_edit` counts the step for
 /// the `_Redacted` save rules), and say what the removed text left behind.
+///
+/// What is typed in any view goes in first: a box left open would put its text in the file on the next
+/// Save. The marks were placed without that text, which can also push other text out from under them, so
+/// nothing is redacted until the user has seen the page with it and applies the marks again.
 pub(crate) fn finish_apply(ctx: &egui::Context, app: &mut PdfCraftApp) {
-    let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
+    let Some((_, id)) = app.active_ids() else { return };
+    let generation = |app: &PdfCraftApp| app.session.get(id).map(|d| d.edit_generation());
+    let before = generation(app);
+    let committed = app.commit_typing_in(ctx, id);
+    let changed = generation(app) != before;
+    for view in app.views.iter_mut().filter(|v| v.id == id) {
+        if committed {
+            // A paragraph still open has nothing typed in it, but holds its whole text as it was.
+            view.session.line_editor = None;
+        }
+        // Every view shows the page with the text on it, whichever one it was typed in.
+        if changed && let Some(doc) = app.session.get(id) {
+            view.document_changed(ctx, &doc.info);
+        }
+    }
+    if !committed {
+        app.notify_tr(
+            "The redactions were not applied: something typed could not be added to the document. Finish or discard it, then apply them again.",
+        );
+        return;
+    }
+    if changed {
+        app.notify_tr(
+            "The redactions were not applied yet: what was being typed has just been added to the document. Check that the marks cover everything to remove, then apply them again.",
+        );
+        return;
+    }
+    let marks = app.session.get(id).map_or(0, |d| d.redaction_marks());
     if !app.apply_edit(ctx, Edit::ApplyRedactions { pages: None }) {
         return;
     }

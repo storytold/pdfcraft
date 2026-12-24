@@ -1978,6 +1978,18 @@ mod tests {
         assert_eq!(doc.text_lines(0).iter().map(|l| l.text.as_str()).collect::<String>(), "Text preview");
     }
 
+    /// A paragraph open with nothing typed in it holds its text as it was: left open past Apply redactions,
+    /// the next letter typed wrote all of it back.
+    #[test]
+    fn applying_redactions_closes_an_untouched_paragraph() {
+        let ctx = egui::Context::default();
+        let (mut app, ed) = preview_app();
+        app.redact_pages(&ctx, &[0]);
+        app.views[0].session.line_editor = Some(ed);
+        crate::redact_ui::finish_apply(&ctx, &mut app);
+        assert!(app.views[0].session.line_editor.is_none());
+    }
+
     #[test]
     fn a_refused_text_box_does_not_lose_the_open_paragraph() {
         let (mut app, mut ed) = preview_app();

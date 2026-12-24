@@ -91,6 +91,8 @@ pub struct TextDraft {
     /// The content stream of the item being retyped, which names it when `index` has moved
     /// ([`ContentView::follow_item`]).
     item: Option<ObjRef>,
+    /// The object of the page the box is on, which names it when `page` has moved.
+    page_obj: Option<ObjRef>,
     /// Display space.
     pub rect: [f64; 4],
     pub text: String,
@@ -124,12 +126,32 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, item: None, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, item: None, page_obj: None, rect, text, style, focus: false, selection: None, history }
     }
 
     /// A box that retypes `text`, the added item `index` on `page` whose content stream is `item`.
     pub(crate) fn of_item(page: usize, index: usize, item: ObjRef, text: &AddedText) -> TextDraft {
         TextDraft { item: Some(item), ..TextDraft::new(page, Some(index), text.rect, text.text.clone(), text.clone()) }
+    }
+
+    /// The box, knowing which of `doc`'s pages it is on when pages are added, removed or moved.
+    pub(crate) fn on_page_of(mut self, doc: &Document) -> TextDraft {
+        self.page_obj = doc.page_objects().and_then(|pages| pages.get(self.page).copied());
+        self
+    }
+
+    /// Points `page` at the box's page again. False when that page is gone: the box is then on the
+    /// page that took its place.
+    fn follow_page(&mut self, doc: &Document) -> bool {
+        let Some(obj) = self.page_obj else { return true };
+        let Some(pages) = doc.page_objects() else { return true };
+        if pages.get(self.page) == Some(&obj) {
+            return true;
+        }
+        let now = pages.iter().position(|page| *page == obj);
+        self.page = now.unwrap_or(self.page.min(pages.len().saturating_sub(1)));
+        self.page_obj = pages.get(self.page).copied();
+        now.is_some()
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -266,26 +288,34 @@ pub(crate) enum ItemLost {
     Deleted,
     /// The item has other text now: the box would replace it.
     Retyped,
+    /// The page is gone, with the item if there was one: the box now holds new text on another page.
+    PageRemoved,
 }
 
 impl ContentView {
     /// Points the open box at its item again after another view of the document may have changed
     /// the page: a deletion moves the items after it, and the old index names another one (#10971).
+    /// Pages that move take their boxes along.
     ///
     /// `Some` when what was typed no longer belongs where it was going, for the caller to stop and
     /// say so. The text stays in its box, which is then ready to be applied again. A box with
     /// nothing typed in it closes instead, so the page stays as the other view left it.
-    pub(crate) fn follow_item(&mut self, added: &[Added]) -> Option<ItemLost> {
+    pub(crate) fn follow_item(&mut self, doc: &Document) -> Option<ItemLost> {
         let d = self.draft.as_mut()?;
-        let was = (d.page, d.index?);
-        let found = find_item(added, d.item?, was);
-        if self.selected == Some(was) {
-            self.selected = found.map(|(page, index, _)| (page, index));
-        }
         let typed = d.has_unapplied_typing();
+        let was = d.index.map(|index| (d.page, index));
+        let page_kept = d.follow_page(doc);
+        let item = d.index.zip(d.item);
+        if item.is_none() && page_kept {
+            return None;
+        }
+        let found = item.filter(|_| page_kept).and_then(|(index, item)| find_item(doc.added(), item, (d.page, index)));
+        if was.is_some() && self.selected == was {
+            self.selected = found.map(|(index, _)| (d.page, index));
+        }
         let lost = match found {
-            Some((page, index, now)) => {
-                (d.page, d.index) = (page, Some(index));
+            Some((index, now)) => {
+                d.index = Some(index);
                 if now.text == d.style.text || now.text.trim_end() == d.text.trim_end() {
                     return None;
                 }
@@ -295,10 +325,10 @@ impl ContentView {
             None => {
                 (d.index, d.item) = (None, None);
                 d.style.text.clear();
-                ItemLost::Deleted
+                if page_kept { ItemLost::Deleted } else { ItemLost::PageRemoved }
             }
         };
-        if !typed || (lost == ItemLost::Deleted && d.text.trim().is_empty()) {
+        if !typed || (lost != ItemLost::Retyped && d.text.trim().is_empty()) {
             self.draft = None;
             return None;
         }
@@ -537,24 +567,20 @@ fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
     added.iter().filter(|a| a.page == page).enumerate().collect()
 }
 
-/// The page, index and text of the added text with content stream `item`, last seen at `was`. Pages
-/// can share a stream: `was` wins, then the only one on its page, then the only one there is. `None`
-/// when it is gone, or when which one it was can't be told.
-fn find_item(added: &[Added], item: ObjRef, was: (usize, usize)) -> Option<(usize, usize, &AddedText)> {
-    let mut found: Vec<_> = added
-        .iter()
-        .filter(|a| a.obj == item)
-        .filter_map(|a| {
-            let AddedContent::Text(text) = &a.content else { return None };
-            let (index, _) = on_page(added, a.page).into_iter().find(|(_, other)| std::ptr::eq(*other, a))?;
-            Some((a.page, index, text))
+/// The index and text of the added text on `page` with content stream `item`, last seen at `index`.
+/// Another page can share the stream: its copy is not the one the box was opened on. `None` when it
+/// is gone, or when which one it was can't be told.
+fn find_item(added: &[Added], item: ObjRef, (page, index): (usize, usize)) -> Option<(usize, &AddedText)> {
+    let found: Vec<_> = on_page(added, page)
+        .into_iter()
+        .filter(|(_, a)| a.obj == item)
+        .filter_map(|(i, a)| match &a.content {
+            AddedContent::Text(text) => Some((i, text)),
+            _ => None,
         })
         .collect();
-    if let Some(same) = found.iter().find(|(page, index, _)| (*page, *index) == was) {
+    if let Some(same) = found.iter().find(|(i, _)| *i == index) {
         return Some(*same);
-    }
-    if found.iter().any(|(page, ..)| *page == was.0) {
-        found.retain(|(page, ..)| *page == was.0);
     }
     match found.as_slice() {
         [only] => Some(*only),
@@ -628,7 +654,7 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
                 return None;
             }
             let typed = cv.queue_draft(added);
-            let mut draft = TextDraft::of_item(page, index, item.obj, text);
+            let mut draft = TextDraft::of_item(page, index, item.obj, text).on_page_of(doc);
             draft.focus = true;
             cv.draft = Some(draft);
             cv.selected = Some((page, index));
@@ -689,7 +715,7 @@ impl<'a> AddTextTool<'a> {
         let page_width = self.doc.info.pages.get(page).map_or(f64::INFINITY, |p| p.width as f64);
         let rect = [at[0], at[1] - style.size * 1.2, (at[0] + 200.0).min(page_width), at[1]];
         style.rect = rect;
-        let mut draft = TextDraft::new(page, None, rect, String::new(), style);
+        let mut draft = TextDraft::new(page, None, rect, String::new(), style).on_page_of(self.doc);
         draft.focus = true;
         cv.draft = Some(draft);
         if typed.is_some() {
@@ -1845,6 +1871,17 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    /// Two pages can list one content stream: a box follows its item on its own page only.
+    #[test]
+    fn an_item_is_not_mistaken_for_the_copy_another_page_shares() {
+        let [shared, other] = [7, 8].map(|num| ObjRef { num, generation: 0 });
+        let item = |page, obj| Added { page, obj, content: AddedContent::Text(default_style()) };
+        let index = |added: &[Added]| find_item(added, shared, (0, 1)).map(|(index, _)| index);
+        assert_eq!(index(&[item(0, other), item(0, shared), item(1, shared)]), Some(1));
+        assert_eq!(index(&[item(0, shared), item(1, shared)]), Some(0));
+        assert_eq!(index(&[item(0, other), item(1, shared)]), None);
+    }
 
     // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an
     // `EventClipboard` needs the test host recipe (`AppServices::new` arguments), which no owner set provides yet (pdf-hub-w1).

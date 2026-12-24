@@ -78,9 +78,9 @@ fn refresh_open_form_drafts(
     }
 }
 
-/// Text typed into a new text box that isn't added to the page yet.
-fn new_text_typed(v: &crate::DocView) -> bool {
-    v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
+/// Text typed in a text box that the page doesn't have yet: new text, or an added text retyped or emptied.
+fn box_typing_unapplied(v: &crate::DocView) -> bool {
+    v.session.content.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() && (d.index.is_some() || !d.text.trim().is_empty()))
 }
 
 /// Clear an unfinished page-anchored drawing or composer when a page edit shifts or removes `page`.
@@ -507,6 +507,17 @@ impl PdfCraftApp {
 
     fn history_step(&mut self, ctx: &egui::Context, undo: bool) {
         let Some((i, id)) = self.active_ids() else { return };
+        // The redactions would not cover text still open in another view's box, which the next Save
+        // adds; applying that text first would drop the Redo.
+        if !undo
+            && self.session.get(id).and_then(|d| d.can_redo()) == Some("Apply redactions")
+            && self.views.iter().enumerate().any(|(j, v)| j != i && v.id == id && box_typing_unapplied(v))
+        {
+            self.notify_tr(
+                "The redactions were not redone: text typed in another view of this document is not applied yet. Finish or discard that text first.",
+            );
+            return;
+        }
         if !self.close_text_editors(ctx, i, id) {
             return;
         }
@@ -732,8 +743,9 @@ impl PdfCraftApp {
     /// Split view: apply the edit queued on the tab the other pane shows, with that tab active
     /// while it goes in (tab `i`, the active one, is active again afterwards). Left queued, it was
     /// lost when the next frame replaced that tab to follow a change made through tab `i`
-    /// (`settle_panes`). Returns false when a field refused it, and that tab's view key when it
-    /// should come forward: its value was refused, or its edit opened a dialog.
+    /// (`settle_panes`). Returns false when a field refused it or it took the text an open box
+    /// retypes, and that tab's view key when it should come forward: its value was refused, or its
+    /// edit opened a dialog.
     fn apply_other_pane_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, Option<u64>, Option<u64>) {
         use crate::panes::Place;
         let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None, None) };
@@ -761,10 +773,11 @@ impl PdfCraftApp {
         let applied = own && !scroll_refused;
         let opened = !modal && self.modal_open();
         self.active = Some(i);
+        let mut followed = true;
         if generation(self) != before {
             for j in 0..self.views.len() {
                 if j != k && self.views.get(j).is_some_and(|v| v.id == id) {
-                    self.follow_text_box(j, id);
+                    followed &= self.follow_text_box(j, id);
                 }
             }
         }
@@ -794,7 +807,7 @@ impl PdfCraftApp {
                 }
             }
         }
-        (applied, ((!applied && !quiet) || opened).then_some(key), before.filter(|_| shared_scroll))
+        (applied && followed, ((!applied && !quiet) || opened).then_some(key), before.filter(|_| shared_scroll))
     }
 
     /// Enhance ▸ Camera image ▸ clean-up slider: undo the enhancement (and the turns made since)
@@ -1790,12 +1803,12 @@ impl PdfCraftApp {
     }
 
     /// Points tab `i`'s open text box at its item again after another view of document `id` changed
-    /// the page (#10971). False, having told the user, when that view deleted or retyped the item:
+    /// the page (#10971). False, having told the user, when that view took the item or its page away:
     /// what was typed is still in the box, and goes in the next time it is applied.
     fn follow_text_box(&mut self, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
-        let Some(lost) = view.session.content.follow_item(doc.added()) else { return true };
+        let Some(lost) = view.session.content.follow_item(doc) else { return true };
         self.notify_item_lost(lost);
         false
     }
@@ -1809,6 +1822,9 @@ impl PdfCraftApp {
             ),
             ItemLost::Retyped => self.notify_tr(
                 "The text you were editing was changed in another view of this document. What you typed is still in its box: try again to replace that change, or discard it.",
+            ),
+            ItemLost::PageRemoved => self.notify_tr(
+                "The page you were typing on was removed. What you typed is still in its box, now on another page: try again to add it there, or discard it.",
             ),
         }
     }
@@ -1920,7 +1936,7 @@ impl PdfCraftApp {
             || v.session.content.blocked().is_some()
             || v.session.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
-            || new_text_typed(v)
+            || box_typing_unapplied(v)
             || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
     }
 }

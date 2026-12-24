@@ -221,7 +221,7 @@ impl PdfCraftApp {
                             .filter(|(name, obj, _)| name == &draft.name && *obj == draft.obj)
                             .map(|(name, obj, _)| (name, obj, draft.widget))
                     });
-                    let lost = v.session.content.follow_item(doc.added());
+                    let lost = v.session.content.follow_item(doc);
                     let text_box = v.session.content.draft.take_if(|d| d.has_unapplied_typing() && d.page < doc.info.pages.len());
                     v.follow_document(ctx, &doc.info);
                     if text_box.is_some() {

@@ -721,9 +721,10 @@ fn three_texts_in_two_views(ctx: &egui::Context) -> (crate::PdfCraftApp, usize, 
 
 /// Opens added text `index` of page 1 in tab `tab` and types `text` over it.
 fn retype(app: &mut crate::PdfCraftApp, tab: usize, index: usize, text: &str) {
-    let item = app.session.get(app.views[tab].id).unwrap().added()[index].clone();
+    let doc = app.session.get(app.views[tab].id).unwrap();
+    let item = &doc.added()[index];
     let pdfcraft_engine::AddedContent::Text(old) = &item.content else { panic!("{item:?}") };
-    let mut draft = crate::content_ui::TextDraft::of_item(0, index, item.obj, old);
+    let mut draft = crate::content_ui::TextDraft::of_item(0, index, item.obj, old).on_page_of(doc);
     draft.text = text.into();
     app.views[tab].session.content.draft = Some(draft);
 }
@@ -756,8 +757,11 @@ fn a_text_box_follows_its_item_when_another_view_deletes_an_earlier_one() {
 /// the typing stays in its box and the user is told; trying again applies it.
 #[test]
 fn a_text_box_is_kept_when_another_view_deleted_or_retyped_its_text() {
-    let ctx = egui::Context::default();
-    for (other, stopped, retried) in [("", vec!["A", "C"], vec!["A", "C", "Mine"]), ("Theirs", vec!["A", "Theirs", "C"], vec!["A", "Mine", "C"])] {
+    for (other, stopped, retried, notice) in [
+        ("", vec!["A", "C"], vec!["A", "C", "Mine"], "was removed in another view"),
+        ("Theirs", vec!["A", "Theirs", "C"], vec!["A", "Mine", "C"], "was changed in another view"),
+    ] {
+        let ctx = egui::Context::default();
         let (mut app, first, second) = three_texts_in_two_views(&ctx);
         retype(&mut app, first, 1, other);
         retype(&mut app, second, 1, "Mine");
@@ -767,7 +771,7 @@ fn a_text_box_is_kept_when_another_view_deleted_or_retyped_its_text() {
         assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"), "the typing stays in its box");
         assert_eq!(app.active, Some(second), "the box is shown");
         let notices = crate::notices::texts(&mut app, &ctx);
-        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+        assert!(notices.iter().any(|n| n.contains(notice)), "the user is told: {notices:?}");
 
         assert!(app.commit_typing_in(&ctx, id));
         assert_eq!(added_texts(&app), retried);
@@ -818,4 +822,194 @@ fn an_open_text_box_follows_its_item_past_the_other_panes_queued_delete() {
     assert_eq!(added_texts(&app), ["B", "C"]);
     let draft = app.views[tab].session.content.draft.as_ref().unwrap();
     assert_eq!((draft.index, draft.text.as_str()), (Some(1), "C typed"));
+}
+
+/// The other pane's queued edit retypes the text open in this one's box: a Save queued with it does
+/// not go on to replace that edit with the typing.
+#[test]
+fn a_queued_save_stops_when_the_other_pane_retyped_the_open_text() {
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    app.active = Some(tab);
+    retype(&mut app, tab, 2, "Mine");
+    let mut content = app.session.get(app.views[tab].id).unwrap().added()[2].content.clone();
+    if let pdfcraft_engine::AddedContent::Text(text) = &mut content {
+        text.text = "Theirs".into();
+    }
+    app.views[other].session.pending_edit = Some(pdfcraft_engine::Edit::UpdateContent { page: 0, index: 2, content });
+    app.views[tab].pending_action = Some(crate::canvas::ViewAction::Save);
+    assert!(!app.process_pending_edits(&ctx));
+    assert_eq!(added_texts(&app), ["A", "B", "Theirs"]);
+    assert_eq!(app.views[tab].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"));
+    assert_eq!(app.active, Some(tab), "the box stays in front");
+}
+
+/// Added text retyped or emptied in its box is asked about before its view closes.
+#[test]
+fn an_added_text_retyped_in_its_box_counts_as_unsaved_typing() {
+    let ctx = egui::Context::default();
+    let (mut app, _, other) = three_texts_in_two_views(&ctx);
+    for (typed, asks) in [("C", false), ("C typed", true), ("", true)] {
+        retype(&mut app, other, 2, typed);
+        assert_eq!(app.asks_before_closing(other), asks, "{typed:?}");
+    }
+}
+
+/// A box, on an added text or new, goes with its page when the other view moves it. When that page is
+/// deleted, the typing stays in the box and the user is told it is on another page now.
+#[test]
+fn a_text_box_follows_its_page_when_the_other_view_moves_or_deletes_it() {
+    use pdfcraft_engine::Edit;
+    for new_text in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+        app.active = Some(tab);
+        assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+        app.settle_panes(&ctx);
+        let id = app.views[tab].id;
+        if new_text {
+            let style = crate::content_ui::default_style();
+            let draft = crate::content_ui::TextDraft::new(0, None, [20.0, 50.0, 180.0, 70.0], "Typed".into(), style);
+            app.views[other].session.content.draft = Some(draft.on_page_of(app.session.get(id).unwrap()));
+        } else {
+            retype(&mut app, other, 2, "Typed");
+        }
+        let place = |app: &crate::PdfCraftApp| app.views[other].session.content.draft.as_ref().map(|d| (d.page, d.index, d.text.clone()));
+
+        assert!(app.apply_edit(&ctx, Edit::MovePages { pages: vec![0], to: 1 }));
+        app.settle_panes(&ctx);
+        assert_eq!(place(&app), Some((1, (!new_text).then_some(2), "Typed".into())));
+
+        // The last page, then: its index names no page any more.
+        assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }));
+        app.settle_panes(&ctx);
+        assert_eq!(place(&app), Some((0, None, "Typed".into())));
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("The page you were typing on was removed")), "the user is told: {notices:?}");
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), ["Typed"]);
+    }
+}
+
+/// Marks the text "B" of [`three_texts_in_two_views`] for redaction, through the first view.
+fn mark_b(app: &mut crate::PdfCraftApp, ctx: &egui::Context) {
+    mark_b_up_to(app, ctx, 190.0);
+}
+
+/// [`mark_b`], the mark ending at `right` (the text starts at 20).
+fn mark_b_up_to(app: &mut crate::PdfCraftApp, ctx: &egui::Context, right: f64) {
+    use pdfcraft_engine::{NewAnnotation, Shape, Style, rect_quad};
+    let shape = Shape::Redact { quads: vec![rect_quad([10.0, 140.0, right, 180.0])], overlay: String::new(), look: Default::default() };
+    let mark = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+    app.active = Some(0);
+    assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
+    app.settle_panes(ctx);
+}
+
+/// Apply redactions first adds what is typed in the other view, and stops for the user to check the marks.
+/// Applied again, text under a mark is removed with the rest instead of coming back with the next Save,
+/// and text beside the marks is kept.
+#[test]
+fn applying_redactions_covers_the_text_typed_in_the_other_view() {
+    let ctx = egui::Context::default();
+    for (index, expected) in [(Some(1), vec!["A", "C"]), (None, vec!["A", "C"]), (Some(2), vec!["A", "Typed"])] {
+        let (mut app, _, other) = three_texts_in_two_views(&ctx);
+        mark_b(&mut app, &ctx);
+        match index {
+            Some(index) => retype(&mut app, other, index, "Typed"),
+            None => {
+                let style = crate::content_ui::default_style();
+                let draft = crate::content_ui::TextDraft::new(0, None, [20.0, 150.0, 180.0, 170.0], "Typed".into(), style);
+                app.views[other].session.content.draft = Some(draft);
+            }
+        }
+        let id = app.views[other].id;
+        crate::redact_ui::finish_apply(&ctx, &mut app);
+        app.settle_panes(&ctx);
+        assert_eq!(app.session.get(id).unwrap().redaction_marks(), 1, "nothing is redacted yet");
+        assert!(added_texts(&app).iter().any(|t| t == "Typed"), "the typing is on the page");
+        crate::redact_ui::finish_apply(&ctx, &mut app);
+        app.settle_panes(&ctx);
+        assert_eq!(app.session.get(id).unwrap().redaction_marks(), 0);
+        // As Save does.
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!(added_texts(&app), expected);
+    }
+}
+
+/// How often "SECRET" is found in the document as Save writes it: on its pages, and in the source text
+/// its added items keep.
+fn secrets_saved(app: &crate::PdfCraftApp, ctx: &egui::Context) -> usize {
+    let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+    let mut saved = crate::PdfCraftApp::for_unit_tests();
+    saved.open_bytes(ctx, "saved.pdf", None, bytes.as_ref().clone()).unwrap();
+    let kept = added_texts(&saved).iter().filter(|t| t.contains("SECRET")).count();
+    saved.redact_search.text = "SECRET".into();
+    saved.redact_search(ctx) + kept
+}
+
+/// Words typed in the other view before a marked one push it out from under its mark. Apply redactions
+/// says so instead of reporting success, and once the marks cover the word it is not in the file.
+#[test]
+fn applying_redactions_stops_when_typing_moved_the_text_under_a_mark() {
+    let ctx = egui::Context::default();
+    let (mut app, first, other) = three_texts_in_two_views(&ctx);
+    retype(&mut app, first, 1, "SECRET");
+    let id = app.views[first].id;
+    assert!(app.commit_typing_in(&ctx, id));
+    app.settle_panes(&ctx);
+    mark_b_up_to(&mut app, &ctx, 75.0);
+    retype(&mut app, other, 1, "Some words SECRET");
+
+    crate::redact_ui::finish_apply(&ctx, &mut app);
+    app.settle_panes(&ctx);
+    assert_eq!(app.session.get(id).unwrap().redaction_marks(), 1);
+    assert_eq!(added_texts(&app), ["A", "Some words SECRET", "C"]);
+    let notices = crate::notices::texts(&mut app, &ctx);
+    assert!(notices.iter().any(|n| n.contains("Check that the marks cover")), "the user is told: {notices:?}");
+    assert!(secrets_saved(&app, &ctx) > 0, "the search finds what is there");
+
+    // The user marks the word where it is now.
+    mark_b(&mut app, &ctx);
+    crate::redact_ui::finish_apply(&ctx, &mut app);
+    app.settle_panes(&ctx);
+    assert_eq!(app.session.get(id).unwrap().redaction_marks(), 0);
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!(secrets_saved(&app, &ctx), 0);
+}
+
+/// Typing that can't go in stops Apply redactions, which says so: the marks stay, and so does the text
+/// in its box.
+#[test]
+fn applying_redactions_waits_for_typing_that_was_not_applied() {
+    let ctx = egui::Context::default();
+    let (mut app, first, second) = three_texts_in_two_views(&ctx);
+    mark_b(&mut app, &ctx);
+    retype(&mut app, first, 1, "Theirs");
+    retype(&mut app, second, 1, "Mine");
+    crate::redact_ui::finish_apply(&ctx, &mut app);
+    assert_eq!(app.session.get(app.views[second].id).unwrap().redaction_marks(), 1);
+    assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"));
+    let notices = crate::notices::texts(&mut app, &ctx);
+    assert!(notices.iter().any(|n| n.contains("could not be added to the document")), "the user is told: {notices:?}");
+}
+
+/// Redo of Apply redactions would leave out text typed in the other view since the Undo: it is refused,
+/// and neither the text nor the Redo is lost.
+#[test]
+fn redactions_are_not_redone_under_text_typed_in_the_other_view() {
+    let ctx = egui::Context::default();
+    let (mut app, first, other) = three_texts_in_two_views(&ctx);
+    mark_b(&mut app, &ctx);
+    crate::redact_ui::finish_apply(&ctx, &mut app);
+    app.undo(&ctx);
+    app.settle_panes(&ctx);
+    retype(&mut app, other, 1, "Typed");
+    app.redo(&ctx);
+    let id = app.views[first].id;
+    assert_eq!(app.session.get(id).unwrap().redaction_marks(), 1);
+    assert!(app.views[other].session.content.draft.is_some());
+    app.views[other].session.content.draft = None;
+    app.redo(&ctx);
+    assert_eq!(app.session.get(id).unwrap().redaction_marks(), 0);
 }
