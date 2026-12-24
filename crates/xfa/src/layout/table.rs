@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Table columns and the columns each cell of a row covers (XFA 3.3, "Tables", pp. 327-331).
 
 use super::{ColSpan, Ctx, Layout, Layouter, MAX_MEASURES, Node, SomIndices, Subform, Ui, Value};
