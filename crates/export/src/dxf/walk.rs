@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! A page's painted paths, read from its content streams and the forms they draw, in display
 //! space. Bounded: decoded bytes and form entries by the page [`DecodeBudget`], form nesting
 //! by [`MAX_DEPTH`], the graphics-state stack by [`MAX_STACK`], segments by the caller's cap.

@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Export a page's vector drawing as an ASCII DXF file for CAD.
 //!
 //! The page's painted paths ([`walk`]) are written in display space (the page as shown, origin
