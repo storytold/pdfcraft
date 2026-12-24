@@ -297,18 +297,22 @@ impl Rig {
         self.h.run_steps(4);
         self.jobs.run_all();
         self.h.run_steps(4);
-        let page = |p: &PathBuf| p.file_stem()?.to_str()?.strip_prefix("doc_page_")?.parse().ok();
+        // "doc_page_2" for a page, "doc_Page_2_Image_1" for an image on it.
+        let page = |p: &PathBuf| p.file_stem()?.to_str()?.to_lowercase().strip_prefix("doc_page_")?.split('_').next()?.parse().ok();
         self.files.written().iter().skip(before).filter_map(page).collect()
     }
 }
 
-/// Nine pages labelled i, ii, iii, 1, 2… 6, so a page's number and its label differ.
+/// Nine pages with an image each, labelled i, ii, iii, 1, 2… 6, so a page's number and its label differ.
 fn labelled_pages() -> Vec<u8> {
     let kids: String = (3..12).map(|n| format!("{n} 0 R ")).collect();
-    let pages: String = (3..12).map(|n| format!("{n} 0 obj << /Type /Page /Parent 2 0 R >> endobj\n")).collect();
+    let page = |n| format!("{n} 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << /Im {} 0 R >> >> >> endobj\n", n + 9);
+    let pages: String = (3..12).map(page).collect();
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>";
+    let images: String = (12..21).map(|n| format!("{n} 0 obj {image} stream\nA\nendstream endobj\n")).collect();
     format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 3 << /S /D >>] >> >> endobj\n\
-         2 0 obj << /Type /Pages /Kids [{kids}] /Count 9 /MediaBox [0 0 200 100] >> endobj\n{pages}trailer << /Root 1 0 R >>\n%%EOF"
+         2 0 obj << /Type /Pages /Kids [{kids}] /Count 9 /MediaBox [0 0 200 100] >> endobj\n{pages}{images}trailer << /Root 1 0 R >>\n%%EOF"
     )
     .into_bytes()
 }
@@ -379,7 +383,7 @@ fn export_takes_the_pages_selected_in_the_pages_panel() {
     assert!(rig.says("Exported the text of 3 pages"));
     rig.open("export.all_images");
     rig.h.get_by_role_and_label(Role::RadioButton, "Selected pages");
-    rig.export();
+    assert_eq!(rig.export(), [1, 5, 8], "the images of the selected pages");
     // With nothing selected any more, the dialog opens on every page.
     rig.h.state_mut().views[0].select_pages(&[]);
     rig.open("export.image");
