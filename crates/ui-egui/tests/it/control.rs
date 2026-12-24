@@ -1548,6 +1548,7 @@ fn a_calibrated_line_asks_its_real_length_and_sets_the_scale_it_makes() {
     h.get_by_label("Cancel").click();
     h.run_steps(4);
     assert_eq!((generation(&h), is_shown(&h, "Set scale")), (before, false), "Cancel sets nothing and doesn't ask again");
+    assert!((h.state().views[0].session.measure.drawing_points - 1.0).abs() < 1e-9, "nor does the panel keep the line's length");
 
     draw(&mut h);
     real(&h, "3.52778 m");
@@ -1563,6 +1564,51 @@ fn a_calibrated_line_asks_its_real_length_and_sets_the_scale_it_makes() {
     ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
     h.run_steps(2);
     assert_eq!(h.state().session.get(doc).unwrap().can_undo(), None, "one step");
+}
+
+/// A plain number is in the unit of the line's page, also when the Measure panel never showed it, and a line outside the
+/// panel's viewport rectangle, whose scale it wouldn't set, isn't asked about.
+#[test]
+fn a_calibrated_line_goes_by_its_own_pages_scale_and_viewport() {
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    h.set_option("zoom", "100").unwrap();
+    let edit = pdfcraft_engine::Edit::SetMeasurementScale {
+        page: 0,
+        bbox: [0.0, 0.0, 200.0, 300.0],
+        name: "Plan".into(),
+        scale: pdfcraft_engine::measure::Scale::new(0.1, "m", 2).unwrap(),
+    };
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, edit));
+    let draw = |h: &mut Harness<'static, PdfCraftApp>, y: f32| {
+        h.set_option("quick", "measure-calibrate").unwrap();
+        h.run_steps(3);
+        for x in [30.0, 90.0] {
+            let r = h.state().views[0].page_screen_rect(0).unwrap();
+            ok(h, &c, "ui.click", json!({"x":r.left()+x*r.width()/200.0,"y":r.top()+y*r.height()/300.0}));
+            h.run_steps(3);
+        }
+    };
+    assert_eq!(h.state().views[0].session.measure.unit, "in", "the panel hasn't read this page");
+    draw(&mut h, 50.0);
+    h.get_by_label_contains("A plain number is in m.");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Real length").type_text("5");
+    h.run_steps(3);
+    h.get_by_label("Set scale").click();
+    h.run_steps(4);
+    let scale = h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 30.0]).unwrap();
+    assert!(scale.unit == "m" && (scale.x - 5.0 / 60.0).abs() < 1e-3, "{scale:?}");
+
+    // The rectangle is the page's top left 100 by 100 points.
+    h.state_mut().views[0].session.measure.whole_page = false;
+    let (generation, length) = (h.state().session.get(doc).unwrap().edit_generation(), h.state().views[0].session.measure.drawing_points);
+    draw(&mut h, 200.0);
+    assert!(h.query_by_label("Set scale").is_none(), "below the rectangle");
+    let now = (h.state().session.get(doc).unwrap().edit_generation(), h.state().views[0].session.measure.drawing_points);
+    assert_eq!(now, (generation, length));
+    draw(&mut h, 50.0);
+    assert!(h.query_by_label("Set scale").is_some(), "inside it");
 }
 
 #[test]

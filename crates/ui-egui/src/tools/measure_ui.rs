@@ -62,10 +62,18 @@ impl Tool {
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
 /// A line drawn on `page` to calibrate its scale, `points` long on paper.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CalibratedLine {
     pub page: usize,
     pub points: f64,
+    /// Its ends in the displayed page's points, as the panel's viewport rectangle is.
+    ends: [Point; 2],
+    /// Its first end in user space.
+    from: Point,
+    /// The panel's Page length before it was drawn, which comes back when no scale is set.
+    page_length: f64,
+    /// The unit a plain number is in, once its dialog is open.
+    pub unit: String,
     /// The document's edit generation when it was drawn.
     pub generation: u64,
     /// The dialog that asks what it measures, once open.
@@ -589,12 +597,23 @@ impl CanvasTool for MeasureTool<'_> {
 fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
     if tool == Tool::Calibrate {
         if let [a, b] = state.points.as_slice() {
+            let from = *a;
             let a = doc.measurement_to_view(page, *a);
             let b = doc.measurement_to_view(page, *b);
             if let (Ok(a), Ok(b)) = (a, b) {
                 let points = measure::distance(a, b);
+                let page_length = state.drawing_points;
                 state.drawing_points = points / page_unit_of(state.page_unit, &state.unit, units).points();
-                state.calibrated = Some(CalibratedLine { page, points, generation: doc.edit_generation(), dialog: None });
+                state.calibrated = Some(CalibratedLine {
+                    page,
+                    points,
+                    ends: [a, b],
+                    from,
+                    page_length,
+                    unit: String::new(),
+                    generation: doc.edit_generation(),
+                    dialog: None,
+                });
             }
         }
         state.cancel();
@@ -872,20 +891,50 @@ fn scale_edit(doc: &Document, state: &MeasureView, page: usize, info: &pdfcraft_
     })
 }
 
-/// The edit that sets the scale of `line`'s page so that it measures `real` `unit`, which the scale fields then hold.
-pub(crate) fn calibrate(
-    doc: &Document,
-    state: &mut MeasureView,
-    info: &pdfcraft_render::PageInfo,
-    line: CalibratedLine,
-    (real, unit): (f64, &str),
-    units: crate::units::Unit,
-) -> Result<Edit, String> {
-    state.unit = unit.into();
-    state.drawing_points = line.points / page_unit_of(state.page_unit, &state.unit, units).points();
-    state.real_distance = real;
-    sync_ratio_text(state, units);
-    scale_edit(doc, state, line.page, info, units)
+impl MeasureView {
+    /// The unit a plain number typed for `line` is in: the panel's when it shows the line's page, else that of the page's
+    /// scale.
+    pub(crate) fn calibration_unit(&self, doc: &Document, line: &CalibratedLine, units: crate::units::Unit) -> String {
+        let scale = || doc.measurement_scale_or(line.page, line.from, units.per_point(), units.label()).ok().map(|scale| scale.unit);
+        (self.seeded_page != Some(line.page)).then(scale).flatten().unwrap_or_else(|| self.unit.clone())
+    }
+
+    /// Whether `line` lies where its scale would be set: anywhere with Entire page, else in the viewport rectangle.
+    pub(crate) fn scales(&self, line: &CalibratedLine) -> bool {
+        let [x, y, w, h] = self.rect;
+        self.whole_page || line.ends.iter().all(|[px, py]| (x..=x + w).contains(px) && (y..=y + h).contains(py))
+    }
+
+    /// Lets go of a calibrated line that set no scale.
+    pub(crate) fn drop_calibrated(&mut self) {
+        if let Some(line) = self.calibrated.take() {
+            self.drawing_points = line.page_length;
+        }
+    }
+
+    /// The edit that sets the scale of `line`'s page so that it measures `real` `unit`. The scale fields hold it then; they
+    /// stay as they are when it can't be set.
+    pub(crate) fn calibrate(
+        &mut self,
+        doc: &Document,
+        info: &pdfcraft_render::PageInfo,
+        line: &CalibratedLine,
+        (real, unit): (f64, String),
+        units: crate::units::Unit,
+    ) -> Result<Edit, String> {
+        let page_length = line.points / page_unit_of(self.page_unit, &unit, units).points();
+        let before = (
+            std::mem::replace(&mut self.drawing_points, page_length),
+            std::mem::replace(&mut self.real_distance, real),
+            std::mem::replace(&mut self.unit, unit),
+        );
+        let edit = scale_edit(doc, self, line.page, info, units);
+        match edit {
+            Ok(_) => sync_ratio_text(self, units),
+            Err(_) => (self.drawing_points, self.real_distance, self.unit) = before,
+        }
+        edit
+    }
 }
 
 /// The saved measurements as the list's item source, keyed by position.
