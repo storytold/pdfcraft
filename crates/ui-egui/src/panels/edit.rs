@@ -487,10 +487,9 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let active = app.active_ids();
     let levels = active.filter(|_| app.quick_tool == crate::QuickTool::EditText).and_then(|(i, _)| {
         let (page, objects) = app.restack_targets(i)?;
-        let doc = app.session.get(app.views.get(i)?.id)?;
-        let available =
-            [pdfcraft_engine::Restack::Front, pdfcraft_engine::Restack::Forward, pdfcraft_engine::Restack::Backward, pdfcraft_engine::Restack::Back]
-                .map(|direction| doc.restack_direction_available(page, &objects, direction));
+        let id = app.views.get(i)?.id;
+        let doc = app.session.get(id)?;
+        let available = app.views.get_mut(i)?.session.objects.restack_availability(doc, page, &objects);
         Some((page, objects, available))
     });
     let mut restack = None;

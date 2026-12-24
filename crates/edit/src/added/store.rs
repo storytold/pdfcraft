@@ -575,12 +575,18 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
                 Some(LocalReplay::NeedsPath(owner, occurrence)) => {
                     let paired = Some(j) == i.checked_sub(1)
                         && i.checked_add(1).and_then(|r| raw.get(r)).is_some_and(|right| {
-                            wrapper_owned_by(doc, right, a.obj)
-                                && matches!(
-                                    local_replay(doc, right),
-                                    Some(LocalReplay::Closing(right_owner, right_occurrence))
-                                        if right_owner == owner && right_occurrence == occurrence
-                                )
+                            if !wrapper_owned_by(doc, right, a.obj) {
+                                return false;
+                            }
+                            let replay = match right {
+                                Object::Ref(id) => *local_cache.entry(*id).or_insert_with(|| local_replay(doc, right)),
+                                _ => local_replay(doc, right),
+                            };
+                            matches!(
+                                replay,
+                                Some(LocalReplay::Closing(right_owner, right_occurrence))
+                                    if right_owner == owner && right_occurrence == occurrence
+                            )
                         });
                     if paired {
                         needs_path.push(j);

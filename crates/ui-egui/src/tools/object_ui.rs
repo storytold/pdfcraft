@@ -13,7 +13,7 @@ use craft::pages::ui::{PageBody, PlacedPage};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::Show as _;
 use egui::{Pos2, Rect, Ui, Vec2};
-use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
+use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, Restack};
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -23,6 +23,15 @@ struct LevelCache {
     page: usize,
     generation: u64,
     result: Result<(Vec<EditableObject>, HashMap<usize, usize>), String>,
+}
+
+struct RestackCache {
+    doc: pdfcraft_engine::DocId,
+    generation: u64,
+    modification: bool,
+    page: usize,
+    targets: Vec<ObjectTarget>,
+    available: [bool; 4],
 }
 
 #[derive(Default)]
@@ -49,6 +58,9 @@ pub(crate) struct ObjectSelection {
     /// for callers that ask on every repaint (the level buttons): rebuilding the inventory per
     /// frame parses the page again.
     level_cache: Option<LevelCache>,
+    /// The four level directions' availability for the last selection, so a repaint does not
+    /// clone the document and try each restack again.
+    restack_cache: Option<RestackCache>,
 }
 
 impl ObjectSelection {
@@ -165,6 +177,7 @@ impl ObjectSelection {
         if self.generation != Some(generation) {
             self.cache.clear();
             self.level_cache = None;
+            self.restack_cache = None;
             let expected = self.pending.take();
             let mapping_generation = self.moved_generation.take();
             let mapping_expired = mapping_generation.is_some() && mapping_generation != Some(doc.content_generation());
@@ -262,6 +275,26 @@ impl ObjectSelection {
         });
         self.level_cache = Some(LevelCache { page, generation, result: result.clone() });
         result
+    }
+
+    /// Whether restacking `targets` of `page` in each level direction would move anything, cached
+    /// by document, edit generation, modification permission, page and targets.
+    pub(crate) fn restack_availability(&mut self, doc: &Document, page: usize, targets: &[ObjectTarget]) -> [bool; 4] {
+        let generation = doc.edit_generation();
+        let modification = doc.allows_modification();
+        if let Some(cache) = &self.restack_cache
+            && cache.doc == doc.id
+            && cache.generation == generation
+            && cache.modification == modification
+            && cache.page == page
+            && cache.targets == targets
+        {
+            return cache.available;
+        }
+        let available = [Restack::Front, Restack::Forward, Restack::Backward, Restack::Back]
+            .map(|direction| doc.restack_direction_available(page, targets, direction));
+        self.restack_cache = Some(RestackCache { doc: doc.id, generation, modification, page, targets: targets.to_vec(), available });
+        available
     }
 
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
