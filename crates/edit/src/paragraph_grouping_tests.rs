@@ -443,14 +443,36 @@ fn a_row_removed_from_a_hanging_paragraph_leaves_the_others_hanging() {
     assert_keeps_indent(&edges, "a row less");
 }
 
+/// Whichever character breaks the rows of the draft: all of them, or only the one typed.
 #[test]
 fn a_list_item_typed_below_a_hanging_paragraph_starts_under_its_label() {
-    let mut doc = page(CLAUSE, "Helvetica");
-    let draft = format!("{}\nB. Then the next.", text::text_blocks(&doc, 0).unwrap()[0].editor_text);
-    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
-    let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
-    let item = blocks.iter().find(|block| block.text.starts_with("B.")).expect("an item of its own");
-    assert!((item.rect[0] - blocks[0].rect[0]).abs() < 0.5, "{:?} and {:?}", blocks[0].rect, item.rect);
+    for (old, new) in [("\n", "\n"), ("\n", "\r"), ("\n", "\u{2028}"), ("\r\n", "\r\n"), ("\r", "\r")] {
+        let mut doc = page(CLAUSE, "Helvetica");
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replace('\n', old) + new + "B. Then the next.";
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
+        let item = blocks.iter().find(|block| block.text.starts_with("B.")).expect("an item of its own");
+        assert!((item.rect[0] - blocks[0].rect[0]).abs() < 0.5, "{old:?}, {new:?}: {:?} and {:?}", blocks[0].rect, item.rect);
+    }
+}
+
+/// Rows of one indent can start a little apart: each stays where it was when it or a row above it is edited.
+#[test]
+fn an_edited_row_starts_where_it_did() {
+    let clause = CLAUSE.replace("90 676", "92 676");
+    let row = |doc: &Document, start: &str| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        lines.iter().find(|line| line.text.trim_start().starts_with(start)).map(|line| line.rect).expect(start)
+    };
+    for (from, to) in [("instructions", "details"), ("manufacturer", "manufacturer and of the seller for it")] {
+        for line_break in ["\n", "\r\n", "\r"] {
+            let mut doc = page(&clause, "Helvetica");
+            let (before, draft) = (row(&doc, "installation"), text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen(from, to, 1));
+            text::rewrite_block(&mut doc, 0, 0, Some(&draft.replace('\n', line_break)), &text::BlockStyle::default()).unwrap();
+            let after = row(&reopen(&doc), "installation");
+            assert!((after[0] - before[0]).abs() < 0.5, "{to:?}, {line_break:?}: {before:?} became {after:?}");
+        }
+    }
 }
 
 #[test]

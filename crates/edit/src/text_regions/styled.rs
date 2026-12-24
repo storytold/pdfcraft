@@ -1503,20 +1503,18 @@ struct RowStarts {
 }
 
 impl RowStarts {
-    /// `indent` is where the first row and the rows after it start ([`indent_edges`]). The lines after the first
-    /// start where those rows do, but a list item typed below a hanging paragraph starts under its label.
+    /// `indent` is where the first row and the rows after it start ([`indent_edges`]). A line that starts a source
+    /// row starts where it did. A typed one starts where the second row does, but a list item typed below a hanging
+    /// paragraph starts under its label.
     fn new(block: &TextBlock, draft: &str, indent: Option<[f64; 2]>) -> Self {
         let indented = indent.map(|[first, rest]| {
-            let (old, new): (Vec<char>, Vec<char>) = (block.editor_text.chars().collect(), draft.chars().collect());
-            let origins = Origins::new(&old, &new);
-            let mut next = 0usize;
-            let source_row = |text: &str| {
-                let line_break = next.checked_sub(1);
-                next += text.chars().count() + 1;
-                let typed = line_break.is_some_and(|at| origins.of(at).is_none());
-                usize::from(line_break.is_some() && !(typed && first < rest && opens_with_marker(text)))
-            };
-            draft.split('\n').map(source_row).collect()
+            // Every break the rows are wrapped at, written as the source's are.
+            let draft = draft.replace("\r\n", "\n").replace(row_break, "\n");
+            let lines = line_ranges(&draft.chars().collect::<Vec<_>>());
+            let sources = row_sources(block, &draft, &lines, &vec![true; lines.len()]);
+            let typed = |text: &str| usize::from(!(first < rest && opens_with_marker(text.trim_start())));
+            let source_row = |(text, source): (&str, Option<usize>)| source.filter(|row| *row < block.rows.len()).unwrap_or_else(|| typed(text));
+            draft.split('\n').zip(sources).map(source_row).collect()
         });
         Self { indented }
     }
