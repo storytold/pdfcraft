@@ -89,10 +89,7 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     if !view.session.comments.tool.drawing().is_empty() && view.session.comments.tool.page >= shifted_from {
         view.session.comments.tool.cancel_drawing();
     }
-    let comments = &view.session.comments;
-    if !comments.card_typed()
-        && comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from)
-    {
+    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
         view.session.comments.composer = None;
     }
 }

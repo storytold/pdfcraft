@@ -801,7 +801,7 @@ impl DocView {
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
         let comments = &mut self.session.comments;
-        let card = comments.card_follows().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
+        let card = comments.card_typed().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
         self.document_replaced(ctx, info);
         if let Some(card) = card {
             let comments = &mut self.session.comments;

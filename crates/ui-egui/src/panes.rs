@@ -400,7 +400,7 @@ impl PdfCraftApp {
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked
     /// about once (a tab with typing of its own stays, to be asked about).
-    pub(crate) fn one_tab_per_document(&mut self, ctx: &egui::Context) {
+    fn one_tab_per_document(&mut self, ctx: &egui::Context) {
         for i in (0..self.views.len()).rev() {
             let Some(id) = self.views.get(i).map(|v| v.id) else { continue };
             if self.views.iter().take(i).any(|v| v.id == id) && !self.has_unsaved_typing(i) {

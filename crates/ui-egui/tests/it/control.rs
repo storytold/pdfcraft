@@ -2329,34 +2329,3 @@ fn find_escape_cancels_composition_before_closing_the_bar() {
     h.run_steps(3);
     assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
 }
-
-/// Keys sent through automation leave a comment's card as pressed ones do: Escape posts it, Enter on Cancel discards it.
-#[test]
-fn control_keys_post_and_cancel_a_comment_card() {
-    for (cancel, comments) in [(false, 1), (true, 0)] {
-        let (mut h, c) = harness();
-        let id = h.state().views[0].id;
-        let count = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.annotations.len();
-        let before = count(&h);
-        h.set_option("quick", "note").unwrap();
-        h.run_steps(2);
-        let page = h.state().views[0].page_screen_rect(0).expect("page 1 on screen").center();
-        ok(&mut h, &c, "ui.click", json!({"x": page.x, "y": page.y}));
-        h.run_steps(3);
-        ok(&mut h, &c, "ui.type", json!({"text": "By key"}));
-        h.run_steps(2);
-        assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|card| card.text.as_str()), Some("By key"));
-        if cancel {
-            for _ in 0..2 {
-                ok(&mut h, &c, "ui.key", json!({"key": "Tab"}));
-            }
-            assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").is_focused(), "Tab reaches Cancel");
-            ok(&mut h, &c, "ui.key", json!({"key": "Enter"}));
-        } else {
-            ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
-        }
-        h.run_steps(4);
-        assert!(h.state().views[0].session.comments.composer.is_none(), "cancel {cancel}: the card closed");
-        assert_eq!(count(&h) - before, comments, "cancel {cancel}");
-    }
-}

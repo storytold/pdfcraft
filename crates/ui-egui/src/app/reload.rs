@@ -90,7 +90,7 @@ impl PdfCraftApp {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
             return;
         }
-        if self.has_unsaved_work(i) {
+        if self.unsaved_in_any_tab(change.key) {
             if let Some(view) = self.views.get_mut(i) {
                 view.disk_changed = true;
             }
@@ -282,6 +282,30 @@ mod tests {
         app.views[1].redactions_applied = 1;
         app.reload_view(&ctx, 0, Arc::new(fixture(2)));
         assert_eq!(app.views[1].redactions_applied, 0);
+    }
+
+    /// A comment's card with text typed in either view keeps the document from being reloaded under it. A reload asked for
+    /// closes it: the new version's page has the same number, but is another page.
+    #[test]
+    fn a_typed_card_in_any_view_holds_the_reload_and_closes_with_one_asked_for() {
+        let (_dir, path) = TempDir::new("card-reload", &fixture(1));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        r.app().toggle_split(&ctx);
+        r.steps(3);
+        let kind = crate::comments::ComposerKind::Note;
+        r.app().views[1].session.comments.composer =
+            Some(crate::comments::Composer { page: 0, at: [50.0, 50.0], kind, text: "Mine".into(), focus: true });
+        r.steps(2);
+        rebuild(&path, &fixture(2), 1);
+        r.steps(4);
+        assert_eq!(r.doc().info.pages.len(), 1, "it asks");
+        assert!(r.app().views[1].session.comments.composer.is_some());
+        let id = r.app().views[0].id;
+        r.app().reload_from_disk(&ctx, id);
+        r.steps(3);
+        assert_eq!(r.doc().info.pages.len(), 2);
+        assert!(r.app().views[1].session.comments.composer.is_none() && r.doc().info.annotations.is_empty());
     }
 
     /// #2348 review (CodeRabbit): a reload from disk replaces the document, so a signature

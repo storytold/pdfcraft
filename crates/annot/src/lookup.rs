@@ -132,12 +132,6 @@ fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> R
     Ok(())
 }
 
-/// The object of every annotation, by page and place in the page's `/Annots`; `None` for one written directly in the
-/// array, which has no object of its own.
-pub fn annotation_refs(doc: &Document) -> Result<Vec<Vec<Option<ObjRef>>>, AnnotError> {
-    Ok(page_refs(doc)?.into_iter().map(|page| annots(doc, page).iter().map(Object::as_ref).collect()).collect())
-}
-
 /// Replace a page's `/Annots` after an annotation was added, removed or answered: the point at
 /// which Apple Markup's private copy of the page goes stale (see [`drop_apple_markup`]).
 pub(crate) fn change_annots(doc: &mut Document, page: ObjRef, mut list: Vec<Object>) -> Result<(), AnnotError> {

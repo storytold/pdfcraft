@@ -397,10 +397,11 @@ impl Document {
         crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
     }
 
-    /// The object of every annotation, by page and index ([`pdfcraft_annot::annotation_refs`]).
-    pub fn annotation_objects(&self) -> Option<Vec<Vec<Option<pdfcraft_cos::ObjRef>>>> {
-        let editor = self.editor.as_ref()?;
-        crate::guard(|| pdfcraft_annot::annotation_refs(&editor.cos)).ok()?.ok()
+    /// The object of annotation `index` on `page`; `None` for one written directly in the page's `/Annots`.
+    pub fn annotation_object(&self, page: usize, index: usize) -> Option<pdfcraft_cos::ObjRef> {
+        let page = *self.page_objects()?.get(page)?;
+        let cos = &self.editor.as_ref()?.cos;
+        cos.resolve(cos.get(page).as_dict()?.get(b"Annots")?).as_array()?.get(index)?.as_ref()
     }
 
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).

@@ -247,11 +247,11 @@ impl CommentView {
             self.panel.editing = None;
         }
         let gone = |c: &Composer| match c.kind {
-            ComposerKind::Edit(i) => !same_slot(c.page, i),
+            // `settle_card` looks at the comment's own object.
+            ComposerKind::Edit(i) => !self.card.as_ref().is_some_and(super::composer::CardFor::has_comment) && !same_slot(c.page, i),
             _ => c.page >= page_count,
         };
-        // `settle_card` finds the other cards their place.
-        if !self.card_follows() && self.composer.as_ref().is_some_and(gone) {
+        if self.composer.as_ref().is_some_and(gone) {
             self.composer = None;
         }
         // A drawing on a page that is gone ends with nothing made.
