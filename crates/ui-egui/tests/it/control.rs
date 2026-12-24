@@ -1514,6 +1514,34 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #10804: on a turned page the Measure panel reads a line as it is shown, while it is drawn and
+/// once it is saved.
+#[test]
+fn a_level_line_on_a_turned_page_reads_level_while_drawn_and_saved() {
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    h.set_option("zoom", "100").unwrap();
+    // A perimeter keeps its reading until Enter, where a distance ends at its second point.
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.perimeter"}));
+    h.run_steps(3);
+    // The turned page is 300 points wide and 200 high.
+    for x in [60.0_f32, 200.0] {
+        let r = h.state().views[0].page_screen_rect(0).unwrap();
+        ok(&mut h, &c, "ui.click", json!({"x":r.left()+x*r.width()/300.0,"y":r.center().y}));
+        h.run_steps(2);
+    }
+    let level = |r: &pdfcraft_engine::measure::Reading| r.delta_x > 1.0 && r.delta_y.abs() < 0.01 && r.angle.abs() < 0.5;
+    let live = h.state().views[0].session.measure.reading.clone().expect("a reading while drawing");
+    assert!(level(&live), "{live:?}");
+    ok(&mut h, &c, "ui.key", json!({"key":"Enter"}));
+    h.run_steps(3);
+    let saved = h.state().session.get(doc).unwrap().measurements().unwrap().measurements;
+    assert_eq!(saved.len(), 1);
+    assert!(level(&saved[0].reading), "{:?}", saved[0].reading);
+}
+
 #[test]
 fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
     use pdfcraft_engine::{

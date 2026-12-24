@@ -399,14 +399,15 @@ impl<'a> MeasureTool<'a> {
 
     /// The live reading of the vertices, with the pointer's point as the next one when `with_hover`.
     fn refresh_reading(&mut self, with_hover: bool) {
-        if self.view.page.is_none() || self.view.points.is_empty() {
+        let Some(page) = self.view.page else { return };
+        if self.view.points.is_empty() {
             return;
         }
         let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
-            match measure::reading(self.tool.kind(), &points, scale) {
+            match self.doc.measurement_reading(page, self.tool.kind(), &points, scale) {
                 Ok(reading) => self.view.reading = Some(reading),
-                Err(e) => self.view.error = Some(e.to_string()),
+                Err(e) => self.view.error = Some(e),
             }
         }
     }

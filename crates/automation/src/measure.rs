@@ -79,7 +79,7 @@ impl Automation {
             .ok_or_else(|| failed("type must be distance, perimeter, area, angle, radius or diameter"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
         let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let mut reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        let mut reading = self.doc(a)?.measurement_reading(page, kind, &points, &scale).map_err(failed)?;
         circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))
     }

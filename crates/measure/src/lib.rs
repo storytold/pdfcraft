@@ -366,6 +366,27 @@ pub struct Reading {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub circle: Option<circle::Circle>,
 }
+impl Reading {
+    /// The reading with its deltas and angle along the page as displayed (x right, y up) instead of
+    /// its stored axes, for a page turned clockwise by `rotation` (0, 90, 180 or 270). An angle, a
+    /// radius and a diameter have no direction on the page and stay as they are.
+    pub fn displayed(mut self, rotation: i64) -> Self {
+        if !matches!(self.kind, Kind::Distance | Kind::Perimeter | Kind::Area) {
+            return self;
+        }
+        let (x, y) = (self.delta_x, self.delta_y);
+        // Subtracted from zero, not negated: a zero delta stays 0 instead of -0, which would show
+        // as "-0.000" and turn an angle of 180 degrees into -180.
+        (self.delta_x, self.delta_y) = match rotation {
+            90 => (y, 0.0 - x),
+            180 => (0.0 - x, 0.0 - y),
+            270 => (0.0 - y, x),
+            _ => return self,
+        };
+        self.angle = self.delta_y.atan2(self.delta_x).to_degrees();
+        self
+    }
+}
 /// Live reading allows incomplete paths; adding a saved annotation validates its vertex count.
 pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     check_points(points)?;
@@ -590,6 +611,7 @@ pub struct Measurement {
     pub label: String,
     pub points: Vec<Point>,
     pub scale: Scale,
+    /// Its deltas and angle are along the page as displayed ([`Reading::displayed`]).
     pub reading: Reading,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
@@ -661,7 +683,7 @@ fn read_measurement(
         Some(scale) => scale,
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
-    let reading = reading(kind, &points, &scale)?;
+    let reading = reading(kind, &points, &scale)?.displayed(p.rotation(doc));
     Ok(Measurement {
         page,
         index,
