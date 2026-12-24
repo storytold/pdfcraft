@@ -32,6 +32,7 @@ use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::sections::{HeaderStrength, Section};
 use craft::ui::text::NumberField;
 use egui::{Color32, CornerRadius, Pos2, Rect};
+use pdfcraft_cos::ObjRef;
 use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
 use pdfcraft_render::DocInfo;
 
@@ -87,6 +88,9 @@ pub struct TextDraft {
     pub page: usize,
     /// `None` for new text; the item index for retyping.
     pub index: Option<usize>,
+    /// The content stream of the item being retyped, which names it when `index` has moved
+    /// ([`ContentView::follow_item`]).
+    item: Option<ObjRef>,
     /// Display space.
     pub rect: [f64; 4],
     pub text: String,
@@ -120,7 +124,12 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, item: None, rect, text, style, focus: false, selection: None, history }
+    }
+
+    /// A box that retypes `text`, the added item `index` on `page` whose content stream is `item`.
+    pub(crate) fn of_item(page: usize, index: usize, item: ObjRef, text: &AddedText) -> TextDraft {
+        TextDraft { item: Some(item), ..TextDraft::new(page, Some(index), text.rect, text.text.clone(), text.clone()) }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -250,7 +259,52 @@ pub struct ContentView {
     layout: Option<(AddedText, f32, f64, [f64; 4])>,
 }
 
+/// What another view of the document did to the item an open box retypes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemLost {
+    /// The item is gone: the box now holds new text.
+    Deleted,
+    /// The item has other text now: the box would replace it.
+    Retyped,
+}
+
 impl ContentView {
+    /// Points the open box at its item again after another view of the document may have changed
+    /// the page: a deletion moves the items after it, and the old index names another one (#10971).
+    ///
+    /// `Some` when what was typed no longer belongs where it was going, for the caller to stop and
+    /// say so. The text stays in its box, which is then ready to be applied again. A box with
+    /// nothing typed in it closes instead, so the page stays as the other view left it.
+    pub(crate) fn follow_item(&mut self, added: &[Added]) -> Option<ItemLost> {
+        let d = self.draft.as_mut()?;
+        let was = (d.page, d.index?);
+        let found = find_item(added, d.item?, was);
+        if self.selected == Some(was) {
+            self.selected = found.map(|(page, index, _)| (page, index));
+        }
+        let typed = d.has_unapplied_typing();
+        let lost = match found {
+            Some((page, index, now)) => {
+                (d.page, d.index) = (page, Some(index));
+                if now.text == d.style.text || now.text.trim_end() == d.text.trim_end() {
+                    return None;
+                }
+                (d.style.text, d.style.rect) = (now.text.clone(), now.rect);
+                ItemLost::Retyped
+            }
+            None => {
+                (d.index, d.item) = (None, None);
+                d.style.text.clear();
+                ItemLost::Deleted
+            }
+        };
+        if !typed || (lost == ItemLost::Deleted && d.text.trim().is_empty()) {
+            self.draft = None;
+            return None;
+        }
+        Some(lost)
+    }
+
     /// Whether Done ended the box since the last call; the page body goes back to Select then.
     pub(crate) fn take_done(&mut self) -> bool {
         std::mem::take(&mut self.done)
@@ -483,6 +537,31 @@ fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
     added.iter().filter(|a| a.page == page).enumerate().collect()
 }
 
+/// The page, index and text of the added text with content stream `item`, last seen at `was`. Pages
+/// can share a stream: `was` wins, then the only one on its page, then the only one there is. `None`
+/// when it is gone, or when which one it was can't be told.
+fn find_item(added: &[Added], item: ObjRef, was: (usize, usize)) -> Option<(usize, usize, &AddedText)> {
+    let mut found: Vec<_> = added
+        .iter()
+        .filter(|a| a.obj == item)
+        .filter_map(|a| {
+            let AddedContent::Text(text) = &a.content else { return None };
+            let (index, _) = on_page(added, a.page).into_iter().find(|(_, other)| std::ptr::eq(*other, a))?;
+            Some((a.page, index, text))
+        })
+        .collect();
+    if let Some(same) = found.iter().find(|(page, index, _)| (*page, *index) == was) {
+        return Some(*same);
+    }
+    if found.iter().any(|(page, ..)| *page == was.0) {
+        found.retain(|(page, ..)| *page == was.0);
+    }
+    match found.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
 /// The parts of the added text on `page`, one per item in paint order: the page body registers
 /// them with the rest of the page's parts, over a form field under them, and the topmost item wins
 /// where boxes overlap. Pictures are `picture_parts`' (pdf-edit-w9). A box open for typing has none:
@@ -549,7 +628,7 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
                 return None;
             }
             let typed = cv.queue_draft(added);
-            let mut draft = TextDraft::new(page, Some(index), text.rect, text.text.clone(), text.clone());
+            let mut draft = TextDraft::of_item(page, index, item.obj, text);
             draft.focus = true;
             cv.draft = Some(draft);
             cv.selected = Some((page, index));

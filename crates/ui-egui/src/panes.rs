@@ -185,9 +185,11 @@ impl PdfCraftApp {
     }
 
     /// A document changed through one of its views (an edit, Undo, a reload): its other view
-    /// starts afresh at the same place, as after a reload.
+    /// starts afresh at the same place, as after a reload. Text typed in a text box open there and
+    /// not applied yet stays in its box (#10971).
     fn sync_views(&mut self, ctx: &egui::Context) {
         let mut seen = HashSet::new();
+        let mut lost_items = Vec::new();
         for k in 0..self.views.len() {
             let Some(id) = self.views.get(k).map(|v| v.id) else { continue };
             if !seen.insert(id) {
@@ -219,7 +221,13 @@ impl PdfCraftApp {
                             .filter(|(name, obj, _)| name == &draft.name && *obj == draft.obj)
                             .map(|(name, obj, _)| (name, obj, draft.widget))
                     });
+                    let lost = v.session.content.follow_item(doc.added());
+                    let text_box = v.session.content.draft.take_if(|d| d.has_unapplied_typing() && d.page < doc.info.pages.len());
                     v.follow_document(ctx, &doc.info);
+                    if text_box.is_some() {
+                        v.session.content.draft = text_box;
+                        lost_items.extend(lost);
+                    }
                     v.session.forms.refocus = refocus;
                     v.session.forms.focus = draft;
                     v.session.forms.focused = focused;
@@ -227,6 +235,9 @@ impl PdfCraftApp {
             }
         }
         self.panes.generations.retain(|id, _| seen.contains(id));
+        for lost in lost_items {
+            self.notify_item_lost(lost);
+        }
     }
 
     /// Move tab `from` along its strip: `to` is where it lands among the strip's other tabs (`tabs`,

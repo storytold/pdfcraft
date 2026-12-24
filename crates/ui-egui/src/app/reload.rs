@@ -135,6 +135,10 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
+                // `sync_views` would keep the text typed in another view's box, meant for the old version.
+                for view in self.views.iter_mut().filter(|view| view.id == id) {
+                    view.session.content.draft = None;
+                }
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
