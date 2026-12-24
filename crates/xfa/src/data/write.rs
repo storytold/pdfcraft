@@ -59,8 +59,12 @@ pub fn write_datasets_with(
     fields: &[FieldDatum],
     reuse: Option<ObjRef>,
 ) -> Result<DatasetsWrite, XfaError> {
-    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t));
-    rewrite(doc, &[Op::Values(&wants)], reuse)
+    let (wants, root) = with_template(doc, tpl, |t| (wanted(doc, fields, t), t.and_then(|t| t.root.common.name.clone())));
+    let mut ops = vec![Op::Values(&wants)];
+    if let Some(name) = root.as_deref().filter(|name| !name.is_empty() && !wants.is_empty()) {
+        ops.push(Op::Required(name));
+    }
+    rewrite(doc, &ops, reuse)
 }
 
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added

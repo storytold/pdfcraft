@@ -9142,3 +9142,32 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn field_saves_write_the_default_descriptions_required_attributes() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="order"/></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:d="http://ns.adobe.com/data-description/">
+<d:dataDescription name="other"><order bad="" d:reqAttrs="bad"/></d:dataDescription>
+<d:dataDescription name="order"><order><row id="" optional="" d:reqAttrs="id">
+<qty unit="" currency="" d:reqAttrs="unit currency unit bogus"/></row></order></d:dataDescription>
+<xfa:data><order><row id="old"><qty unit="kg">1</qty></row></order></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let fields = [FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: "order[0].row[1].qty[0]".into(), data: FieldData::Text("2".into()) }];
+    let report = write_datasets(&mut doc, &fields).unwrap();
+    assert!(report.written && report.warnings.is_empty(), "{report:?}");
+    let out = read_packets(&doc).unwrap().unwrap().xdp;
+    let parsed = crate::xml::Document::parse(&out).unwrap();
+    let data = parsed.descendants().find(|n| n.is_element() && n.tag_name().name() == "data").unwrap();
+    let attr = |tag: &str, name: &str| {
+        data.descendants().filter(|n| n.is_element() && n.tag_name().name() == tag).map(|n| n.attribute(name)).collect::<Vec<_>>()
+    };
+    assert_eq!(attr("order", "bad"), [None]);
+    assert_eq!(attr("row", "id"), [Some("old"), Some("")]);
+    assert_eq!(attr("row", "optional"), [None, None]);
+    assert_eq!(attr("qty", "currency"), [Some(""), Some("")]);
+    assert_eq!(attr("qty", "unit"), [Some("kg"), Some("")]);
+    assert_eq!(attr("qty", "bogus"), [None, None]);
+    assert_eq!(parse_datasets(&out).unwrap().text_at(&som_to_path(&fields[0].name)), Some("2"));
+    assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+}
