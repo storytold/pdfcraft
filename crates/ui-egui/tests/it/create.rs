@@ -82,6 +82,63 @@ fn image_import_dialog_chooses_dpi_and_cancels() {
     assert_eq!(h.state().session.docs().len(), 2);
 }
 
+/// #7117: the import dialog puts the images on a chosen paper, at a chosen size and between margins.
+#[test]
+fn image_import_dialog_places_images_on_a_chosen_paper() {
+    use egui::{Key, Modifiers};
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.units = pdfcraft_ui_egui::units::Unit::Millimetres;
+            app.begin_image_import(&cc.egui_ctx, vec![("scan.png".into(), png())]);
+            app
+        }
+    });
+    h.run_steps(3);
+    let on_paper = ["Orientation", "Image size", "Custom scale", "Top margin"];
+    for row in on_paper {
+        assert!(h.query_all_by_label(row).next().is_none(), "{row} has no use without a paper");
+    }
+    h.get_by_value("Same size as the image").click();
+    h.run_steps(4);
+    h.get_by_label("A4").click();
+    h.run_steps(3);
+    for row in on_paper {
+        assert!(h.query_all_by_label(row).next().is_some(), "{row} is offered for a paper");
+    }
+    assert!(h.query_by_label("Use custom DPI").is_none(), "a fitted image is as large whatever its resolution");
+    h.get_by_label("Original size").click();
+    h.run_steps(2);
+    h.get_by_label("Use custom DPI");
+    let type_top_margin = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").focus();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").type_text(text);
+        h.run_steps(2);
+    };
+    type_top_margin(&mut h, "500");
+    assert!(h.get_by_role_and_label(Role::Button, "Create").accesskit_node().is_disabled(), "the margin is taller than the paper");
+    type_top_margin(&mut h, "50.8");
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(3);
+    assert!(h.state().image_import.is_none());
+    let doc = &h.state().session.docs()[0];
+    let page = &doc.info.pages[0];
+    // The 8 x 4 image is wider than high, so its sheet is turned.
+    assert!(
+        page.width > page.height && (page.width - 841.89).abs() < 0.01 && (page.height - 595.28).abs() < 0.01,
+        "{} x {}",
+        page.width,
+        page.height
+    );
+    let [left, bottom, right, top] = doc.page_images(0)[0].rect;
+    assert!((right - left - 8.0).abs() < 0.01 && (top - bottom - 4.0).abs() < 0.01, "its own size, not fitted");
+    // 50.8 mm are 144 points: the image is centred in what they leave.
+    assert!(((top + bottom) / 2.0 - (595.28 - 144.0) / 2.0).abs() < 0.01 && ((left + right) / 2.0 - 841.89 / 2.0).abs() < 0.01, "{left}, {bottom}");
+}
+
 #[test]
 fn opening_images_and_text_converts_them_to_new_pdfs() {
     let mut app = crate::control::new_app();
