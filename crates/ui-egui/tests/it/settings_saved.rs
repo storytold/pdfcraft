@@ -296,12 +296,22 @@ fn a_window_does_not_wait_for_another_that_is_saving() {
 }
 
 #[test]
-fn a_lock_that_is_never_let_go_does_not_stop_saves() {
+fn a_window_in_use_never_saves_past_a_lock_but_its_exit_does() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(dir.path());
     let _lock = hold_lock(dir.path());
     set(&mut h, "theme", "dark");
-    leave_alone(&mut h);
+    // Longer than craft-libs' own files wait before they save without the lock.
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+        h.step();
+    }
+    assert_ne!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark));
+
+    let app = h.state_mut();
+    eframe::App::save(app, &mut NoStorage);
+    eframe::App::on_exit(app, None);
     assert_eq!(saved(dir.path()).layout.theme, Some(ModeChoice::Dark));
 }
 

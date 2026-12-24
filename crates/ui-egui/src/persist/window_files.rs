@@ -1,36 +1,45 @@
 //! The settings files of a window in use: a save never holds up the window for another process's save.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fs::TryLockError;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use craft::settings::{DiskFiles, DocumentMut, SettingsFiles};
 
 use crate::settings::{Layout, Recent, Session};
 
-/// The settings files on disk, for a store that saves while its window is in use: a save does not wait for another
-/// process that holds the lock, which would stop the window for up to two seconds. It fails with `WouldBlock`, and
-/// the store tries again; a lock still held after [`LOCK_PATIENCE`](Self::LOCK_PATIENCE) is taken for stuck, and the
-/// save goes ahead without it, as craft-libs' own files do.
-#[derive(Default)]
-pub struct WindowFiles {
-    /// Since when saves have found the lock held.
-    held_since: Mutex<Option<Instant>>,
-    /// The save that just asked for the lock has to try again later.
-    refused: AtomicBool,
+thread_local! {
+    /// Whether this thread saves for the last time, in [`last_save`].
+    static LAST_SAVE: Cell<bool> = const { Cell::new(false) };
 }
 
-impl WindowFiles {
-    const LOCK_PATIENCE: Duration = Duration::from_secs(2);
+/// Runs `save`, whose [`WindowFiles`] wait for another process's save, and after two seconds go ahead without the lock,
+/// as `DiskFiles` do: for the save as the app ends, which can't be tried again.
+pub(crate) fn last_save<R>(save: impl FnOnce() -> R) -> R {
+    LAST_SAVE.set(true);
+    let result = save();
+    LAST_SAVE.set(false);
+    result
+}
+
+/// The settings files on disk, for a store that saves while its window is in use: a save does not wait for another
+/// process that holds the lock, which would stop the window for up to two seconds, and never goes ahead without it.
+/// It fails with `WouldBlock`, and the store tries again. The system frees the lock when its process ends.
+#[derive(Default)]
+pub struct WindowFiles {
+    /// The save that just asked for the lock has to try again later.
+    refused: AtomicBool,
 }
 
 impl SettingsFiles for WindowFiles {
     /// The lock file of `DiskFiles`, taken the same way but without its wait: both keep each other out.
     fn lock(&self, path: &Path) -> Option<Box<dyn Any + Send>> {
+        if LAST_SAVE.get() {
+            return DiskFiles.lock(path);
+        }
         let name = path.file_name()?.to_string_lossy();
         let lock = path.with_file_name(format!(".{name}.lock"));
         let taken = std::fs::OpenOptions::new()
@@ -40,19 +49,10 @@ impl SettingsFiles for WindowFiles {
             .open(&lock)
             .map_err(TryLockError::Error)
             .and_then(|file| file.try_lock().map(|()| file));
-        let mut held_since = self.held_since.lock().unwrap_or_else(PoisonError::into_inner);
         match taken {
-            Ok(file) => {
-                *held_since = None;
-                return Some(Box::new(file));
-            }
-            Err(TryLockError::WouldBlock) if held_since.get_or_insert_with(Instant::now).elapsed() < Self::LOCK_PATIENCE => {
-                self.refused.store(true, Ordering::Relaxed);
-            }
-            Err(e) => {
-                log::warn!("settings: cannot take {}, saving without it: {e}", lock.display());
-                *held_since = None;
-            }
+            Ok(file) => return Some(Box::new(file)),
+            Err(TryLockError::WouldBlock) => self.refused.store(true, Ordering::Relaxed),
+            Err(TryLockError::Error(e)) => log::warn!("settings: cannot open {}, saving without it: {e}", lock.display()),
         }
         None
     }

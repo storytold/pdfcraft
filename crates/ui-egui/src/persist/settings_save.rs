@@ -84,16 +84,14 @@ impl PdfCraftApp {
     }
 
     /// Writes what the last save left because another window was saving. Runs as the app ends, when there is no
-    /// later pass to try again in; [`WindowFiles`](crate::settings::WindowFiles) bounds the wait.
+    /// later pass to try again in.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_settings(&mut self) {
-        let Some(store) = self.settings.as_mut() else { return };
-        while store.is_dirty() {
-            match store.flush() {
-                Err(e) if another_window_saves(&e) => std::thread::sleep(Duration::from_millis(10)),
-                Err(e) => return report(&e),
-                Ok(()) => return,
-            }
+        if let Some(store) = self.settings.as_mut()
+            && store.is_dirty()
+            && let Err(e) = super::window_files::last_save(|| store.flush())
+        {
+            report(&e);
         }
     }
 
