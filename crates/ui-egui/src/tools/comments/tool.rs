@@ -92,36 +92,27 @@ impl<'a> CommentsTool<'a> {
         self
     }
 
-    /// What a press or the pointer at `pos` takes under Select within the hit reach, as the cursor shows it, and a
-    /// point on it the annotation tool hits as that: its handle, or the nearest point of its box. `None` when the tool
-    /// takes the same at `pos` itself (it hits within the press slop only, which is narrower), or isn't Select.
-    fn within_reach(&self, pos: Pos2, cx: &ToolContext<'_>) -> Option<(AnnotationHit, Point)> {
-        if self.annotate.tool != AnnotationTool::Select || self.hidden || self.reach <= cx.slop {
+    /// The handle of the selected comment a press or the pointer at `pos` takes under the Select tool within the reach
+    /// ([`handle_reach`]), as the cursor shows it, and that handle's point, which the annotation tool hits as it.
+    /// `None` where the tool takes the same at `pos` itself (it hits handles within the press slop only), and away from
+    /// a handle: a comment's body is hit as before.
+    fn within_reach(&self, pos: Pos2, cx: &ToolContext<'_>) -> Option<Point> {
+        if self.quick != QuickTool::Select || self.annotate.tool != AnnotationTool::Select || self.hidden {
             return None;
         }
         let space = cx.space()?;
         let at = space.view.to_doc(pos);
-        let (slop, reach, icon_side) = (space.view.doc_len(cx.slop), space.view.doc_len(self.reach), space.view.doc_len(cx.icon_side()));
+        let (slop, icon_side) = (space.view.doc_len(cx.slop), space.view.doc_len(cx.icon_side()));
         let annotations = &self.annotate.annotations;
-        // The primary selection, the last selected, is the one whose handles show and a press can take.
-        let primary = &self.annotate.selected[self.annotate.selected.len().saturating_sub(1)..];
-        let want = hit(annotations, primary, at, reach, icon_side)?;
+        let primary = primary(&self.annotate.selected);
+        let reach = handle_reach(annotations, primary, space.view.doc_len(self.reach), slop);
+        let Some(AnnotationHit::Handle(id, handle)) = hit(annotations, primary, at, reach, icon_side) else { return None };
         let near = hit(annotations, primary, at, slop, icon_side);
-        // A press the tool already takes as the cursor says, or as another comment's body, is left as it is.
-        if near == Some(want) || matches!((near, want), (Some(_), AnnotationHit::Body(_))) {
+        if near == Some(AnnotationHit::Handle(id, handle)) {
             return None;
         }
-        let on = match want {
-            AnnotationHit::Handle(id, handle) => {
-                let found = annotations.iter().find(|a| a.id == id)?;
-                handles(found).into_iter().find(|(h, _)| *h == handle)?.1
-            }
-            AnnotationHit::Body(id) => {
-                let r = annotations.iter().find(|a| a.id == id)?.rect.abs();
-                Point::new(at.x.clamp(r.x0, r.x1), at.y.clamp(r.y0, r.y1))
-            }
-        };
-        (hit(annotations, primary, on, slop, icon_side) == Some(want)).then_some((want, on))
+        let found = annotations.iter().find(|a| a.id == id)?;
+        handles(found).into_iter().find(|(h, _)| *h == handle).map(|(_, point)| point)
     }
 
     /// `pointer` moved by the offset its gesture was taken with ([`Self::within_reach`]).
@@ -213,6 +204,41 @@ impl<'a> CommentsTool<'a> {
         if let Some(placed) = self.placed.as_deref_mut() {
             *placed = Some(Edit::PasteComments { xfdf: paste.xfdf, page, offset: Some(offset) });
         }
+    }
+}
+
+/// The primary selection, the last selected: the comment whose handles show and a press can take.
+fn primary(selected: &[craft::review::AnnotationId]) -> &[craft::review::AnnotationId] {
+    &selected[selected.len().saturating_sub(1)..]
+}
+
+/// How far from a handle of the selected comment a press takes it, in page units: the theme's hit `reach`, the
+/// distance the page shows a handle's resize cursor within, but no more than a quarter of the shorter side of the
+/// comment's box, so the middle of a small comment still moves it; and never less than the press `slop`, which the
+/// annotation tool takes a handle within itself.
+pub(crate) fn handle_reach(annotations: &[Marked], selected: &[craft::review::AnnotationId], reach: f64, slop: f64) -> f64 {
+    let side = primary(selected)
+        .first()
+        .and_then(|id| annotations.iter().find(|a| a.id == *id))
+        .map_or(f64::INFINITY, |a| a.rect.width().abs().min(a.rect.height().abs()));
+    reach.min(side / 4.0).max(slop)
+}
+
+/// The cursor under the Select tool over page point `at`, as a press there acts (`CommentsTool::press`): a handle's
+/// resize arrows within [`handle_reach`] of it, else the annotation tool's own cursor over a comment within `reach`
+/// (page units), with no handle.
+pub(crate) fn select_cursor(annotate: &AnnotateTool, at: Point, reach: f64, slop: f64, icon_side: f64) -> Cursor {
+    let near_handle = handle_reach(&annotate.annotations, &annotate.selected, reach, slop);
+    match hit(&annotate.annotations, primary(&annotate.selected), at, near_handle, icon_side) {
+        Some(AnnotationHit::Handle(..)) => annotate.cursor_at(at, near_handle, icon_side),
+        _ => match hit(&annotate.annotations, &[], at, reach, icon_side) {
+            // A locked comment or a markup doesn't move: a press only selects it.
+            Some(AnnotationHit::Body(id)) if annotate.annotations.iter().any(|a| a.id == id && (a.locked || a.kind.is_markup())) => {
+                Cursor::System(CursorIcon::PointingHand)
+            }
+            Some(AnnotationHit::Body(_)) => Cursor::System(CursorIcon::Move),
+            _ => Cursor::System(CursorIcon::Default),
+        },
     }
 }
 
@@ -327,7 +353,7 @@ impl CanvasTool for CommentsTool<'_> {
         // A press within the hit reach of a handle or a comment, where the cursor shows its resize or move, takes it:
         // the annotation tool is handed the press on it, and the rest of the gesture by the same offset.
         let offset = match self.within_reach(pointer.pos, cx) {
-            Some((_, on)) if pointer.button == PointerButton::Primary => cx.space().map(|space| space.view.to_screen(on) - pointer.pos),
+            Some(on) if pointer.button == PointerButton::Primary => cx.space().map(|space| space.view.to_screen(on) - pointer.pos),
             _ => None,
         };
         if let Some(slot) = self.reach_offset.as_deref_mut() {
@@ -437,11 +463,12 @@ impl CanvasTool for CommentsTool<'_> {
         if self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some()) {
             return Cursor::System(CursorIcon::Grabbing);
         }
-        // Within the hit reach of a handle or a comment, the cursor of what a press there takes (`press`).
-        let reached =
-            cx.pointer.filter(|_| cx.gesture_id().is_none()).and_then(|pointer| self.within_reach(pointer.pos, cx)).and_then(|(_, on)| {
-                cx.space().map(|space| self.annotate.cursor_at(on, space.view.doc_len(cx.slop), space.view.doc_len(cx.icon_side())))
-            });
+        // Within the reach of a handle, the resize arrows of the handle a press there takes (`press`).
+        let reached = cx
+            .pointer
+            .filter(|_| cx.gesture_id().is_none())
+            .and_then(|pointer| self.within_reach(pointer.pos, cx))
+            .and_then(|on| cx.space().map(|space| self.annotate.cursor_at(on, space.view.doc_len(cx.slop), space.view.doc_len(cx.icon_side()))));
         let own = reached.unwrap_or_else(|| self.annotate.cursor(cx));
         if self.annotating() {
             return own;

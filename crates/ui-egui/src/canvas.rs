@@ -1112,13 +1112,14 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
         let map = comments::PageMap::new(cx.info, body.pages, cx.rotation, body.view);
         let pointer = ui.input(|i| i.pointer.hover_pos()).map(|p| craft::behavior::kurbo::Point::new(p.x.into(), p.y.into()));
         let (tolerance, icon_side) = (map.doc_len(env.hit_reach()), map.doc_len(env.tokens.size.icon.md));
+        let slop = map.doc_len(env.tokens.size.hit.slop);
         let on_link = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| parts.iter().any(|part| matches!(part.owner, Owner::Link { .. } | Owner::TextLink { .. }) && part.shape.hit(p)));
         if cx.tool == QuickTool::Select
             || cx.unobstructed && session.comments.tool.in_flight().is_none() && session.comments.tool.drawing().is_empty()
         {
-            parts.extend(comments::parts(cx.info, &map, cx.prefs, cx.tool, pointer, &session.comments.tool, tolerance, icon_side, on_link));
+            parts.extend(comments::parts(cx.info, &map, cx.prefs, cx.tool, pointer, &session.comments.tool, tolerance, slop, icon_side, on_link));
         }
     }
     // Fields take the page's presses under Select only: another tool's press over a field is the tool's (a new

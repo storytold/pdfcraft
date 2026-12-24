@@ -383,8 +383,8 @@ pub(crate) fn tips(info: &DocInfo, prefs: &CommentPrefs, tool: QuickTool) -> Vec
 }
 
 /// The one part for the comment under the screen point `pointer`, as `pick_at` finds it (so overlapping comments
-/// never meet the arena's nearest-centre rule). `tolerance` and `icon_side` are page units ([`PageMap::doc_len`] of
-/// the tool host's slop and icon side). Registers only under Select. With `on_link` (a link lies under the pointer) a
+/// never meet the arena's nearest-centre rule). `tolerance`, `slop` and `icon_side` are page units ([`PageMap::doc_len`]
+/// of the theme's hit reach and press slop and the tool host's icon side). Registers only under Select. With `on_link` (a link lies under the pointer) a
 /// highlight there takes only its right-click: a click on it follows the link, as production's did.
 // PLAN: `pointer` is a screen point (the sheet says `Option<Point>`): `page_at` finds its page.
 #[allow(clippy::too_many_arguments)]
@@ -396,6 +396,7 @@ pub(crate) fn parts(
     pointer: Option<Point>,
     annotate: &AnnotateTool,
     tolerance: f64,
+    slop: f64,
     icon_side: f64,
     on_link: bool,
 ) -> Vec<PagePart> {
@@ -425,7 +426,8 @@ pub(crate) fn parts(
         .iter()
         .filter_map(|r| Some(egui::Rect::from_two_pos(map.to_screen(page, Point::new(r.x0, r.y0))?, map.to_screen(page, Point::new(r.x1, r.y1))?)))
         .collect();
-    let icon = match annotate.cursor_at(at, tolerance, icon_side) {
+    // As a press there acts: a handle within its own reach, which a small comment caps (`tool::handle_reach`).
+    let icon = match super::tool::select_cursor(annotate, at, tolerance, slop, icon_side) {
         Cursor::System(icon) => icon,
         _ => CursorIcon::Default,
     };

@@ -5907,13 +5907,9 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
     attachment_page_menu_row();
 }
 
-/// A press anywhere the pointer shows a selected comment's resize cursor resizes it by that handle, and anywhere it
-/// shows the move cursor moves it: the cursor is shown within the theme's hit reach of a handle, and a press there used
-/// to be hit within the press slop only, so a press a few points inside a handle moved the comment and one just
-/// outside did nothing. Every handle of an unfilled rectangle, pressed 0 to 8 points inside and outside its centre and
-/// dragged outwards: the edges of that handle follow the pointer exactly, with no jump, or the cursor said otherwise.
-#[test]
-fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
+/// A selected unfilled rectangle, `rect` in user space, on a fresh harness: the harness, the comment's index, and its
+/// box on screen.
+fn selected_rectangle(rect: [f64; 4]) -> (Harness<'static, PdfCraftApp>, usize) {
     let mut h = harness(|_| {});
     let ctx = h.ctx.clone();
     let style = pdfcraft_engine::Style {
@@ -5926,21 +5922,48 @@ fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
         border_color: None,
         border_shape: pdfcraft_engine::BorderShape::Rectangle,
     };
-    let shape = pdfcraft_engine::Shape::Rectangle { rect: [100.0, 60.0, 180.0, 120.0] };
+    let shape = pdfcraft_engine::Shape::Rectangle { rect };
     let comment = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() };
     assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(comment)));
     h.run_steps(4);
     let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    (h, index)
+}
+
+/// Presses at `press` on the selected comment `index` and drags by `d`: the cursor shown over `press` before, and how
+/// far each edge of the comment's box moved (left, bottom, right, top; user space). Undone after.
+fn press_and_drag(h: &mut Harness<'static, PdfCraftApp>, index: usize, press: Pos2, d: egui::Vec2) -> (egui::CursorIcon, [f32; 4]) {
     let rect = |h: &Harness<'static, PdfCraftApp>| comments(h).into_iter().find(|a| a.index == index).unwrap().rect;
-    let r0 = rect(&h);
-    let (top_left, bottom_right) = (at(&h, r0[0], r0[3]), at(&h, r0[2], r0[1]));
-    // Screen points per page point.
-    let scale = (bottom_right.x - top_left.x) / (r0[2] - r0[0]);
-    let mid = top_left.lerp(bottom_right, 0.5);
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    h.run_steps(2);
+    let r0 = rect(h);
+    h.hover_at(press);
+    h.run_steps(2);
+    let shown = h.output().platform_output.cursor_icon;
+    h.drag_at(press);
+    h.hover_at(press + d * 0.25);
+    h.run_steps(1);
+    for step in 2..=6 {
+        h.hover_at(press + d * (step as f32 / 6.0));
+        h.run_steps(1);
+    }
+    h.drop_at(press + d);
+    h.run_steps(3);
+    let r = rect(h);
+    if r != r0 {
+        undo(h);
+        h.run_steps(3);
+    }
+    (shown, [r[0] - r0[0], r[1] - r0[1], r[2] - r0[2], r[3] - r0[3]])
+}
+
+/// The eight handles of a box on screen, `top_left` to `bottom_right`: each one's point, its side across and down (-1
+/// left or top, 1 right or bottom) and the resize cursor it shows.
+fn box_handles(top_left: Pos2, bottom_right: Pos2) -> Vec<(Pos2, egui::Vec2, egui::CursorIcon)> {
     use egui::CursorIcon as C;
-    // Each handle: its side across and down (-1 left or top, 1 right or bottom), and its cursor.
-    for (sx, sy, icon) in [
-        (-1.0f32, -1.0f32, C::ResizeNwSe),
+    let mid = top_left.lerp(bottom_right, 0.5);
+    [
+        (-1.0, -1.0, C::ResizeNwSe),
         (0.0, -1.0, C::ResizeVertical),
         (1.0, -1.0, C::ResizeNeSw),
         (1.0, 0.0, C::ResizeHorizontal),
@@ -5948,56 +5971,65 @@ fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
         (0.0, 1.0, C::ResizeVertical),
         (-1.0, 1.0, C::ResizeNeSw),
         (-1.0, 0.0, C::ResizeHorizontal),
-    ] {
-        let handle = egui::pos2(mid.x + sx * (bottom_right.x - mid.x), mid.y + sy * (bottom_right.y - mid.y));
-        let outwards = egui::vec2(sx, sy);
+    ]
+    .into_iter()
+    .map(|(sx, sy, icon)| (egui::pos2(mid.x + sx * (bottom_right.x - mid.x), mid.y + sy * (bottom_right.y - mid.y)), egui::vec2(sx, sy), icon))
+    .collect()
+}
+
+/// A press anywhere the pointer shows a selected comment's resize cursor resizes it by that handle, and anywhere it
+/// shows the move cursor moves it. The cursor shows within the theme's hit reach of a handle, while a press used to
+/// take a handle within the press slop only: a press a few points inside a handle moved the comment, and one just
+/// outside did nothing. Every handle of an unfilled rectangle, pressed from 8 points outside to 8 points inside its
+/// centre and dragged outwards: what the cursor showed is what the drag did, and a resize moves that handle's edges
+/// by the drag, with no jump.
+#[test]
+fn a_press_near_a_handle_does_what_the_cursor_there_shows() {
+    let (mut h, index) = selected_rectangle([100.0, 60.0, 180.0, 120.0]);
+    let r0 = comments(&h).into_iter().find(|a| a.index == index).unwrap().rect;
+    let (top_left, bottom_right) = (at(&h, r0[0], r0[3]), at(&h, r0[2], r0[1]));
+    // Screen points per page point.
+    let scale = (bottom_right.x - top_left.x) / (r0[2] - r0[0]);
+    for (handle, side, icon) in box_handles(top_left, bottom_right) {
         // The edges that handle moves: left, bottom, right, top (user space, y up).
-        let edges = [sx < 0.0, sy > 0.0, sx > 0.0, sy < 0.0];
+        let edges = [side.x < 0.0, side.y > 0.0, side.x > 0.0, side.y < 0.0];
         for k in -8..=8i32 {
-            h.state_mut().views[0].session.comments.select_only((0, index));
-            h.run_steps(2);
-            // k points inside the handle (towards the middle of the box), or outside it for a negative k.
-            let press = handle - outwards * k as f32;
-            h.hover_at(press);
-            h.run_steps(2);
-            let shown = h.output().platform_output.cursor_icon;
-            let d = outwards.normalized() * 24.0;
-            h.drag_at(press);
-            h.hover_at(press + d * 0.25);
-            h.run_steps(1);
-            for step in 2..=6 {
-                h.hover_at(press + d * (step as f32 / 6.0));
-                h.run_steps(1);
-            }
-            h.drop_at(press + d);
-            h.run_steps(3);
-            let r = rect(&h);
-            let moved: Vec<f32> = r.iter().zip(r0).map(|(a, b)| a - b).collect();
-            let what =
-                format!("{k} points inside the handle at ({sx}, {sy}), where the pointer showed {shown:?}: the box's edges moved by {moved:?}");
-            // The drag in page points, in user space (y up).
-            let (dx, dy) = (d.x / scale, -d.y / scale);
-            let by = [dx, dy, dx, dy];
+            let d = side.normalized() * 24.0;
+            let (shown, moved) = press_and_drag(&mut h, index, handle - side * k as f32, d);
+            let what = format!("{k} points inside the handle at {side:?}, where the pointer showed {shown:?}: the edges moved by {moved:?}");
+            let by = [d.x / scale, -d.y / scale, d.x / scale, -d.y / scale];
             if shown == icon {
-                for (n, edge) in edges.iter().enumerate() {
-                    let want = if *edge { by[n] } else { 0.0 };
-                    assert!((moved[n] - want).abs() < 0.5, "{what}; a resize by that handle moves it by {want} exactly");
+                for n in 0..4 {
+                    let want = if edges[n] { by[n] } else { 0.0 };
+                    assert!((moved[n] - want).abs() < 0.5, "{what}; a resize by that handle moves its edges with the pointer");
                 }
-            } else if shown == C::Move {
-                for (n, m) in moved.iter().enumerate() {
-                    assert!((m - by[n]).abs() < 0.5, "{what}; a move moves every edge with the pointer");
-                }
+            } else if shown == egui::CursorIcon::Move {
+                assert!((0..4).all(|n| (moved[n] - by[n]).abs() < 0.5), "{what}; a move moves every edge with the pointer");
             } else {
                 assert!(moved.iter().all(|m| m.abs() < 0.01), "{what}; nothing is taken there");
             }
-            // Where a press is a few points from a handle, the pointer shows that handle's resize, not a move.
-            if (-4..=4).contains(&k) {
-                assert_eq!(shown, icon, "{k} points inside the handle at ({sx}, {sy})");
-            }
-            if r != r0 {
-                undo(&mut h);
-                h.run_steps(3);
-            }
+        }
+    }
+}
+
+/// A small comment, whose handles crowd its box, still moves by a press in its middle, as the cursor there shows, and
+/// still resizes by a press on each handle.
+#[test]
+fn a_small_comment_moves_by_its_middle_and_resizes_by_its_handles() {
+    let (mut h, index) = selected_rectangle([100.0, 60.0, 103.0, 63.0]);
+    let r0 = comments(&h).into_iter().find(|a| a.index == index).unwrap().rect;
+    let (top_left, bottom_right) = (at(&h, r0[0], r0[3]), at(&h, r0[2], r0[1]));
+    let d = egui::vec2(30.0, 20.0);
+    let (shown, moved) = press_and_drag(&mut h, index, top_left.lerp(bottom_right, 0.5), d);
+    assert_eq!(shown, egui::CursorIcon::Move, "the middle of a small box shows the move cursor");
+    let whole = (moved[0] - moved[2]).abs() < 0.5 && (moved[1] - moved[3]).abs() < 0.5 && moved[0].abs() > 1.0;
+    assert!(whole, "a press in its middle moves it whole: {moved:?}");
+    for (handle, side, icon) in box_handles(top_left, bottom_right) {
+        let (shown, moved) = press_and_drag(&mut h, index, handle, side.normalized() * 24.0);
+        assert_eq!(shown, icon, "on the handle at {side:?}");
+        let edges = [side.x < 0.0, side.y > 0.0, side.x > 0.0, side.y < 0.0];
+        for n in 0..4 {
+            assert_eq!(moved[n].abs() > 0.5, edges[n], "a press on the handle at {side:?} moves that handle's edges only: {moved:?}");
         }
     }
 }
