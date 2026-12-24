@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! What a hidden layer's marked block leaves behind (ISO 32000-1 §8.11.3.1): hidden content is
 //! not drawn, but its graphics-state, clipping and text-position changes still apply after `EMC`.
 //!
