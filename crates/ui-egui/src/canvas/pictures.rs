@@ -254,8 +254,8 @@ impl PageSource for DocPages<'_> {
 
     fn page_size(&self, page: usize) -> Size {
         let Some(p) = self.info.and_then(|i| i.pages.get(page)) else { return Size::ZERO };
-        let (w, h) = (f64::from(p.width), f64::from(p.height));
-        if self.rotation % 180 == 90 { Size::new(h, w) } else { Size::new(w, h) }
+        let (w, h) = turned_size(f64::from(p.width), f64::from(p.height), self.rotation);
+        Size::new(w, h)
     }
 
     fn page_label(&self, page: usize) -> String {
@@ -281,6 +281,11 @@ impl ThumbSource<PrintPage> for DocPages<'_> {
     fn render(&self, key: &PrintPage, request: &ThumbRequest) -> ThumbRender {
         self.render_page(key.page, request, Some(key.grayscale))
     }
+}
+
+/// The size of a `width` x `height` page once it is turned `rotation` degrees: a quarter turn swaps the sides.
+fn turned_size(width: f64, height: f64, rotation: u16) -> (f64, f64) {
+    if rotation % 180 == 90 { (height, width) } else { (width, height) }
 }
 
 /// The part of the unturned page that shows as `region` (fractions) once the page is turned `rotation` degrees
@@ -345,6 +350,25 @@ mod tests {
             }
         }
         panic!("the pictures never settled");
+    }
+
+    /// The view rotation reaches the Pages panel's thumbnails: a quarter turn swaps a page's sides, a half turn keeps
+    /// them, and the picture is a new revision so a stale one is not shown.
+    #[test]
+    fn rotated_thumbnails_swap_the_page_sides_on_a_quarter_turn() {
+        assert_eq!(turned_size(200.0, 300.0, 0), (200.0, 300.0));
+        assert_eq!(turned_size(200.0, 300.0, 90), (300.0, 200.0));
+        assert_eq!(turned_size(200.0, 300.0, 180), (200.0, 300.0));
+        assert_eq!(turned_size(200.0, 300.0, 270), (300.0, 200.0));
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 1).expect("a blank page");
+        let id = session.open_new("a.pdf", blank).expect("document");
+        let plain = DocPages::new(&session, id);
+        let turned = DocPages::new(&session, id).rotated(90);
+        let (before, after) = (plain.page_size(0), turned.page_size(0));
+        assert_eq!((after.width, after.height), (before.height, before.width));
+        let request = ThumbRequest::for_cell(96.0, 1.0);
+        assert_ne!(plain.revision(&0usize, &request), turned.revision(&0usize, &request));
     }
 
     #[test]

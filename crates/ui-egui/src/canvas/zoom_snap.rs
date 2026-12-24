@@ -1,7 +1,7 @@
 //! View ▸ Zoom ▸ Dynamic Zoom (drag to zoom continuously), Edit ▸ Take a Snapshot (drag a
 //! rectangle to copy that area as an image) and Fit Visible.
 
-use craft::behavior::canvas::zoom::ZoomLadder;
+use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon};
 use craft::host::PickRequest;
@@ -233,7 +233,7 @@ impl CanvasTool for DynamicZoomPass<'_> {
             return;
         }
         let dir = if pointer.mods.alt { -1 } else { 1 };
-        let next = ZoomLadder::step_in_range(press.zoom0, dir, ZOOM_RANGE);
+        let next = ZoomScheme::PHOTOSHOP.step_in_range(press.zoom0, dir, ZOOM_RANGE);
         if next.is_finite() && (next / press.zoom0 - 1.0).abs() > 1e-9 {
             self.tool.pending = Some(DynamicZoomStep { zoom: next, anchor: press.page_anchor });
         }
