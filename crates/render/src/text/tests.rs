@@ -4517,6 +4517,21 @@ fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
     let out_of_order =
         vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("b", 6.0, 10.0, 12.0), g("d", 18.0, 10.0, 24.0), g("c", 12.0, 10.0, 18.0)];
     assert_eq!(text(out_of_order), "a bcd");
+    // The same when the letter drawn out of order is the word's first.
+    let first_out =
+        vec![g(" ", 17.0, 10.0, 20.0), g("b", 6.0, 10.0, 12.0), g("c", 12.0, 10.0, 18.0), g("d", 18.0, 10.0, 24.0), g("a", 0.0, 10.0, 6.0)];
+    assert_eq!(text(first_out), "abc d");
+    // A space drawn after a word ends it: the next word, close behind and drawn out of order, is not part of it.
+    let next_out = vec![
+        g(" ", 5.0, 10.0, 8.0),
+        g("A", 0.0, 10.0, 6.0),
+        g("g", 6.0, 10.0, 12.0),
+        g("e", 12.0, 10.0, 18.0),
+        g(" ", 18.0, 10.0, 19.0),
+        g("1", 25.0, 10.0, 31.0),
+        g("3", 19.0, 10.0, 25.0),
+    ];
+    assert_eq!(text(next_out), " Age 31");
     let marked = vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("\u{301}", 8.0, 10.0, 13.0), g("b", 6.0, 10.0, 12.0)];
     let marked = text(marked);
     assert!(marked.contains("a\u{301}"), "{marked:?}");
