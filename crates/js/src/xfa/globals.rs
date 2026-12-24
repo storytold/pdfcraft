@@ -181,6 +181,33 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
     resolver(ctx, current, many)
 }
 
+/// Assemble the read-only configuration from leaves to root. A parent path
+/// precedes all its descendants in the sorted map.
+fn configuration(ctx: &mut Context, doc: &XfaDoc) -> JsValue {
+    fn value(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        this.to_object(ctx)?.get(js_string!("value"), ctx)
+    }
+    let mut children = std::collections::HashMap::<&str, Vec<(&str, JsValue)>>::new();
+    for (path, text) in doc.config.iter().rev() {
+        let (parent, name) = path.rsplit_once('.').unwrap_or(("", path));
+        let mut node = ObjectInitializer::new(ctx);
+        node.property(js_string!("className"), s(name), Attribute::READONLY).property(js_string!("value"), s(text), Attribute::READONLY).function(
+            NativeFunction::from_fn_ptr(value),
+            js_string!("toString"),
+            0,
+        );
+        for (key, child) in children.remove(path.as_str()).unwrap_or_default() {
+            node.property(JsString::from(key), child, Attribute::READONLY);
+        }
+        children.entry(parent).or_default().push((name, node.build().into()));
+    }
+    let mut root = ObjectInitializer::new(ctx);
+    for (key, child) in children.remove("").unwrap_or_default() {
+        root.property(JsString::from(key), child, Attribute::READONLY);
+    }
+    root.build().into()
+}
+
 /// The bare `event`'s `name` and `type` for an XFA `activity`. The activities that are field
 /// events in the public JavaScript API reference for PDF forms take that field event's name and
 /// the type `Field`: a click is `Mouse Up`, a change `Keystroke` and an exit `Blur` (all three
@@ -297,6 +324,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let (name, kind) = field_event(event.script_name());
     let acrobat_ev = event_object(ctx, name, kind, acrobat_doc.into());
     let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
+    let config = configuration(ctx, doc);
+    ctx.register_global_property(js_string!("$config"), config.clone(), Attribute::READONLY)?;
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;
     let resolve_many = xfa_resolve(ctx, true)?;
@@ -307,6 +336,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("event"), ev.clone(), rw)
         .property(js_string!("datasets"), datasets, rw)
         .property(js_string!("record"), form.clone(), rw)
+        .property(js_string!("config"), config, Attribute::READONLY)
         .property(js_string!("template"), template, rw)
         .property(js_string!("resolveNode"), resolve_one, rw)
         .property(js_string!("resolveNodes"), resolve_many, rw)
@@ -370,6 +400,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // is reached as `this.parent.Date` or by resolveNode.
     const RESERVED: &[&str] = &[
         "xfa",
+        "$config",
         "event",
         "app",
         "console",
