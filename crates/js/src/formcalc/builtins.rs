@@ -375,6 +375,9 @@ impl Interp<'_> {
     }
 
     fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
+        // Date2Num must read the same default picture that Num2Date and DateFmt supply.
+        const DEFAULT_DATE_PICTURE: &str = "MMM D, YYYY";
+
         // The conversion functions have a required input, with optional picture and locale
         // arguments. Omission selects defaults; an explicitly supplied null stays null. Read
         // each supported argument exactly once, in order, even if an earlier one was null.
@@ -416,14 +419,14 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pic = string(1).unwrap_or_else(|| "YYYY-MM-DD".into());
+                    let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
                     parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
                 let days = number(0);
-                let pic = string(1).unwrap_or_else(|| "MMM D, YYYY".into());
+                let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
                 if !days.is_finite() || days.abs() >= MAX_DAYS {
                     return Ok(Some(Val::Null));
                 }
@@ -435,10 +438,9 @@ impl Interp<'_> {
                 Val::Str(
                     match style as i32 {
                         1 => "M/D/YY",
-                        2 => "MMM D, YYYY",
                         3 => "MMMM D, YYYY",
                         4 => "EEEE, MMMM D, YYYY",
-                        _ => "MMM D, YYYY",
+                        _ => DEFAULT_DATE_PICTURE,
                     }
                     .into(),
                 )
