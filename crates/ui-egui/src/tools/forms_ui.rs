@@ -19,7 +19,7 @@ use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft::ui::style::{Corners, DataColor, SurfaceKind};
 use egui::{Color32, CornerRadius, Pos2, Rect, vec2};
 use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
+use pdfcraft_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget, field_flags, form_appearance, joined_form_fields};
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -351,18 +351,24 @@ fn select_edit(f: &FormField, wi: usize) -> Option<Edit> {
     selectable.then(|| Edit::SetFieldValue { name: f.name.clone(), value: FieldValue::Widget(wi) })
 }
 
-/// What clicking widget `wi` of a check box or radio button does.
-fn toggle_edit(f: &FormField, wi: usize) -> Option<Edit> {
+/// What clicking widget `wi` of a check box or radio button of `form` does.
+fn toggle_edit(form: &[FormField], f: &FormField, wi: usize) -> Option<Edit> {
     let w = f.widgets.get(wi)?;
     let value = match f.kind {
         // A check box's kids can have different on states (ISO 32000-2 §12.7.5.2.3, Table 230):
         // clicking one that is off turns on its state (it, and any kid sharing that state, on;
-        // the others off); clicking one that is on turns the field off.
-        FormFieldKind::CheckBox => match &w.on_state {
-            Some(s) if !f.widget_on(wi) => FieldValue::Text(s.clone()),
-            Some(_) => FieldValue::Check(false),
-            None => FieldValue::Check(f.value.is_empty()),
-        },
+        // the others off); clicking one that is on turns the field off. Boxes that are fields of
+        // their own sharing a name do the same.
+        FormFieldKind::CheckBox => {
+            let named = joined_form_fields(form.iter().filter(|x| x.kind == f.kind && x.name == f.name));
+            let boxes = named.first()?;
+            let i = boxes.widgets.iter().position(|b| b.obj == w.obj)?;
+            match boxes.widgets.get(i).and_then(|b| b.on_state.as_ref()) {
+                Some(s) if !boxes.widget_on(i) => FieldValue::Text(s.clone()),
+                Some(_) => FieldValue::Check(false),
+                None => FieldValue::Check(boxes.value.is_empty()),
+            }
+        }
         // Clicking the selected button again turns it off unless the group forbids it
         // (NoToggleToOff, Table 229).
         FormFieldKind::Radio if f.widget_on(wi) => {
@@ -595,7 +601,7 @@ fn clicked(
             session.forms.refocus = true;
             // The toggle goes after the edit for any text the click committed, in one batch: if that text is
             // refused, its field reopens and the toggle is dropped with it.
-            let toggle = toggle_edit(f, wi);
+            let toggle = toggle_edit(form, f, wi);
             session.pending_edit = match (session.pending_edit.take(), toggle) {
                 (Some(first), Some(toggle)) => Some(Edit::Batch { label: "Edit field".into(), edits: vec![first, toggle] }),
                 (first, toggle) => first.or(toggle),
@@ -709,7 +715,7 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
         }
         Intent::Activate | Intent::Space if !read_only => match f.kind {
             FormFieldKind::Radio => select_edit(f, widget),
-            FormFieldKind::CheckBox => toggle_edit(f, widget),
+            FormFieldKind::CheckBox => toggle_edit(form, f, widget),
             _ => None,
         },
         Intent::Move(NavMove::PageUp | NavMove::PageDown | NavMove::Start | NavMove::End, _) => {

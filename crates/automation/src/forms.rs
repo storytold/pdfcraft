@@ -2,7 +2,7 @@
 //! prepare a form (add fields one at a time or as a table, change and delete them).
 
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, NOTATION_NOT_STORABLE, Validate, notation_storable};
-use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags};
+use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags, joined_form_fields};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};
@@ -208,6 +208,36 @@ fn kind_name(k: FormFieldKind) -> &'static str {
     }
 }
 
+/// The options `form_fill` takes to tick each widget of a check box whose widgets have different on
+/// states (ISO 32000-2 §12.7.5.2.3), and the one ticked. One option per distinct on state: widgets
+/// sharing a state tick together (EXAMPLE 2), so their `/Opt` exports are not separate choices.
+/// Exports name the options unless two states share one (Table 230 allows it) or an export would
+/// tick another state (form_fill reads a name as an on state first); then the states do.
+fn check_box_options(f: &FormField) -> Option<(Vec<&str>, Option<&str>)> {
+    let mut states: Vec<(&str, &str)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut exported_by = std::collections::HashMap::new();
+    for (i, w) in f.widgets.iter().enumerate() {
+        let (Some(state), Some(export)) = (w.on_state.as_deref(), f.export_of(i)) else { continue };
+        exported_by.entry(export).or_insert(state);
+        if seen.insert(state) {
+            states.push((state, export));
+        }
+    }
+    if states.len() < 2 {
+        return None;
+    }
+    let names_state = |state: &str, export: &str| if seen.contains(export) { export == state } else { exported_by.get(export) == Some(&state) };
+    let by_export = states.iter().all(|(state, export)| names_state(state, export));
+    // The ticked widget is the one whose `/AS` is its on state: §12.7.5.2.3 makes `/AS` decide
+    // where it and `/V` differ.
+    let on = (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.as_deref());
+    let checked = states.iter().position(|(state, _)| on == Some(*state));
+    let options: Vec<&str> = states.into_iter().map(|(state, export)| if by_export { export } else { state }).collect();
+    let checked = checked.and_then(|i| options.get(i).copied());
+    Some((options, checked))
+}
+
 /// A JSON number as the radio option it names: its integer spelling when it is a whole number
 /// (`1`, `1.0` and `1e0` are all `1`; `-0` is `0`), otherwise JSON's own spelling (`1.5`), which
 /// names only an option exported as exactly that text. A whole number at or past 2^53, where a
@@ -295,10 +325,16 @@ impl Automation {
 
     pub(crate) fn form_fields(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
+        let joined = joined_form_fields(doc.form.iter());
+        // By name: check boxes sharing one are one field.
+        let check_boxes: std::collections::HashMap<&str, _> =
+            joined.iter().filter(|f| f.kind == FormFieldKind::CheckBox).map(|f| (f.name.as_str(), (f, check_box_options(f)))).collect();
         let out: Vec<Value> = doc
             .form
             .iter()
             .map(|f| {
+                let (boxes, listed) = check_boxes.get(f.name.as_str()).map(|(b, listed)| (*b, listed.as_ref())).unzip();
+                let listed = listed.flatten();
                 let w = f.widgets.first();
                 let rect = w.and_then(|w| {
                     let p = doc.info.pages.get(w.page?)?;
@@ -310,7 +346,7 @@ impl Automation {
                     "field_id": pdfcraft_engine::js::field_object_id(f.obj),
                     "type": kind_name(f.kind),
                     "value": match f.kind {
-                        FormFieldKind::CheckBox => json!(!f.value.is_empty()),
+                        FormFieldKind::CheckBox => json!(boxes.is_some_and(|b| !b.value.is_empty())),
                         FormFieldKind::List if f.has(field_flags::MULTI_SELECT) => json!(f.value),
                         FormFieldKind::Radio => json!(f.value.first().map(|v| f.export_for_state(v))),
                         _ => json!(f.value.first()),
@@ -367,28 +403,13 @@ impl Automation {
                             json!((0..f.widgets.len()).filter(|&i| f.widget_on(i)).map(|i| i.saturating_add(1)).collect::<Vec<_>>()),
                         );
                     }
-                    // A check box whose kids have different on states (ISO 32000-2 §12.7.5.2.3):
-                    // which one is ticked, and the names form_fill takes to tick each. One option
-                    // per distinct on state: kids sharing a state tick together (EXAMPLE 2), so
-                    // their `/Opt` exports are not separate choices. Exports name the options
-                    // unless two states share one (Table 230 allows it) or an export would tick
-                    // another state (form_fill reads a name as an on state first); then the
-                    // states do.
                     FormFieldKind::CheckBox => {
-                        let mut seen = std::collections::HashSet::new();
-                        let states: Vec<&str> = f.widgets.iter().filter_map(|w| w.on_state.as_deref()).filter(|s| seen.insert(*s)).collect();
-                        if states.len() > 1 {
-                            let mut exports = std::collections::HashSet::new();
-                            let by_export = states.iter().all(|s| {
-                                let e = f.export_for_state(s);
-                                exports.insert(e) && f.state_for(e) == Some(*s)
-                            });
-                            let name = |s: &str| if by_export { f.export_for_state(s).to_owned() } else { s.to_owned() };
-                            // The ticked kid is the one whose `/AS` is its on state: §12.7.5.2.3
-                            // makes `/AS` decide where it and `/V` differ.
-                            let on = (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.as_deref());
-                            o.insert("options".into(), json!(states.iter().map(|s| name(s)).collect::<Vec<_>>()));
-                            o.insert("checked".into(), json!(on.map(name)));
+                        if let Some((options, checked)) = listed {
+                            // Once for the check boxes sharing a name, with the first of them.
+                            if boxes.is_some_and(|b| b.obj == f.obj) {
+                                o.insert("options".into(), json!(options));
+                            }
+                            o.insert("checked".into(), json!(checked));
                         }
                     }
                     FormFieldKind::Combo | FormFieldKind::List => {
@@ -425,9 +446,10 @@ impl Automation {
         if values.is_empty() {
             return Err(ToolError::InvalidArgs("values is empty".into()));
         }
+        let joined = joined_form_fields(doc.form.iter());
         let mut edits = Vec::new();
         for (name, v) in values {
-            let f = doc.form.iter().find(|f| &f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
+            let f = joined.iter().find(|f| &f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
             edits.push(Edit::SetFieldValue { name: name.clone(), value: value_for(f, v)? });
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Fill in form".into(), edits } };
