@@ -1185,6 +1185,33 @@ fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
 /// XObjects (Export to Word, HTML and RTF). Read-only: indexes into this list are not
 /// [`page_images`] indexes, so they can't be passed to [`change_image`].
 pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    Ok(reading_images_checked(doc, page)?.images)
+}
+
+/// A page's image inventory, with an independent indication of incomplete form traversal.
+#[derive(Default)]
+pub struct ReadingImages {
+    /// Images as the legacy reader returns them.
+    pub images: Vec<PageImage>,
+    /// A form traversal limit left some content unread.
+    pub truncated: bool,
+}
+
+/// Like [`reading_images`], but also reports forms that the existing traversal budget left unread.
+pub fn reading_images_checked(doc: &Document, page: usize) -> Result<ReadingImages, EditError> {
+    reading_images_with_budget(doc, page, crate::text::FormBudget::new)
+}
+
+#[cfg(test)]
+pub(crate) fn reading_images_at_form_limit(doc: &Document, page: usize) -> Result<ReadingImages, EditError> {
+    reading_images_with_budget(doc, page, crate::text::FormBudget::at_visit_limit)
+}
+
+fn reading_images_with_budget(
+    doc: &Document,
+    page: usize,
+    budget: impl FnOnce(pdfcraft_cos::DecodeBudget) -> crate::text::FormBudget,
+) -> Result<ReadingImages, EditError> {
     /// The CTM and `q` stack carry from one page stream to the next (§7.8.2); a form starts
     /// its own.
     /// The forms being read (cycle guard) and how many were entered (the page's budget).
@@ -1280,9 +1307,9 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
+    let mut forms = Forms { path: Vec::new(), budget: budget(decode) };
     walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
-    Ok(out)
+    Ok(ReadingImages { images: out, truncated: forms.budget.truncated })
 }
 
 /// The four stacking order arrangements.

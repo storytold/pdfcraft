@@ -14305,6 +14305,38 @@ fn repeated_content_references_share_one_decode_budget() {
 }
 
 #[test]
+fn checked_image_read_retains_its_independent_form_truncation() {
+    // One ordinary form with a single image. Inject only the already-spent visit allowance.
+    let doc = page_with(|doc| {
+        let image = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Image")),
+            (b"Width".to_vec(), Object::Int(1)),
+            (b"Height".to_vec(), Object::Int(1)),
+            (b"ColorSpace".to_vec(), Object::name("DeviceGray")),
+            (b"BitsPerComponent".to_vec(), Object::Int(8)),
+        ]);
+        let image = doc.add(Stream::from_raw(image, vec![0]));
+        let resources =
+            |name: &[u8], object| Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(name.to_vec(), Object::Ref(object))])))]);
+        let form = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"BBox".to_vec(), Object::Array([0, 0, 100, 100].map(Object::from).to_vec())),
+            (b"Resources".to_vec(), Object::Dict(resources(b"Im", image))),
+        ]);
+        let form = doc.add(Stream::flate(form, b"q 20 0 0 20 10 10 cm /Im Do Q"));
+        let page = doc.add(Stream::flate(Dict::new(), b"/F Do"));
+        (Object::Ref(page), resources(b"F", form))
+    });
+    let complete = images::reading_images_checked(&doc, 0).unwrap();
+    assert_eq!(complete.images.len(), 1);
+    assert!(!complete.truncated);
+    assert_eq!(images::reading_images(&doc, 0).unwrap(), complete.images);
+    let refused = images::reading_images_at_form_limit(&doc, 0).unwrap();
+    assert!(refused.images.is_empty());
+    assert!(refused.truncated);
+}
+
+#[test]
 fn reading_images_stops_at_the_page_record_limit() {
     // 20 draws of a form drawing a form 20 times that draws an image 20 times: 8,000 images
     // per level-two form, 160,000 in all, from a few hundred bytes.

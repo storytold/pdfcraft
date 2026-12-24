@@ -412,8 +412,8 @@ pub struct ReadingBlocks {
     /// The page draws forms nested deeper than [`MAX_FORM_DEPTH`], more of them than
     /// [`MAX_FORM_VISITS`], or forms that run past what the page's content left of its decode
     /// budget. Reading leaves those forms out to stay bounded on hostile files, so their text
-    /// is missing from `blocks`; [`crate::reading_images`] walks the same forms and misses
-    /// their images too.
+    /// is missing from `blocks`. [`crate::reading_images_checked`] separately reports its
+    /// own image traversal limits; the text and image walks need not visit the same forms.
     pub truncated: bool,
 }
 

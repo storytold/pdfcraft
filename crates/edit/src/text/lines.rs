@@ -764,6 +764,12 @@ impl FormBudget {
     pub(crate) fn new(decode: DecodeBudget) -> Self {
         Self { visits: 0, decode, truncated: false }
     }
+
+    /// Inject an already-spent visit allowance in tests without constructing a large PDF.
+    #[cfg(test)]
+    pub(crate) fn at_visit_limit(decode: DecodeBudget) -> Self {
+        Self { visits: MAX_FORM_VISITS, decode, truncated: false }
+    }
 }
 
 /// A form XObject a page draws: its object, content, resources, its matrix composed with the
