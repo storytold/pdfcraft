@@ -43,6 +43,15 @@ pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>) -> Option<Bo
     Some(Box::new(guard))
 }
 
+/// An immediate viewport does not refresh its minimized flag until its parent
+/// draws it. The active window belongs to this UI thread, unlike the global
+/// foreground window, which could be in an unrelated application.
+pub(super) fn restored_document(title: &str) -> bool {
+    HWND::GetActiveWindow().is_some_and(|window| {
+        window.IsWindowVisible() && !window.IsIconic() && !title.is_empty() && window.GetWindowText().is_ok_and(|text| text == title)
+    })
+}
+
 /// Removes `WS_CAPTION`/`WS_BORDER` and has Windows recalculate the frame. A no-op once they are
 /// gone, so it is cheap to call every frame.
 fn strip(hwnd: &HWND) {

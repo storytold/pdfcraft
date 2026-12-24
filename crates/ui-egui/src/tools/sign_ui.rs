@@ -578,7 +578,10 @@ impl PdfCraftApp {
             }
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
-            app.watch.known_now(doc_id, &path);
+            {
+                app.watch.known_now(doc_id, &path);
+                app.watch_changes.retain(|change| change.key != doc_id);
+            }
             let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
             let new_path = path.to_string_lossy().into_owned();
             app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;

@@ -96,6 +96,7 @@ impl Session {
         let id = DocId(self.next_id);
         let mut document = prepared.document;
         document.id = id;
+        document.source_id = id;
         // Trust or the interface language may have changed while it was prepared on another
         // thread.
         if !Arc::ptr_eq(&document.trust, &self.trust) {
@@ -385,8 +386,17 @@ impl Session {
             };
             e.cos.note_repair(line);
         }
+        if let Some(editor) = &editor
+            && !Arc::ptr_eq(editor.cos.bytes(), &bytes)
+        {
+            crate::document::sync_attachment_objects(&editor.cos, &mut info.attachments);
+        }
         Document {
             id: DocId(0),
+            source_id: DocId(0),
+            attachment_ids: Default::default(),
+            attachment_rebase: None,
+            attachment_basis: Arc::downgrade(editor.as_ref().map_or(&bytes, |editor| editor.cos.bytes())),
             name,
             path,
             bytes,

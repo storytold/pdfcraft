@@ -29,7 +29,7 @@ pub(super) fn raiser(window: &Arc<winit::window::Window>) -> Option<Box<dyn FnMu
 /// Restores the UI thread's window `target` and makes it the foreground window, or flashes its
 /// taskbar button until it is activated when Windows doesn't let it come forward. Whether the
 /// window was found.
-fn raise(target: isize) -> bool {
+pub(super) fn raise(target: isize) -> bool {
     let mut found = false;
     let _ = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |hwnd| {
         if hwnd.ptr() as isize == target {

@@ -164,7 +164,7 @@ pub struct DocView {
     pub id: DocId,
     /// The document and attached file this tab was opened from, when a form or the Attachments
     /// panel opened it: asking for that attachment again comes back to this tab.
-    pub from_attachment: Option<(DocId, String)>,
+    pub from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
     shown_boxes: crate::shown_boxes::ShownBoxes,
@@ -783,6 +783,7 @@ impl DocView {
         fresh.revisions = std::mem::take(&mut self.revisions);
         fresh.viewport = self.viewport;
         fresh.group = self.group;
+        fresh.from_attachment = self.from_attachment.take();
         fresh.pinned = self.pinned;
         // Same view key (`pane`): the page view's remembered state and the grid's press id are still this view's.
         fresh.pane = self.pane.clone();
@@ -814,6 +815,7 @@ impl DocView {
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
         v.group = self.group;
+        v.from_attachment.clone_from(&self.from_attachment);
         v.pinned = self.pinned;
         v.page_input = self.page_input.clone();
         v.notice_dismissed = self.notice_dismissed;
@@ -1318,12 +1320,21 @@ fn route_press(
 }
 
 /// Request the clipboard at a page-space menu point.
-fn request_paste_at_page(app: &PdfCraftApp, ctx: &egui::Context, index: usize, page: usize, at: [f64; 2]) {
+fn request_paste_at_page(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, page: usize, at: [f64; 2]) {
     let Some(view) = app.views.get(index) else { return };
     let Some(info) = app.session.get(view.id).and_then(|doc| doc.info.pages.get(page)) else { return };
     let Some(xf) = view.page_xform(page) else { return };
     let point = info.user_to_view(at[0] as f32, at[1] as f32);
-    craft::ui::runtime::commands::request_paste_at(ctx, xf.norm_to_screen(point[0] / xf.pw, point[1] / xf.ph));
+    let point = xf.norm_to_screen(point[0] / xf.pw, point[1] / xf.ph);
+    if app.detached_document_window {
+        // Paste now, while the page menu still owns the position. A later
+        // keyboard paste must never inherit this menu's destination.
+        if craft::ui::runtime::commands::resolve(ctx, craft::keymap::CommandRef::new(crate::menus::PASTE)).enabled {
+            app.paste_from_document_menu(ctx, index, Some(point));
+        }
+    } else {
+        craft::ui::runtime::commands::request_paste_at(ctx, point);
+    }
 }
 
 /// A right-click no part took, or the Menu key, at `at`. The page's menu is anchored on the page under it, the first
