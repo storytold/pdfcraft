@@ -142,15 +142,26 @@ pub(crate) struct Calculations {
     pub owed: bool,
     /// A script of the edit being made turned them on or off.
     pub set: bool,
+    /// Whether they were owed when the edit began: tells a debt another event left while the edit
+    /// waited from the one the edit started with ([`Self::over`]).
+    pub began_owed: bool,
 }
 
 impl Calculations {
     /// What the document holds after an edit that ended with `self`, when it holds `now`. They
     /// differ when another script turned the calculations on or off while the edit waited (a click
     /// asking a question): that stays, unless the edit set them too. What the edit changed while
-    /// they were off is then owed.
+    /// they were off is then owed. A debt another event left meanwhile (calculations cut short by
+    /// its limits) stays too, unless the edit set them; one the edit began with is the edit's to
+    /// settle.
     pub fn over(self, now: Self) -> Self {
-        if self.set || self.paused == now.paused { self } else { Calculations { owed: !now.paused, ..now } }
+        if self.set {
+            self
+        } else if self.paused == now.paused {
+            Calculations { owed: self.owed || (now.owed && !self.began_owed), ..self }
+        } else {
+            Calculations { owed: !now.paused, ..now }
+        }
     }
 }
 
@@ -1250,7 +1261,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         if let Some(on) = o.calculations_enabled {
             // Turned on by a calculation, they are running already: the ones after it follow.
             let owed = on && (ev.activity != "calculate" || self.run.calculations.owed);
-            self.run.calculations = Calculations { paused: !on, owed, set: true };
+            self.run.calculations = Calculations { paused: !on, owed, set: true, ..self.run.calculations };
             // The session's scripts read the setting it started with, as for the highlight.
             self.session = None;
         }
@@ -1288,7 +1299,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 self.set_value(&ev.som, &result);
             }
         }
-        self.run.calculations.owed |= owed && self.skipped > skipped;
+        // A pass asked for during a pause that a calculation turned them on in owes the ones it
+        // did not reach, as one that began owing them does.
+        let resumed = asked && !self.run.calculations.paused;
+        self.run.calculations.owed |= (owed || resumed) && self.skipped > skipped;
         Ok(())
     }
 
@@ -2039,6 +2053,25 @@ mod tests {
         on_focus(&mut doc, &tpl, "form[0].page1[0].more[0]", "enter", &mut run).unwrap();
         assert_eq!(total(&doc), "15");
         assert!(!run.calculations.owed, "and once is enough");
+    }
+
+    /// An edit that waited keeps a debt another event left meanwhile, and settles the one it began
+    /// with.
+    #[test]
+    fn a_waiting_edit_keeps_a_calculation_debt_left_meanwhile() {
+        let calc = |paused, owed, began_owed| Calculations { paused, owed, set: false, began_owed };
+        // Began owing nothing, another event owes them now: still owed.
+        assert!(calc(false, false, false).over(calc(false, true, false)).owed);
+        // Began owing them and ran them: settled, though the document still shows the debt.
+        assert!(!calc(false, false, true).over(calc(false, true, true)).owed);
+        // Began owing them and was cut short: still owed.
+        assert!(calc(false, true, true).over(calc(false, false, true)).owed);
+        // Nothing owed on either side.
+        assert!(!calc(false, false, false).over(calc(false, false, false)).owed);
+        // A script turned them on meanwhile: owed, as before.
+        assert!(calc(true, false, false).over(calc(false, false, false)).owed);
+        // The edit's own change stands.
+        assert!(!Calculations { set: true, ..calc(true, false, false) }.over(calc(false, true, false)).owed);
     }
 
     /// A form's copies of its property trees are its own: kept for its later snapshots, and
