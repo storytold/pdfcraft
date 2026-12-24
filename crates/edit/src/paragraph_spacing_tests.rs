@@ -101,12 +101,13 @@ fn a_new_size_scales_the_row_steps() {
 }
 
 /// A row's step is scaled by what most of the row is set in: neither a small mark that starts the row nor a large word
-/// in it changes how far down it goes.
+/// in it changes how far down it goes, nor does a colour that splits the row into shorter runs.
 #[test]
 fn a_run_of_another_size_does_not_change_its_rows_step() {
     let mark = ("/F1 5 Tf 4 Ts (a) Tj /F1 10 Tf 0 Ts (Two) Tj", "One\naTwo");
     let large_word = ("/F1 16 Tf (A) Tj /F1 10 Tf (Two) Tj", "One\nATwo");
-    for (second_row, draft) in [mark, large_word] {
+    let two_colours = ("/F1 14 Tf (Large) Tj /F1 10 Tf (then) Tj 1 0 0 rg (Two) Tj", "One\nLargethenTwo");
+    for (second_row, draft) in [mark, large_word, two_colours] {
         let source = format!("BT /F1 10 Tf 72 700 Td (One) Tj 0 -12 Td {second_row} ET");
         for size in [10.0, 20.0] {
             let mut doc = page(&source);
@@ -121,17 +122,54 @@ fn a_run_of_another_size_does_not_change_its_rows_step() {
 }
 
 /// A row that wraps at its new size goes as far down as the source's rows do at that size, read off the rows or,
-/// for a paragraph of one row, off its leading (`TL`).
+/// for a paragraph of one row, off its leading (`TL`), or without one 1.2 times the size.
 #[test]
 fn a_row_wrapped_by_a_new_size_takes_the_scaled_step() {
     let two_rows = ("BT /F1 10 Tf 72 700 Td (One two three four five) Tj 0 -12 Td (six seven) Tj ET", "One two three four five\nsix seven");
     let one_row = ("BT /F1 10 Tf 12 TL 72 700 Td (One two three four five) Tj ET", "One two three four five");
-    for (source, draft) in [two_rows, one_row] {
-        let mut doc = page(source);
-        let style = text::BlockStyle { width: Some(120.0), ..sized(draft, 20.0, false) };
-        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
-        let s = steps(&doc);
-        assert!(s.len() > 1 && s.iter().all(|step| (step - 24.0).abs() < 0.5), "{draft:?}: {s:?}");
+    let large_word = ("BT /F1 16 Tf 72 700 Td (One ) Tj /F1 10 Tf (two three four five) Tj ET", "One two three four five");
+    for (source, draft) in [two_rows, one_row, large_word] {
+        for as_range in [false, true] {
+            let mut doc = page(source);
+            let style = text::BlockStyle { width: Some(120.0), ..sized(draft, 20.0, as_range) };
+            text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+            // Runs of one row are 0 apart.
+            let s: Vec<f64> = steps(&doc).into_iter().filter(|step| *step > 0.5).collect();
+            assert!(s.len() > 1 && s.iter().all(|step| (step - 24.0).abs() < 0.5), "{source:?}, as a range {as_range}: {s:?}");
+        }
+    }
+}
+
+/// A row resized first and wrapped by a later width takes the step it takes when both are chosen at once. The
+/// leading saved for that is the paragraph's alone: text after it that moves down by `TL` stays where it was.
+#[test]
+fn a_new_size_is_kept_for_a_later_wrap_and_moves_no_text_after_it() {
+    let draft = "One two three four five";
+    for next_row in ["T* (Next) Tj", "(Next) '", "0 0 (Next) \""] {
+        for before in ["", "(Before) Tj 0 -100 Td "] {
+            let source = format!("BT /F1 10 Tf 12 TL 72 700 Td {before}({draft}) Tj /F1 30 Tf T* T* T* T* T* T* T* {next_row} ET");
+            let next = |doc: &Document| {
+                let lines = text::text_lines(doc, 0).unwrap();
+                lines.iter().find(|line| line.text == "Next").map(|line| line.baseline()).unwrap()
+            };
+            for as_range in [false, true] {
+                for (line_spacing, step) in [(None, 24.0), (Some(1.5), 30.0)] {
+                    let mut doc = page(&source);
+                    let place = next(&doc);
+                    let block = usize::from(!before.is_empty());
+                    let style = text::BlockStyle { line_spacing, ..sized(draft, 20.0, as_range) };
+                    text::rewrite_block(&mut doc, 0, block, Some(draft), &style).unwrap();
+                    doc = reopen(&doc);
+                    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == draft).unwrap();
+                    text::rewrite_block(&mut doc, 0, block, None, &text::BlockStyle { width: Some(120.0), ..Default::default() }).unwrap();
+                    doc = reopen(&doc);
+                    let name = format!("{next_row} after {before:?}, as a range {as_range}, spacing {line_spacing:?}");
+                    let rows: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().filter(|l| l.size == 20.0).map(|l| l.baseline()[1]).collect();
+                    assert!(rows.len() > 1 && rows.windows(2).all(|w| (w[0] - w[1] - step).abs() < 0.5), "{name}: {rows:?}");
+                    assert_eq!(next(&doc), place, "{name}");
+                }
+            }
+        }
     }
 }
 
@@ -146,6 +184,17 @@ fn a_line_spacing_is_a_multiple_of_the_new_size() {
         let s = steps(&doc);
         assert!(close(&s, &[22.0, 22.0]), "as a range {as_range}: {s:?}");
     }
+}
+
+/// A chosen line spacing replaces the row step alone: the 4 pt more that a row already had above it stays 4 pt.
+#[test]
+fn a_line_spacing_with_a_new_size_keeps_the_gap_between_paragraphs() {
+    let mut doc = page("BT /F1 10 Tf 72 700 Td (One) Tj 0 -12 Td (Two) Tj 0 -16 Td (Three) Tj 0 -12 Td (Four) Tj ET");
+    let family = Some((Family::Times, false, false));
+    let style = text::BlockStyle { size: Some(20.0), line_spacing: Some(1.1), family, ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("One\nTwo\nThree\nFour"), &style).unwrap();
+    let s = steps(&doc);
+    assert!(close(&s, &[22.0, 26.0, 22.0]), "{s:?}");
 }
 
 /// Rows of 10 pt text at baselines 700, 688, 672 and 660: a 12 pt row step, and a 4 pt gap

@@ -1456,11 +1456,12 @@ impl<'a> RowSpacing<'a> {
         self.block.rows.get(row).and_then(|r| r.first()).and_then(|i| self.lines.get(*i))
     }
 
-    /// How much a chosen size grows the text of source row `row`, and so the step down to it. Its longest run
-    /// counts, not a small raised mark that starts it or one large word in it.
+    /// How much a chosen size grows the text of source row `row`, and so the step down to it. The size most of its
+    /// characters have counts, not that of a small raised mark that starts it or of one large word in it.
     fn growth(&self, row: usize) -> f64 {
-        let runs = self.block.rows.get(row).into_iter().flatten().filter_map(|i| self.lines.get(*i));
-        let source = self.block.phrase_size().or(runs.max_by_key(|run| run.text.chars().count()).map(|run| run.size));
+        let runs: Vec<_> = self.block.rows.get(row).into_iter().flatten().filter_map(|i| self.lines.get(*i)).collect();
+        let characters = |size: f64| runs.iter().filter(|run| (run.size - size).abs() < 0.01).map(|run| run.text.chars().count()).sum::<usize>();
+        let source = self.block.phrase_size().or_else(|| runs.iter().map(|run| run.size).max_by_key(|size| characters(*size)));
         self.size.zip(source.filter(|source| *source > 0.0)).map_or(1.0, |(size, source)| size / source)
     }
 
@@ -2182,7 +2183,15 @@ pub(crate) fn rewrite_styled_block(
         .unwrap_or(first.size * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
     let size = spacing.size;
-    let leading = source_leading * spacing.growth(block.rows.len().saturating_sub(1));
+    let leading = match size {
+        // One row has no step to scale. Broken by hand it goes 1.5 times the size down, as it does at its own size;
+        // wrapped it goes down by its leading (`TL`) or 1.2 times the size, as `line_lead` does.
+        Some(size) if block.rows.len() == 1 && draft.contains(row_break) => size * 1.5,
+        Some(_) if block.rows.len() == 1 && first.origin.state.leading > 0.0 => first.wrap_leading() * spacing.growth(0),
+        Some(size) if block.rows.len() == 1 => size * 1.2,
+        _ => source_leading * spacing.growth(block.rows.len().saturating_sub(1)),
+    };
+    let sized_step = size.map(|size| row_step(style, size, leading));
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let largest = block
@@ -2242,6 +2251,10 @@ pub(crate) fn rewrite_styled_block(
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;
             let mut state = source.origin.state.clone();
             state.font = Some((item.2.clone(), size_of(source, item.1)));
+            // Saved with the new size, for a later edit that wraps the row.
+            if let Some(step) = sized_step.filter(|_| state.leading > 0.0) {
+                state.leading = step / source.origin.k.max(1e-6);
+            }
             if let Some(c) = overrides.get(&item.1).and_then(|r| r.char_spacing).or(style.char_spacing) {
                 state.char_spacing = c / source.origin.k.max(1e-6);
             }
@@ -2318,7 +2331,7 @@ pub(crate) fn rewrite_styled_block(
             x += segment_width;
             pos = end;
         }
-        baseline -= row_step(style, size.unwrap_or(anchor.size), leading);
+        baseline -= sized_step.unwrap_or_else(|| row_step(style, anchor.size, leading));
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
