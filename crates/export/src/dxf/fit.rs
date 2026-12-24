@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! A page subpath as the fewest DXF entities that draw it: a closed run of four circular
 //! cubics is a CIRCLE, a circular cubic an ARC, another cubic a SPLINE (or, where the version
 //! has no SPLINE, chords), and each run of straight segments one LWPOLYLINE.
