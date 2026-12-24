@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::{Document, Field, FieldKind, FormError, ObjRef, flags};
+use super::{Document, Field, FieldKind, FormError, ObjRef, Widget, flags};
 
 /// The on state of a check box without appearances: the one PdfCraft draws it with.
 pub(crate) const DEFAULT_ON: &str = "Yes";
@@ -32,6 +32,20 @@ impl JoinedField<'_> {
         !self.others.is_empty()
     }
 
+    /// Whether the widgets that are on are those the value names. One field's `/V` says so by
+    /// itself; of several, another than the first can be on beside it.
+    pub(crate) fn shows_value(&self) -> bool {
+        let state = self.value.first();
+        !self.is_joined() || self.widgets.iter().enumerate().all(|(i, w)| self.widget_on(i) == (w.on_state.as_ref() == state))
+    }
+
+    /// [`Field::export_values`], of several check boxes the one that is on: they can share an on
+    /// state and export different values.
+    pub fn export_values(&self) -> Vec<String> {
+        let on = (0..self.widgets.len()).find(|&i| self.is_joined() && self.widget_on(i)).and_then(|i| self.export_of(i));
+        on.map_or_else(|| self.field.export_values(), |export| vec![export.to_owned()])
+    }
+
     /// Give every check box field of the name the `/V` written to this one.
     pub(crate) fn share_value(&self, doc: &mut Document) -> Result<(), FormError> {
         let Some(v) = doc.get(self.obj).as_dict().and_then(|d| d.get(b"V").cloned()) else { return Ok(()) };
@@ -40,6 +54,46 @@ impl JoinedField<'_> {
         }
         Ok(())
     }
+}
+
+/// The longest default given to every box of a name: a state's name is short, and one long text
+/// copied to each of many boxes would fill the memory.
+const MAX_SHARED_DEFAULT: usize = 1024;
+
+/// Read the check boxes that share a name with one value, the state that is on, and one default. A
+/// box without appearances keeps its own value, the only sign that it is on.
+pub(crate) fn share_read_values(fields: &mut [Field]) {
+    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, f) in fields.iter().enumerate().filter(|(_, f)| f.kind == FieldKind::CheckBox) {
+        named.entry(f.name.as_str()).or_default().push(i);
+    }
+    let mut shared = Vec::new();
+    for places in named.into_values().filter(|places| places.len() > 1) {
+        let group: Vec<&Field> = places.iter().filter_map(|&i| fields.get(i)).collect();
+        let default = first_filled(&group, |f| &f.default).filter(|d| d.iter().map(String::len).sum::<usize>() <= MAX_SHARED_DEFAULT);
+        shared.push((group.iter().find_map(|f| state_on(f)), default.cloned(), places));
+    }
+    for (on, default, places) in shared {
+        for i in places {
+            let Some(f) = fields.get_mut(i) else { continue };
+            if let Some(on) = on.as_ref().filter(|_| f.widgets.iter().any(|w| w.on_state.is_some())) {
+                f.value = vec![on.clone()];
+            }
+            if let Some(default) = &default {
+                f.default.clone_from(default);
+            }
+        }
+    }
+}
+
+/// The on state of the first widget of check box `f` that is on.
+fn state_on(f: &Field) -> Option<String> {
+    (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.clone())
+}
+
+/// The first of the `values` of `group` that isn't empty.
+fn first_filled<'a>(group: &[&'a Field], values: fn(&Field) -> &Vec<String>) -> Option<&'a Vec<String>> {
+    group.iter().map(|f| values(f)).find(|v| !v.is_empty())
 }
 
 /// `fields` with the check boxes that share a name joined, each at the place of its first.
@@ -63,10 +117,9 @@ fn join<'a>(group: &[&'a Field]) -> Option<JoinedField<'a>> {
 }
 
 fn join_check_boxes(first: &Field, group: &[&Field]) -> Field {
-    let on = |f: &Field| (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.clone());
-    let filled = |values: fn(&Field) -> &Vec<String>| group.iter().map(|f| values(f)).find(|v| !v.is_empty()).cloned().unwrap_or_default();
+    let filled = |values| first_filled(group, values).cloned().unwrap_or_default();
     let mut joined = first.clone();
-    joined.value = group.iter().find_map(|f| on(f)).map_or_else(|| filled(|f| &f.value), |state| vec![state]);
+    joined.value = group.iter().find_map(|f| state_on(f)).map_or_else(|| filled(|f| &f.value), |state| vec![state]);
     joined.default = filled(|f| &f.default);
     if !group.iter().all(|f| f.read_only()) {
         joined.flags &= !flags::READ_ONLY;
@@ -77,10 +130,17 @@ fn join_check_boxes(first: &Field, group: &[&Field]) -> Field {
     } else {
         Vec::new()
     };
-    joined.widgets = group.iter().flat_map(|f| f.widgets.iter().cloned()).collect();
-    // A box without appearances gets a state of its own, not the name of the box ticked.
-    for w in &mut joined.widgets {
-        w.on_state.get_or_insert_with(|| DEFAULT_ON.into());
-    }
+    joined.widgets = group.iter().flat_map(|f| f.widgets.iter().map(|w| with_state(f, w))).collect();
     joined
+}
+
+/// Widget `w` of check box `f`. One without appearances gets a state of its own, not the name of
+/// the box ticked, and is on when the field has a value.
+fn with_state(f: &Field, w: &Widget) -> Widget {
+    let mut w = w.clone();
+    if w.on_state.is_none() {
+        w.on_state = Some(DEFAULT_ON.into());
+        w.state = Some(if f.value.is_empty() { "Off" } else { DEFAULT_ON }.into());
+    }
+    w
 }

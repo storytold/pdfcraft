@@ -8211,13 +8211,35 @@ fn check_box_fields_sharing_a_name_tick_one_at_a_time() {
     }
 }
 
-/// `/Opt` export values name their own box among check box fields sharing a name, and a radio
-/// field that shares the name too is left alone.
+/// A file can have another box than the first ticked, or two: all read as the first that is on, and
+/// a reset leaves the default's alone, also when that is the first's (#6262).
+#[test]
+fn check_box_fields_sharing_a_name_read_and_reset_as_the_box_that_is_on() {
+    let doc = same_name_boxes(&[("0", "/V /0 /AS /Off"), ("20", "/V /20 /AS /20")]);
+    assert_eq!(caps(&doc), (vec![false, true], vec!["20".into(); 2]));
+    let mut doc = same_name_boxes(&[("Owner", "/V /Owner /DV /Owner /AS /Owner"), ("Tenant", "/V /Tenant /AS /Tenant")]);
+    assert_eq!(reset(&mut doc, None).unwrap(), 1);
+    assert_eq!(caps(&doc), (vec![true, false], vec!["Owner".into(); 2]));
+    assert_eq!(reset(&mut doc, None).unwrap(), 0, "nothing left to reset");
+    // A box without appearances is on by its value.
+    let mut doc = same_name_boxes(&[("Owner", "/V /Owner /DV /Owner /AS /Owner"), ("Tenant", "/V /Yes")]);
+    doc.update_dict(ObjRef::new(7, 0), |d| drop(d.remove(b"AP"))).unwrap();
+    reset(&mut doc, None).unwrap();
+    assert_eq!(caps(&doc), (vec![true, false], vec!["Owner".into(); 2]), "without appearances");
+}
+
+/// `/Opt` export values name their own box among check box fields sharing a name, a
+/// space at the end included, and a radio field that shares the name too is left alone.
 #[test]
 fn check_box_fields_sharing_a_name_take_their_export_values() {
     let mut doc = same_name_boxes(&[("0", "/Opt [(Owner)]"), ("1", "/Opt [(Lodger)]"), ("0", "/Ff 32768 /V /0 /AS /0")]);
     set_value(&mut doc, "cap", &FieldValue::Text("Lodger".into())).unwrap();
     assert_eq!(caps(&doc), (vec![false, true, true], vec!["1".into(), "1".into(), "0".into()]));
+    let mut doc = same_name_boxes(&[("A", "/Opt [(B )]"), ("B", "/Opt [(C)]")]);
+    for (name, on) in [("B ", [true, false]), (" B", [false, true])] {
+        set_value(&mut doc, "cap", &FieldValue::Text(name.into())).unwrap();
+        assert_eq!(caps(&doc).0, on, "{name:?}");
+    }
 }
 
 /// A read-only check box follows the value of the name, but can't be picked where no box that can

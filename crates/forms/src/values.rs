@@ -530,8 +530,10 @@ fn check_box_state(f: &Field, v: &FieldValue) -> Result<Option<String>, FormErro
         // An on-state name (or `/Opt` export value) turns on the kids that have it; a
         // yes/no word also works (agents, FDF-style data).
         FieldValue::Text(t) | FieldValue::Radio(Some(t)) => {
+            // As written first: a name can end in a space.
+            let named = f.state_for(t);
             let t = t.trim();
-            if let Some(s) = f.state_for(t) {
+            if let Some(s) = named.or_else(|| f.state_for(t)) {
                 Some(s.to_owned())
             } else if t == first || ["yes", "true", "on", "1", "x", "checked"].contains(&t.to_lowercase().as_str()) {
                 Some(checked())
@@ -1031,7 +1033,7 @@ pub fn reset_with_formatting(
         // the field to nothing would lose the value it should go back to. A value it didn't decode
         // isn't known to be the default, so it is reset.
         let unread = |key: &[u8], read: &[String]| read.is_empty() && unread_stream(doc, f.obj, key);
-        if !default_value_known(doc, f) || (f.value == f.default && !unread(b"V", &f.value)) {
+        if !default_value_known(doc, f) || (f.value == f.default && joined.shows_value() && !unread(b"V", &f.value)) {
             continue;
         }
         let v = match f.kind {

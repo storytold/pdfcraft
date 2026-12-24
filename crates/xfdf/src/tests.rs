@@ -2900,6 +2900,7 @@ fn check_boxes_sharing_a_name_export_the_value_of_the_box_ticked() {
     let on = |doc: &Document| fields(doc).iter().map(|f| f.widget_on(0)).collect::<Vec<_>>();
     let mut src = form();
     set_value(&mut src, "cap", &FieldValue::Widget(1)).unwrap();
+    let appearances_of_the_first = src.get(ObjRef::new(5, 0)).as_dict().and_then(|d| d.get(b"AP").cloned()).unwrap();
     let exports = [
         export_xfdf(&src, false, true, "form.pdf").into_bytes(),
         export_fdf(&src, false, true, "form.pdf").unwrap(),
@@ -2911,6 +2912,16 @@ fn check_boxes_sharing_a_name_export_the_value_of_the_box_ticked() {
         import(&mut dst, &data).unwrap();
         assert_eq!(on(&dst), [false, true, false], "{}", String::from_utf8_lossy(&data));
     }
+    // Boxes sharing an on state, the second alone ticked in the file: its own export value.
+    for (num, on) in [(5, "Off"), (6, "0")] {
+        src.update_dict(ObjRef::new(num, 0), |d| {
+            d.set(b"AP".to_vec(), appearances_of_the_first.clone());
+            d.set(b"V".to_vec(), Object::name("0"));
+            d.set(b"AS".to_vec(), Object::name(on));
+        })
+        .unwrap();
+    }
+    assert_eq!(data_values(export_xfdf(&src, false, true, "form.pdf").as_bytes()).unwrap(), [("cap".into(), vec!["2".into()])]);
 }
 
 /// Copy: the chosen comments travel with their replies and nothing else.
