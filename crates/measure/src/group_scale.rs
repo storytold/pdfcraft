@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! A measurement group's scale and number format, and re-measuring its members with them.
 //!
 //! Stored on the group's entry in the measurement record (see [`crate::groups`]) with the shared
