@@ -7,9 +7,10 @@
 //! holds a script that could call them.
 
 use super::carry::{number_duplicates, write_name_tree};
-use super::copy::Copier;
 use super::{Document, HashMap, HashSet, Imported, ObjRef, Object, OrganizeError};
+use pdfcraft_cos::{Dict, Stream};
 use pdfcraft_forms::ScriptRoom;
+use std::borrow::Cow;
 
 /// What became of the document-level scripts of a file whose pages were copied.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,7 +22,7 @@ pub struct DocumentScripts {
     /// How many stayed behind: no copied page has a script that could call them, the file runs
     /// them only in viewers that can't show its XFA form, or the document can't take them. It may
     /// not be changed, its own script list is damaged, or with these it would hold more than the
-    /// app runs.
+    /// app runs. They also stay when one of them can't be read.
     pub left_behind: usize,
 }
 
@@ -71,18 +72,20 @@ impl ScriptMerge {
         let comes = !scripts.is_empty()
             && (src_pages.iter().collect::<HashSet<_>>().len() == crate::page_count(src)? || brought_scripts(dst, &imported.pages))
             && !runs_only_without_xfa(src);
-        if let Some(room) = self.room.filter(|_| comes).and_then(|room| room.after(src, &scripts)) {
-            self.room = Some(room);
+        // Read only once they are known to fit, which bounds how much text there is.
+        let room = self.room.filter(|_| comes).and_then(|room| room.after(src, &scripts));
+        let texts = room.and_then(|_| scripts.iter().map(|(_, action)| script_alone(src, action)).collect::<Option<Vec<_>>>());
+        if let Some(texts) = texts {
+            self.room = room;
             file.carried = scripts.len();
-            let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
             // Entries may share one action: it is copied once.
             let mut copied: HashMap<ObjRef, Object> = HashMap::new();
-            for (name, action) in scripts {
+            for ((name, action), js) in scripts.into_iter().zip(texts) {
                 let known = action.as_ref().and_then(|r| copied.get(&r).cloned());
                 let copy = match known {
                     Some(copy) => copy,
                     None => {
-                        let copy = copy_script(&mut copier, dst, &action)?;
+                        let copy = add_script(dst, js);
                         if let Some(r) = action.as_ref() {
                             copied.insert(r, copy.clone());
                         }
@@ -135,16 +138,28 @@ fn is_script(src: &Document, action: &Object) -> bool {
     typed && matches!(js, Some(Object::String(_) | Object::Stream(_)))
 }
 
-/// A copy of the script of `action`, and nothing else: actions chained after it (`/Next`) can be
-/// of any kind, launching a file included, and the app runs none of them.
-fn copy_script(copier: &mut Copier<'_>, dst: &mut Document, action: &Object) -> Result<Object, OrganizeError> {
-    let action = copier.src.resolve(action);
-    let mut out = pdfcraft_cos::Dict::new();
-    out.set(b"S".to_vec(), Object::name("JavaScript"));
-    if let Some(js) = action.as_dict().and_then(|d| d.get(b"JS")) {
-        out.set(b"JS".to_vec(), copier.copy_value(dst, js, None)?);
+/// The script of `action` as a string or a stream that refers to nothing: a stream is written anew,
+/// as its dictionary can name any object of the file, parts of pages left out included. `None`
+/// when the app can't read the script, or reads it without decoding parameters given by reference.
+fn script_alone(src: &Document, action: &Object) -> Option<Object> {
+    let action = src.resolve(action);
+    match &*src.resolve(action.as_dict()?.get(b"JS")?) {
+        js @ Object::String(_) => Some(js.clone()),
+        Object::Stream(s) if !src.reads_as_stored(s) && matches!(src.decoding_view(s), Cow::Borrowed(_)) => {
+            Some(Object::Stream(Stream::flate(Dict::new(), &s.decoded().ok()?)))
+        }
+        _ => None,
     }
-    Ok(Object::Ref(dst.add(out)))
+}
+
+/// An action that runs `js` in `dst`, and nothing else: actions chained after the original
+/// (`/Next`) can be of any kind, launching a file included, and the app runs none of them.
+fn add_script(dst: &mut Document, js: Object) -> Object {
+    let js = if matches!(js, Object::Stream(_)) { Object::Ref(dst.add(js)) } else { js };
+    let mut out = Dict::new();
+    out.set(b"S".to_vec(), Object::name("JavaScript"));
+    out.set(b"JS".to_vec(), js);
+    Object::Ref(dst.add(out))
 }
 
 /// Whether `src` is an XFA form that PdfCraft lays out: one it has, or would on opening it. The

@@ -442,6 +442,7 @@ impl Session {
     }
 
     /// Combine whole files, in order, into new PDF bytes (one bookmark per file).
+    /// The files' document-level scripts can come along; [`Self::combine_unlocked_reporting`] says which.
     pub fn combine(&self, sources: &[(String, Arc<Vec<u8>>)]) -> Result<Arc<Vec<u8>>, EditError> {
         let docs = sources.iter().map(|(n, b)| open_source(n, b)).collect::<Result<Vec<_>, _>>()?;
         let named: Vec<(&str, &pdfcraft_cos::Document)> = sources.iter().map(|(n, _)| n.as_str()).zip(docs.iter()).collect();
@@ -450,6 +451,7 @@ impl Session {
     }
 
     /// Combine Files with a page range per file ("1-3, 6"; `None` or empty for all pages).
+    /// The files' document-level scripts can come along; [`Self::combine_unlocked_reporting`] says which.
     pub fn combine_ranges(&self, sources: &[CombineSource]) -> Result<Arc<Vec<u8>>, EditError> {
         self.combine_unlocked(sources, &[])
     }
@@ -461,6 +463,7 @@ impl Session {
     /// before the next item is read. So the number of sources is not limited, and one source's
     /// document is held at a time. An item's error stops the combine and is returned as it is.
     /// `Ok(None)` when there are no sources.
+    /// The files' document-level scripts can come along; [`Self::combine_each_reporting`] says which.
     pub fn combine_each<I, E>(&self, sources: I) -> Result<Option<Arc<Vec<u8>>>, E>
     where
         I: IntoIterator<Item = Result<CombineSource, E>>,
@@ -503,6 +506,7 @@ impl Session {
 
     /// [`Self::combine_ranges`] with the password each encrypted source is opened with, by
     /// position (missing or `None`: no password). The result is not encrypted.
+    /// The files' document-level scripts can come along; [`Self::combine_unlocked_reporting`] says which.
     pub fn combine_unlocked(&self, sources: &[CombineSource], passwords: &[Option<&str>]) -> Result<Arc<Vec<u8>>, EditError> {
         Ok(self.combine_unlocked_reporting(sources, passwords, pdfcraft_organize::FieldConflicts::Rename)?.bytes)
     }
@@ -558,6 +562,7 @@ impl Session {
     /// attachments come along when its runs use all of its pages (see
     /// `pdfcraft_organize::combine_grouped`). A group's later sources use its first source's bytes
     /// and password; a source without a key is a file of its own.
+    /// The files' document-level scripts can come along; [`Self::combine_grouped_reporting`] says which.
     pub fn combine_grouped(&self, sources: &[CombineSource], groups: &[u64], passwords: &[Option<&str>]) -> Result<Arc<Vec<u8>>, EditError> {
         Ok(self.combine_grouped_reporting(sources, groups, passwords, pdfcraft_organize::FieldConflicts::Rename)?.bytes)
     }

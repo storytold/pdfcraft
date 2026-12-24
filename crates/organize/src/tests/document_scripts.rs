@@ -198,6 +198,53 @@ fn an_action_that_is_something_else_too_is_read_as_one() {
     assert_eq!([listed.carried, annotation.carried], [1, 1]);
 }
 
+/// A script's stream comes along as the script alone. Whatever else its dictionary names could be
+/// part of a page left out, and would be in the result unseen.
+#[test]
+fn a_script_stream_brings_nothing_but_its_script() {
+    for extra in ["/Foo 6 0 R", "/DecodeParms << /Predictor 1 /Foo 6 0 R >>"] {
+        let text = "lib('\u{e9}');";
+        let more = [
+            format!("<< /Length {} {extra} >>\nstream\n{text}\nendstream", text.len()),
+            "<< /S /JavaScript /JS 4 0 R >>".to_string(),
+            "<< /Marker (left out) >>".to_string(),
+        ];
+        let src = with_names("/JavaScript << /Names [(a) 5 0 R (b) 5 0 R (c) << /S /JavaScript /JS 4 0 R >>] >>", &more);
+        let mut protected = src.clone();
+        protected
+            .set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+                algorithm: pdfcraft_cos::Algorithm::Aes256,
+                user_password: "",
+                owner_password: "boss",
+                permissions: -1,
+                encrypt_metadata: true,
+                seed: [7; 32],
+            })
+            .unwrap();
+        let protected = Document::open_with_password(Arc::new(write_full(&protected, &SaveOptions::default()).unwrap()), None).unwrap();
+        for src in [src, protected] {
+            let mut dst = with_names("", &[]);
+            assert_eq!(insert(&mut dst, &src).carried, 3);
+            let dst = full_roundtrip(&dst);
+            assert_eq!(scripts(&dst), ["a", "b", "c"].map(|name| (name.to_string(), text.to_string())), "{extra}");
+            assert!(!every_dict(&dst).iter().any(|d| d.contains(b"Marker")), "{extra}");
+        }
+    }
+}
+
+/// A script the app can't read isn't copied as something else, nor dropped without a word.
+#[test]
+fn a_file_with_a_script_that_cannot_be_read_keeps_its_scripts() {
+    for unread in ["/Filter 5 0 R", "/Filter /ASCIIHexDecode /DecodeParms 5 0 R", "/Filter /DCTDecode"] {
+        let more = [format!("<< /Length 3 {unread} >>\nstream\n31>\nendstream"), "/ASCIIHexDecode".to_string()];
+        let src = with_names("/JavaScript << /Names [(a) << /S /JavaScript /JS (1;) >> (b) << /S /JavaScript /JS 4 0 R >>] >>", &more);
+        let mut dst = with_names("", &[]);
+        let said = insert(&mut dst, &src);
+        assert_eq!((said.carried, said.left_behind), (0, 2), "{unread}");
+        assert!(!every_dict(&dst).iter().any(|d| d.contains(b"JS")), "{unread}");
+    }
+}
+
 /// Every dictionary the document holds, those written inside others included.
 fn every_dict(doc: &Document) -> Vec<Dict> {
     let mut todo: Vec<Object> = doc.object_numbers().into_iter().map(|num| (*doc.get(ObjRef::new(num, 0))).clone()).collect();
