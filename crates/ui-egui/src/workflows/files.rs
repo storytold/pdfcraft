@@ -313,21 +313,29 @@ impl PdfCraftApp {
 
     /// Files dropped on the Combine files tab join its list in the order dropped (see
     /// [`Self::add_dropped_to_combine`]); a folder adds the files in it and its subfolders.
-    pub(crate) fn finish_combine_drop(&mut self, ctx: &egui::Context, files: Vec<OsFile>) {
+    pub(crate) fn finish_combine_drop(&mut self, ctx: &egui::Context, files: impl IntoIterator<Item = Result<OsFile, (String, String)>>) {
         let mut incoming = Vec::new();
-        for f in files {
+        for file in files {
+            let f = match file {
+                Ok(file) => file,
+                Err((name, e)) => {
+                    self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]);
+                    continue;
+                }
+            };
             let name = dropped_name(&f);
             // A file on disk is read from there, with when it was last modified.
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-                if path.is_dir() {
+                if f.bytes.is_none() && path.is_dir() {
                     // After the files dropped before it.
                     self.add_dropped_to_combine(std::mem::take(&mut incoming));
                     self.add_folder_to_combine(ctx, path, true);
                     continue;
                 }
                 let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-                match std::fs::read(path) {
+                let bytes = f.bytes.as_ref().map_or_else(|| std::fs::read(path), |bytes| Ok(bytes.to_vec()));
+                match bytes {
                     Ok(bytes) => incoming.push(crate::combine_ui::Incoming { modified, ..crate::combine_ui::Incoming::new(name, bytes) }),
                     Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
                 }

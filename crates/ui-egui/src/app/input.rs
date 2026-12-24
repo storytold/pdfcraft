@@ -25,10 +25,101 @@ enum DropMode {
     Combine,
 }
 
-type DropReads = Vec<Result<OsFile, (String, String)>>;
+type DropError = (String, String);
+#[cfg(any(target_arch = "wasm32", test))]
+type DropReads = Vec<Result<OsFile, DropError>>;
+
+/// The identity of a native path at drop time, without holding its contents in memory. A changed
+/// path must be dropped again, rather than silently using a later version in an edit or Combine.
+/// The check narrows the deferred interval, not the pre-existing race of an actual path read.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq, Eq)]
+struct NativeDropStamp {
+    directory: bool,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NativeDropStamp {
+    fn at(path: &std::path::Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path)?;
+        Ok(Self {
+            directory: meta.is_dir(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+struct CapturedDrop {
+    file: OsFile,
+    #[cfg(not(target_arch = "wasm32"))]
+    stamp: Option<NativeDropStamp>,
+}
+
+impl CapturedDrop {
+    fn capture(mode: &DropMode, file: OsFile) -> Result<Self, DropError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let stamp = {
+            let edits_source = match mode {
+                DropMode::AddImages { .. } => is_image(&file),
+                DropMode::InsertPages { .. } | DropMode::Combine => true,
+                DropMode::Open => false,
+            };
+            if edits_source && file.bytes.is_none() {
+                file.path
+                    .as_deref()
+                    .filter(|path| path.is_absolute())
+                    .map(NativeDropStamp::at)
+                    .transpose()
+                    .map_err(|e| (crate::files::dropped_name(&file), e.to_string()))?
+            } else {
+                None
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let _ = mode;
+        Ok(Self {
+            file,
+            #[cfg(not(target_arch = "wasm32"))]
+            stamp,
+        })
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn read(file: OsFile) -> Self {
+        Self {
+            file,
+            #[cfg(not(target_arch = "wasm32"))]
+            stamp: None,
+        }
+    }
+
+    fn checked_file(self) -> Result<OsFile, DropError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(stamp), Some(path)) = (&self.stamp, &self.file.path)
+            && NativeDropStamp::at(path).as_ref().ok() != Some(stamp)
+        {
+            return Err((
+                crate::files::dropped_name(&self.file),
+                tl!("The dropped file changed before it could be read. Drop it again.").to_string(),
+            ));
+        }
+        Ok(self.file)
+    }
+}
 
 enum DropFiles {
-    Ready(DropReads),
+    Ready(Vec<Result<CapturedDrop, DropError>>),
     // Native tests can also queue a delayed read without needing a browser.
     #[cfg(any(target_arch = "wasm32", test))]
     Reading(Receiver<DropReads>),
@@ -36,7 +127,11 @@ enum DropFiles {
 
 /// Window drops wait here, rather than in the chooser continuations a modal can own.
 #[derive(Default)]
-pub(crate) struct PendingDrops(VecDeque<(DropMode, DropFiles)>);
+pub(crate) struct PendingDrops {
+    batches: VecDeque<(DropMode, DropFiles)>,
+    // Open these in arrival order, once they cannot steal the focus from an already accepted edit.
+    opens: VecDeque<OsFile>,
+}
 
 fn is_image(file: &OsFile) -> bool {
     let path = file.path.as_deref().unwrap_or_else(|| std::path::Path::new(&file.name));
@@ -219,12 +314,12 @@ impl PdfCraftApp {
     /// Only one Combine draft exists. Closing it revokes all queued drops it owned, without
     /// cancelling drops for other windows or documents. The readers can still release their files.
     pub(crate) fn cancel_combine_drops(&mut self) {
-        self.pending_drops.0.retain(|(mode, _)| !matches!(mode, DropMode::Combine));
+        self.pending_drops.batches.retain(|(mode, _)| !matches!(mode, DropMode::Combine));
     }
 
     /// A Combine output cannot omit inputs already accepted but not yet staged in the draft.
     pub(crate) fn combine_drops_pending(&self) -> bool {
-        self.pending_drops.0.iter().any(|(mode, _)| matches!(mode, DropMode::Combine))
+        self.pending_drops.batches.iter().any(|(mode, _)| matches!(mode, DropMode::Combine))
     }
 
     fn queue_window_drop(&mut self, ctx: &egui::Context, mode: DropMode, files: Vec<OsFile>) {
@@ -235,7 +330,7 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         if files.iter().any(|file| file.handle.is_some()) {
             let (send, receive) = mpsc::channel();
-            self.pending_drops.0.push_back((mode, DropFiles::Reading(receive)));
+            self.pending_drops.batches.push_back((mode, DropFiles::Reading(receive)));
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let _ = send.send(read_browser_drops(files).await);
@@ -243,7 +338,8 @@ impl PdfCraftApp {
             });
             return;
         }
-        self.pending_drops.0.push_back((mode, DropFiles::Ready(files.into_iter().map(Ok).collect())));
+        let captured = files.into_iter().map(|file| CapturedDrop::capture(&mode, file)).collect();
+        self.pending_drops.batches.push_back((mode, DropFiles::Ready(captured)));
         ctx.request_repaint();
     }
 
@@ -251,26 +347,41 @@ impl PdfCraftApp {
         self.modal_open() || self.close_guard.is_some() || self.image_import.is_some()
     }
 
+    /// Queue-owned opens are not a user tab change. Wait until already accepted edits of the
+    /// current, still-valid target have finished before opening their own new tabs. A user tab
+    /// change, close or edit invalidates that target in the usual way.
+    fn drop_edit_waiting(&self) -> bool {
+        let Some(current) = self.pick_target(self.active_ids().map(|(_, doc)| doc)) else { return false };
+        self.pending_drops.batches.iter().any(|(mode, _)| match mode {
+            DropMode::AddImages { target, .. } | DropMode::InsertPages { target, .. } => *target == current,
+            DropMode::Open | DropMode::Combine => false,
+        })
+    }
+
     /// A modal (including Save changes) may open while the browser is still reading a drop.
     /// Hold only these window drops: a file picker belonging to the modal must still answer.
     pub(crate) fn process_window_drops(&mut self, ctx: &egui::Context) {
         while !self.drop_blocked() {
-            let Some((mode, batch)) = self.pending_drops.0.pop_front() else { break };
-            #[cfg(not(any(target_arch = "wasm32", test)))]
-            let DropFiles::Ready(reads) = batch;
-            #[cfg(any(target_arch = "wasm32", test))]
+            if !self.pending_drops.opens.is_empty() && !self.drop_edit_waiting() {
+                if let Some(file) = self.pending_drops.opens.pop_front() {
+                    self.open_dropped_file(ctx, file.name, file.path, file.bytes);
+                }
+                continue;
+            }
+            let Some((mode, batch)) = self.pending_drops.batches.pop_front() else { break };
             let reads = match batch {
                 DropFiles::Ready(reads) => reads,
+                #[cfg(any(target_arch = "wasm32", test))]
                 DropFiles::Reading(receiver) => match receiver.try_recv() {
-                    Ok(reads) => reads,
+                    Ok(reads) => reads.into_iter().map(|read| read.map(CapturedDrop::read)).collect(),
                     Err(TryRecvError::Disconnected) => continue,
                     Err(TryRecvError::Empty) => {
-                        self.pending_drops.0.push_front((mode, DropFiles::Reading(receiver)));
+                        self.pending_drops.batches.push_front((mode, DropFiles::Reading(receiver)));
                         break;
                     }
                 },
             };
-            let files: Vec<OsFile> = reads
+            let files: Vec<CapturedDrop> = reads
                 .into_iter()
                 .filter_map(|read| match read {
                     Ok(file) => Some(file),
@@ -281,19 +392,19 @@ impl PdfCraftApp {
                 })
                 .collect();
             match mode {
-                DropMode::Open => self.open_dropped_files(ctx, files),
-                DropMode::Combine => self.finish_combine_drop(ctx, files),
+                DropMode::Open => self.pending_drops.opens.extend(files.into_iter().map(|source| source.file)),
+                DropMode::Combine => self.finish_combine_drop(ctx, files.into_iter().map(CapturedDrop::checked_file)),
                 DropMode::InsertPages { target, at } => {
                     if self.still_pick_target(Some(target)) {
                         self.finish_insert_drop(ctx, files, at);
                     }
                 }
                 DropMode::AddImages { target, page } => {
-                    let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_image);
+                    let (images, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|source| is_image(&source.file));
                     if !images.is_empty() && self.still_pick_target(Some(target)) {
                         for image in images {
-                            let name = crate::files::dropped_name(&image);
-                            match read_dropped(self, image) {
+                            let name = crate::files::dropped_name(&image.file);
+                            match image.checked_file().map_err(|(_, e)| e).and_then(|file| read_dropped(self, file)) {
                                 Ok(bytes) => self.add_image_on(ctx, page, name, bytes),
                                 Err(error) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &error)]),
                             }
@@ -302,7 +413,7 @@ impl PdfCraftApp {
                         // the generation. Only targets matching the original generation follow them.
                         // InsertPages is deliberately not allowed to refresh later targets: it moves pages.
                         if let Some(after) = self.pick_target(self.active_ids().map(|(_, doc)| doc)) {
-                            for (mode, _) in &mut self.pending_drops.0 {
+                            for (mode, _) in &mut self.pending_drops.batches {
                                 match mode {
                                     DropMode::AddImages { target: queued, .. } | DropMode::InsertPages { target: queued, .. } => {
                                         queued.follow_image_edit(target, after);
@@ -312,21 +423,9 @@ impl PdfCraftApp {
                             }
                         }
                     }
-                    self.open_dropped_files(ctx, others);
+                    self.pending_drops.opens.extend(others.into_iter().map(|source| source.file));
                 }
             }
-        }
-    }
-
-    fn open_dropped_files(&mut self, ctx: &egui::Context, files: Vec<OsFile>) {
-        let mut files = files.into_iter();
-        while !self.drop_blocked() {
-            let Some(file) = files.next() else { break };
-            self.open_dropped_file(ctx, file.name, file.path, file.bytes);
-        }
-        let remaining: DropReads = files.map(Ok).collect();
-        if !remaining.is_empty() {
-            self.pending_drops.0.push_front((DropMode::Open, DropFiles::Ready(remaining)));
         }
     }
 
@@ -351,15 +450,18 @@ impl PdfCraftApp {
     }
 
     /// Reads each drop and passes it to the existing Insert Pages operation.
-    fn finish_insert_drop(&mut self, ctx: &egui::Context, files: Vec<OsFile>, at: usize) {
+    fn finish_insert_drop(&mut self, ctx: &egui::Context, files: Vec<CapturedDrop>, at: usize) {
         let read = files
             .into_iter()
-            .map(|file| {
-                let name = crate::files::dropped_name(&file);
-                #[cfg(not(target_arch = "wasm32"))]
-                let bytes = read_native_insert_drop(file);
-                #[cfg(target_arch = "wasm32")]
-                let bytes = read_dropped(self, file);
+            .map(|source| {
+                let name = crate::files::dropped_name(&source.file);
+                let bytes = source.checked_file().map_err(|(_, e)| e).and_then(|file| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let bytes = read_native_insert_drop(file);
+                    #[cfg(target_arch = "wasm32")]
+                    let bytes = read_dropped(self, file);
+                    bytes
+                });
                 bytes.map(|bytes| (name.clone(), bytes)).map_err(|error| (name, error))
             })
             .collect::<Vec<_>>();
@@ -422,7 +524,7 @@ mod browser_drop_tests {
     fn pending(app: &mut PdfCraftApp, page: usize) -> mpsc::Sender<DropReads> {
         let target = app.pick_target(app.active_ids().map(|(_, doc)| doc)).unwrap();
         let (send, receive) = mpsc::channel();
-        app.pending_drops.0.push_back((DropMode::AddImages { target, page }, DropFiles::Reading(receive)));
+        app.pending_drops.batches.push_back((DropMode::AddImages { target, page }, DropFiles::Reading(receive)));
         send
     }
 
@@ -605,7 +707,7 @@ mod browser_drop_tests {
 
     fn pending_combine(app: &mut PdfCraftApp) -> mpsc::Sender<DropReads> {
         let (send, receive) = mpsc::channel();
-        app.pending_drops.0.push_back((DropMode::Combine, DropFiles::Reading(receive)));
+        app.pending_drops.batches.push_back((DropMode::Combine, DropFiles::Reading(receive)));
         send
     }
 
@@ -651,6 +753,114 @@ mod browser_drop_tests {
     }
 
     #[test]
+    fn browser_drop_mixed_pdf_open_waits_for_other_accepted_images() {
+        let (mut app, ctx, image, pdf) = fixture();
+        let source = app.views[0].id;
+        let first = pending(&mut app, 0);
+        let second = pending(&mut app, 1);
+        let third = file("third.pdf", pdf.bytes.as_ref().unwrap().to_vec());
+        first.send(vec![Ok(pdf), Ok(image.clone())]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.session.get(source).unwrap().added().len(), 1);
+        assert_eq!(app.active_ids().map(|(_, doc)| doc), Some(source));
+        second.send(vec![Ok(image), Ok(third)]).unwrap();
+        app.process_window_drops(&ctx);
+        assert_eq!(app.session.get(source).unwrap().added().len(), 2);
+        assert_eq!(app.views.len(), 3);
+        for (view, name) in app.views[1..].iter().zip(["other.pdf", "third.pdf"]) {
+            let doc = app.session.get(view.id).unwrap();
+            assert_eq!(doc.name, name);
+            assert!(doc.added().is_empty());
+        }
+        assert_eq!(app.active_ids().map(|(_, doc)| doc), Some(app.views[2].id));
+    }
+
+    #[test]
+    fn browser_drop_mixed_pdf_does_not_override_real_target_invalidation() {
+        for change in ["switch", "edit", "close"] {
+            let (mut app, ctx, image, pdf) = fixture();
+            let source = app.views[0].id;
+            let first = pending(&mut app, 0);
+            let second = pending(&mut app, 1);
+            first.send(vec![Ok(pdf.clone()), Ok(image.clone())]).unwrap();
+            app.process_window_drops(&ctx);
+            match change {
+                "switch" => app.open_bytes(&ctx, "user-opened.pdf", None, pdf.bytes.as_ref().unwrap().to_vec()).unwrap(),
+                "edit" => app.add_image(&ctx, "user-edit.png".into(), image.bytes.as_ref().unwrap().to_vec()),
+                _ => app.close_tab(0),
+            }
+            second.send(vec![Ok(image)]).unwrap();
+            app.process_window_drops(&ctx);
+            if change == "close" {
+                assert!(app.session.get(source).is_none());
+            } else {
+                let expected = if change == "edit" { 2 } else { 1 };
+                assert_eq!(app.session.get(source).unwrap().added().len(), expected);
+            }
+            for view in app.views.iter().filter(|v| v.id != source) {
+                assert!(app.session.get(view.id).unwrap().added().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn browser_drop_native_page_and_combine_use_only_available_unchanged_sources() {
+        for combine in [false, true] {
+            for change in ["stable", "replaced", "missing_before_read", "missing_at_drop", "supplied_bytes"] {
+                let (mut app, ctx, _, pdf) = fixture();
+                let source = app.views[0].id;
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("native.pdf");
+                if change != "missing_at_drop" {
+                    std::fs::write(&path, pdf.bytes.as_ref().unwrap()).unwrap();
+                }
+                let mut dropped = OsFile::default();
+                dropped.name = "native.pdf".into();
+                dropped.path = Some(path.clone());
+                if change == "supplied_bytes" {
+                    dropped.bytes = pdf.bytes.clone();
+                }
+                if combine {
+                    app.open_combine_tab();
+                    app.drop_into_combine(&ctx, vec![dropped]);
+                } else {
+                    app.insert_dropped(&ctx, vec![dropped], 2);
+                }
+                if matches!(change, "replaced" | "supplied_bytes") {
+                    let replacement = app.session.create_blank(100.0, 200.0, 3).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, replacement.as_ref()).unwrap();
+                } else if change == "missing_before_read" {
+                    std::fs::remove_file(&path).unwrap();
+                }
+                app.process_window_drops(&ctx);
+                let accepted = matches!(change, "stable" | "supplied_bytes");
+                if combine {
+                    assert_eq!(app.combine_draft.len(), usize::from(accepted), "{change}");
+                    if accepted {
+                        assert_eq!(app.combine_draft[0].pages, 1, "{change}");
+                    }
+                } else {
+                    assert_eq!(app.session.get(source).unwrap().info.pages.len(), if accepted { 3 } else { 2 }, "{change}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn browser_drop_combine_resumes_after_an_unrelated_read_disconnects() {
+        let (mut app, ctx, _, pdf) = fixture();
+        let earlier = pending(&mut app, 0);
+        app.open_combine_tab();
+        app.drop_into_combine(&ctx, vec![pdf]);
+        app.process_window_drops(&ctx);
+        drop(earlier);
+        app.process_window_drops(&ctx);
+        assert_eq!(app.combine_draft.len(), 1);
+        assert!(app.combine_showing());
+    }
+
+    #[test]
     fn browser_drop_failed_image_does_not_queue_an_empty_edit() {
         let (mut app, ctx, _image, pdf) = fixture();
         let source = app.views[0].id;
@@ -659,6 +869,6 @@ mod browser_drop_tests {
         app.process_window_drops(&ctx);
         assert!(app.session.get(source).unwrap().added().is_empty());
         assert_eq!(app.session.get(app.views[1].id).unwrap().name, "other.pdf");
-        assert!(app.pending_drops.0.is_empty());
+        assert!(app.pending_drops.batches.is_empty());
     }
 }
