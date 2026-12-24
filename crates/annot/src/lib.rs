@@ -38,8 +38,8 @@ pub use info::{PopupInfo, Props, Summary, is_comment_subtype, is_group_subordina
 #[cfg(test)]
 use lookup::{ANNOTS_ENTRIES_COPIED, PageWalk, annot_dict, annot_ref};
 pub use lookup::{
-    annotation_on_layer, has_visible_fill_sign, is_fill_sign, isolate_annotation, isolate_annotations, page_refs, picture_rotation, set_annots,
-    signature_image,
+    annotation_on_layer, annotation_written_inline, has_visible_fill_sign, is_fill_sign, isolate_annotation, isolate_annotations, page_refs,
+    picture_rotation, set_annots, signature_image,
 };
 use lookup::{annots, page_ref};
 pub use model3d::{Model3d, Model3dKind, model_3d, model_3d_annotations};

@@ -299,6 +299,17 @@ impl PdfCraftApp {
                 view.session.signature_drag.committed(&edit, doc.edit_generation());
                 view.session.move_background.committed(&edit, doc.edit_generation());
                 view.session.comment_cover.committed(&edit, doc.content_generation());
+                // A preview goes on over the page's picture of a revision it saw drawn. The page is
+                // asked for at this edit's revision before the frame ends, so a drawing of an earlier
+                // one finishing meanwhile is thrown away and never shown under it; where this pass
+                // can't run again, the previews end.
+                if view.session.comment_cover.settling() {
+                    if craft::ui::runtime::frame::discardable(ctx) {
+                        craft::ui::runtime::frame::discard_pass(ctx, "the page is asked for at the edit just applied");
+                    } else {
+                        view.session.comment_cover.end_settling();
+                    }
+                }
                 view.session.comments.released = None;
                 view.session.text_background.committed(&edit);
                 // A form edit that leaves the pages and XFA as they were: the pages its fields are

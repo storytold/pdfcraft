@@ -5900,13 +5900,18 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
 /// A harness on [`TEXT_FIXTURE`] with the Select tool, whose jobs (the page renders among them)
 /// wait until the test runs them, as a page that takes seconds to draw holds its raster back.
 fn held_render_harness() -> (Harness<'static, PdfCraftApp>, std::sync::Arc<craft::host::ManualJobs>) {
+    held_harness_on(TEXT_FIXTURE.to_vec())
+}
+
+/// [`held_render_harness`] on the PDF `pdf`.
+fn held_harness_on(pdf: Vec<u8>) -> (Harness<'static, PdfCraftApp>, std::sync::Arc<craft::host::ManualJobs>) {
     let (app, jobs) = crate::control::app_with_manual_jobs();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = app;
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "text.pdf", None, TEXT_FIXTURE.to_vec()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "text.pdf", None, pdf).expect("opens");
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app.set_option(&egui::Context::default(), "author", "Tester").unwrap();
             app
@@ -6767,4 +6772,49 @@ fn a_dropped_comment_whose_text_changes_is_not_shown_with_its_old_look() {
     }
     support::settle_held(&mut h, &jobs);
     assert!(red_pixels(&h.render().unwrap(), went) > 0, "the page drawn again has it where it went");
+}
+
+/// #9534: a comment written inline in the page's /Annots, which the page can't be drawn without,
+/// is dragged as before: its look follows the pointer, not only its frame.
+#[test]
+fn a_comment_written_inline_is_dragged_with_its_look() {
+    let _gpu = crate::gpu();
+    let content = "1 0 0 rg 0 0 100 100 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [<< /Type /Annot /Subtype /Square /Rect [100 600 200 700] /C [1 0 0] /IC [1 0 0] /AP << /N 4 0 R >> >>] >>".to_owned(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", n + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let (mut h, jobs) = held_harness_on(pdf);
+    // The square, left of the window's other red.
+    let start = red_box(&image::imageops::crop_imm(&h.render().unwrap(), 0, 0, 700, 900).to_image()).expect("the square is drawn");
+    let press = start.center();
+    h.hover_at(press);
+    rest(&mut h, &jobs);
+    let d = egui::vec2(start.width() + 60.0, 0.0);
+    hold_and_move(&mut h, press, press + d);
+    for _ in 0..6 {
+        jobs.run_all();
+        h.hover_at(press + d);
+        h.run_steps(1);
+    }
+    let img = h.render().unwrap();
+    let went = start.translate(d).shrink(4.0);
+    let red = red_pixels(&img, went);
+    assert!(red * 2 > went.area() as usize, "held, its look is where the pointer took it: {red} red pixels");
+    h.drop_at(press + d);
+    support::settle_held(&mut h, &jobs);
 }

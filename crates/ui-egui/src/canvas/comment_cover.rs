@@ -38,6 +38,14 @@ enum Picture {
     Comment,
 }
 
+/// Which previews have a box that meets another's on the same page (`Preview::boxes`).
+fn crowded(boxes: &[(usize, Vec<[f32; 4]>)]) -> Vec<bool> {
+    let meet = |a: &(usize, Vec<[f32; 4]>), b: &(usize, Vec<[f32; 4]>)| {
+        a.0 == b.0 && a.1.iter().any(|x| b.1.iter().any(|y| x[0] <= y[2] && y[0] <= x[2] && x[1] <= y[3] && y[1] <= x[3]))
+    };
+    boxes.iter().enumerate().map(|(i, a)| !a.1.is_empty() && boxes.iter().enumerate().any(|(j, b)| i != j && meet(a, b))).collect()
+}
+
 /// What names a picture in the store: the preview's serial number, and which picture.
 type StoreKey = (u64, Picture);
 
@@ -304,12 +312,7 @@ impl CommentCover {
         // was, so laid there it would show the other back at its old place. Neither is laid; both
         // show where the page has them, until it is drawn again.
         let boxes: Vec<(usize, Vec<[f32; 4]>)> = self.settling.iter().chain([&self.active]).map(Preview::boxes).collect();
-        let meet = |a: &(usize, Vec<[f32; 4]>), b: &(usize, Vec<[f32; 4]>)| {
-            a.0 == b.0 && a.1.iter().any(|x| b.1.iter().any(|y| x[0] <= y[2] + 1.0 && y[0] <= x[2] + 1.0 && x[1] <= y[3] + 1.0 && y[1] <= x[3] + 1.0))
-        };
-        let crowded: Vec<bool> =
-            boxes.iter().enumerate().map(|(i, a)| !a.1.is_empty() && boxes.iter().enumerate().any(|(j, b)| i != j && meet(a, b))).collect();
-        for (preview, crowded) in self.settling.iter_mut().chain([&mut self.active]).zip(crowded) {
+        for (preview, crowded) in self.settling.iter_mut().chain([&mut self.active]).zip(crowded(&boxes)) {
             if crowded {
                 preview.shown = None;
             }
@@ -351,6 +354,21 @@ impl CommentCover {
         let (kept, done): (Vec<Preview>, Vec<Preview>) = std::mem::take(&mut self.settling).into_iter().partition(|p| p.settling);
         self.retired.extend(done.into_iter().flat_map(Preview::dropped));
         self.settling = kept;
+    }
+
+    /// Whether a preview waits for its page to be drawn with an applied change.
+    pub fn settling(&self) -> bool {
+        self.active.settling || !self.settling.is_empty()
+    }
+
+    /// Ends the previews waiting for their page to be drawn: each comment shows where the page has it.
+    pub fn end_settling(&mut self) {
+        for preview in std::mem::take(&mut self.settling) {
+            self.retired.extend(preview.dropped());
+        }
+        if self.active.settling {
+            self.active.reset();
+        }
     }
 
     /// The comments drawn here while they are changed, which the drag layers leave alone.
@@ -619,11 +637,17 @@ impl Preview {
     }
 
     /// Its page and the boxes (user space) its pictures stand for, while it is changed or settling:
-    /// where the comment was, the places it was put since, and where it goes.
+    /// where the comment was, the places it was put since, and where it goes; each with the margin
+    /// its tiles take around it (two device pixels at the coarsest scale they were asked at, at
+    /// least a point).
     fn boxes(&self) -> (usize, Vec<[f32; 4]>) {
         let (Some((_, page, _)), true) = (self.key, self.changing || self.settling) else { return (0, Vec::new()) };
         let going = self.going.as_ref().and_then(|g| g.drawn);
-        (page, self.from.into_iter().chain(self.later.iter().map(|l| l.rect)).chain(going).collect())
+        let asked = std::iter::once(&self.under).chain(self.later.iter().map(|l| &l.under)).filter_map(|r| r.asked);
+        let scale = asked.map(|t| t.request.scale).filter(|s| *s > 0.0).fold(f32::INFINITY, f32::min);
+        let m = (2.0 / scale).max(1.0);
+        let boxes = self.from.into_iter().chain(self.later.iter().map(|l| l.rect)).chain(going);
+        (page, boxes.map(|[l, t, r, b]| [l - m, t - m, r + m, b + m]).collect())
     }
 
     /// The comment drawn here while it is changed, which the drag layers leave alone.
@@ -802,4 +826,27 @@ fn tile_for(ctx: &egui::Context, p: &pdfcraft_render::PageInfo, rect: [f32; 4], 
     let norm = [tile.x as f32 / full[0], tile.y as f32 / full[1], (tile.x + tile.w) as f32 / full[0], (tile.y + tile.h) as f32 / full[1]];
     let request = RenderRequest { page: placed.page, tile: Some(tile), scale: at_scale, tag: u64::from(at_scale.to_bits()), ..Default::default() };
     Some((Tile { request, norm }, laid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A preview of a comment on page 0 changed from `from`, its page under it asked at `scale`.
+    fn changing(from: [f32; 4], scale: f32) -> Preview {
+        let request = RenderRequest { scale, ..Default::default() };
+        let under = Rendered { asked: Some(Tile { request, norm: [0.0; 4] }), ..Rendered::default() };
+        Preview { key: Some((1, 0, 0)), changing: true, from: Some(from), under, ..Preview::default() }
+    }
+
+    /// A tile takes two device pixels around its box: zoomed out, that reaches past a comment a
+    /// few points away, whose old place it would show; zoomed in, it doesn't.
+    #[test]
+    fn previews_meet_where_their_tiles_reach_each_other() {
+        let (a, b) = ([0.0, 0.0, 50.0, 50.0], [53.0, 0.0, 100.0, 50.0]);
+        let far = [changing(a, 0.5), changing(b, 0.5)].iter().map(Preview::boxes).collect::<Vec<_>>();
+        assert_eq!(crowded(&far), [true, true], "3 pt apart, tiles at half a pixel a point");
+        let near = [changing(a, 4.0), changing(b, 4.0)].iter().map(Preview::boxes).collect::<Vec<_>>();
+        assert_eq!(crowded(&near), [false, false], "3 pt apart, tiles at four pixels a point");
+    }
 }

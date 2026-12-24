@@ -286,13 +286,57 @@ pub fn isolate_annotation(doc: &mut Document, page: usize, index: usize) -> Resu
     isolate_annotations(doc, page, &[index])
 }
 
-/// Whether the annotation at `index` on page `page` belongs to a layer (optional content, `/OC`),
-/// whose visibility the viewer can turn on or off.
+/// Whether the annotation at `index` on page `page` belongs to a layer (optional content), whose
+/// visibility the viewer can turn on or off: by its own `/OC`, or by its appearance, a form of
+/// which has an `/OC` or names layers for its content to be marked with (a `/Properties`
+/// resource, which marked content needs to name one).
 pub fn annotation_on_layer(doc: &Document, page: usize, index: usize) -> Result<bool, AnnotError> {
     let p = page_ref(doc, page)?;
     let list = annots(doc, p);
     let entry = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    Ok(doc.resolve(entry).as_dict().is_some_and(|d| d.contains(b"OC")))
+    let annot = doc.resolve(entry);
+    let Some(dict) = annot.as_dict() else { return Ok(false) };
+    let mut seen = std::collections::HashSet::new();
+    Ok(dict.contains(b"OC") || dict.get(b"AP").is_some_and(|ap| uses_layers(doc, ap, &mut seen, 0)))
+}
+
+/// Whether the annotation at `index` on page `page` is written inline in the page's `/Annots`,
+/// not as an object of its own: a renderer can't tell it apart from the others there.
+pub fn annotation_written_inline(doc: &Document, page: usize, index: usize) -> Result<bool, AnnotError> {
+    let p = page_ref(doc, page)?;
+    let list = annots(doc, p);
+    let entry = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    Ok(entry.as_ref().is_none())
+}
+
+/// Whether `obj`, an appearance dictionary, the forms of its states, or a form one of them draws,
+/// is on a layer or names layers ([`annotation_on_layer`]). Too deep a nesting counts as one.
+fn uses_layers(doc: &Document, obj: &Object, seen: &mut std::collections::HashSet<ObjRef>, depth: usize) -> bool {
+    if depth > 16 {
+        return true;
+    }
+    if let Some(r) = obj.as_ref()
+        && !seen.insert(r)
+    {
+        return false;
+    }
+    let obj = doc.resolve(obj);
+    match &*obj {
+        Object::Stream(form) => {
+            if form.dict.contains(b"OC") {
+                return true;
+            }
+            let resources = form.dict.get(b"Resources").map(|r| doc.resolve(r));
+            let Some(resources) = resources.as_deref().and_then(Object::as_dict) else { return false };
+            if resources.contains(b"Properties") {
+                return true;
+            }
+            let forms = resources.get(b"XObject").map(|x| doc.resolve(x));
+            forms.as_deref().and_then(Object::as_dict).is_some_and(|forms| forms.iter().any(|(_, f)| uses_layers(doc, f, seen, depth + 1)))
+        }
+        Object::Dict(states) => states.iter().any(|(_, state)| uses_layers(doc, state, seen, depth + 1)),
+        _ => false,
+    }
 }
 
 /// [`isolate_annotation`] for several annotations of one page: those of them with a normal

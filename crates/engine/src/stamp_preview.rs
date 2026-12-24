@@ -179,8 +179,13 @@ impl CommentUnder {
 
 impl Document {
     /// The page `page` as it is displayed with only the comment `index` left out ([`CommentUnder`]).
+    /// `None` for a comment written inline in the page's /Annots, which can't be left out.
     pub fn comment_under(&self, page: usize, index: usize) -> Option<CommentUnder> {
         let a = self.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
+        let editor = self.editor.as_ref()?;
+        if pdfcraft_annot::annotation_written_inline(&editor.cos, page, index).unwrap_or(true) {
+            return None;
+        }
         Some(CommentUnder {
             display: self.display.clone(),
             config: crate::live_scripts::screen_config(self),
