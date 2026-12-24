@@ -397,6 +397,7 @@ impl Session {
             dirty: false,
             generation: 0,
             save_generation: 0,
+            next_save_generation: 0,
             xfa_removal_epoch: 0,
             xfa_recent_removals: Default::default(),
             content_generation: 0,

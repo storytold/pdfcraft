@@ -35,6 +35,8 @@ pub struct Document {
     /// Bumped when a save or reload renumbers the object graph, and restored by undo/redo:
     /// identifies states whose object references an earlier listing must not reuse.
     pub(crate) save_generation: u64,
+    /// The next epoch for a renumbering save, revert or reload; undo and redo never restore it.
+    pub(crate) next_save_generation: u64,
     pub(crate) xfa_removal_epoch: u64,
     pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
@@ -470,6 +472,13 @@ impl Document {
     /// Identifies the object-numbering epoch: a full save that renumbers objects, or a reload,
     /// bumps it. Undo restores the value of the state it brings back.
     pub fn save_generation(&self) -> u64 {
+        self.save_generation
+    }
+
+    /// Give the document a fresh object-numbering epoch that no earlier state ever held.
+    pub(crate) fn allocate_save_generation(&mut self) -> u64 {
+        self.next_save_generation = self.next_save_generation.wrapping_add(1).max(1);
+        self.save_generation = self.next_save_generation;
         self.save_generation
     }
 

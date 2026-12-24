@@ -1,4 +1,4 @@
-use super::super::interp::TextState;
+use super::super::interp::{Paint, TextState};
 use super::grouping::{across, break_gap, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
@@ -2391,50 +2391,80 @@ fn same_font_resource(fonts: &Dict, a: &str, b: &str) -> bool {
     }
 }
 
-/// A source run as the paragraph's whole-run overrides draw it. The original lines stay untouched
-/// for calibration, while coalescing compares the properties the rewrite actually paints.
-fn effective_drawing(line: &TextLine, style: &BlockStyle) -> TextLine {
-    let mut line = line.clone();
-    if let Some(color) = style.color {
-        line.color = color;
-        line.origin.state.fill = vec![Op::new("rg", color.map(Object::Real).to_vec())];
+/// The drawing properties of one source run after the paragraph's whole-run overrides. The text
+/// payload and boxes stay on the original line, which remains untouched for calibration.
+struct Drawing {
+    font: String,
+    base_font: String,
+    size: f64,
+    bold: bool,
+    italic: bool,
+    color: [f64; 3],
+    k: f64,
+    state: TextState,
+    paint: Paint,
+    linear: [f64; 4],
+}
+
+fn effective_drawing(line: &TextLine, style: &BlockStyle) -> Drawing {
+    let mut font = line.font.clone();
+    let mut base_font = line.base_font.clone();
+    let mut bold = line.bold;
+    let mut italic = line.italic;
+    let mut size = line.size;
+    let mut color = line.color;
+    let mut state = line.origin.state.clone();
+    if let Some(override_color) = style.color {
+        color = override_color;
+        state.fill = vec![Op::new("rg", override_color.map(Object::Real).to_vec())];
     }
-    if let Some(size) = style.size {
-        line.size = size;
+    if let Some(override_size) = style.size {
+        size = override_size;
     }
     if let Some(spacing) = style.char_spacing {
-        line.origin.state.char_spacing = spacing / line.origin.k.max(1e-6);
+        state.char_spacing = spacing / line.origin.k.max(1e-6);
     }
     if let Some(scale) = style.scale {
-        line.origin.state.scale = (scale / 100.0).clamp(0.1, 10.0);
+        state.scale = (scale / 100.0).clamp(0.1, 10.0);
     }
-    if let Some((family, bold, italic)) = style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic))) {
-        let base = family.base_font(bold, italic);
-        line.font = format!("PCRange{}", base.replace('-', ""));
-        line.base_font = base.to_owned();
-        line.bold = bold;
-        line.italic = italic;
+    if let Some((family, override_bold, override_italic)) =
+        style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic)))
+    {
+        let base = family.base_font(override_bold, override_italic);
+        font = format!("PCRange{}", base.replace('-', ""));
+        base_font = base.to_owned();
+        bold = override_bold;
+        italic = override_italic;
     }
     if let Some(resource) = &style.resource {
-        line.font = resource.clone();
+        font = resource.clone();
     }
-    line
+    let linear = Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
+    Drawing {
+        font,
+        base_font,
+        size,
+        bold,
+        italic,
+        color,
+        k: line.origin.k,
+        state,
+        paint: line.paint.clone(),
+        linear: [linear[0], linear[1], linear[2], linear[3]],
+    }
 }
 
 /// Two source runs drawn alike: one resource at one size, in one text and graphics state, colour and
 /// orientation. Only their position differs, which the layout replaces.
-fn same_drawing(fonts: &Dict, a: &TextLine, b: &TextLine, style: &BlockStyle) -> bool {
-    let (a, b) = (effective_drawing(a, style), effective_drawing(b, style));
-    let linear = |line: &TextLine| Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
-    let (la, lb) = (linear(&a), linear(&b));
+fn same_drawing(fonts: &Dict, a: &Drawing, b: &Drawing, style: &BlockStyle) -> bool {
     same_font_resource(fonts, &a.font, &b.font)
         && (style.resource.is_some() || (a.base_font == b.base_font && a.bold == b.bold && a.italic == b.italic))
         && a.size == b.size
         && a.color == b.color
-        && a.origin.k == b.origin.k
-        && same_state(&a.origin.state, &b.origin.state)
+        && a.k == b.k
+        && same_state(&a.state, &b.state)
         && a.paint == b.paint
-        && la[..4].iter().zip(&lb[..4]).all(|(x, y)| (x - y).abs() <= 1e-9)
+        && a.linear.iter().zip(&b.linear).all(|(x, y)| (x - y).abs() <= 1e-9)
 }
 
 /// Contextual text split only by a soft wrap or by joining source rows is one run: Thai and other
@@ -2450,6 +2480,12 @@ fn coalesce_contextual_sources(
     compatible: impl Fn(usize, usize) -> bool,
 ) -> Vec<(std::ops::Range<usize>, usize)> {
     let required = pdfcraft_fonts::source_shaping::required;
+    let mut drawings: HashMap<usize, Drawing> = HashMap::new();
+    for &(_, index) in &sources {
+        if let Some(line) = lines.get(index) {
+            drawings.entry(index).or_insert_with(|| effective_drawing(line, style));
+        }
+    }
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::with_capacity(sources.len());
     // Collect the complete drawing-equivalent group before deciding whether it needs shaping: a
     // group whose only contextual span comes last must still salvage the earlier spans.
@@ -2463,7 +2499,7 @@ fn coalesce_contextual_sources(
                 && !draft.get(prev.clone()).is_some_and(|text| text.ends_with(row_break))
                 && !draft.get(next.clone()).is_some_and(|text| text.starts_with(row_break))
                 && (sources[start].1 == next_source
-                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b, style)));
+                    || drawings.get(&sources[start].1).zip(drawings.get(&next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b, style)));
             if !joinable {
                 break;
             }
