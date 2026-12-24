@@ -52,6 +52,53 @@ impl NewNodes {
     }
 }
 
+/// Sibling order in the template's data scopes. Areas and unnamed subforms
+/// introduce no data level. One description serves every repeated instance.
+#[derive(Default)]
+pub(super) struct Order {
+    rank: usize,
+    children: HashMap<String, Order>,
+}
+
+impl Order {
+    pub(super) fn of(tpl: &super::Template) -> Self {
+        let mut order = Self::default();
+        order.scope(tpl.root.common.name.as_deref()).collect(&tpl.root.children, 1);
+        order
+    }
+
+    fn scope(&mut self, name: Option<&str>) -> &mut Self {
+        let Some(name) = name else { return self };
+        let rank = self.children.len();
+        self.children.entry(xml_name(name)).or_insert_with(|| Self { rank, ..Self::default() })
+    }
+
+    fn collect(&mut self, nodes: &[super::Node], depth: usize) {
+        use super::Node;
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for node in nodes {
+            match node {
+                Node::Area(a) => self.collect(&a.children, depth + 1),
+                Node::Subform(sf) => self.scope(sf.common.name.as_deref()).collect(&sf.children, depth + 1),
+                Node::ExclGroup(_) | Node::Field(_) => {
+                    self.scope(node.common().name.as_deref());
+                }
+                Node::Draw(_) => {}
+            }
+        }
+    }
+
+    pub(super) fn child(&self, name: &str) -> Option<&Self> {
+        self.children.get(name)
+    }
+
+    pub(super) fn rank(&self) -> usize {
+        self.rank
+    }
+}
+
 /// A data tree being built for writing.
 #[derive(Default)]
 pub(super) struct Build {
@@ -96,20 +143,31 @@ impl Build {
     }
 
     /// The tree as XML. Depth is bounded by [`Build::at`].
-    fn write(&self, out: &mut String) {
+    pub(super) fn write(&self, out: &mut String, order: Option<&Order>) {
         if self.children.is_empty() {
             out.push_str(&format!("<{}>{}</{}>", self.name, escape(&self.text).0, self.name));
             return;
         }
         out.push_str(&format!("<{}>", self.name));
-        self.write_children(out);
+        for (_, child, scope) in self.ordered(order) {
+            child.write(out, scope);
+        }
         out.push_str(&format!("</{}>", self.name));
     }
 
-    pub(super) fn write_children(&self, out: &mut String) {
-        for c in &self.children {
-            c.write(out);
-        }
+    /// Sort only the output. The construction index still addresses the original
+    /// slots. Stable sorting keeps same-name instances and unknowns in input order.
+    pub(super) fn ordered<'a>(&'a self, order: Option<&'a Order>) -> Vec<(usize, &'a Self, Option<&'a Order>)> {
+        let mut children: Vec<_> = self
+            .children
+            .iter()
+            .map(|c| {
+                let scope = order.and_then(|o| o.child(&c.name));
+                (scope.map_or(usize::MAX, Order::rank), c, scope)
+            })
+            .collect();
+        children.sort_by_key(|c| c.0);
+        children
     }
 }
 
@@ -136,7 +194,7 @@ pub(super) const CONFLICT: &str = "XFA data not written for fields bound to the 
 pub(super) const CONTROL: &str = "Characters XML can't hold were left out of the XFA data of";
 
 /// Fresh data for `wants`: the children of an `xfa:data` element.
-pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> String {
+pub(super) fn build_children(wants: &[Want], order: Option<&Order>, warnings: &mut Vec<String>) -> String {
     let mut root = Build::default();
     let mut budget = NewNodes::new();
     for w in wants {
@@ -149,14 +207,18 @@ pub(super) fn build_children(wants: &[Want], warnings: &mut Vec<String>) -> Stri
         }
     }
     let mut out = String::new();
-    root.write_children(&mut out);
+    for (_, child, scope) in root.ordered(order) {
+        child.write(&mut out, scope);
+    }
     out
 }
 
 /// The `xfa:data` element for `fields`, built afresh.
 pub fn build_data(doc: &Document, fields: &[FieldDatum]) -> String {
-    let wants = with_template(doc, None, |t| wanted(doc, fields, t));
-    format!("<xfa:data>{}</xfa:data>", build_children(&wants, &mut Vec::new()))
+    with_template(doc, None, |t| {
+        let children = build_children(&wanted(doc, fields, t), t.map(Order::of).as_ref(), &mut Vec::new());
+        format!("<xfa:data>{children}</xfa:data>")
+    })
 }
 
 pub(super) fn fresh_datasets(data_children: &str) -> String {

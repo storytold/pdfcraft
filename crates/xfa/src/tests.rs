@@ -9142,3 +9142,31 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn new_data_elements_follow_template_order_without_moving_existing_nodes() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="order">
+<field name="id"/><area name="box"><field name="note"/></area>
+<subform name="item"><field name="sku"/><field name="qty"/></subform>
+<field name="total"/><field name="tax"/></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<order><note>keep</note><!--other--><unknown/><total curr="USD">15</total></order>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let fields = [("tax", "2"), ("item[1].qty", "3"), ("item[1].sku", "B"), ("item[0].sku", "A"), ("id", "7")].map(|(name, value)| FieldDatum {
+        obj: pdfcraft_cos::ObjRef::new(8, 0),
+        name: format!("order[0].{name}"),
+        data: FieldData::Text(value.into()),
+    });
+    let items = "<item><sku>A</sku></item><item><sku>B</sku><qty>3</qty></item>";
+    let report = write_datasets(&mut doc, &fields).unwrap();
+    assert!(report.written && report.warnings.is_empty(), "{report:?}");
+    let out = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(
+        out.contains(&format!(r#"<order><id>7</id><note>keep</note><!--other--><unknown/>{items}<total curr="USD">15</total><tax>2</tax></order>"#)),
+        "{out}"
+    );
+    assert_eq!(build_data(&doc, &fields), format!("<xfa:data><order><id>7</id>{items}<tax>2</tax></order></xfa:data>"));
+    assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+}
