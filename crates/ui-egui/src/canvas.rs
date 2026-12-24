@@ -2049,7 +2049,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
-    if opening_at_width && !out.scrolled && view.view.current == 0 && view.page_screen_rect(0).is_none() {
+    // A pointer zoom in the same pass clears the fit and anchors the view itself; leave it alone then.
+    if opening_at_width && view.view.fit == Fit::Width && !out.scrolled && view.view.current == 0 && view.page_screen_rect(0).is_none() {
         view.view.go_to(0);
         ui.ctx().request_repaint();
     }
