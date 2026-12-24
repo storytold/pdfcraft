@@ -315,6 +315,8 @@ impl PrintDraft {
         }
         if before_driver {
             self.paper_before_label = Some(0);
+            // The fallback that takes the form's place is not a paper the user chose.
+            self.paper_before_label_chosen = false;
         }
         // Label stock's own override goes with the held form; a paper chosen in Label keeps its.
         if current_driver || (self.handling == Handling::Label && before_driver && self.paper == print::LABEL_PAPER) {

@@ -1542,6 +1542,25 @@ fn label_stock_override_ends_with_label_and_does_not_clear_a_chosen_paper() {
     assert!(d.paper_overridden, "B was chosen");
 }
 
+/// Another printer drops the form held for leaving Label, and the fallback that takes its
+/// place is no choice, so the new printer's default still applies.
+#[test]
+fn the_fallback_for_a_dropped_held_form_is_not_a_chosen_paper() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+    d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+    d.paper = d.paper_index("A form").unwrap();
+    d.paper_overridden = true;
+    d.set_handling(PrintHandling::Label);
+    d.printer = Some("Printer B".into());
+    d.change_printer_papers();
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "US Letter");
+    assert!(!d.paper_overridden);
+    d.apply_default_paper(Some(("B form".into(), (350.0, 550.0))));
+    assert_eq!(d.paper_name(), "B form");
+}
+
 /// A custom paper stays selected when the held Label form is added back to the list.
 #[test]
 fn a_custom_paper_stays_selected_when_the_held_label_form_is_kept() {
