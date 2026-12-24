@@ -316,7 +316,8 @@ impl PrintDraft {
         if before_driver {
             self.paper_before_label = Some(0);
         }
-        if current_driver || (self.handling == Handling::Label && before_driver) {
+        // Label stock's own override goes with the held form; a paper chosen in Label keeps its.
+        if current_driver || (self.handling == Handling::Label && before_driver && self.paper == print::LABEL_PAPER) {
             self.paper_overridden = false;
         }
         self.pending_setup_paper = None;
@@ -493,6 +494,8 @@ impl PrintDraft {
             && self.paper == print::LABEL_PAPER
         {
             self.paper = paper;
+            // Label stock's override ends with it: the paper is a choice only if it was one before.
+            self.paper_overridden = self.paper_before_label_chosen;
         }
     }
 

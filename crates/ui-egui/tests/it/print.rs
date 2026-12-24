@@ -1512,6 +1512,36 @@ fn a_form_held_for_label_survives_save_as_pdf_only_when_chosen() {
     }
 }
 
+/// Leaving Label ends the label stock's override, and dropping an unchosen held form does not
+/// take the choice of the paper picked meanwhile with it.
+#[test]
+fn label_stock_override_ends_with_label_and_does_not_clear_a_chosen_paper() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let draft = || {
+        let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+        d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0)), ("B form".into(), (350.0, 550.0))]);
+        d.paper = d.paper_index("A form").unwrap();
+        d.set_handling(PrintHandling::Label);
+        // Label stock chosen from the Paper menu.
+        d.paper_overridden = true;
+        d
+    };
+    let mut d = draft();
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "A form");
+    assert!(!d.paper_overridden, "the printer's default is no choice once Label is left");
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "US Letter");
+
+    let mut d = draft();
+    d.paper = d.paper_index("B form").unwrap();
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "B form");
+    assert!(d.paper_overridden, "B was chosen");
+}
+
 /// A custom paper stays selected when the held Label form is added back to the list.
 #[test]
 fn a_custom_paper_stays_selected_when_the_held_label_form_is_kept() {
