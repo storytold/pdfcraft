@@ -155,6 +155,8 @@ pub struct PrintDraft {
     pub custom_new: Option<(String, String, String)>,
     /// The paper chosen before Label put label stock in, so leaving Label gives it back (#3564).
     pub paper_before_label: Option<usize>,
+    /// Whether `paper_before_label` is a paper the user chose, not only the printer's default.
+    pub paper_before_label_chosen: bool,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
     /// A remembered paper not yet available until this printer's catalog arrives.
@@ -236,6 +238,7 @@ impl Default for PrintDraft {
             custom_papers: Vec::new(),
             custom_new: None,
             paper_before_label: None,
+            paper_before_label_chosen: false,
             paper_overridden: false,
             pending_setup_paper: None,
             papers: default_papers(),
@@ -298,12 +301,15 @@ impl PrintDraft {
     }
 
     /// Drop forms from the old printer, while keeping standard and app-added custom papers.
-    /// A PDF file has no forms of its own, so it keeps a form the user chose.
+    /// A PDF file has no forms of its own, so it keeps a form the user chose, also the one
+    /// that leaving Label gives back; a form that only came from the printer's default goes.
     pub fn change_printer_papers(&mut self) {
-        let keep_choice = self.printer.is_none() && self.paper_overridden;
-        let is_driver = |idx: usize| !keep_choice && idx >= PAPERS.len() && idx < self.papers.len();
-        let current_driver = is_driver(self.paper);
-        let before_driver = self.paper_before_label.is_some_and(is_driver);
+        let no_printer = self.printer.is_none();
+        let keep_current = no_printer && self.paper_overridden;
+        let keep_before = no_printer && self.paper_before_label_chosen;
+        let is_driver = |idx: usize, keep: bool| !keep && idx >= PAPERS.len() && idx < self.papers.len();
+        let current_driver = is_driver(self.paper, keep_current);
+        let before_driver = self.paper_before_label.is_some_and(|idx| is_driver(idx, keep_before));
         if current_driver {
             self.paper = 0;
         }
@@ -387,6 +393,12 @@ impl PrintDraft {
                 }
             });
         }
+        // The held paper may have been appended above, which moves the custom papers' indices.
+        if let Some(c_idx) = custom_paper_idx
+            && c_idx < self.custom_papers.len()
+        {
+            self.paper = self.papers.len() + c_idx;
+        }
     }
 
     /// Auto-select the printer's configured default paper (from DEVMODE / driver settings).
@@ -410,6 +422,7 @@ impl PrintDraft {
             if self.handling == Handling::Label {
                 if !self.paper_overridden {
                     self.paper_before_label = Some(pos);
+                    self.paper_before_label_chosen = false;
                 }
             } else {
                 self.paper = pos;
@@ -472,6 +485,7 @@ impl PrintDraft {
             // A label goes on label stock.
             if self.paper != print::LABEL_PAPER {
                 self.paper_before_label = Some(self.paper);
+                self.paper_before_label_chosen = self.paper_overridden;
                 self.paper = print::LABEL_PAPER;
             }
         } else if leaving_label
@@ -515,6 +529,7 @@ impl PrintDraft {
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
+                self.paper_before_label_chosen = true;
             } else {
                 self.paper = paper;
             }
@@ -537,6 +552,7 @@ impl PrintDraft {
             self.pending_setup_paper = None;
             if self.handling == Handling::Label {
                 self.paper_before_label = Some(paper);
+                self.paper_before_label_chosen = true;
             } else {
                 self.paper = paper;
             }

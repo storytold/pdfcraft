@@ -1492,6 +1492,44 @@ fn a_chosen_printer_form_survives_a_switch_to_save_as_pdf() {
     assert!(h.state().print_draft.paper_overridden);
 }
 
+/// Label stock is itself an override, but the form held for leaving Label only survives a
+/// switch to Save as PDF when the person chose it before Label.
+#[test]
+fn a_form_held_for_label_survives_save_as_pdf_only_when_chosen() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    for chosen in [false, true] {
+        let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+        d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+        d.paper = d.paper_index("A form").unwrap();
+        d.paper_overridden = chosen;
+        d.set_handling(PrintHandling::Label);
+        // Label stock chosen from the Paper menu is an override either way.
+        d.paper_overridden = true;
+        d.printer = None;
+        d.change_printer_papers();
+        d.set_handling(PrintHandling::Size);
+        assert_eq!(d.paper_name(), if chosen { "A form" } else { "US Letter" }, "chosen: {chosen}");
+    }
+}
+
+/// A custom paper stays selected when the held Label form is added back to the list.
+#[test]
+fn a_custom_paper_stays_selected_when_the_held_label_form_is_kept() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+    d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+    d.paper = d.paper_index("A form").unwrap();
+    d.paper_overridden = true;
+    d.set_handling(PrintHandling::Label);
+    d.add_custom_paper(serde_json::from_value(json!({"name": "Card", "width": 200.0, "height": 400.0})).unwrap());
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "Card");
+    assert_eq!(d.paper_size(), (200.0, 400.0));
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "Card");
+}
+
 #[test]
 fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
     use pdfcraft_engine::print::SizeMode;

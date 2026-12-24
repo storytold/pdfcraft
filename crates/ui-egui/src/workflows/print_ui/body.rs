@@ -538,11 +538,13 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     {
         d.pending_setup_paper = None;
         let before = d.paper;
+        let was_overridden = d.paper_overridden;
         d.paper = p;
         d.paper_overridden = true;
         // Label stock gets the label layout (cut, turned upright, fitted).
         if p == print::LABEL_PAPER && d.which != Which::Area {
             d.paper_before_label = Some(before);
+            d.paper_before_label_chosen = was_overridden;
             d.handling = Handling::Label;
             d.sheet = 0;
         }
