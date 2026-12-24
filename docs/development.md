@@ -263,7 +263,10 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
 ### Optional content in exported text
 
 Office export uses the default layer configuration for marked content and form
-text. This filters exported text, not the source PDF, and it is not redaction.
-The redaction audit continues to read retained glyphs independently of layer
-visibility. The visibility checks are bounded across each page and its forms;
-a page whose text cannot be read within the budget is reported as truncated.
+text, including the default View usage auto-state that the renderer applies when
+opening a document. This filters exported text, not the source PDF, and it is
+not redaction. The redaction audit continues to read retained glyphs independently
+of layer visibility. The visibility checks are bounded across each page and its
+forms; a page whose text cannot be read within the configuration or membership
+limits or the work budget is reported as truncated. Desktop export names incomplete
+pages in the save notice, and automation lists them in its truncation metadata.

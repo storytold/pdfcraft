@@ -442,7 +442,7 @@ impl OfficeFormat {
 pub struct OfficeExport {
     /// The exported file.
     pub bytes: Vec<u8>,
-    /// Pages (0-based) that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
+    /// Pages (0-based) whose checked text read failed, or that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
     /// than [`MAX_FORM_VISITS`], or pictures past [`MAX_EXPORT_IMAGE_BYTES`] or past what one export
     /// may decode: export stops reading there to stay bounded on hostile files, so the text and images of those forms, or
     /// those pictures, are missing from `bytes`. RTF also lists the pages that lost a picture to

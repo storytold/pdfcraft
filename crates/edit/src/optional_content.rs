@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 const MAX_VISIBILITY_WORK: usize = 1_048_576;
@@ -13,16 +14,57 @@ const MAX_VISIBILITY_WORK: usize = 1_048_576;
 const MAX_GROUPS: usize = 65_536;
 const MAX_EXPRESSION_DEPTH: usize = 32;
 const MAX_EXPRESSION_WORK: usize = 4096;
+// Match the renderer's default View usage traversal (render/inspect/resources.rs).
+const MAX_AUTO_STATE_APPLICATIONS: usize = 256;
+const MAX_AUTO_STATE_GROUPS: usize = 4096;
+const MAX_AUTO_STATE_CATEGORIES: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    groups: usize,
+    expression_depth: usize,
+    expression_work: usize,
+    work: usize,
+    auto_applications: usize,
+    auto_groups: usize,
+    auto_categories: usize,
+}
+
+impl Limits {
+    const DEFAULT: Self = Self {
+        groups: MAX_GROUPS,
+        expression_depth: MAX_EXPRESSION_DEPTH,
+        expression_work: MAX_EXPRESSION_WORK,
+        work: MAX_VISIBILITY_WORK,
+        auto_applications: MAX_AUTO_STATE_APPLICATIONS,
+        auto_groups: MAX_AUTO_STATE_GROUPS,
+        auto_categories: MAX_AUTO_STATE_CATEGORIES,
+    };
+}
+
+// A direct property dictionary or array may be large. Resolving it would clone it;
+// only hold an owned Arc when following an indirect reference.
+fn resolve_in_place<'a>(doc: &Document, value: &'a Object, held: &'a mut Option<Arc<Object>>) -> &'a Object {
+    match value {
+        Object::Ref(_) => held.insert(doc.resolve(value)),
+        _ => value,
+    }
+}
+
+fn name_is(doc: &Document, dict: &Dict, key: &[u8], name: &[u8]) -> bool {
+    let mut held = None;
+    dict.get(key).is_some_and(|o| resolve_in_place(doc, o, &mut held).as_name() == Some(name))
+}
 
 /// Shared default group configuration and cache, with constant-space scope visibility.
 #[derive(Clone)]
 pub(crate) struct Visibility {
-    // None means the configuration exceeded the budget: omit optional content rather than
-    // publish content whose visibility could not be determined. Ordinary content is unaffected.
+    // None means the configuration exceeded the budget: no complete read can be reported.
     inactive: Rc<Option<HashSet<ObjRef>>>,
     memo: Rc<RefCell<HashMap<ObjRef, bool>>>,
     work: Rc<Cell<usize>>,
     exhausted: Rc<Cell<bool>>,
+    limits: Limits,
     depth: usize,
     first_hidden: Option<usize>,
 }
@@ -30,37 +72,42 @@ pub(crate) struct Visibility {
 impl Visibility {
     /// Read the default configuration once; form scopes share its immutable group state.
     pub(crate) fn new(doc: &Document) -> Self {
-        let inactive = Self::inactive(doc);
+        Self::with_limits(doc, Limits::DEFAULT)
+    }
+
+    fn with_limits(doc: &Document, limits: Limits) -> Self {
+        let inactive = Self::inactive(doc, limits);
+        let exhausted = inactive.is_none();
         Self {
             inactive: Rc::new(inactive),
             memo: Rc::new(RefCell::new(HashMap::new())),
-            work: Rc::new(Cell::new(MAX_VISIBILITY_WORK)),
-            exhausted: Rc::new(Cell::new(false)),
+            work: Rc::new(Cell::new(limits.work)),
+            exhausted: Rc::new(Cell::new(exhausted)),
+            limits,
             depth: 0,
             first_hidden: None,
         }
     }
 
-    /// Apply BaseState, ON and OFF in order; None marks configuration-budget exhaustion.
-    fn inactive(doc: &Document) -> Option<HashSet<ObjRef>> {
+    /// Apply BaseState, ON, OFF and default View auto-state in order. A cutoff
+    /// leaves the configuration unknown rather than silently reporting an OFF group.
+    fn inactive(doc: &Document, limits: Limits) -> Option<HashSet<ObjRef>> {
         let mut off = HashSet::new();
-        let Some(root) = doc.trailer().get(b"Root").map(|o| doc.resolve(o)) else { return Some(off) };
-        let Some(oc) = root.as_dict().and_then(|d| d.get(b"OCProperties")).map(|o| doc.resolve(o)) else { return Some(off) };
-        let Some(config) = oc.as_dict().and_then(|d| d.get(b"D")).map(|o| doc.resolve(o)) else { return Some(off) };
-        let Some(config) = config.as_dict() else { return Some(off) };
+        let (mut held_root, mut held_oc, mut held_config) = (None, None, None);
+        let Some(root) = doc.trailer().get(b"Root").and_then(|o| resolve_in_place(doc, o, &mut held_root).as_dict()) else { return Some(off) };
+        let Some(oc) = root.get(b"OCProperties").and_then(|o| resolve_in_place(doc, o, &mut held_oc).as_dict()) else { return Some(off) };
+        let Some(config) = oc.get(b"D").and_then(|o| resolve_in_place(doc, o, &mut held_config).as_dict()) else { return Some(off) };
         let mut work = 0usize;
-        for (value, disabled) in [
-            (oc.as_dict().and_then(|d| d.get(b"OCGs")).filter(|_| config.name(b"BaseState") == Some(b"OFF")), true),
-            (config.get(b"ON"), false),
-            (config.get(b"OFF"), true),
-        ] {
-            let Some(array) = value.map(|o| doc.resolve(o)) else { continue };
-            let Some(array) = array.as_array() else { continue };
+        for (value, disabled) in
+            [(oc.get(b"OCGs").filter(|_| name_is(doc, config, b"BaseState", b"OFF")), true), (config.get(b"ON"), false), (config.get(b"OFF"), true)]
+        {
+            let mut held = None;
+            let Some(array) = value.and_then(|o| resolve_in_place(doc, o, &mut held).as_array()) else { continue };
+            work = work.checked_add(array.len())?;
+            if work > limits.groups {
+                return None;
+            }
             for value in array {
-                work = work.saturating_add(1);
-                if work > MAX_GROUPS {
-                    return None;
-                }
                 if let Some(r) = value.as_ref() {
                     if disabled {
                         off.insert(r);
@@ -68,6 +115,63 @@ impl Visibility {
                         off.remove(&r);
                     }
                 }
+            }
+        }
+        // View usage overrides the static configuration; other usage categories do
+        // not give a recommendation. All recommendations for one group must be ON.
+        let mut held = None;
+        let Some(applications) = config.get(b"AS").and_then(|o| resolve_in_place(doc, o, &mut held).as_array()) else { return Some(off) };
+        if applications.len() > limits.auto_applications {
+            return None;
+        }
+        let mut groups_left = limits.auto_groups;
+        let mut auto = HashMap::<ObjRef, bool>::new();
+        for application in applications {
+            let mut held_application = None;
+            let Some(application) = resolve_in_place(doc, application, &mut held_application).as_dict() else { continue };
+            if !name_is(doc, application, b"Event", b"View") {
+                continue;
+            }
+            let mut held_categories = None;
+            let Some(categories) = application.get(b"Category").and_then(|o| resolve_in_place(doc, o, &mut held_categories).as_array()) else {
+                continue;
+            };
+            if categories.len() > limits.auto_categories {
+                return None;
+            }
+            if !categories.iter().any(|c| c.as_name() == Some(b"View")) {
+                continue;
+            }
+            let mut held_groups = None;
+            let Some(groups) = application.get(b"OCGs").and_then(|o| resolve_in_place(doc, o, &mut held_groups).as_array()) else { continue };
+            groups_left = groups_left.checked_sub(groups.len())?;
+            for g in groups {
+                let Some(id) = g.as_ref() else { continue };
+                let (mut held_group, mut held_usage, mut held_view) = (None, None, None);
+                let Some(view) = resolve_in_place(doc, g, &mut held_group)
+                    .as_dict()
+                    .and_then(|d| d.get(b"Usage"))
+                    .and_then(|o| resolve_in_place(doc, o, &mut held_usage).as_dict())
+                    .and_then(|d| d.get(b"View"))
+                    .and_then(|o| resolve_in_place(doc, o, &mut held_view).as_dict())
+                else {
+                    continue;
+                };
+                let state = if name_is(doc, view, b"ViewState", b"ON") {
+                    true
+                } else if name_is(doc, view, b"ViewState", b"OFF") {
+                    false
+                } else {
+                    continue;
+                };
+                *auto.entry(id).or_insert(true) &= state;
+            }
+        }
+        for (id, on) in auto {
+            if on {
+                off.remove(&id);
+            } else {
+                off.insert(id);
             }
         }
         Some(off)
@@ -81,6 +185,7 @@ impl Visibility {
             memo: self.memo.clone(),
             work: self.work.clone(),
             exhausted: self.exhausted.clone(),
+            limits: self.limits,
             depth: 0,
             first_hidden: None,
         }
@@ -103,11 +208,12 @@ impl Visibility {
                 let own = if op.is("BDC") && op.name(0) == Some(b"OC") {
                     op.operands.get(1).is_none_or(|o| {
                         if let Object::Name(name) = o {
+                            let mut held = None;
                             resources
                                 .get(b"Properties")
-                                .map(|p| doc.resolve(p))
-                                .and_then(|p| p.as_dict().and_then(|d| d.get(name)).map(|o| self.object_visible(doc, o)))
-                                .unwrap_or(true)
+                                .and_then(|p| resolve_in_place(doc, p, &mut held).as_dict())
+                                .and_then(|d| d.get(name))
+                                .is_none_or(|o| self.object_visible(doc, o))
                         } else {
                             self.object_visible(doc, o)
                         }
@@ -161,6 +267,9 @@ impl Visibility {
 
     /// Evaluate an OCG or OCMD; a valid VE overrides membership policy.
     pub(crate) fn object_visible(&self, doc: &Document, value: &Object) -> bool {
+        if self.exhausted.get() {
+            return false;
+        }
         let reference = value.as_ref();
         if let Some(reference) = reference
             && let Ok(memo) = self.memo.try_borrow()
@@ -180,25 +289,34 @@ impl Visibility {
 
     /// Evaluate uncached membership with per-expression and per-group work budgets.
     fn evaluate(&self, doc: &Document, value: &Object) -> bool {
-        if !self.charge(1) {
+        if self.exhausted.get() || !self.charge(1) {
             return false;
         }
         let Some(inactive) = self.inactive.as_ref() else { return false };
-        let resolved = doc.resolve(value);
-        let Some(dict) = resolved.as_dict() else { return true };
+        let mut held = None;
+        let Some(dict) = resolve_in_place(doc, value, &mut held).as_dict() else { return true };
         if dict.name(b"Type") != Some(b"OCMD") {
             return value.as_ref().is_none_or(|r| !inactive.contains(&r));
         }
         if let Some(expression) = dict.get(b"VE") {
-            let mut work = MAX_EXPRESSION_WORK;
+            let mut work = self.limits.expression_work;
             if let Some(visible) = self.expression(doc, expression, 0, &mut work) {
                 return visible;
             }
+            // Structurally invalid expressions use the membership fallback; a
+            // cutoff is not a malformed expression and cannot safely use it.
+            if self.exhausted.get() {
+                return false;
+            }
         }
         let Some(groups) = dict.get(b"OCGs") else { return true };
-        let resolved = doc.resolve(groups);
-        let groups = resolved.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(groups));
-        if groups.len() > MAX_GROUPS || !self.charge(groups.len()) {
+        let mut held_groups = None;
+        let groups = resolve_in_place(doc, groups, &mut held_groups).as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(groups));
+        if groups.len() > self.limits.groups {
+            self.exhausted.set(true);
+            return false;
+        }
+        if !self.charge(groups.len()) {
             return false;
         }
         let mut states = groups.iter().filter_map(Object::as_ref).map(|r| !inactive.contains(&r)).peekable();
@@ -215,12 +333,17 @@ impl Visibility {
 
     /// Evaluate boolean VE nodes within depth/work limits; invalid input requests policy fallback.
     fn expression(&self, doc: &Document, value: &Object, depth: usize, work: &mut usize) -> Option<bool> {
-        if depth > MAX_EXPRESSION_DEPTH || *work == 0 || !self.charge(1) {
+        if depth > self.limits.expression_depth || *work == 0 {
+            self.exhausted.set(true);
+            return None;
+        }
+        if !self.charge(1) {
             return None;
         }
         *work -= 1;
         let inactive = self.inactive.as_ref().as_ref()?;
-        let object = doc.resolve(value);
+        let mut held = None;
+        let object = resolve_in_place(doc, value, &mut held);
         if object.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCG")) {
             return Some(!inactive.contains(&value.as_ref()?));
         }
@@ -247,6 +370,114 @@ impl Visibility {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A small configuration exceeding an injected group limit reports an incomplete read.
+    #[test]
+    fn configuration_limit_is_not_an_off_result() {
+        let mut doc = Document::new_empty();
+        let group = doc.add(Object::Dict(Dict::new()));
+        let mut config = Dict::new();
+        config.set(b"ON".to_vec(), Object::Array(vec![Object::Ref(group)]));
+        let mut oc = Dict::new();
+        oc.set(b"D".to_vec(), Object::Dict(config));
+        let mut root = Dict::new();
+        root.set(b"OCProperties".to_vec(), Object::Dict(oc));
+        let root = doc.add(Object::Dict(root));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(root));
+        let v = Visibility::with_limits(&doc, Limits { groups: 0, ..Limits::DEFAULT });
+        assert!(v.check_budget().is_err());
+        assert!(!v.object_visible(&doc, &Object::Ref(group)));
+        assert!(Visibility::new(&doc).check_budget().is_ok());
+    }
+
+    /// Auto-state traversal uses the same incomplete-read policy as static configuration.
+    #[test]
+    fn view_auto_state_cutoff_is_incomplete() {
+        let mut doc = Document::new_empty();
+        let group = doc.add(Object::Dict(Dict::new()));
+        let mut application = Dict::new();
+        application.set(b"Event".to_vec(), Object::name("View"));
+        application.set(b"Category".to_vec(), Object::Array(vec![Object::name("View")]));
+        application.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group)]));
+        let mut config = Dict::new();
+        config.set(b"AS".to_vec(), Object::Array(vec![Object::Dict(application)]));
+        let mut oc = Dict::new();
+        oc.set(b"D".to_vec(), Object::Dict(config));
+        let mut root = Dict::new();
+        root.set(b"OCProperties".to_vec(), Object::Dict(oc));
+        let root = doc.add(Object::Dict(root));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(root));
+        for limits in [
+            Limits { auto_applications: 0, ..Limits::DEFAULT },
+            Limits { auto_categories: 0, ..Limits::DEFAULT },
+            Limits { auto_groups: 0, ..Limits::DEFAULT },
+        ] {
+            let v = Visibility::with_limits(&doc, limits);
+            assert!(!v.object_visible(&doc, &Object::Ref(group)));
+            assert!(v.check_budget().is_err());
+        }
+        assert!(Visibility::new(&doc).check_budget().is_ok());
+    }
+
+    /// The small valid expression or group list is not a malformed policy fallback
+    /// merely because the caller's test allowance is exhausted.
+    #[test]
+    fn local_membership_and_expression_limits_are_incomplete() {
+        let mut doc = Document::new_empty();
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let group = doc.add(Object::Dict(group));
+        let mut member = Dict::new();
+        member.set(b"Type".to_vec(), Object::name("OCMD"));
+        member.set(b"P".to_vec(), Object::name("AllOn"));
+        member.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group)]));
+        let v = Visibility::with_limits(&doc, Limits { groups: 0, ..Limits::DEFAULT });
+        assert!(!v.object_visible(&doc, &Object::Dict(member.clone())));
+        assert!(v.check_budget().is_err());
+        member.set(b"VE".to_vec(), Object::Array(vec![Object::name("Not"), Object::Ref(group)]));
+        // A valid NOT should override the ON policy.
+        assert!(!Visibility::new(&doc).object_visible(&doc, &Object::Dict(member.clone())));
+        for limits in [Limits { expression_depth: 0, ..Limits::DEFAULT }, Limits { expression_work: 1, ..Limits::DEFAULT }] {
+            let v = Visibility::with_limits(&doc, limits);
+            assert!(!v.object_visible(&doc, &Object::Dict(member.clone())));
+            assert!(v.fresh().check_budget().is_err());
+        }
+        // A malformed node still uses the policy, distinctly from a cutoff.
+        member.set(b"VE".to_vec(), Object::Array(vec![Object::name("Not")]));
+        let v = Visibility::new(&doc);
+        assert!(v.object_visible(&doc, &Object::Dict(member)));
+        assert!(v.check_budget().is_ok());
+    }
+
+    /// Named properties can be direct or indirect; repeated references reuse membership
+    /// decisions across page and form scopes even with a tiny shared work allowance.
+    #[test]
+    fn direct_and_indirect_properties_reuse_cached_membership() {
+        let mut doc = Document::new_empty();
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let group = doc.add(Object::Dict(group));
+        let mut member = Dict::new();
+        member.set(b"Type".to_vec(), Object::name("OCMD"));
+        member.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group)]));
+        let member = doc.add(Object::Dict(member));
+        let mut properties = Dict::new();
+        properties.set(b"M".to_vec(), Object::Ref(member));
+        let reference = doc.add(Object::Dict(properties.clone()));
+        let begin = Op::new("BDC", vec![Object::name("OC"), Object::name("M")]);
+        for property in [Object::Dict(properties), Object::Ref(reference)] {
+            let mut resources = Dict::new();
+            resources.set(b"Properties".to_vec(), property);
+            let mut v = Visibility::with_limits(&doc, Limits { work: 2, ..Limits::DEFAULT });
+            for _ in 0..3 {
+                v.apply(&doc, &resources, &begin);
+                assert!(v.visible());
+                v.apply(&doc, &resources, &Op::new("EMC", vec![]));
+                assert!(v.fresh().object_visible(&doc, &Object::Ref(member)));
+            }
+            assert!(v.check_budget().is_ok());
+        }
+    }
 
     /// Direct membership dictionaries and form scopes consume the same bounded allowance.
     #[test]

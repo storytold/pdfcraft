@@ -801,7 +801,14 @@ impl MarkedContent {
         visibility.apply(doc, resources, op);
         let visible = visibility.visible() && (!draw || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
         visibility.check_budget()?;
-        let shows_text = matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
+        let nonempty = |o: &Object| matches!(o, Object::String(s) if !s.bytes.is_empty());
+        // A numeric-only TJ changes position, not the glyphs covered by ActualText.
+        let shows_text = !visible
+            && match op.op.as_slice() {
+                b"Tj" | b"'" | b"\"" => op.operands.last().is_some_and(nonempty),
+                b"TJ" => op.operands.last().and_then(Object::as_array).is_some_and(|items| items.iter().any(nonempty)),
+                _ => false,
+            };
         // A form can contain hidden text that a logical replacement would otherwise restore.
         if draws_form || (!visible && (shows_text || draw)) {
             self.actual_text_generation += 1;
@@ -820,11 +827,12 @@ impl MarkedContent {
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
         // The property list is inline or named in the resources' /Properties (§14.6.2).
+        let mut held = None;
         let list = logical_text.and_then(|properties| match op.operands.get(1) {
-            Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
-            other => other.and_then(Object::as_dict).cloned(),
+            Some(Object::Name(name)) => properties.get(name).and_then(|object| super::dict_in_place(doc, object, &mut held)),
+            other => other.and_then(Object::as_dict),
         });
-        let logical = list.as_ref().and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
+        let logical = list.and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
@@ -1154,6 +1162,9 @@ pub(super) fn interpret(
     // `Some(properties)`: read `/ActualText`, looking named property lists up in `properties`.
     logical_text: Option<&Dict>,
 ) -> Result<Vec<Shown>, EditError> {
+    if let Some(visibility) = &carry.visibility {
+        visibility.check_budget()?;
+    }
     let (mut held_fonts, mut held_states, mut held_xobjects, none) = (None, None, None, Dict::new());
     let fonts_res = super::resource_dict(doc, resources, b"Font", &mut held_fonts).unwrap_or(&none);
     let states = super::resource_dict(doc, resources, b"ExtGState", &mut held_states).unwrap_or(&none);

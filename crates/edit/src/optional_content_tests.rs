@@ -109,3 +109,55 @@ fn membership_policies_and_single_group_membership_are_respected() {
         assert_eq!(!texts(&doc).is_empty(), visible, "{groups:?} {policy}");
     }
 }
+
+/// Default View usage controls display and export even when static ON/OFF disagree.
+#[test]
+fn view_usage_overrides_static_default_layers_for_text() {
+    use pdfcraft_cos::{Dict, ObjRef, Object};
+    let content = "/OC /Hidden BDC BT /F1 12 Tf 40 700 Td (VIEW_ON) Tj ET EMC /OC /Shown BDC BT /F1 12 Tf 40 600 Td (VIEW_OFF) Tj ET EMC";
+    for (application, expected, static_config) in [
+        ("<< /Event /View /Category [/View] /OCGs [6 0 R 7 0 R] >>", "VIEW_ON", "/ON [6 0 R] /OFF [7 0 R]"),
+        ("<< /Event /Print /Category [/View] /OCGs [6 0 R 7 0 R] >>", "VIEW_OFF", OFF),
+        ("<< /Event /View /Category [/Print] /OCGs [6 0 R 7 0 R] >>", "VIEW_OFF", OFF),
+    ] {
+        let mut doc = fixture(content, "", &format!("{OFF} /AS [{application}]"));
+        for (number, state) in [(6, "ON"), (7, "OFF")] {
+            let mut view = Dict::new();
+            view.set(b"ViewState".to_vec(), Object::name(state));
+            let mut usage = Dict::new();
+            usage.set(b"View".to_vec(), Object::Dict(view));
+            doc.update_dict(ObjRef::new(number, 0), |d| d.set(b"Usage".to_vec(), Object::Dict(usage))).unwrap();
+        }
+        assert_eq!(texts(&doc), [expected]);
+        assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [expected]);
+        // The actual renderer should draw the same page as the equivalent static configuration.
+        let rendered = review_state_raster(&doc);
+        assert!(rendered.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] != [255, 255, 255]));
+        assert_eq!(rendered, review_state_raster(&fixture(content, "", static_config)));
+    }
+}
+
+/// A hidden adjustment-only show paints no glyph and must not suppress a visible logical replacement.
+#[test]
+fn hidden_adjustments_do_not_invalidate_actual_text_but_hidden_glyphs_do() {
+    for (show, expected) in [("[-100] TJ", "Logical"), ("() Tj", "Logical"), ("[(Hidden)] TJ", "Visible")] {
+        let doc =
+            fixture(&format!("/Span <</ActualText (Logical)>> BDC BT /F1 12 Tf 40 700 Td (Visible) Tj /OC /Hidden BDC {show} EMC ET EMC"), "", OFF);
+        assert_eq!(texts(&doc), [expected]);
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, expected);
+    }
+}
+
+/// A mixed-font wrapper can contain a layer scope as well as a visible row. Editing
+/// the visible row keeps both the hidden glyphs and their optional-content scope.
+#[test]
+fn replacing_a_visible_line_in_a_mixed_font_wrapper_keeps_hidden_source() {
+    let mut doc = fixture("BT /F1 12 Tf 40 700 Td /PCEdLine BMC (Visible) Tj 0 -30 Td /OC /Hidden BDC (Retained) Tj EMC EMC ET", "", OFF);
+    assert_eq!(texts(&doc), ["Visible"]);
+    text::replace_line(&mut doc, 0, 0, "Edited").unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(texts(&doc), ["Edited"]);
+    let pages = pdfcraft_model::pages(&doc);
+    let glyphs = text::glyph_text_lines(&doc, &pages[0]).unwrap();
+    assert!(glyphs.iter().any(|line| line.text == "Retained"), "hidden source glyphs are still present");
+}

@@ -858,7 +858,7 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
-        let bytes = doc.export_office(format);
+        let export = doc.export_office_checked(format);
         let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
@@ -870,11 +870,20 @@ impl PdfCraftApp {
             if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                 app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
-            match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
-                Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
-                Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
-            }
+            app.write_office_export(&path, export);
         });
+    }
+
+    /// Saving an incomplete export is allowed, but its affected pages must be reported.
+    fn write_office_export(&mut self, path: &std::path::Path, export: pdfcraft_engine::compare::OfficeExport) {
+        match self.host.files().write(path, &export.bytes, WriteIntent::SaveAs) {
+            Ok(_) if !export.truncated_pages.is_empty() => {
+                let pages = craft::pages::format_pages(&export.truncated_pages);
+                self.notify_fmt("Exported to {path}, but pages {pages} are incomplete.", &[("path", &path.display().to_string()), ("pages", &pages)]);
+            }
+            Ok(_) => self.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
+            Err(e) => self.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
+        }
     }
 
     /// Forms ▸ Merge data files into spreadsheet: choose data files (FDF, XFDF or filled-in PDF
@@ -1002,6 +1011,19 @@ mod tests {
         app.process_picks(&egui::Context::default());
         assert_eq!(files.requests().len(), 1);
         assert_eq!(files.file(&out.join("x.pdf")).as_deref(), Some(&b"%PDF"[..]));
+    }
+
+    #[test]
+    fn incomplete_office_export_writes_the_artifact_and_announces_the_pages() {
+        let files = Arc::new(ScriptedFiles::new());
+        let mut app = app_with(files.clone(), Arc::new(ManualJobs::new()));
+        let path = PathBuf::from("/scripted/out/report.html");
+        let bytes = b"<html>report</html>".to_vec();
+        app.write_office_export(&path, pdfcraft_engine::compare::OfficeExport { bytes: bytes.clone(), truncated_pages: vec![1, 2, 4] });
+        assert_eq!(files.file(&path).as_deref(), Some(bytes.as_slice()));
+        let said = crate::notices::texts(&mut app, &egui::Context::default());
+        assert!(said.iter().any(|t| t.contains("report.html") && t.contains("pages 2-3, 5 are incomplete")), "{said:?}");
+        assert!(!said.iter().any(|t| !t.contains("incomplete") && t.contains("Exported to")), "{said:?}");
     }
 
     fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
