@@ -102,7 +102,7 @@ fn any_draws(drawn: &[(HashSet<Vec<u8>>, bool)], name: &[u8]) -> Option<bool> {
 /// `pdfcraft_model::pages`. The flag is false when a node was reached twice (listed under two
 /// parents, or in a cycle) or the walk stopped early: a page may then draw through a holder it
 /// isn't listed under.
-fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
+pub(super) fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
     let mut holders: Vec<(ObjRef, Vec<ObjRef>)> = Vec::new();
     let mut whole = true;
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return (holders, whole) };
@@ -255,7 +255,7 @@ fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<Obj
 /// patterns, its Type 3 fonts' glyph procedures and its soft masks' groups. Then the /Resources
 /// of those Type 3 fonts, which their glyphs look names up in first. An object that holds only a
 /// reference stands for what it names, as the renderer reads it.
-fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
+pub(super) fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
     let is_stream = |r: &ObjRef| matches!(&*doc.resolve(&Object::Ref(*r)), Object::Stream(_));
     let mut found: Vec<ObjRef> = Vec::new();
     let mut fonts: Vec<Dict> = Vec::new();
@@ -366,7 +366,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
 /// cross-reference row and object header give different generations, cos reads the object under
 /// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
 /// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
-fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+pub(super) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
     let mut all = HashSet::with_capacity(refs.len());
     for r in refs {
         all.insert(*r);

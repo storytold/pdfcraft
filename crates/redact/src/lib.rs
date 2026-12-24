@@ -687,7 +687,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let Applying {
         mut report,
         doomed_fields,
-        doomed_xobjects,
+        mut doomed_xobjects,
         retired_properties,
         mut removed_everywhere,
         removed_text,
@@ -837,6 +837,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
+    // A form whose content an edit copied into a page (grouped text opened for editing) can still
+    // be named there with what was just removed from the copy: what the redacted pages no longer
+    // draw leaves too.
+    doomed_xobjects.extend(interp::unlink_leftovers(doc, &by_page)?);
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
