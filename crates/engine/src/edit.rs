@@ -125,6 +125,11 @@ pub enum Edit {
         to_parent: Vec<usize>,
         index: usize,
     },
+    /// Replace the bookmark's primary action with a script, retaining chained actions.
+    SetBookmarkScript {
+        path: Vec<usize>,
+        script: String,
+    },
     /// Point a bookmark at another page.
     SetBookmarkPage {
         path: Vec<usize>,

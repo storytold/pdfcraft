@@ -746,6 +746,56 @@ pub fn set_bookmark_style(doc: &mut Document, path: &[usize], bold: Option<bool>
     put(doc, r, b"F", (flags != 0).then_some(Object::Int(flags)))
 }
 
+const MAX_BOOKMARK_SCRIPT: usize = 256 * 1024;
+
+/// The primary script and number of immediate following actions. Inspect one
+/// bookmark by path so listing a large outline never decodes all its scripts.
+pub fn bookmark_script(doc: &Document, path: &[usize]) -> Result<(Option<String>, usize)> {
+    let (r, _) = resolve_path(doc, path)?;
+    let item = doc.get(r);
+    let Some(action) = item.as_dict().and_then(|d| d.get(b"A")).map(|a| doc.resolve(a)) else { return Ok((None, 0)) };
+    let a = action.as_dict().ok_or_else(|| OrganizeError::Invalid("invalid bookmark action".into()))?;
+    let count = match a.get(b"Next").map(|n| doc.resolve(n)).as_deref() {
+        Some(Object::Array(items)) => items.len(),
+        None | Some(Object::Null) => 0,
+        _ => 1,
+    };
+    if !a.get(b"S").is_some_and(|s| doc.resolve(s).as_name() == Some(b"JavaScript")) {
+        return Ok((None, count));
+    }
+    let source = match a.get(b"JS").map(|js| doc.resolve(js)).as_deref() {
+        Some(Object::String(s)) if s.bytes.len() <= 2 * MAX_BOOKMARK_SCRIPT + 2 => s.to_text(),
+        Some(Object::Stream(stream)) => {
+            let bytes = pdfcraft_cos::DecodeBudget::new(2 * MAX_BOOKMARK_SCRIPT + 2, 0).decode_strict(doc, stream)?;
+            PdfString::literal(bytes).to_text()
+        }
+        _ => return Err(OrganizeError::Invalid("missing, oversized or unreadable bookmark script".into()).into()),
+    };
+    if source.len() > MAX_BOOKMARK_SCRIPT {
+        return Err(OrganizeError::Invalid("bookmark script exceeds 256 KiB".into()).into());
+    }
+    Ok((Some(source), count))
+}
+
+/// Replace the primary action, preserving /Next without modifying an action
+/// dictionary shared by other bookmarks. /Dest and /A are mutually exclusive.
+pub fn set_bookmark_script(doc: &mut Document, path: &[usize], script: &str) -> Result<()> {
+    if script.len() > MAX_BOOKMARK_SCRIPT || script.trim().is_empty() {
+        return Err(OrganizeError::Invalid("a bookmark script must be nonempty and at most 256 KiB".into()).into());
+    }
+    let (r, _) = resolve_path(doc, path)?;
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("JavaScript"));
+    action.set(b"JS".to_vec(), Object::String(PdfString::text(script)));
+    if let Some(old) = doc.get(r).as_dict().and_then(|d| d.get(b"A")).map(|a| doc.resolve(a))
+        && let Some(next) = old.as_dict().and_then(|a| a.get(b"Next"))
+    {
+        action.set(b"Next".to_vec(), next.clone());
+    }
+    put(doc, r, b"Dest", None)?;
+    put(doc, r, b"A", Some(Object::Dict(action)))
+}
+
 /// Point a bookmark at `page` (0-based), replacing its destination or GoTo action.
 pub fn set_bookmark_page(doc: &mut Document, path: &[usize], page: usize) -> Result<()> {
     let dest = destination(doc, page)?;

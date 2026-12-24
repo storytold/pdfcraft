@@ -246,6 +246,7 @@ impl Automation {
                 let index = a.opt_int("position")?.map_or(usize::MAX, |p| (p.max(1) - 1) as usize);
                 self.apply(&a, Edit::MoveBookmark { from, to_parent, index })?
             }
+            "bookmark_javascript" => self.bookmark_script(&a)?,
             "bookmark_set_page" => {
                 let (path, page) = (a.path("path")?, self.page(&a)?);
                 self.apply(&a, Edit::SetBookmarkPage { path, page })?

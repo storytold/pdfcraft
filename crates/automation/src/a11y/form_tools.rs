@@ -169,6 +169,18 @@ impl Automation {
             "pages": pages, "edited": run.edited, "layers": run.layers, "clock_ms": clock, "next_timer_in_ms": next })
     }
 
+    pub(crate) fn bookmark_script(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let path = a.path("path")?;
+        let warnings = if let Some(script) = a.opt_str("script")? {
+            self.apply_with_warnings(id, pdfcraft_engine::Edit::SetBookmarkScript { path: path.clone(), script: script.into() })?
+        } else {
+            Vec::new()
+        };
+        let (script, next) = self.session.bookmark_script(id, &path).map_err(failed)?;
+        Ok(with_warnings(json!({"script":script, "next_actions":next}), warnings))
+    }
+
     pub(crate) fn js_document_scripts(&self, a: &Args) -> Result<Value> {
         let list: Vec<Value> = self.doc(a)?.document_scripts().into_iter().map(|(n, s)| json!({ "name": n, "script": s })).collect();
         Ok(json!({ "scripts": list }))
