@@ -61,6 +61,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
 
     view.pages_focus_id = Some(output.response.id);
     view.pages_panel = editable.then_some(output.response.rect);
+    view.pages_panel_pass = ui.ctx().cumulative_pass_nr();
     view.panel_gap = if editable { output.file_gap } else { None };
 
     let menu_id = output.response.id.with("page-menu");
@@ -162,7 +163,8 @@ fn delete_pages(view: &mut crate::DocView, n: usize, generation: u64) {
 #[cfg(test)]
 mod tests {
     use crate::PdfCraftApp;
-    use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft::platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
+    use craft::ui::notices::PostedNotice;
 
     #[test]
     fn copied_page_creates_new_pdf_from_clipboard() -> Result<(), Box<dyn std::error::Error>> {
@@ -227,6 +229,33 @@ mod tests {
         assert!(app.session.extract_from_bytes("secret.pdf", &protected, None, &[0]).is_err());
         assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("user"), &[0]).is_err());
         assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("owner"), &[0]).is_ok());
+        Ok(())
+    }
+
+    /// #10032: copied files may put nothing but a file list on the clipboard. Files copied after the pages are
+    /// newer than the pages all the same, so Create ▸ Clipboard doesn't open the pages.
+    #[test]
+    fn files_copied_after_pages_are_newer_than_the_pages() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&ctx, "language", "en")?;
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        let bytes = app.session.create_blank(300.0, 500.0, 1)?;
+        app.open_bytes(&ctx, "source.pdf", None, (*bytes).clone())?;
+        let files = |name: &str| [Flavor::files(&[std::env::temp_dir().join(name)])];
+
+        // Files copied before the pages, on a clipboard that doesn't take the page copy's line and so still holds them.
+        let _ = app.clipboard.write(&files("before.png"))?;
+        app.clipboard.set_synthetic(true);
+        assert!(app.execute(&ctx, "page.copy"));
+        app.clipboard.set_synthetic(false);
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 2, "the pages are newer than these files");
+
+        let _ = app.clipboard.write(&files("after.png"))?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 2, "these files are newer than the pages");
+        assert!(app.posted_notices.contains(&PostedNotice::new("The clipboard has no image or text")), "{:?}", app.posted_notices);
         Ok(())
     }
 

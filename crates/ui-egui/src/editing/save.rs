@@ -1,6 +1,4 @@
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -305,7 +303,9 @@ impl PdfCraftApp {
         if target != SaveTarget::Copy && snapshot.is_none() {
             return Some(false);
         }
-        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        // An attachment's tab has no file the page could write back to.
+        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
+        let result = self.host_save.as_ref()?(name, &bytes, save_as);
         match (result, snapshot) {
             (Ok(()), None) => Some(true),
             (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
@@ -664,8 +664,12 @@ impl PdfCraftApp {
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
-        match self.session.mark_saved(id, bytes, path) {
+        let old_path = self.session.get(id).and_then(|d| d.path.clone());
+        match self.session.mark_saved(id, bytes, path.clone()) {
             Ok(()) => {
+                if let Some(new) = path {
+                    self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
+                }
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
                 // The tab in use: `sync_views` brings any other tab of the document up to date.
@@ -677,6 +681,8 @@ impl PdfCraftApp {
                 // Saving over a version that changed on disk keeps this one: nothing to ask.
                 for view in self.views.iter_mut().filter(|v| v.id == id) {
                     view.disk_changed = false;
+                    view.imported_image_baseline = None;
+                    view.imported_image_dirty.set(None);
                 }
                 self.clear_redaction_counts(id);
                 true

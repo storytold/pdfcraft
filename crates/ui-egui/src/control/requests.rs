@@ -91,3 +91,58 @@ fn only_params(p: &Value, method: &str, allowed: &[&str]) -> Result<(), String> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use craft::dialogs::service::FileService;
+    use craft::host::{Host, Wake};
+    use serde_json::json;
+
+    use crate::editing::SaveTarget;
+
+    /// An agent's `ui.pick {save}` answers Save As with a file to write. Any answer but a saved one is a Cancel there,
+    /// which writes nothing and says nothing.
+    #[test]
+    fn a_save_answer_from_the_control_channel_writes_the_document() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-control-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chosen = dir.join("chosen.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+        let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "source.pdf", None, bytes.to_vec()).unwrap();
+
+        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy(), "cancel": null }));
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+
+        assert!(std::fs::read(&chosen).unwrap_or_default().starts_with(b"%PDF"), "the document is at the path the agent gave");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `ui.pick {save}` while a pick to open a file waits is that pick's file, as before: a saved answer there is dropped
+    /// without a word.
+    #[test]
+    fn a_save_answer_to_an_open_pick_stays_a_path() {
+        let chosen = std::env::temp_dir().join("pdfcraft-control-open.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let asked = app.host.files().pick(craft::host::PickRequest::open("document"));
+
+        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy() }));
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+
+        assert_eq!(app.host.files().take_answer(asked), Some(craft::host::Picked::Paths(vec![chosen])));
+    }
+}

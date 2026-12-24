@@ -16,12 +16,25 @@ pub struct Layer {
     pub initial: bool,
 }
 
+const IGNORED_PAGE_FILTER: &str = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
+
 /// `this.getOCGs(nPage)`: every layer of the document, whatever the page (which pages a layer
 /// is on isn't known here), or `null` when it has none.
-pub(crate) fn get_ocgs(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn get_ocgs(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let n = host(ctx)?.borrow().doc.layers.len();
     if n == 0 {
         return Ok(JsValue::null());
+    }
+    // The host has no page membership snapshot. Keep the existing fallback visible
+    // to callers without coercing script objects or running their getters.
+    let page = arg(args, 0);
+    if !page.is_undefined() && !page.is_null() && page.as_number() != Some(-1.0) {
+        // Once per run: a script reading page by page would otherwise fill the console.
+        let mut h = host(ctx)?.borrow_mut();
+        if !h.ocg_filter_noticed {
+            h.ocg_filter_noticed = true;
+            h.notice(IGNORED_PAGE_FILTER);
+        }
     }
     let items: Vec<JsValue> = (0..n).map(|i| ocg(ctx, i)).collect();
     Ok(JsArray::from_iter(items, ctx).into())

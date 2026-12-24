@@ -4181,6 +4181,28 @@ fn images_that_do_not_tile_a_picture_are_left_alone() {
     unmerged(&mut off, &Settings { merge_fragments: false, ..Settings::default() });
 }
 
+/// An image's `/OC` names the layer that shows or hides it (ISO 32000-2 §8.11.3.3). One merged
+/// picture without it would always show, so strips on a layer that is off would appear.
+#[test]
+fn strips_on_a_layer_stay_on_it() {
+    let on_layer = |doc: &Document| drawn_images(doc).iter().filter(|s| s.dict.contains(b"OC")).count();
+    for (layered, merged) in [(0..40, (0, 0)), (20..21, (2, 39))] {
+        let (mut doc, strips) = printed_page(40, |_| false, |_, s| s);
+        let mut layer = Dict::new();
+        layer.set(b"Type".to_vec(), Object::name("OCG"));
+        layer.set(b"Name".to_vec(), pdfcraft_cos::PdfString::text("Hidden"));
+        let layer = doc.add(layer);
+        for &strip in &strips[layered.clone()] {
+            let Object::Stream(mut s) = doc.get(strip).as_ref().clone() else { panic!("strip") };
+            s.dict.set(b"OC".to_vec(), Object::Ref(layer));
+            doc.set(strip, Object::Stream(s));
+        }
+        let r = optimize(&mut doc, &Settings::default()).unwrap();
+        assert_eq!(on_layer(&doc), layered.len(), "{r:?}");
+        assert_eq!((r.merged_images, r.fragments_merged), merged, "the strips on no layer are still merged: {r:?}");
+    }
+}
+
 /// zlib data that reads as `readable` and is then damaged, with more of the stream after the
 /// damage: a stored block, then a block of the reserved type (RFC 1951 §3.2.3), then `rest`.
 fn damaged_flate(readable: &[u8], rest: &[u8]) -> Stream {

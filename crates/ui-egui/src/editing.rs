@@ -619,7 +619,7 @@ impl PdfCraftApp {
     }
 
     /// Apply any edit a view queued this frame (organize toolbar, keys).
-    /// Returns false when a field or Fill & Sign placement refused the typing queued for it (see
+    /// Returns false when a field, added-text draft or Fill & Sign placement refused queued typing (see
     /// [`Self::apply_queued_edit`]).
     pub(crate) fn process_pending_edits(&mut self, ctx: &egui::Context) -> bool {
         let applied = self.process_pending_edits_inner(ctx);
@@ -1130,7 +1130,7 @@ impl PdfCraftApp {
     }
 
     /// Apply the edit queued on tab `i` (the active one). Returns false only when it was a
-    /// field's typing and the field refused it, or a Fill & Sign placement was refused, after
+    /// field's typing and the field refused it, or an added-text draft or Fill & Sign placement was refused, after
     /// telling the user why, so the caller can stop. Typing the field's format refuses reopens
     /// in its editor (#166), so it isn't lost; a refused text placement keeps its draft open.
     /// A value the field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped
@@ -1514,15 +1514,17 @@ impl PdfCraftApp {
     /// The pass's own edit. With `reopen` false (a field tool was chosen) a refused typed value is not put back in
     /// the focus: an editor open on another field stays as it is.
     fn apply_pass_edit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> bool {
+        let queued_text = self.views.get_mut(i).and_then(|v| v.session.content.queued.take());
         let text_placement = self.views.get_mut(i).and_then(|v| v.session.fill_text_placement.take());
         let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else {
             self.finish_fill_text_placement(ctx, i, text_placement, false, false);
-            return true;
+            return self.finish_queued_text(i, queued_text, false);
         };
         // Another page editor can replace the queued edit. Only this draft's actual placement
         // may clear it; accepting an unrelated edit must leave the user's text available.
         let placing_text = text_placement.is_some()
             && self.views.get(i).and_then(|v| v.session.fill_text.as_ref()).is_some_and(|draft| places_fill_text(&edit, draft));
+        let includes_text = queued_text.as_ref().is_some_and(|queued| queued.included_in(&edit));
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.session.forms.committed.take());
@@ -1532,9 +1534,10 @@ impl PdfCraftApp {
         };
         let result = self.try_apply_edit(ctx, edit);
         self.finish_fill_text_placement(ctx, i, text_placement, placing_text, result.is_ok());
+        let text_ok = self.finish_queued_text(i, queued_text, result.is_ok() && includes_text);
         if let Err(e) = result {
             if !typed {
-                return !placing_text;
+                return !placing_text && text_ok;
             }
             if reopen
                 && !e.is_rejected_value()
@@ -1579,7 +1582,26 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Select;
             }
         }
-        true
+        text_ok
+    }
+
+    /// Canvas typing belongs to the queued edit, not to whichever page control ran last.
+    fn finish_queued_text(&mut self, i: usize, queued: Option<crate::content_ui::QueuedText>, accepted: bool) -> bool {
+        let Some(queued) = queued else { return true };
+        if accepted {
+            if queued.done && !(self.quick_tool == crate::QuickTool::AddText && self.comment_prefs.pinned) {
+                self.quick_tool = crate::QuickTool::Select;
+            }
+            return true;
+        }
+        if let Some(view) = self.views.get_mut(i) {
+            queued.restore(&mut view.session.content);
+            view.session.pending_text_open = None;
+            if view.session.line_editor.as_ref().is_some_and(|ed| !ed.has_changes()) {
+                view.session.line_editor = None;
+            }
+        }
+        false
     }
 
     /// Apply the typing of a field whose page scrolled out of view (`forms.scroll_commit`) on tab `i`, as its own
@@ -1809,7 +1831,25 @@ impl PdfCraftApp {
 
     /// Whether tab `index` has work that isn't saved: edits, or form typing not committed yet.
     pub(crate) fn has_unsaved_work(&self, index: usize) -> bool {
-        self.views.get(index).and_then(|v| self.session.get(v.id)).is_some_and(|doc| doc.dirty) || self.has_unsaved_typing(index)
+        let Some(v) = self.views.get(index) else { return self.has_unsaved_typing(index) };
+        // Typing not yet committed is unsaved work even without the document.
+        let Some(doc) = self.session.get(v.id) else { return self.has_unsaved_typing(index) };
+        // An image imported as a new PDF is unsaved only once it differs from what was imported (#4942).
+        let dirty = if let Some(baseline) = &v.imported_image_baseline {
+            let generation = doc.edit_generation();
+            if let Some((cached_gen, cached_dirty)) = v.imported_image_dirty.get()
+                && cached_gen == generation
+            {
+                cached_dirty
+            } else {
+                let d = !std::sync::Arc::ptr_eq(&doc.bytes, baseline) && doc.bytes.as_slice() != baseline.as_slice();
+                v.imported_image_dirty.set(Some((generation, d)));
+                d
+            }
+        } else {
+            doc.dirty
+        };
+        dirty || self.has_unsaved_typing(index)
     }
 
     /// Whether tab `index` holds work of its own that isn't in its document yet: form typing not

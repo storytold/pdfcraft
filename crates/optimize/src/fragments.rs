@@ -8,7 +8,7 @@
 //! - consecutive `q … cm /Name Do Q` groups in a page's content stream, with nothing else
 //!   between them, each drawing an image upright (no rotation, skew or flip);
 //! - the images are 8-bit grey or RGB in the same colour space, without masks or a decode array
-//!   that changes anything, in a codec PdfCraft decodes;
+//!   that changes anything, on no layer of their own (`/OC`), in a codec PdfCraft decodes;
 //! - they tile one rectangle edge to edge with no gap or overlap — stacked top to bottom, placed
 //!   side by side, or arranged in a grid of rows and columns (in any drawing order), at least
 //!   [`MIN_FRAGMENTS`] of them.
@@ -106,6 +106,10 @@ fn fragment_image(doc: &Document, xobjects: &Dict, name: &[u8]) -> Option<(ObjRe
     let Object::Stream(s) = &*obj else { return None };
     let d = &s.dict;
     if d.name(b"Subtype") != Some(b"Image") || d.int(b"BitsPerComponent") != Some(8) || d.contains(b"Mask") || d.contains(b"SMask") {
+        return None;
+    }
+    // The merged image would show whatever the state of the fragment's layer (§8.11.3.3).
+    if d.contains(b"OC") {
         return None;
     }
     if matches!(d.get(b"ImageMask"), Some(Object::Bool(true))) || !decodable(doc, s)? {

@@ -332,6 +332,15 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
+    // This launch was started by the user (an Explorer double-click, Open With), so Windows lets
+    // it set the foreground window; it passes that on before the running app brings its window
+    // forward, which then needs no simulated Left Alt press (#10340). The reply is a bare `ok`,
+    // so this launch can't learn the running app's process: the right goes to any process, until
+    // the next input or foreground change, as when this launch would raise a window of its own.
+    #[cfg(windows)]
+    if let Err(e) = winsafe::AllowSetForegroundWindow(None) {
+        log::debug!("couldn't pass on the foreground to the running PdfCraft ({e})");
+    }
     let mut writer = stream;
     writer.write_all(request(files, combine).as_bytes())?;
     let mut reply = String::new();

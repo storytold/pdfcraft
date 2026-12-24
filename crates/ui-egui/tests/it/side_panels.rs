@@ -160,14 +160,14 @@ fn the_current_mode_tab_reopens_its_closed_tool_panel() {
     click_mode_tab(&mut h, "All tools");
     h.get_by_label("Expand all tools");
     click_mode_tab(&mut h, "Edit");
-    h.get_by_label("Close Edit a PDF").click();
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF").click();
     h.run_steps(4);
     assert!(!h.state().left_open(), "the × closes the Edit a PDF panel");
     click_mode_tab(&mut h, "Edit");
     assert!(h.state().left_open(), "the Edit tab opens the closed panel again");
-    h.get_by_label("Close Edit a PDF");
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
     click_mode_tab(&mut h, "Edit");
-    h.get_by_label("Close Edit a PDF");
+    h.get_by_role_and_label(Role::Button, "Close Edit a PDF");
 }
 
 #[test]

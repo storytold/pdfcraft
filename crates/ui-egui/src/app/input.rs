@@ -10,13 +10,20 @@ const DROPPED_NAME: &str = "dropped.pdf";
 #[cfg(not(target_arch = "wasm32"))]
 const COMBINE_ACTION: &str = "combine";
 
-/// Raises the window for an open request from the OS.
-fn bring_to_front(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-}
-
 impl PdfCraftApp {
+    /// Raises the window for an open request from the OS. On Windows the app's own
+    /// `raise_window` does it where it can, since the focus command has winit
+    /// press Left Alt for the whole system, which fires other programs' shortcuts (#10340).
+    fn bring_to_front(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        #[cfg(target_os = "windows")]
+        if !self.raise_window.as_mut().is_some_and(|raise| raise()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        #[cfg(not(target_os = "windows"))]
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
     /// Opens what the file intake holds, batch by batch in arrival order: another launch's paths
     /// like File ▸ Open, its `combine` files in the Combine files tab, bytes as a new tab (see
     /// [`Self::open_startup_files`]), drops as [`Self::open_dropped`]. A batch from the OS brings
@@ -33,7 +40,7 @@ impl PdfCraftApp {
                     }
                     #[cfg(target_arch = "wasm32")]
                     drop(paths);
-                    bring_to_front(ctx);
+                    self.bring_to_front(ctx);
                 }
                 Intake::OpenFor { paths, action } => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -49,7 +56,7 @@ impl PdfCraftApp {
                     }
                     #[cfg(target_arch = "wasm32")]
                     drop((paths, action));
-                    bring_to_front(ctx);
+                    self.bring_to_front(ctx);
                 }
                 Intake::Quit => {
                     self.request_quit(ctx);

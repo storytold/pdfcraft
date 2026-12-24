@@ -59,6 +59,8 @@ mod startup;
 mod window_frame;
 #[cfg(target_os = "windows")]
 mod window_placement;
+#[cfg(target_os = "windows")]
+mod window_raise;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -800,6 +802,9 @@ fn app_creator<'a>(
                 app.window_frame = window_frame::guard(window);
             }
             set_taskbar_icon(window);
+            // Files from another launch bring the window forward without the Left Alt press
+            // winit's focus sends to the whole system (#10340).
+            app.raise_window = window_raise::raiser(window);
         }
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());

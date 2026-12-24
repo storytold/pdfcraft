@@ -202,18 +202,19 @@ impl Realm {
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
                     call: None,
+                    ocg_filter_noticed: false,
                 },
                 Limits::default(),
             );
             if initial.execution_refused {
                 return initial;
             }
-            let (fields, reset_calls, calculation_evaluations) = crate::host::host(ctx)
+            let (fields, reset_calls, calculation_evaluations, ocg_filter_noticed) = crate::host::host(ctx)
                 .map(|h| {
                     let h = h.borrow();
-                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations)
+                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.ocg_filter_noticed)
                 })
-                .unwrap_or((job.fields, 0, 0));
+                .unwrap_or((job.fields, 0, 0, false));
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
             // The script runs with the layers as the document scripts left them (#8277).
             let mut doc = job.doc.clone();
@@ -237,6 +238,7 @@ impl Realm {
                     calculation_evaluations,
                     calculation_limit_exceeded: initial.calculation_limit_exceeded,
                     call: None,
+                    ocg_filter_noticed,
                 },
                 Limits::default(),
             );
@@ -285,6 +287,7 @@ impl Realm {
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
                     call: None,
+                    ocg_filter_noticed: false,
                 },
                 Limits::default(),
             );
@@ -331,6 +334,7 @@ impl Realm {
                 calculation_evaluations: 0,
                 calculation_limit_exceeded: false,
                 call,
+                ocg_filter_noticed: false,
             },
             Limits::default(),
         )
@@ -700,6 +704,19 @@ mod tests {
         assert_eq!(o.error, None);
         assert_eq!(o.layers, [(1, false)]);
         assert_eq!(o.console, ["false"]);
+    }
+    #[test]
+    /// The run that starts a realm reports the ignored `getOCGs` page filter once, though the
+    /// document scripts and the job's own script both pass a page; the next run reports it anew.
+    fn ignored_page_filter_is_reported_once_as_the_realm_starts() {
+        let doc = DocInfo { layers: vec![crate::Layer { name: "intro".into(), on: true, initial: true }], ..DocInfo::default() };
+        let j = Job { doc, doc_scripts: vec!["this.getOCGs(0);".into()], ..job("this.getOCGs(1); 1") };
+        let mut s = ScriptSession::default();
+        for _ in 0..2 {
+            let o = s.run(j.clone(), &[]);
+            assert_eq!(o.error, None);
+            assert_eq!(o.console.len(), 1, "{:?}", o.console);
+        }
     }
     #[test]
     /// Timers a script sets stay in the document's realm and fire there: an interval until it is

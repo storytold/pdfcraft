@@ -1158,7 +1158,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
         // The tab has no file of its own, so its first save asks where.
         let saved = dir.0.join(format!("inner-saved{i}.pdf"));
         assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
-        h.answer(Picked::Paths(vec![saved.clone()]));
+        h.answer(Picked::Saved { path: saved.clone(), file_type: None });
         assert!(saved.is_file(), "parent {i}: Save As wrote the tab");
         assert_eq!(zone_of(&saved).as_deref(), Some(expected.as_bytes()), "parent {i}: Save As");
     }
