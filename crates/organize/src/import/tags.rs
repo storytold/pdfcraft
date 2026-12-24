@@ -22,8 +22,8 @@
 //!   the PDF 2.0 standard structure namespace. A source's `Document` in another namespace can't
 //!   become a `Part` there, so the claim goes;
 //! - an element whose ID an earlier element already has is given a
-//!   new one (`ID-2`, …), and the table headers (`/Headers`) of its source that named the old ID
-//!   name the new one, so IDs stay unique across the combined tree;
+//!   new one (`ID-2`, …), and the table headers (`/Headers`) of its source that named the old ID,
+//!   in its elements' attributes and its class map's, name the new one, so IDs stay unique across the combined tree;
 //! - the document `/Lang` is the first tagged source's (that has one). A later source in another
 //!   language puts its own on its top-level elements that don't name one;
 //! - `/MarkInfo` says `/Marked true`, and `/UserProperties true` when any source said so.
@@ -37,7 +37,8 @@
 //!
 //! The walk is bounded: each element is visited once (a cycle ends), nesting deeper than
 //! [`MAX_DEPTH`] and marked-content IDs above [`MAX_MCID`] are not carried, at most [`MAX_NODES`]
-//! tree entries and copied values are read per source, and the parent tree's arrays hold at most
+//! tree entries and copied values are read per source, at most [`MAX_COMPARED`] values are read to
+//! compare its class map with the earlier ones', and the parent tree's arrays hold at most
 //! [`MAX_PARENT_SLOTS`] entries across all the sources.
 
 use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError};
@@ -122,8 +123,6 @@ struct Walk<'a> {
     nodes: usize,
     /// Whether anything was left out other than content on pages not copied.
     cut: bool,
-    /// The source's `/IDTree` entries the copies take.
-    ids: Vec<(Vec<u8>, ObjRef)>,
     /// The copied namespaces: the source root's `/Namespaces` and the elements' `/NS`, once each.
     namespaces: Vec<ObjRef>,
     namespace_seen: HashSet<ObjRef>,
@@ -210,6 +209,11 @@ impl Tags {
                 self.kids.push(Object::Ref(copy));
             }
         }
+        // The IDs before the class map, whose attributes may name them (`/Headers`).
+        let renamed_ids = unique_ids(out, &walk.order, walk.ids_from(root.get(b"IDTree")), self)?;
+        let mut headers_done = HashSet::new();
+        // The values read comparing this source's classes with the earlier ones'.
+        let mut compared = 0;
         // This source's class names an earlier source gives other attributes → their new names.
         let mut renamed_classes: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
         for (key, map) in [(b"RoleMap".as_slice(), &mut self.role_map), (b"ClassMap".as_slice(), &mut self.class_map)] {
@@ -230,7 +234,8 @@ impl Tags {
                         }
                         continue;
                     }
-                    if same_value(out, earlier, src, value, &mut 0) {
+                    let mut comparison = Comparison { out, src, renamed_ids: &renamed_ids, compared: &mut compared };
+                    if comparison.same(earlier, value, 0, false) {
                         continue;
                     }
                     // A class the earlier source gives other attributes: this source's takes a
@@ -239,7 +244,13 @@ impl Tags {
                     renamed_classes.insert(name.clone(), target.clone());
                 }
                 // With the elements' cache and budget: entries sharing a value share one copy.
-                let copied = walk.value(out, value, 0)?;
+                let mut copied = walk.value(out, value, 0)?;
+                if !role_map
+                    && !renamed_ids.is_empty()
+                    && let Some(renamed) = rename_in_attributes(out, &copied, &renamed_ids, &mut headers_done)
+                {
+                    copied = renamed;
+                }
                 map.set(target, copied);
             }
         }
@@ -250,7 +261,6 @@ impl Tags {
         if walk.cut || walk.nodes > MAX_NODES {
             self.ua = None;
         }
-        walk.ids_from(root.get(b"IDTree"));
         walk.finish(out, self)
     }
 
@@ -375,7 +385,6 @@ impl<'a> Walk<'a> {
             objrs: Vec::new(),
             nodes: 0,
             cut: false,
-            ids: Vec::new(),
             namespaces: Vec::new(),
             namespace_seen: HashSet::new(),
             ref_arrays: HashMap::new(),
@@ -636,16 +645,12 @@ impl Walk<'_> {
 
     /// The source's ID tree entries whose elements were copied (the IDs as the elements name them
     /// are what matters; the tree is read for the IDs of elements that don't).
-    fn ids_from(&mut self, tree: Option<&Object>) {
+    fn ids_from(&self, tree: Option<&Object>) -> Vec<(Vec<u8>, ObjRef)> {
         let mut entries = Vec::new();
         if let Some(tree) = tree {
             super::name_tree_entries(self.src, tree, 0, &mut HashSet::new(), &mut entries);
         }
-        for (id, v) in entries {
-            if let Some(copy) = v.as_ref().and_then(|r| self.elements.get(&r).copied()) {
-                self.ids.push((id, copy));
-            }
-        }
+        entries.into_iter().filter_map(|(id, v)| Some((id, *self.elements.get(&v.as_ref()?)?))).collect()
     }
 
     /// Give the copied pages, streams and objects their new parent-tree keys, resolve `/Ref`, and
@@ -677,7 +682,6 @@ impl Walk<'_> {
             tags.parents.push((key, Object::Ref(element)));
         }
         tags.namespaces.extend(self.namespaces);
-        unique_ids(out, &self.order, self.ids, tags)?;
         clear_stale_keys(out, self.objects, &keyed)
     }
 }
@@ -685,8 +689,14 @@ impl Walk<'_> {
 /// Give the copied elements (`order`) IDs no element of the combined tree has yet, and list them
 /// in `tags`' ID tree. An element's ID is its `/ID`, or else the one the source's ID tree gives it
 /// (`tree`). One an earlier element already has becomes `ID-2` (or the next number free), and the
-/// table headers (`/Headers` in the elements' attributes) that named it name the new one.
-fn unique_ids(out: &mut Document, order: &[ObjRef], tree: Vec<(Vec<u8>, ObjRef)>, tags: &mut Tags) -> Result<(), OrganizeError> {
+/// table headers (`/Headers` in the elements' attributes) that named it name the new one. Returns
+/// the IDs that changed and their new ones, for the class map's attributes.
+fn unique_ids(
+    out: &mut Document,
+    order: &[ObjRef],
+    tree: Vec<(Vec<u8>, ObjRef)>,
+    tags: &mut Tags,
+) -> Result<HashMap<Vec<u8>, Vec<u8>>, OrganizeError> {
     let mut from_tree: HashMap<ObjRef, Vec<u8>> = HashMap::new();
     for (id, copy) in tree {
         from_tree.entry(copy).or_insert(id);
@@ -732,106 +742,158 @@ fn unique_ids(out: &mut Document, order: &[ObjRef], tree: Vec<(Vec<u8>, ObjRef)>
         tags.ids.push((new, copy));
     }
     if renamed.is_empty() {
-        return Ok(());
+        return Ok(renamed);
     }
-    // The attribute objects are this source's own copies (`Walk::value`), so they can change.
     let mut done = HashSet::new();
     for copy in order {
         let Some(attrs) = out.get(*copy).as_dict().and_then(|d| d.get(b"A").cloned()) else { continue };
-        // `/A` may name an array of attribute objects (`held`): the array is changed where it is.
-        let held = attrs.as_ref().filter(|r| matches!(&*out.get(*r), Object::Array(_)));
-        if let Some(r) = held
-            && !done.insert(r)
-        {
-            continue;
-        }
-        let (list, single) = match (held, attrs) {
-            (Some(r), _) => (out.get(r).as_array().cloned().unwrap_or_default(), false),
-            (None, Object::Array(a)) => (a, false),
-            (None, other) => (vec![other], true),
-        };
-        let mut kept = Vec::with_capacity(list.len());
-        let mut changed = false;
-        for a in list {
-            match a {
-                Object::Ref(r) => {
-                    if done.insert(r)
-                        && let Some(mut d) = out.get(r).as_dict().cloned()
-                        && rename_headers(&mut d, &renamed)
-                    {
-                        out.set(r, Object::Dict(d));
-                    }
-                    kept.push(Object::Ref(r));
-                }
-                Object::Dict(mut d) => {
-                    changed |= rename_headers(&mut d, &renamed);
-                    kept.push(Object::Dict(d));
-                }
-                other => kept.push(other),
-            }
-        }
-        if changed {
-            let value = match kept.pop() {
-                Some(only) if single => only,
-                Some(last) => {
-                    kept.push(last);
-                    Object::Array(kept)
-                }
-                None => Object::Array(kept),
-            };
-            match held {
-                Some(r) => out.set(r, value),
-                None => out.update_dict(*copy, |d| d.set(b"A".to_vec(), value))?,
-            }
+        if let Some(value) = rename_in_attributes(out, &attrs, &renamed, &mut done) {
+            out.update_dict(*copy, |d| d.set(b"A".to_vec(), value))?;
         }
     }
-    Ok(())
+    Ok(renamed)
+}
+
+/// Point the table headers of the copied attributes `attrs` (an attribute object, or an array of
+/// them) at the new IDs in `renamed`. The attribute objects are this source's own copies
+/// (`Walk::value`), so an indirect one is changed where it is, once (`done`); the new value is
+/// returned when `attrs` itself holds what changed.
+fn rename_in_attributes(out: &mut Document, attrs: &Object, renamed: &HashMap<Vec<u8>, Vec<u8>>, done: &mut HashSet<ObjRef>) -> Option<Object> {
+    // `attrs` may name an array of attribute objects (`held`): the array is changed where it is.
+    let held = attrs.as_ref().filter(|r| matches!(&*out.get(*r), Object::Array(_)));
+    if let Some(r) = held
+        && !done.insert(r)
+    {
+        return None;
+    }
+    let (list, single) = match (held, attrs) {
+        (Some(r), _) => (out.get(r).as_array().cloned().unwrap_or_default(), false),
+        (None, Object::Array(a)) => (a.clone(), false),
+        (None, other) => (vec![other.clone()], true),
+    };
+    let mut kept = Vec::with_capacity(list.len());
+    let mut changed = false;
+    for a in list {
+        match a {
+            Object::Ref(r) => {
+                if done.insert(r)
+                    && let Some(mut d) = out.get(r).as_dict().cloned()
+                    && rename_headers(out, &mut d, renamed, done)
+                {
+                    out.set(r, Object::Dict(d));
+                }
+                kept.push(Object::Ref(r));
+            }
+            Object::Dict(mut d) => {
+                changed |= rename_headers(out, &mut d, renamed, done);
+                kept.push(Object::Dict(d));
+            }
+            other => kept.push(other),
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let value = if single { kept.pop()? } else { Object::Array(kept) };
+    match held {
+        Some(r) => {
+            out.set(r, value);
+            None
+        }
+        None => Some(value),
+    }
 }
 
 /// Point the table headers (`/Headers`, element IDs) of the attribute dictionary `attr` at the
-/// new IDs in `renamed`; whether any changed.
-fn rename_headers(attr: &mut Dict, renamed: &HashMap<Vec<u8>, Vec<u8>>) -> bool {
-    let Some(Object::Array(headers)) = attr.get(b"Headers") else { return false };
+/// new IDs in `renamed`; whether `attr` changed. An indirect array is changed where it is, once
+/// (`done`).
+fn rename_headers(out: &mut Document, attr: &mut Dict, renamed: &HashMap<Vec<u8>, Vec<u8>>, done: &mut HashSet<ObjRef>) -> bool {
+    let Some(headers) = attr.get(b"Headers") else { return false };
+    let held = headers.as_ref().map(|r| last_reference(out, r));
+    if let Some(r) = held
+        && !done.insert(r)
+    {
+        return false;
+    }
+    let list = match held {
+        Some(r) => out.get(r).as_array().cloned(),
+        None => headers.as_array().cloned(),
+    };
     let mut changed = false;
-    let headers: Vec<Object> = headers
-        .iter()
-        .map(|h| match h.as_string().and_then(|s| renamed.get(&s.bytes)) {
+    let headers: Vec<Object> = list
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| match out.resolve(&h).as_string().and_then(|s| renamed.get(&s.bytes)) {
             Some(new) => {
                 changed = true;
                 Object::String(PdfString { bytes: new.clone(), hex: false })
             }
-            None => h.clone(),
+            None => h,
         })
         .collect();
-    if changed {
-        attr.set(b"Headers".to_vec(), Object::Array(headers));
+    if !changed {
+        return false;
     }
-    changed
+    match held {
+        Some(r) => {
+            out.set(r, Object::Array(headers));
+            false
+        }
+        None => {
+            attr.set(b"Headers".to_vec(), Object::Array(headers));
+            true
+        }
+    }
 }
 
-/// How many values one class-map comparison reads before it calls them different.
-const MAX_COMPARED: usize = 4096;
+/// The reference that `r` leads to through objects that are themselves references: what is shared
+/// is the object at the end. Past [`MAX_VALUE_DEPTH`] of them it is still a reference's.
+fn last_reference(out: &Document, mut r: ObjRef) -> ObjRef {
+    for _ in 0..MAX_VALUE_DEPTH {
+        match &*out.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => break,
+        }
+    }
+    r
+}
 
-/// Whether `a` in `out` and `b` in `src` hold the same value (references followed). Past
-/// [`MAX_VALUE_DEPTH`] or [`MAX_COMPARED`] values (`compared`), or with a stream, they count as
-/// different: a class then takes a new name, which loses nothing.
-fn same_value(out: &Document, a: &Object, src: &Document, b: &Object, compared: &mut usize) -> bool {
-    fn walk(out: &Document, a: &Object, src: &Document, b: &Object, depth: usize, compared: &mut usize) -> bool {
-        *compared = compared.saturating_add(1);
-        if depth > MAX_VALUE_DEPTH || *compared > MAX_COMPARED {
+/// How many values comparing one source's class map with the earlier ones' reads, all its classes
+/// together, before it calls the rest different. Real class maps hold a few thousand at most.
+const MAX_COMPARED: usize = 1 << 18;
+
+/// Compares a class's attributes in the combined document with a source's.
+struct Comparison<'a> {
+    out: &'a Document,
+    src: &'a Document,
+    /// The source's IDs that changed → their new ones, which its `/Headers` will name.
+    renamed_ids: &'a HashMap<Vec<u8>, Vec<u8>>,
+    /// The values read so far for this source, against [`MAX_COMPARED`].
+    compared: &'a mut usize,
+}
+
+impl Comparison<'_> {
+    /// Whether `a` in `out` and `b` in `src` hold the same value (references followed). Past
+    /// [`MAX_VALUE_DEPTH`] or [`MAX_COMPARED`] values, or with a stream, they count as different:
+    /// a class then takes a new name, which loses nothing. `headers`: they are in `/Headers`,
+    /// where the source's IDs count as their new ones.
+    fn same(&mut self, a: &Object, b: &Object, depth: usize, headers: bool) -> bool {
+        *self.compared = self.compared.saturating_add(1);
+        if depth > MAX_VALUE_DEPTH || *self.compared > MAX_COMPARED {
             return false;
         }
-        let (a, b) = (out.resolve(a), src.resolve(b));
+        let deeper = depth.saturating_add(1);
+        let (a, b) = (self.out.resolve(a), self.src.resolve(b));
         match (&*a, &*b) {
             (Object::Dict(x), Object::Dict(y)) => {
-                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| walk(out, v, src, w, depth + 1, compared)))
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| self.same(v, w, deeper, k.as_slice() == b"Headers")))
             }
-            (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| walk(out, v, src, w, depth + 1, compared)),
+            (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| self.same(v, w, deeper, headers)),
             (Object::Stream(_), _) | (_, Object::Stream(_)) | (Object::Ref(_), _) | (_, Object::Ref(_)) => false,
+            (Object::String(x), Object::String(y)) if headers => x.bytes == *self.renamed_ids.get(&y.bytes).unwrap_or(&y.bytes),
             (x, y) => x == y,
         }
     }
-    walk(out, a, src, b, 0, compared)
 }
 
 /// `name` with the first suffix `-2`, `-3`… that `taken` says is free.
@@ -848,28 +910,53 @@ fn free_name(name: &[u8], taken: impl Fn(&[u8]) -> bool) -> Vec<u8> {
 }
 
 /// Point the class names (`/C`: a name, or an array of names and revision numbers) of the copied
-/// elements `order` at their new names in `renamed`.
+/// elements `order` at their new names in `renamed`. An indirect array shared by many elements is
+/// renamed once, in a copy they share.
 fn rename_classes(out: &mut Document, order: &[ObjRef], renamed: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), OrganizeError> {
-    let rename = |o: &Object| match o {
+    // Indirect `/C` values already read → their renamed copies (`None`: no name in them changed).
+    let mut lists: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
+    for copy in order {
+        let Some(classes) = out.get(*copy).as_dict().and_then(|d| d.get(b"C").cloned()) else { continue };
+        let value = match classes.as_ref().map(|r| last_reference(out, r)) {
+            Some(r) => {
+                let held = match lists.get(&r) {
+                    Some(held) => *held,
+                    None => {
+                        let held = renamed_class_list(out, &out.get(r), renamed).map(|v| out.add(v));
+                        lists.insert(r, held);
+                        held
+                    }
+                };
+                held.map(Object::Ref)
+            }
+            None => renamed_class_list(out, &classes, renamed),
+        };
+        // Set on the element itself: an indirect array it named stays as it was.
+        if let Some(value) = value {
+            out.update_dict(*copy, |d| d.set(b"C".to_vec(), value))?;
+        }
+    }
+    Ok(())
+}
+
+/// The `/C` value `classes` with its names (direct or indirect) replaced by their new ones in
+/// `renamed`, or `None` when none changed.
+fn renamed_class_list(out: &Document, classes: &Object, renamed: &HashMap<Vec<u8>, Vec<u8>>) -> Option<Object> {
+    let rename = |o: &Object| match &*out.resolve(o) {
         Object::Name(n) => renamed.get(n.as_slice()).map(|new| Object::Name(new.clone())),
         _ => None,
     };
-    for copy in order {
-        let Some(classes) = out.get(*copy).as_dict().and_then(|d| d.get(b"C").cloned()) else { continue };
-        let classes = out.resolve(&classes);
-        let value = match &*classes {
-            Object::Array(list) if list.iter().any(|c| rename(c).is_some()) => {
-                Object::Array(list.iter().map(|c| rename(c).unwrap_or_else(|| c.clone())).collect())
-            }
-            other => match rename(other) {
-                Some(new) => new,
-                None => continue,
-            },
-        };
-        // Set on the element itself, as a direct value: an indirect array it named stays as it was.
-        out.update_dict(*copy, |d| d.set(b"C".to_vec(), value))?;
-    }
-    Ok(())
+    let Object::Array(list) = classes else { return rename(classes) };
+    let mut changed = false;
+    let list = list
+        .iter()
+        .map(|c| {
+            let new = rename(c);
+            changed |= new.is_some();
+            new.unwrap_or_else(|| c.clone())
+        })
+        .collect();
+    changed.then_some(Object::Array(list))
 }
 
 /// Set `key` (`/StructParents` or `/StructParent`) on the copied page, stream or annotation `r`.
@@ -1052,5 +1139,31 @@ mod tests {
             assert_eq!(walk.nodes, MAX_NODES);
             assert!(walk.cut);
         }
+    }
+
+    #[test]
+    fn comparing_class_maps_stays_within_one_budget_per_source() {
+        // Every class of both files is the same long array, so each comparison reads all of it.
+        const LONG: usize = 1000;
+        let classes = MAX_COMPARED / LONG * 2;
+        let mut src = Document::new_empty();
+        let attrs = src.add(Object::Array(vec![Object::Int(1); LONG]));
+        let mut class_map = Dict::new();
+        for i in 0..classes {
+            class_map.set(format!("C{i}").into_bytes(), Object::Ref(attrs));
+        }
+        let mut root = Dict::new();
+        root.set(b"ClassMap".to_vec(), Object::Dict(class_map));
+        let catalog = src.root().unwrap();
+        src.update_dict(catalog, |c| c.set(b"StructTreeRoot".to_vec(), Object::Dict(root))).unwrap();
+
+        let (mut out, mut tags) = (Document::new_empty(), Tags::default());
+        for _ in 0..2 {
+            tags.add(&mut out, &src, &HashMap::new(), &HashMap::new(), true).unwrap();
+        }
+        // A class found the same was read whole; one not read to its end took a new name.
+        let renamed = tags.class_map.len() - classes;
+        let read = (classes - renamed) * LONG;
+        assert!(read > 0 && read <= MAX_COMPARED, "{read} values read for {classes} classes");
     }
 }

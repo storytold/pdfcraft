@@ -522,6 +522,90 @@ fn combine_renames_a_class_another_source_gives_other_attributes() {
     assert!(ua_claim(&out).is_some(), "every element keeps its own attributes");
 }
 
+/// Two tagged files that both name a class /Header, with other attributes: the second's heading and
+/// paragraph have `c` as their `/C`s, and `extra` are its objects from 18 on. Combined.
+fn combine_with_a_class_clash(c: [&str; 2], extra: &[&str]) -> Document {
+    let with_class = |p: &str, scope: &str| {
+        let mut objs = tagged_objects(p, "en-US", "H1", None);
+        objs[8] = format!(
+            "<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /ClassMap << /Header << /O /Table /Scope /{scope} >> >> /IDTree 15 0 R >>"
+        );
+        objs[10] = format!("<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /ID (h-{p}) /C {} >>", c[0]);
+        objs[11] = format!("<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /C {} >>", c[1]);
+        objs.extend(extra.iter().map(|o| o.to_string()));
+        build_tagged(&objs)
+    };
+    combine(&[("a", &with_class("A", "Column")), ("b", &with_class("B", "Row"))]).unwrap()
+}
+
+#[test]
+fn combine_shares_one_renamed_class_list_elements_share() {
+    // One list for both elements stays one list when a class in it takes a new name: a copy for
+    // each would grow with elements times classes. So does one each element reaches through a
+    // reference of its own; a direct list stays direct.
+    for (c, extra) in [
+        (["18 0 R"; 2], ["[/Header 0 /Other]"].as_slice()),
+        (["19 0 R", "20 0 R"], &["[/Header 0 /Other]", "18 0 R", "18 0 R"]),
+        (["[/Header 0 /Other]"; 2], &[]),
+    ] {
+        let out = combine_with_a_class_clash(c, extra);
+        let (heading, para) = (owner_of_content(&out, 2, 0), owner_of_content(&out, 3, 1));
+        let list = out.resolve(heading.get(b"C").unwrap()).as_ref().clone();
+        assert_eq!(list, Object::Array(vec![Object::name("Header-2"), Object::Int(0), Object::name("Other")]));
+        assert_eq!(heading.get(b"C"), para.get(b"C"));
+        assert_eq!(heading.get(b"C").and_then(Object::as_ref).is_some(), !extra.is_empty(), "an indirect list stays one object");
+        // The first file's elements keep the name.
+        let first = out.resolve(owner_of_content(&out, 0, 0).get(b"C").unwrap()).as_array().cloned().unwrap();
+        assert_eq!(first[0], Object::name("Header"));
+    }
+}
+
+#[test]
+fn combine_renames_a_class_named_indirectly_in_a_list() {
+    let out = combine_with_a_class_clash(["[18 0 R 0 19 0 R]"; 2], &["/Header", "/Other"]);
+    let names = |page, mcid| {
+        let list = out.resolve(owner_of_content(&out, page, mcid).get(b"C").unwrap()).as_array().cloned().unwrap();
+        list.iter().map(|c| out.resolve(c).as_ref().clone()).collect::<Vec<_>>()
+    };
+    let expected = |header: &str| vec![Object::name(header), Object::Int(0), Object::name("Other")];
+    assert_eq!(names(0, 0), expected("Header"));
+    assert_eq!(names(2, 0), expected("Header-2"));
+    assert_eq!(names(3, 1), expected("Header-2"));
+}
+
+#[test]
+fn combine_renames_headers_in_class_attributes() {
+    // The same file twice: its class names the header by an ID the second copy's header no longer
+    // has, so the second needs a class of its own naming the new ID.
+    for (class, extra) in [
+        ("<< /O /Table /Headers [(h-A)] >>", [].as_slice()),
+        ("18 0 R", &["[<< /O /Layout >> 19 0 R]", "<< /O /Table /Headers 20 0 R >>", "[21 0 R]", "(h-A)"]),
+    ] {
+        let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+        objs[8] = format!(
+            "<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /RoleMap << /Heading /H1 >> /ClassMap << /Cell {class} /Plain << /O /Layout >> >> /IDTree 15 0 R >>"
+        );
+        objs[11] = "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /C /Cell >>".into();
+        objs.extend(extra.iter().map(|o| o.to_string()));
+        let a = build_tagged(&objs);
+        let out = full_roundtrip(&combine(&[("a", &a), ("again", &a)]).unwrap());
+        let class_map = out.resolve(tree_root(&out).unwrap().get(b"ClassMap").unwrap()).as_dict().cloned().unwrap();
+        // The header a cell's class names, and the header element's own ID.
+        let headers = |first| {
+            let name = owner_of_content(&out, first + 1, 1).name(b"C").unwrap().to_vec();
+            let attrs = out.resolve(class_map.get(&name).unwrap());
+            let table = attrs.as_array().map_or_else(|| attrs.clone(), |list| out.resolve(&list[1]));
+            let list = out.resolve(table.as_dict().unwrap().get(b"Headers").unwrap());
+            let named = out.resolve(&list.as_array().unwrap()[0]).as_string().unwrap().to_text();
+            (named, text(&owner_of_content(&out, first, 0), b"ID"))
+        };
+        assert_eq!(headers(0), ("h-A".to_string(), "h-A".to_string()));
+        assert_eq!(headers(2), ("h-A-2".to_string(), "h-A-2".to_string()));
+        assert_eq!(class_map.len(), 3, "/Plain is the same in both");
+        assert!(ua_claim(&out).is_some());
+    }
+}
+
 /// [`tagged_objects`] in the PDF 2.0 namespace (object 18), with a MathML namespace (19) listed
 /// too, claiming PDF/UA-2; its `Document` element in the namespace `document_ns`.
 fn namespaced_objects(p: &str, document_ns: u32) -> Vec<String> {
