@@ -377,3 +377,43 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }
+
+#[test]
+fn signature_get_lock_reads_the_current_field_without_editing_it() {
+    let signature = |name: &str, lock: &str| format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({name}) /Rect [20 50 90 70] /P 3 0 R {lock} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        signature("first", "/Lock 10 0 R"),
+        signature("second", "/Lock << /Action /Exclude /Fields [(log)] >>"),
+        signature("all", "/Lock << /Action /All >>"),
+        signature("none", ""),
+        signature("bad", "/Lock << /Action /Include /Fields [(log) 42] >>"),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /Rect [20 80 90 100] /P 3 0 R >>".into(),
+        "<< /Action /Include /Fields 11 0 R >>".into(),
+        "[(group.part) 12 0 R]".into(),
+        "(log)".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("locks.pdf", None, Arc::new(bytes), None).unwrap();
+    let out = s
+        .run_javascript(
+            id,
+            r#"
+        var f = getField("first"), copy = f.getLock();
+        copy.fields[0] = "changed";
+        var a = f.getLock(), b = getField("second").getLock();
+        [a.action, a.fields.join(","), b.action, b.fields.join(","), getField("all").getLock().action,
+         getField("none").getLock() === null].join("|");
+    "#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.result.as_deref(), Some("Include|group.part,log|Exclude|log|All|true"), "{:?}", out.error);
+    for name in ["bad", "log"] {
+        let out = s.run_javascript(id, &format!("getField('{name}').getLock()"), None).unwrap();
+        assert!(out.error.is_some(), "{name}");
+    }
+    assert!(!s.get(id).unwrap().dirty);
+}

@@ -266,6 +266,28 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         let o = f.options.get(i).ok_or_else(|| error(format!("{} has no item {i}", f.name)))?;
         Ok(s(if export { &o.0 } else { &o.1 }))
     }
+    // A fresh object on every call: editing the result cannot change a lock.
+    fn get_lock(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        use crate::SignatureLock::*;
+        let f = read(c, name)?;
+        if f.kind != FieldType::Signature {
+            return Err(error(format!("{} is not a signature field", f.name)));
+        }
+        let (action, names) = match f.signature_lock {
+            None => return Ok(JsValue::null()),
+            Some(Unreadable) => return Err(error("getLock: invalid or oversized signature lock")),
+            Some(All) => ("All", None),
+            Some(Include(names)) => ("Include", Some(names)),
+            Some(Exclude(names)) => ("Exclude", Some(names)),
+        };
+        let fields = names.map(|names| JsArray::from_iter(names.iter().map(|name| s(name)), c));
+        let mut result = ObjectInitializer::new(c);
+        result.property(js_string!("action"), s(action), Attribute::all());
+        if let Some(fields) = fields {
+            result.property(js_string!("fields"), fields, Attribute::all());
+        }
+        Ok(result.build().into())
+    }
     fn is_box_checked(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let f = read(c, name)?;
         let i = arg(args, 0).to_number(c)? as usize;
@@ -362,6 +384,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let set_action = NativeFunction::from_copy_closure_with_captures(set_action, n.clone());
     let set_items = NativeFunction::from_copy_closure_with_captures(set_items, n.clone());
     let get_item_at = NativeFunction::from_copy_closure_with_captures(get_item_at, n.clone());
+    let get_lock = NativeFunction::from_copy_closure_with_captures(get_lock, n.clone());
     let is_box_checked = NativeFunction::from_copy_closure_with_captures(is_box_checked, n.clone());
     let check_this_box = NativeFunction::from_copy_closure_with_captures(check_this_box, n.clone());
     let set_focus = NativeFunction::from_copy_closure_with_captures(set_focus, n.clone());
@@ -397,6 +420,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
+        .function(get_lock, js_string!("getLock"), 0)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)
         .function(check_this_box, js_string!("checkThisBox"), 2)
         .function(set_focus, js_string!("setFocus"), 0)
