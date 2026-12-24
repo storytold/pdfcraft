@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! How a Windows print job reaches the printer (#8529). The standard route hands the print-ready
 //! PDF to the system's PDF renderer, which some systems draw blurred (Windows Server 2016); the
 //! drawn routes have PdfCraft draw every sheet itself and send it through GDI, as vector calls

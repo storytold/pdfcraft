@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! The drawn Windows print routes (#8529): PdfCraft draws every sheet of the print-ready PDF
 //! itself and sends it through GDI, as pixels at the printer's resolution
 //! ([`Route::Image`]) or as vector calls ([`Route::Vector`]), for systems whose own PDF renderer
