@@ -23,6 +23,8 @@ use crate::{OptimizeError, Report, Stage};
 const MIN_SEGMENTS: usize = 4;
 /// Vertices fitted at once; a longer run is fitted in pieces of this size.
 const MAX_RUN: usize = 4096;
+/// Runs held while their path is still being built.
+const MAX_PENDING_RUNS: usize = 4096;
 /// The cosine of 30°: a sharper turn is a corner and stays one.
 const CORNER_COS: f64 = 0.866_025_403_784_438_6;
 /// Graphics-state nesting tracked; a deeper `q` stops the scan.
@@ -91,9 +93,11 @@ fn runs(ops: &[Op], base: Matrix, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> V
     let mut stack: Vec<Gs> = Vec::new();
     let (mut current, mut subpath): (Option<Pt>, Option<Pt>) = (None, None);
     let mut run: Option<Run> = None;
-    let mut keep = |r: Run, gs: &Gs| {
-        if r.points.len() > MIN_SEGMENTS + 1 && !gs.dashed && r.ctm.invert().is_some() {
-            out.push(r);
+    // Runs wait for the operator that paints them: the dash in force there is the one that counts.
+    let mut pending: Vec<Run> = Vec::new();
+    let keep = |r: Run, pending: &mut Vec<Run>| {
+        if r.points.len() > MIN_SEGMENTS + 1 && r.ctm.invert().is_some() && pending.len() < MAX_PENDING_RUNS {
+            pending.push(r);
         }
     };
     for op in ops {
@@ -117,7 +121,13 @@ fn runs(ops: &[Op], base: Matrix, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> V
             continue;
         }
         if let Some(r) = run.take() {
-            keep(r, &gs);
+            keep(r, &mut pending);
+        }
+        if is_paint(op) {
+            if !gs.dashed {
+                out.append(&mut pending);
+            }
+            pending.clear();
         }
         let nums = nums.unwrap_or_default();
         current = match op.op.as_slice() {
@@ -155,10 +165,12 @@ fn runs(ops: &[Op], base: Matrix, ext_dash: &dyn Fn(&[u8]) -> Option<bool>) -> V
             _ => {}
         }
     }
-    if let Some(r) = run.take() {
-        keep(r, &gs);
-    }
     out
+}
+
+/// Whether `op` ends the current path.
+fn is_paint(op: &Op) -> bool {
+    matches!(op.op.as_slice(), b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n")
 }
 
 /// The smoothing of the operators `ops` read from `data`, at `tol` points; `base` takes user space
@@ -493,6 +505,23 @@ mod tests {
         let parsed = parse(&data);
         let s = smooth_ops(&data, &parsed.ops, Matrix::IDENTITY, 0.1, &Work::new(DOC_WORK), &|n| (n == b"GS1").then_some(true));
         assert!(s.edits.is_empty());
+    }
+
+    #[test]
+    fn a_dash_set_after_the_run_but_before_the_paint_is_left_alone() {
+        let drawn = String::from_utf8(arc_content(60, 100.0, "")).unwrap();
+        let dashed = drawn.replace("S\n", "[3 2] 0 d S\n");
+        assert!(smooth(dashed.as_bytes(), 0.1).0.edits.is_empty());
+        let by_state = drawn.replace("S\n", "/GS1 gs S\n");
+        let parsed = parse(by_state.as_bytes());
+        let ext = |n: &[u8]| (n == b"GS1").then_some(true);
+        let s = smooth_ops(by_state.as_bytes(), &parsed.ops, Matrix::IDENTITY, 0.1, &Work::new(DOC_WORK), &ext);
+        assert!(s.edits.is_empty());
+        // A dash that a restore undoes before the paint does not count.
+        let restored = format!("[3 2] 0 d q [] 0 d {drawn}Q");
+        assert_eq!(smooth(restored.as_bytes(), 0.1).0.edits.len(), 1);
+        let undone = format!("q [3 2] 0 d Q {drawn}");
+        assert_eq!(smooth(undone.as_bytes(), 0.1).0.edits.len(), 1);
     }
 
     #[test]
