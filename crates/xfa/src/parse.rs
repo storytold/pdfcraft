@@ -280,25 +280,73 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         font: parse_font(child(n, "font")),
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
-        traversal: parse_traversal(child(n, "traversal")),
+        traversal: parse_traversal(child(n, "traversal"), warnings),
     }
 }
 
 /// Longest traversal reference kept (a SOM path); longer ones are ignored.
 const MAX_TRAVERSE_REF: usize = 1024;
 
-/// `<traversal><traverse operation="first|next" ref="…"/>`: the first of each kept. A
-/// `<traverse>` that computes its target with a script, or names none, is ignored.
-fn parse_traversal(n: Option<XmlNode>) -> Traversal {
+/// A single literal string is a constant traversal result. Do not run code during
+/// layout, interpret escapes, or take just the first part of a longer expression.
+fn literal_destination(script: XmlNode) -> Option<String> {
+    if !matches!(script.attribute("runAt").map(str::trim), None | Some("client" | "both")) || script.attribute("binding").is_some() {
+        return None;
+    }
+    let kind = script.attribute("contentType").unwrap_or("application/x-formcalc").trim();
+    let js = kind.eq_ignore_ascii_case("application/x-javascript") || kind.eq_ignore_ascii_case("application/javascript");
+    if !js && !kind.eq_ignore_ascii_case("application/x-formcalc") {
+        return None;
+    }
+    let mut source = String::new();
+    for child in script.children() {
+        if child.is_element() {
+            return None;
+        }
+        if child.is_text() {
+            let text = child.text()?;
+            if source.len().saturating_add(text.len()) > MAX_TRAVERSE_REF + 16 {
+                return None;
+            }
+            source.push_str(text);
+        }
+    }
+    let source = source.trim();
+    let source = if js { source.strip_suffix(';').unwrap_or(source).trim_end() } else { source };
+    let quote = source.chars().next()?;
+    if quote != '"' && !(js && quote == '\'') {
+        return None;
+    }
+    let value = source.strip_prefix(quote)?.strip_suffix(quote)?;
+    if value.contains([quote, '\\', '\n', '\r']) {
+        return None;
+    }
+    let target = value.trim();
+    (!target.is_empty() && target.len() <= MAX_TRAVERSE_REF).then(|| target.to_string())
+}
+
+/// Keep the first link per operation. A script supersedes the reference even
+/// when its result cannot be determined at layout time (XFA 3.3 p. 875).
+fn parse_traversal(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Traversal {
     let mut out = Traversal::default();
     for t in n.into_iter().flat_map(|n| children(n, "traverse")) {
-        let Some(r) = t.attribute("ref").map(str::trim).filter(|r| !r.is_empty() && r.len() <= MAX_TRAVERSE_REF) else { continue };
         let slot = match t.attribute("operation").map(str::trim).unwrap_or("next") {
             "first" => &mut out.first,
             "next" => &mut out.next,
             _ => continue,
         };
-        slot.get_or_insert_with(|| r.to_string());
+        if slot.is_some() {
+            continue;
+        }
+        if let Some(script) = child(t, "script") {
+            *slot = literal_destination(script);
+            const SKIPPED: &str = "a traversal script cannot be resolved during layout and is ignored";
+            if slot.is_none() && warnings.len() < 100 && !warnings.iter().any(|w| w == SKIPPED) {
+                warnings.push(SKIPPED.into());
+            }
+        } else if let Some(r) = t.attribute("ref").map(str::trim).filter(|r| !r.is_empty() && r.len() <= MAX_TRAVERSE_REF) {
+            *slot = Some(r.to_string());
+        }
     }
     out
 }
