@@ -18147,6 +18147,27 @@ fn a_measurement_imported_without_a_scale_is_said_in_the_repair_log() {
     assert_eq!(log.iter().filter(|l| l.contains("1 measurement without a scale") && l.contains("\"wall\"")).count(), 1, "{log:?}");
 }
 
+/// A scale that is well formed but that the measuring tools refuse (a `/Y` without the `/CYX` that
+/// relates it to X) is said in the repair log too, and only the measurement that has it.
+#[test]
+fn a_measurement_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
+    let unit = "[&lt;&lt; /U (m) /C 1 &gt;&gt;]";
+    let line = |name: &str, more: &str| {
+        let keys = format!("&lt;&lt; /Measure &lt;&lt; /X {unit} /D {unit} /A {unit} {more} &gt;&gt; &gt;&gt;");
+        format!(r#"<line page="0" name="{name}" rect="10,10,110,60" start="20,20" end="100,20" IT="LineDimension" pdfcraft:keys="{keys}"/>"#)
+    };
+    let lines = [line("fine", ""), line("tilted", &format!("/Y {unit}"))].concat();
+    let ns = r#"xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="https://github.com/storytold/pdfcraft#xfdf""#;
+    let xfdf = format!("<xfdf {ns}><annots>{lines}</annots></xfdf>");
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "plan.xfdf".into(), bytes: Arc::new(xfdf.into_bytes()) }).unwrap();
+    let listing = s.get(id).unwrap().measurements().unwrap();
+    assert_eq!((listing.measurements.len(), listing.unsupported.len()), (1, 1), "{listing:?}");
+    let log = s.get(id).unwrap().repair_log();
+    let said: Vec<_> = log.iter().filter(|l| l.contains("1 measurement without a scale")).collect();
+    assert!(said.len() == 1 && said[0].contains("\"tilted\"") && !said[0].contains("\"fine\""), "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]

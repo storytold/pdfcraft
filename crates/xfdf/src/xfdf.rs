@@ -69,33 +69,58 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
-/// At most this many values and bytes of text of a measurement's scale are written (a scale in
-/// feet and inches takes about 1,000).
+/// At most this much text of a measurement's scale is written (one in feet and inches takes about
+/// 1,000 bytes).
 const MAX_SCALE_SIZE: usize = 8 * 1024;
 
-/// `o` with its references into this document followed, so it means the same in another one.
-/// `None` for a stream, and past the depth [`portable`] allows or the size `left`.
-fn detached(doc: &Document, o: &Object, depth: usize, left: &mut usize) -> Option<Object> {
-    let o = doc.resolve(o);
-    let text = match &*o {
-        Object::String(s) => s.bytes.len(),
-        Object::Name(n) => n.len(),
-        _ => 0,
-    };
-    *left = left.checked_sub(text.saturating_add(1))?;
-    Some(match &*o {
-        Object::Array(a) if depth < 4 => Object::Array(a.iter().map(|o| detached(doc, o, depth + 1, left)).collect::<Option<_>>()?),
-        Object::Dict(d) if depth < 4 => {
-            let mut out = Dict::new();
-            for (k, o) in d.iter() {
-                *left = left.checked_sub(k.len())?;
-                out.set(k.clone(), detached(doc, o, depth + 1, left)?);
-            }
-            Object::Dict(out)
+/// The entries `keys` of `d`, references followed. `None` when one is not a plain value or is
+/// longer than a whole scale may be.
+fn plain_entries(doc: &Document, d: &Dict, keys: &[&[u8]]) -> Option<Dict> {
+    let mut out = Dict::new();
+    for key in keys {
+        let Some(v) = d.get(key).map(|v| doc.resolve(v)) else { continue };
+        match &*v {
+            Object::Array(_) | Object::Dict(_) | Object::Stream(_) | Object::Ref(_) => return None,
+            Object::String(s) if s.bytes.len() > MAX_SCALE_SIZE => return None,
+            Object::Name(n) if n.len() > MAX_SCALE_SIZE => return None,
+            plain => out.set(key.to_vec(), plain.clone()),
         }
-        Object::Array(_) | Object::Dict(_) | Object::Stream(_) | Object::Ref(_) => return None,
-        plain => plain.clone(),
-    })
+    }
+    Some(out)
+}
+
+/// A number format array (ISO 32000-2 §12.9.2) with only the entries the standard gives one.
+fn units_copy(doc: &Document, o: &Object) -> Option<Object> {
+    let held = doc.resolve(o);
+    let units = held.as_array().filter(|a| a.len() <= 8)?;
+    let keys = [&b"Type"[..], b"U", b"C", b"F", b"D", b"FD", b"RT", b"RD", b"PS", b"SS", b"O"];
+    let copy = |unit: &Object| Some(Object::Dict(plain_entries(doc, doc.resolve(unit).as_dict()?, &keys)?));
+    Some(Object::Array(units.iter().map(copy).collect::<Option<_>>()?))
+}
+
+/// The scale `o` for an XFDF file: references followed, and only the entries ISO 32000-2 §12.9
+/// gives a rectilinear measure dictionary, so nothing else a program kept in it goes along.
+/// `None` when what it measures lengths and areas with can't be copied.
+fn scale_copy(doc: &Document, o: &Object) -> Option<Object> {
+    let held = doc.resolve(o);
+    let d = held.as_dict()?;
+    let mut out = plain_entries(doc, d, &[&b"Type"[..], b"Subtype", b"R", b"CYX"])?;
+    for key in [&b"X"[..], b"Y", b"D", b"A"] {
+        if let Some(units) = d.get(key) {
+            out.set(key.to_vec(), units_copy(doc, units)?);
+        }
+    }
+    // Angles, slopes and the origin: PdfCraft measures without them.
+    for key in [&b"T"[..], b"S"] {
+        if let Some(units) = d.get(key).and_then(|units| units_copy(doc, units)) {
+            out.set(key.to_vec(), units);
+        }
+    }
+    let origin = nums_of(doc, d.get(b"O"));
+    if origin.len() == 2 {
+        out.set(b"O".to_vec(), arr(&origin));
+    }
+    Some(Object::Dict(out))
 }
 
 /// Whether a comment of this subtype can be a measurement (`/Measure`, ISO 32000-2 Tables 178
@@ -122,30 +147,31 @@ fn is_scale(o: &Object) -> bool {
 /// angle, …) as one PDF dictionary, for a copy that is what the original was; without `all`, only
 /// what a measurement needs (`/PCMeasure…`). A measurement's scale (`/Measure`) goes with them:
 /// it has no attribute this writer knows, and without it the comment measures nothing. Other
-/// values that point into this document stay behind.
+/// values that point into this document stay behind, and so does what would make the text longer
+/// than import reads: the longest entries, so that one of them doesn't lose the comment the rest.
 fn own_keys(doc: &Document, d: &Dict, all: bool) -> Option<String> {
     let prefix: &[u8] = if all { b"PC" } else { b"PCMeasure" };
-    let mut keys = Dict::new();
-    // Each value must also write as text: XML can't hold raw bytes.
-    let writes_as_text = |v: &Object| {
+    // Each entry must write as text: XML can't hold raw bytes.
+    let written = |k: &[u8], v: &Object| {
         let mut out = Vec::new();
+        pdfcraft_cos::serialize(&Object::Name(k.to_vec()), &mut out);
+        out.push(b' ');
         pdfcraft_cos::serialize(v, &mut out);
-        std::str::from_utf8(&out).is_ok()
+        String::from_utf8(out).ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(prefix) && portable(v, 0) && writes_as_text(v)) {
-        keys.set(k.clone(), v.clone());
+    let mut entries: Vec<String> = d.iter().filter(|(k, v)| k.starts_with(prefix) && portable(v, 0)).filter_map(|(k, v)| written(k, v)).collect();
+    if can_measure(d.name(b"Subtype")) {
+        let scale = d.get(b"Measure").and_then(|m| scale_copy(doc, m)).filter(is_scale);
+        entries.extend(scale.and_then(|scale| written(b"Measure", &scale)).filter(|text| text.len() <= MAX_SCALE_SIZE));
     }
-    if can_measure(d.name(b"Subtype"))
-        && let Some(scale) = d.get(b"Measure").and_then(|m| detached(doc, m, 0, &mut { MAX_SCALE_SIZE })).filter(is_scale)
-    {
-        keys.set(b"Measure".to_vec(), scale);
+    entries.sort_by_key(String::len);
+    let mut keys = String::from("<<");
+    for entry in entries {
+        if keys.len() + entry.len() + ">>".len() <= MAX_OWN_KEYS {
+            keys.push_str(&entry);
+        }
     }
-    if keys.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    pdfcraft_cos::serialize(&Object::Dict(keys), &mut out);
-    String::from_utf8(out).ok()
+    (keys.len() > "<<".len()).then(|| keys + ">>")
 }
 
 /// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys and, on a
@@ -1330,6 +1356,8 @@ pub(crate) fn import_xfdf_with(
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
     let mut by_name = Named::default();
     let mut later: HashMap<ObjRef, (ObjRef, Option<usize>, String)> = HashMap::new();
+    // The measurements among them: place in the file, name, and whether the file gives a scale.
+    let mut measurements: HashMap<ObjRef, (usize, String, bool)> = HashMap::new();
     let root_ns: Vec<(String, String)> = root.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())).collect();
     if let Some(annots) = root.child(craft_xml::Local("annots")) {
         let mut annot_ns = root_ns;
@@ -1375,9 +1403,8 @@ pub(crate) fn import_xfdf_with(
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
-            if !d.contains(b"Measure") && matches!(d.name(b"IT"), Some(b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension")) {
-                report.without_scale.push(node.attr("name").unwrap_or(&tag).to_string());
-            }
+            let dimension = matches!(d.name(b"IT"), Some(b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension"));
+            let has_scale = d.contains(b"Measure");
             // Another program's measurement (no `/PCMeasureValue`) is not redrawn once it has a
             // scale, so one that comes without its appearance is drawn before it gets the scale.
             let scale_after = if d.contains(b"PCMeasureValue") || d.contains(b"AP") { None } else { d.remove(b"Measure") };
@@ -1385,8 +1412,13 @@ pub(crate) fn import_xfdf_with(
             if let Some(scale) = scale_after {
                 doc.update_dict(r, |d| d.set(b"Measure".to_vec(), scale))?;
             }
-            // A later same-name record replaces this comment, including its reply relation.
+            // A later same-name record replaces this comment, including its reply relation and what
+            // is said of its scale.
             later.remove(&r);
+            measurements.remove(&r);
+            if dimension {
+                measurements.insert(r, (n, node.attr("name").unwrap_or(&tag).to_string(), has_scale));
+            }
             // By the name the file gives it, which is what a reply's `inreplyto` holds.
             if let Some(name) = node.attr("name") {
                 by_name.add(own_page, name, r);
@@ -1406,6 +1438,15 @@ pub(crate) fn import_xfdf_with(
                 add_popup(doc, page, r, &rect, pop.attr("open") == Some("yes"))?;
             }
             report.comments += 1;
+        }
+    }
+    let mut measurements: Vec<_> = measurements.into_iter().collect();
+    measurements.sort_by_key(|(_, (n, ..))| *n);
+    for (r, (_, name, has_scale)) in measurements {
+        if has_scale {
+            report.with_scale.push((name, r));
+        } else {
+            report.without_scale.push(name);
         }
     }
     for (r, (page, own_page, irt)) in later {

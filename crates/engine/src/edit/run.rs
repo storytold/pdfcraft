@@ -318,17 +318,23 @@ fn note_rejected(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Repor
     ));
 }
 
-/// The measurements an import took without a scale, in the repair log as one line of their own:
-/// they came in as comments, but no longer measure anything.
+/// The measurements an import took without a scale, or with one the measuring tools refuse, in the
+/// repair log as one line of their own: they came in as comments, but measure nothing.
 fn note_without_scale(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
-    let count = report.without_scale.len();
-    if count == 0 {
+    let unreadable = |r: pdfcraft_cos::ObjRef| {
+        let held = doc.get(r);
+        held.as_dict().and_then(|d| d.get(b"Measure")).is_some_and(|scale| measure::Scale::read(doc, scale).is_err())
+    };
+    let mut names = report.without_scale.clone();
+    names.extend(report.with_scale.iter().filter(|(_, r)| unreadable(*r)).map(|(name, _)| name.clone()));
+    if names.is_empty() {
         return;
     }
     doc.note_repair(format!(
-        "imported {count} measurement{} without a scale (the file gives none that PdfCraft can read): {}",
-        if count == 1 { "" } else { "s" },
-        listed_names(&report.without_scale)
+        "imported {} measurement{} without a scale that PdfCraft can read: {}",
+        names.len(),
+        if names.len() == 1 { "" } else { "s" },
+        listed_names(&names)
     ));
 }
 

@@ -755,6 +755,65 @@ fn a_line_takes_its_scale_through_xfdf_or_is_named() {
     assert!(!named(&dst, "map").contains(b"Measure"));
 }
 
+/// What is said of a measurement's scale is said of the record that stays: one replaced by a later
+/// record of its name is not named, whether the later one has a scale, lacks one or isn't a
+/// measurement.
+#[test]
+fn a_replaced_measurement_is_not_said_to_lack_a_scale() {
+    let line = |name: &str, more: &str| format!(r#"<line page="0" name="{name}" rect="10,10,110,60" start="20,20" end="100,20" {more}/>"#);
+    let bare = r#"IT="LineDimension""#;
+    let scaled = format!(r#"{bare} pdfcraft:keys="{}""#, common::esc(&format!("<< /Measure {SCALE} >>")));
+    let annots = [
+        line("mended", bare),
+        line("mended", &scaled),
+        line("plain", bare),
+        line("plain", ""),
+        line("twice", bare),
+        line("twice", bare),
+        line("lost", &scaled),
+        line("lost", bare),
+    ]
+    .concat();
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="{}"><annots>{annots}</annots></xfdf>"#, xfdf::PDFCRAFT_NS);
+    let mut dst = pages(1);
+    let report = import(&mut dst, xml.as_bytes()).unwrap();
+    assert_eq!(report.without_scale, ["twice", "lost"]);
+    let with: Vec<&str> = report.with_scale.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(with, ["mended"]);
+    assert!(named(&dst, "mended").contains(b"Measure"));
+}
+
+/// Only the entries of a scale are written: what else a program keeps in the dictionary, or in one
+/// of its units, has nothing to do with the measurement and stays in the document.
+#[test]
+fn a_scale_leaves_entries_that_are_not_its_own_behind() {
+    let private = SCALE.replace("/Subtype /RL", "/Subtype /RL /Owner (private note)").replace("/U (m2)", "/U (m2) /Memo [(private note)]");
+    let mut src = pages(1);
+    put(&mut src, measured_line("wall", parsed(&private)));
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(!xml.contains("private note"), "{xml}");
+    assert_eq!(named(&dst, "wall").get(b"Measure"), Some(&parsed(SCALE)));
+}
+
+/// A measurement with a label too long for the attribute import reads loses the label, not its
+/// kind or its scale.
+#[test]
+fn a_label_too_long_to_carry_does_not_take_the_measurement_along() {
+    let mut src = pages(1);
+    let label = PdfString::text(&"m".repeat(100_000));
+    let mut line = measured_line("wall", parsed(SCALE));
+    line.set(b"PCMeasureLabel".to_vec(), label.clone());
+    put(&mut src, line);
+    let mut angle = annot("PolyLine", "corner", [10.0, 10.0, 110.0, 110.0]);
+    angle.set(b"Vertices".to_vec(), nums(&[20.0, 100.0, 20.0, 20.0, 100.0, 20.0]));
+    angle.set(b"PCMeasureLabel".to_vec(), label);
+    angle.set(b"PCMeasureKind".to_vec(), Object::name("Angle"));
+    put(&mut src, angle);
+    let (_, dst) = round_trip_xfdf(&src);
+    assert!(named(&dst, "wall").contains(b"Measure"));
+    assert_eq!(named(&dst, "corner").name(b"PCMeasureKind"), Some(b"Angle".as_slice()));
+}
+
 /// A scale in a file is taken only when it is one, and only by a comment that can measure.
 #[test]
 fn a_malformed_scale_in_xfdf_is_refused_and_named() {
