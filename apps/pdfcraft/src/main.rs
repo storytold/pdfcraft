@@ -676,7 +676,23 @@ fn install_runtime(
     let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    let backend = Backend::from_env();
+    #[cfg(target_os = "linux")]
+    let backend = {
+        use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+
+        cc.winit_window()
+            .and_then(|window| match window.display_handle().ok()?.as_raw() {
+                RawDisplayHandle::Wayland(_) => Some(Backend::Wayland),
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Some(Backend::X11),
+                _ => None,
+            })
+            .unwrap_or(backend)
+    };
+    let spec = InstallSpec::new(ShellInfo::default().backend(backend), windows).system(system).app_id(app_id()).frame(frame);
+    if backend != Backend::Wayland {
+        pdfcraft_ui_egui::PdfCraftApp::install_immediate_paste(&cc.egui_ctx);
+    }
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -766,12 +782,11 @@ fn app_creator<'a>(
         startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
         app.requires_native_frame = requires_native_frame;
+        // Use the same backend as the window host, including when the display handle
+        // was unavailable at startup and the host had to use the environment.
         #[cfg(target_os = "linux")]
-        if let Some(window) = cc.winit_window() {
-            use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
-            if window.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_))) {
-                app.use_wayland_clipboard(&cc.egui_ctx);
-            }
+        if craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx).shell().backend == craft::host::target::Backend::Wayland {
+            app.use_wayland_clipboard(&cc.egui_ctx);
         }
         let exit_watch = nightly_watch.clone();
         app.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, true)));
@@ -801,6 +816,7 @@ fn app_creator<'a>(
             if integrated {
                 app.window_frame = window_frame::guard(window);
             }
+            app.raise_document_window = Some(window_raise::raise);
             set_taskbar_icon(window);
             // Files from another launch bring the window forward without the Left Alt press
             // winit's focus sends to the whole system (#10340).
@@ -902,7 +918,19 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
-        Ok(Box::new(app))
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let host = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app);
+            #[cfg(target_os = "linux")]
+            let host = host.require_linux_windows(&cc.egui_ctx);
+            #[cfg(target_os = "windows")]
+            let host = host.require_native_windows().with_restore_check(window_frame::restored_document);
+            Ok(Box::new(host))
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            Ok(Box::new(app))
+        }
     })
 }
 

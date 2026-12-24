@@ -312,6 +312,10 @@ fn page_gaps_menu_joins_pages_without_a_shadow_at_the_seam() {
     h.run_steps(3);
     h.get_by_label("Show gaps between pages").click();
     h.run_steps(4);
+    assert!(!h.state().views[0].view.page_gaps);
+    // Geometry can settle before the page pictures arrive from the render workers.
+    // Sample the finished pages, not the loading placeholders at their edges.
+    crate::support::settle(&mut h);
     let (a, b) = (rect(&h, 0).unwrap(), rect(&h, 1).unwrap());
     assert!((b.top() - a.bottom()).abs() < 0.01);
     let ppp = h.ctx.pixels_per_point();
