@@ -1123,8 +1123,9 @@ mod tests {
         h.get_by_label_contains("Optimizing… image 4 of 10");
 
         h.get_by_label("Cancel").click();
-        // A card's new text follows its last one after a moment.
-        h.run_steps(4);
+        // The click ends the card; the run's new one is posted after that and shows a frame later. With two steps the
+        // test passed only while the click's own frame happened to be laid out twice.
+        h.run_steps(3);
         assert!(progress.cancelled(), "the worker was asked to stop");
         assert!(h.query_all_by_label("Optimizing, Cancelling…").next().is_some());
         assert!(h.query_by_label("Cancel").is_none(), "Cancel is not offered twice");
