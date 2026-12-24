@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Page boxes that reach past their page's media box (ISO 32000-2 §14.11.2.1). They are reported,
 //! never repaired: a reader intersects each one with the media box, and a changed media box leaves
 //! the other boxes exactly as stored.
