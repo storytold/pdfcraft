@@ -1368,6 +1368,49 @@ fn a_reloaded_document_takes_its_new_files_zone() {
     }
 }
 
+/// Windows: a saved attachment's tab goes on marking what Save As writes after a reload from a
+/// local version: the zone of the next downloaded version is given to its files (#9118).
+#[cfg(windows)]
+#[test]
+fn an_attachments_tab_marks_its_saves_again_after_a_local_version() {
+    let dir = AttachmentDir::new();
+    let first = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
+    let second = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/second.pdf\r\n";
+    let outer = attachment_pdf("inner.pdf", &fixture(2));
+    let mail = dir.0.join("from mail.pdf");
+    std::fs::write(&mail, &outer).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), first).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", Some(mail.to_string_lossy().into_owned()), outer).unwrap();
+    h.steps(4);
+    let parent = h.state().views[0].id;
+    h.state_mut().attachment_action(&ctx, parent, 0, true);
+    h.steps(2);
+    let id = h.state().views[1].id;
+    let saved = dir.0.join("inner.pdf");
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
+    h.answer(Picked::Saved { path: saved.clone(), file_type: None });
+    assert_eq!(zone_of(&saved).as_deref(), Some(first.as_bytes()), "the saved attachment has its document's zone");
+
+    // A local file takes its place, then a downloaded one.
+    std::fs::write(&saved, fixture(3)).unwrap();
+    let _ = std::fs::remove_file(format!("{}:Zone.Identifier", saved.display()));
+    h.steps(10);
+    assert_eq!(pages(h.state(), 1), 3, "the local version is loaded");
+    assert_eq!(h.state().attachment_zone(id), None, "the old zone is gone");
+    std::fs::write(&saved, fixture(4)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", saved.display()), second).unwrap();
+    h.steps(10);
+    assert_eq!(pages(h.state(), 1), 4, "the downloaded version is loaded");
+
+    let copy = dir.0.join("copy.pdf");
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
+    h.answer(Picked::Saved { path: copy.clone(), file_type: None });
+    assert_eq!(zone_of(&copy).as_deref(), Some(second.as_bytes()), "Save As gives the new version's zone");
+}
+
 /// Windows: a file replaced between its reading and its tab opening leaves the zone of the version
 /// read unknown, so what is made from it is marked as from the internet (#9118).
 #[cfg(windows)]

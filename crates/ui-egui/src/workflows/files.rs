@@ -566,7 +566,7 @@ impl PdfCraftApp {
                     && let Some(zone) = self.output_zone(id)
                     && let Some(extract) = self.views.last().map(|v| v.id)
                 {
-                    self.attachment_zones.insert(extract, zone);
+                    self.attachment_zones.insert(extract, Some(zone));
                 }
             }
             Err(e) => {

@@ -627,7 +627,7 @@ impl PdfCraftApp {
             let source = self.session.get(doc).and_then(|d| d.path.clone());
             source
                 .is_none()
-                .then(|| self.attachment_zones.get(&doc).cloned())
+                .then(|| self.attachment_zones.get(&doc).cloned().flatten())
                 .flatten()
                 .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)))
         };
@@ -643,7 +643,7 @@ impl PdfCraftApp {
         let Some(id) = self.views.last().map(|v| v.id) else { return Ok(None) };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(zone) = zone {
-            self.attachment_zones.insert(id, zone);
+            self.attachment_zones.insert(id, Some(zone));
         }
         Ok(Some(id))
     }
@@ -667,14 +667,14 @@ impl PdfCraftApp {
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
     /// it is open. `None` off Windows.
     pub fn attachment_zone(&self, id: DocId) -> Option<&[u8]> {
-        self.attachment_zones.get(&id).map(Vec::as_slice)
+        self.attachment_zones.get(&id).and_then(Option::as_deref)
     }
 
     /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
     /// opened from an attachment (#7888), while `id` is open; see [`Self::mark_written`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_written_from(&self, id: DocId, path: &std::path::Path) {
-        if let Some(zone) = self.attachment_zones.get(&id) {
+        if let Some(zone) = self.attachment_zone(id) {
             Self::mark_written(path, zone);
         }
     }
@@ -686,7 +686,10 @@ impl PdfCraftApp {
     /// Read it before asking where to write: the picker doesn't stop the app, and the document may
     /// close or be saved elsewhere before the answer comes.
     pub(crate) fn output_zone(&self, id: DocId) -> Option<Vec<u8>> {
-        self.attachment_zones.get(&id).or_else(|| self.source_zones.get(&id)).cloned()
+        match self.attachment_zones.get(&id) {
+            Some(zone) => zone.clone(),
+            None => self.source_zones.get(&id).cloned(),
+        }
     }
 
     /// Windows: record the Mark-of-the-Web of `path`, the file document `id` was just read from, or
@@ -706,10 +709,11 @@ impl PdfCraftApp {
     }
 
     /// Windows: `stamp` is the version of `path` that document `id` was read from. When another one
-    /// is there once the document opens (a password prompt can wait long), the zone just recorded
-    /// is that one's: the zone of the version read is unknown, so it counts as from the internet.
+    /// is there, or none, once the document opens (a password prompt can wait long) or reloads (a
+    /// dialog holds a new version back), the zone just recorded is not that version's: it is
+    /// unknown, so it counts as from the internet.
     #[cfg(windows)]
-    fn distrust_replaced_source(&mut self, id: DocId, path: &std::path::Path, stamp: Option<FileStamp>) {
+    pub(super) fn distrust_replaced_source(&mut self, id: DocId, path: &std::path::Path, stamp: Option<FileStamp>) {
         if stamp.is_some() && FileStamp::at(path) != stamp {
             self.source_zones.insert(id, pdfcraft_platform::zone::INTERNET_ZONE.as_bytes().to_vec());
         }

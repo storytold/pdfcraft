@@ -769,8 +769,9 @@ pub struct PdfCraftApp {
     /// attachment opened in a tab records its parent's zone, or the Internet zone (#7888), and
     /// pages extracted into a tab record their document's (#9118). A recovered document records its
     /// recovery copy's, since the path its sidecar names is only a suggestion. The files written
-    /// from the tab carry that zone. Empty off Windows.
-    pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
+    /// from the tab carry that zone. A tab keeps its entry until it closes: once saved and reloaded
+    /// from its file, it holds that version's zone, `None` when that has none. Empty off Windows.
+    pub(crate) attachment_zones: std::collections::HashMap<DocId, Option<Vec<u8>>>,
     /// The Mark-of-the-Web (#3990) the file of a document had when the document was read from it:
     /// at opening and at each reload. The files Split, Extract, the Office exports and Print ▸
     /// Save as PDF write from the document carry it (#9118), whatever happens to the file
