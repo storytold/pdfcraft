@@ -2392,6 +2392,67 @@ endstream"
     assert_eq!(spent.untagged.get(&0), None, "an unfinished lookup reports nothing");
 }
 
+#[test]
+fn a_work_bound_smaller_than_a_cacheable_element_leaves_its_lookup_unfinished() {
+    // The element's 100 kids fit the target cache, but the bound is 10: the list cannot be built
+    // whole, so /U is neither reported untagged nor passed; /L, found among the first kids (not the first of them), is.
+    let mut kids: Vec<String> = (0..99).map(|i| format!("<< /Type /OBJR /Obj {} 0 R >>", 1_000 + i)).collect();
+    kids.insert(5, "<< /Type /OBJR /Obj 9 0 R >>".to_string());
+    let image = |key: usize| {
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent {key} /Length 1 >>\nstream\n\u{0}\nendstream"
+        )
+    };
+    let page = |draw: &str| {
+        pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /L 9 0 R /U 10 0 R >> >> >>".into(),
+                stream(draw),
+                "<< /Type /StructTreeRoot /ParentTree 6 0 R >>".into(),
+                "<< /Nums [0 7 0 R 1 7 0 R] >>".into(),
+                "<< /Type /StructElem /S /Figure /K 8 0 R >>".into(),
+                format!("[{}]", kids.join(" ")),
+                image(0),
+                image(1),
+            ],
+            "",
+        )
+    };
+    let doc = page("q 10 0 0 10 0 0 cm /U Do Q");
+    let pages = pdfcraft_model::pages(&doc);
+    let funded = crate::content::Scan::run_within(&doc, &pages, &[0], 1 << 20);
+    assert!(funded.incomplete.is_empty());
+    assert_eq!(funded.untagged.get(&0), Some(&1), "/U is reported when the lookup finishes");
+    let spent = crate::content::Scan::run_within(&doc, &pages, &[0], 10);
+    assert!(spent.incomplete.contains(&0), "the bound ran out inside the element, so the page is incomplete");
+    assert_eq!(spent.untagged.get(&0), None, "an unfinished lookup reports nothing");
+    let doc = page("q 10 0 0 10 0 0 cm /L Do Q");
+    let pages = pdfcraft_model::pages(&doc);
+    let found = crate::content::Scan::run_within(&doc, &pages, &[0], 10);
+    assert!(found.incomplete.is_empty(), "/L is linked by the sixth kid, within the bound");
+    assert_eq!(found.untagged.get(&0), None);
+}
+
+#[test]
+fn a_key_missing_from_a_parent_tree_cut_short_by_its_bounds_is_not_reported_untagged() {
+    // Key 2 sits 40 levels down, past the depth bound, so the index never reads it. Its image
+    // may be linked: the page is incomplete, not reported. In a shallow tree the key resolves.
+    let nest = |depth: usize| {
+        let (open, close) = ("<< /Kids [".repeat(depth), "] >>".repeat(depth));
+        format!("{open}<< /Nums [2 8 0 R] >>{close}")
+    };
+    let run = |tree: &str| {
+        let doc = loose_xobject_page_in("q 10 0 0 10 0 0 cm /Im Do Q", "/StructParent 2", "", "", tree);
+        let pages = pdfcraft_model::pages(&doc);
+        let scan = crate::content::Scan::run(&doc, &pages, &[0]);
+        (scan.incomplete.contains(&0), scan.untagged.get(&0).copied())
+    };
+    assert_eq!(run(&nest(3)), (false, None), "a shallow tree resolves the key");
+    assert_eq!(run(&nest(40)), (true, None), "a tree cut at its depth bound leaves the key unknown");
+}
+
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
     r.result(Rule::TaggedContent).unwrap().findings.iter().map(|f| f.message.clone()).collect()

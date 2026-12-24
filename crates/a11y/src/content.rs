@@ -31,7 +31,7 @@ pub(crate) struct Scan {
     /// [`MAX_UNCACHED_RESULTS`] entries.
     uncached: HashMap<(Element, ObjRef), bool>,
     /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
-    parent_tree: Option<HashMap<i64, Object>>,
+    parent_tree: Option<crate::parent_tree::ParentTree>,
     /// Kids the lookups may still visit over the check; at 0 a lookup that would scan answers
     /// "linked" and marks its page incomplete.
     lookup_work: usize,
@@ -132,7 +132,13 @@ impl Walk<'_> {
         let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
         let doc = self.doc;
         let tree = self.scan.parent_tree.get_or_insert_with(|| crate::parent_tree::parent_tree(doc));
-        let Some(v) = tree.get(&key) else { return false };
+        let Some(v) = tree.entries.get(&key) else {
+            if tree.complete {
+                return false;
+            }
+            self.scan.incomplete.insert(self.page);
+            return true;
+        };
         let id = v.as_ref().map_or(Element::Direct(key), Element::Indirect);
         if let Some(targets) = self.scan.objr_targets.get(&id) {
             return targets.as_ref().is_some_and(|t| t.contains(&r));
@@ -146,20 +152,29 @@ impl Walk<'_> {
             self.scan.incomplete.insert(self.page);
             return true;
         }
-        // Build the cacheable list only while it fits; a larger element is scanned in place.
+        // Build the cacheable list only while it fits the cache and the work left; a larger
+        // element is scanned in place.
         let room = MAX_CACHED_TARGETS.saturating_sub(self.scan.cached);
-        let (mut kids, mut seen, mut overflow) = (Vec::new(), 0usize, false);
+        let (work, mut kids, mut seen, mut overflow) = (self.scan.lookup_work, Vec::new(), 0usize, false);
         let element = each_kid(doc, e, &mut |t| {
             seen = seen.saturating_add(1);
             overflow = seen >= room;
             kids.extend(t);
-            !overflow
+            !overflow && seen < work
         });
-        self.scan.lookup_work = self.scan.lookup_work.saturating_sub(seen);
+        self.scan.lookup_work = work.saturating_sub(seen);
         if !element {
             return self.remember(id, r, None, false);
         }
-        if !overflow {
+        if (overflow || seen >= work) && kids.contains(&r) {
+            return self.remember(id, r, None, true);
+        }
+        if seen >= work {
+            // The work ran out before the list was known to be whole.
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        if !overflow && seen < work {
             let linked = kids.contains(&r);
             return self.remember(id, r, Some(kids), linked);
         }
