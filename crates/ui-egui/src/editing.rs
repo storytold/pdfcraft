@@ -134,6 +134,10 @@ fn select_after_edit(
             clear_shifted_page_comment_state(view, *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
+        Edit::InsertPagesFrom { at, .. } => {
+            clear_page_list_references(view);
+            clear_shifted_page_comment_state(view, *at);
+        }
         Edit::DeletePages { pages } => {
             clear_page_list_references(view);
             if let Some(&first) = pages.iter().min() {
