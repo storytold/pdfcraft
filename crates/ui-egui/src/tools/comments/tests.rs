@@ -642,7 +642,8 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
     let map = page_map(&placed, &info, 0);
     let prefs = CommentPrefs::default();
     let points = vec![[50.0, 50.0], [150.0, 120.0]];
-    let released = super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false, made: None };
+    let released =
+        super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false, made: None, frame: None };
     let oval = super::overlay::settling_annotation(&released, &prefs, bridge::id_of(0, 0), &map).expect("the oval preview");
     let dragged = craft::behavior::kurbo::Rect::from_points(map.to_doc(0, points[0]), map.to_doc(0, points[1]));
     let half = oval.stroke_width / 2.0;
@@ -651,4 +652,73 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
     for (got, want) in [(outer.x0, dragged.x0), (outer.y0, dragged.y0), (outer.x1, dragged.x1), (outer.y1, dragged.y1)] {
         assert!((got - want).abs() < 0.01, "the stroke's outer edge is the dragged box: {outer:?}, {dragged:?}");
     }
+}
+
+/// A shape whose `Create` becomes no edit (its page is not placed in the pass) is not kept on screen and leaves no
+/// hand-back waiting for the next edit; one that becomes an edit does both.
+#[test]
+fn only_a_shape_that_becomes_an_edit_settles_and_hands_back() {
+    let page = PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
+    let info = DocInfo { pages: vec![page.clone(), page], ..Default::default() };
+    let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0)), rot: 0, pw: 300.0, ph: 400.0 };
+    // Only the first page is placed.
+    let placed = [placed_page(&xf, 1.0)];
+    let map = page_map(&placed, &info, 0);
+    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let prefs = CommentPrefs::default();
+    let drawn = |page| craft::review::Annotation {
+        id: bridge::id_of(page, 0),
+        page,
+        kind: craft::review::AnnotationKind::Rectangle,
+        rect: craft::behavior::kurbo::Rect::new(10.0, 10.0, 60.0, 40.0),
+        points: Vec::new(),
+        strokes: Vec::new(),
+        color: [255, 0, 0],
+        opacity: 1.0,
+        stroke_width: 2.0,
+        text: String::new(),
+        locked: false,
+        aspect: None,
+        handle_rule: Default::default(),
+    };
+    let cv = &mut view.session.comments;
+    let none = super::tool::take_edit(cv, AnnotationEdit::Create(drawn(1)), &map, &info, &prefs, 0.0);
+    assert!(none.is_none(), "no edit off the placed pages");
+    assert!(!cv.tool_done, "no hand-back waits for the next edit");
+    assert!(cv.settling.is_empty(), "nothing is kept on screen");
+    let made = super::tool::take_edit(cv, AnnotationEdit::Create(drawn(0)), &map, &info, &prefs, 0.0);
+    assert!(matches!(made, Some(Edit::AddAnnotation(_))));
+    assert!(cv.tool_done, "the shape hands the tool back");
+    assert_eq!(cv.settling.len(), 1, "the shape is kept on screen until its page is drawn");
+}
+
+/// A just-drawn shape goes where an edit of its comment takes it, applied or still pending (the frame of a release
+/// paints with the edit pending): a move, a resize keeping its margin to the box, a batch of moves. An edit of another
+/// comment leaves it; a batch with anything else drops it, as the page may have changed under it.
+#[test]
+fn a_just_drawn_shape_follows_the_edits_of_its_comment() {
+    let drawn = super::state::Settling {
+        page: 0,
+        tool: CommentTool::Rectangle,
+        points: vec![[11.0, 11.0], [59.0, 39.0]],
+        since: 0.0,
+        committed: true,
+        made: Some((0, 0)),
+        frame: Some([10.0, 10.0, 60.0, 40.0]),
+    };
+    let moved = Edit::MoveAnnotation { page: 0, index: 0, dx: 5.0, dy: -5.0 };
+    assert_eq!(drawn.after(&moved).points, vec![[16.0, 6.0], [64.0, 34.0]]);
+    let resized = Edit::ResizeAnnotation { page: 0, index: 0, rect: [10.0, 10.0, 110.0, 90.0] };
+    assert_eq!(drawn.after(&resized).points, vec![[11.0, 11.0], [109.0, 89.0]], "the line keeps its margin to the box");
+    let batch = Edit::Batch { label: String::new(), edits: vec![Edit::MoveAnnotation { page: 0, index: 3, dx: 1.0, dy: 1.0 }, moved.clone()] };
+    assert_eq!(drawn.after(&batch).points, vec![[16.0, 6.0], [64.0, 34.0]], "its move in a batch");
+    assert_eq!(drawn.after(&Edit::MoveAnnotation { page: 0, index: 3, dx: 1.0, dy: 1.0 }).points, drawn.points, "another comment's move");
+
+    let info = DocInfo::default();
+    let mut cv = CommentView::default();
+    cv.settling.push(drawn.clone());
+    cv.drawings_after(&batch, &info);
+    assert_eq!(cv.settling.first().map(|s| s.points.clone()), Some(vec![[16.0, 6.0], [64.0, 34.0]]), "kept through a batch of moves, where it went");
+    cv.drawings_after(&Edit::Batch { label: String::new(), edits: vec![moved, Edit::DeleteAnnotation { page: 0, index: 3 }] }, &info);
+    assert!(cv.settling.is_empty(), "a batch that deletes may change the page under it");
 }

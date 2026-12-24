@@ -329,3 +329,53 @@ fn a_shape_just_drawn_stays_while_another_comment_is_moved() {
     h.drop_at(to);
     stays_at(&mut h, &jobs, drawn, HALF_STROKE, "another comment moved");
 }
+
+/// A shape taken by its body (moved) or by a corner handle (resized) right after it is drawn, its page's redraw held
+/// back and each frame drawn in one pass, as a person sees it: in every frame of the drag, in the frame of the release
+/// (the edit made but not yet applied) and in the frames after, it is drawn once, where it goes, with its handles.
+#[test]
+fn a_shape_taken_right_after_it_is_drawn_is_drawn_where_it_goes_in_every_frame() {
+    let _gpu = crate::gpu();
+    for resize in [false, true] {
+        let (mut h, jobs) = held_harness(CommentTool::Rectangle);
+        h.ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+        let (from, to) = (at(&h, 40.0, 140.0), at(&h, 100.0, 90.0));
+        draw_red_rectangle(&mut h, from, to);
+        let press = if resize { to } else { at(&h, 40.0, 120.0) };
+        h.hover_at(press);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let was = colour_box(&h.render().unwrap(), red).expect("the shape shows as soon as it is drawn");
+        let by = egui::vec2(120.0, 60.0);
+        let goes = |part: egui::Vec2| if resize { egui::Rect::from_min_max(was.min, was.max + part) } else { was.translate(part) };
+        let what = if resize { "resized" } else { "moved" };
+        let check = |h: &mut Harness<'static, PdfCraftApp>, want: egui::Rect, frame: &str| {
+            let img = h.render().unwrap();
+            let at = colour_box(&img, red).unwrap_or_else(|| panic!("{what}, {frame}: the shape shows nowhere"));
+            assert!(
+                (at.min - want.min).length() <= HALF_STROKE && (at.max - want.max).length() <= HALF_STROKE,
+                "{what}, {frame}: drawn at {at:?}, it goes to {want:?}"
+            );
+            // A handle sits on the middle of its right edge, over the line.
+            let mid = img.get_pixel(at.max.x.round() as u32 - 1, at.center().y.round() as u32).0;
+            assert!(!red(mid), "{what}, {frame}: its handle shows on its edge, not the bare line: {mid:?}");
+        };
+        h.drag_at(press);
+        h.step();
+        for k in 1..=6 {
+            let part = by * (k as f32 / 6.0);
+            h.hover_at(press + part);
+            h.step();
+            check(&mut h, goes(part), &format!("drag step {k}"));
+        }
+        h.drop_at(press + by);
+        for f in 0..4 {
+            h.step();
+            check(&mut h, goes(by), &format!("frame {f} after the release"));
+        }
+        support::settle_held(&mut h, &jobs);
+        check(&mut h, goes(by), "the page drawn again");
+    }
+}
