@@ -2722,6 +2722,32 @@ fn right_click_on_a_picture_copies_it_at_full_size() {
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
 }
 
+/// EventClipboard records writes but has no paste to offer when Create ▸ Clipboard reads back.
+#[test]
+fn create_from_clipboard_uses_the_picture_copied_after_pages() {
+    let (px, mut h) = picture_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "text.pdf", None, fixture(1)).unwrap();
+    h.run_steps(4);
+    assert!(h.execute("page.copy"));
+
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    let at = h.state().views[0].page_screen_rect(0).expect("on screen").center();
+    crate::support::pick_page_picture(&mut h, at);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(app.views.len(), 3, "a new PDF opened");
+    let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+    let (width, height, rgba) = doc.page_image_rgba(0, 0).expect("the new PDF contains the copied picture");
+    assert_eq!((width, height), px.dimensions());
+    assert_eq!(rgba, px.into_raw());
+}
+
 /// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
 /// pages.
 #[test]
