@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! `<keep>` in a flowing layout: objects tied to the one before or after them (`next`,
 //! `previous`: adhesion, XFA 3.3 pp. 311–314 and 357–359) move to the next content area together
 //! when they don't fit what is left of this one, and a subform kept intact (pp. 291–292) moves
