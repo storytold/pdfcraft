@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Styled [`Run`]s to an `/RV` rich text string, the inverse of [`super::parse`] (ISO 32000-1
 //! §12.7.3.4, Tables 223–225).
 

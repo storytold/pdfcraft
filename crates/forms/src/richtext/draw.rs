@@ -1,5 +1,5 @@
 // Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
-// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! A rich text field's appearance: its runs drawn in their own standard-14 faces, sizes,
 //! colours and decorations, paragraph by paragraph (ISO 32000-1 §12.7.3.3 and §12.7.3.4).
 
