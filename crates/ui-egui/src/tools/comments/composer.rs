@@ -17,7 +17,8 @@ use pdfcraft_cos::ObjRef;
 /// - What reads the document (Save, Print, an export) posts it first, and stops when the document refuses it. So does
 ///   closing a second view of the document. Closing the document asks, as for any unsaved change.
 /// - Every other command, Undo and Redo among them, and a dialog leave it open. It stays with the page and the comment it
-///   opened for, by their objects ([`PdfCraftApp::settle_card`]).
+///   opened for, by their objects ([`PdfCraftApp::settle_card`]), and closes when that comment is gone: a redaction may
+///   have removed its text for good.
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
     let field = view.session.comments.card_field.take();
     let c = view.session.comments.composer.as_ref()?;
@@ -227,19 +228,30 @@ impl CommentView {
             c.text != opened && !c.text.trim().is_empty()
         })
     }
+
+    /// Whether the open card has text typed and finds its place again after the document changed. The card of a comment
+    /// without an object of its own is kept only while its place in the page's list is the same.
+    pub(crate) fn card_follows(&self) -> bool {
+        let edits = self.composer.as_ref().is_some_and(|c| matches!(c.kind, ComposerKind::Edit(_)));
+        self.card_typed() && (!edits || self.card.as_ref().is_some_and(|card| card.comment.is_some()))
+    }
 }
 
 impl PdfCraftApp {
-    /// Notes what tab `i`'s card is for as it opens. After the document changed, finds the card's page and comment again
-    /// by their objects. A comment or page that is gone leaves what is typed as a new note's; a card with nothing typed
-    /// takes the comment's text as it is now, or closes.
-    fn settle_card(&mut self, i: usize) {
+    /// Notes what tab `i`'s card is for as it opens, before it is drawn. After the document changed, finds the card's page
+    /// and comment again by their objects. An edit card closes when its comment is gone. A new comment's card with text
+    /// typed stays when its page is gone, as a note on the nearest one.
+    pub(crate) fn settle_card(&mut self, i: usize) {
         let Some(view) = self.views.get_mut(i) else { return };
-        let typed = view.session.comments.card_typed();
-        let comments = &mut view.session.comments;
-        let Some(c) = comments.composer.as_mut() else { return comments.card = None };
         let Some(doc) = self.session.get(view.id) else { return };
         let generation = doc.edit_generation();
+        let comments = &mut view.session.comments;
+        let changed = comments.card.as_ref().is_some_and(|card| card.generation != generation);
+        if changed && !comments.card_follows() {
+            comments.document_changed(&doc.info);
+        }
+        let typed = comments.card_typed();
+        let Some(c) = comments.composer.as_mut() else { return comments.card = None };
         let index = if let ComposerKind::Edit(index) = c.kind { Some(index) } else { None };
         let known = comments.card.take().filter(|card| (card.at, &card.kind) == (c.at, &c.kind));
         let Some(mut card) = known else {
@@ -250,26 +262,25 @@ impl PdfCraftApp {
             return;
         };
         if std::mem::replace(&mut card.generation, generation) != generation {
-            let page = card.page.and_then(|page| doc.page_objects()?.iter().position(|p| *p == page));
-            let place = card.comment.and_then(|comment| {
-                let pages = doc.annotation_objects()?;
-                pages.iter().enumerate().find_map(|(page, list)| Some((page, list.iter().position(|r| *r == Some(comment))?)))
-            });
-            match (index, place) {
-                (Some(_), Some((page, index))) => {
-                    (c.page, c.kind) = (page, ComposerKind::Edit(index));
-                    if !typed && let Some(a) = doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)) {
-                        c.text = a.contents.clone().unwrap_or_default();
-                        card.text.clone_from(&c.text);
-                    }
+            if let Some(mut index) = index {
+                if let Some(comment) = card.comment {
+                    let place = doc.annotation_objects().and_then(|pages| {
+                        pages.iter().enumerate().find_map(|(page, list)| Some((page, list.iter().position(|r| *r == Some(comment))?)))
+                    });
+                    let Some(place) = place else { return comments.composer = None };
+                    (c.page, index) = place;
                 }
-                (None, _) if page.is_some() => c.page = page.unwrap_or(c.page),
-                _ if typed => {
-                    c.page = page.unwrap_or(c.page).min(doc.info.pages.len().saturating_sub(1));
-                    c.kind = ComposerKind::Note;
-                    (card.comment, card.text) = (None, String::new());
+                c.kind = ComposerKind::Edit(index);
+                if !typed && let Some(a) = doc.info.annotations.iter().find(|a| (a.page, a.index) == (c.page, index)) {
+                    c.text = a.contents.clone().unwrap_or_default();
+                    card.text.clone_from(&c.text);
                 }
-                _ => return comments.composer = None,
+            } else if let Some(page) = card.page.and_then(|page| doc.page_objects()?.iter().position(|p| *p == page)) {
+                c.page = page;
+            } else if typed {
+                (c.page, c.kind) = (c.page.min(doc.info.pages.len().saturating_sub(1)), ComposerKind::Note);
+            } else {
+                return comments.composer = None;
             }
             card.kind = c.kind.clone();
         }

@@ -801,7 +801,7 @@ impl DocView {
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
         let comments = &mut self.session.comments;
-        let card = comments.card_typed().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
+        let card = comments.card_follows().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
         self.document_replaced(ctx, info);
         if let Some(card) = card {
             let comments = &mut self.session.comments;
@@ -2162,6 +2162,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let can_paste_image = true;
     // A comment's card waits under a dialog or the palette, which take the keys, and is there again after them.
     let covered = app.modal_open() || app.palette_open;
+    app.settle_card(index);
     let doc = app.session.get(doc_id)?;
     let info = &doc.info;
     let view = &mut app.views[index];

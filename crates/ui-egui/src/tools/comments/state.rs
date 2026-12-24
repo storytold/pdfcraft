@@ -250,8 +250,8 @@ impl CommentView {
             ComposerKind::Edit(i) => !same_slot(c.page, i),
             _ => c.page >= page_count,
         };
-        // A card with text typed is found its place by the objects it is for (`settle_card`).
-        if !self.card_typed() && self.composer.as_ref().is_some_and(gone) {
+        // `settle_card` finds the other cards their place.
+        if !self.card_follows() && self.composer.as_ref().is_some_and(gone) {
             self.composer = None;
         }
         // A drawing on a page that is gone ends with nothing made.

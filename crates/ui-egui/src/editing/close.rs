@@ -349,7 +349,14 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
-        self.close_tab(index);
+        // A quit asks once about a document, so the answer is for the cards in all its tabs.
+        if self.quitting() {
+            self.views.iter_mut().filter(|v| v.id == doc).for_each(|v| v.session.comments.composer = None);
+            self.one_tab_per_document(ctx);
+        }
+        if let Some(index) = self.asking_tab(doc) {
+            self.close_tab(index);
+        }
         false
     }
 

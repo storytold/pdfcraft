@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::Edit;
+use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style, rect_quad};
 use pdfcraft_ui_egui::comments::{CommentTool, Composer, ComposerKind};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
@@ -290,31 +290,135 @@ fn an_untouched_edit_card_is_not_posted_over_an_undo() {
     assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into()], None));
 }
 
-/// Two comments can have the same name, author and text: the card stays with the one it opened for, by its object. When
-/// that one is deleted, what is typed is a new note's.
+/// Two comments can have the same name, author and text: the card stays with the one it opened for, by its object.
 #[test]
 fn an_edit_card_stays_with_its_own_comment() {
     let twins = String::from_utf8_lossy(FIXTURE)
         .replace("/Contents (Boxed)", "/NM (same) /Contents (Boxed)")
         .replace("/Annots [5 0 R]", "/Annots [6 0 R 5 0 R]")
         .replace("trailer", "6 0 obj << /Type /Annot /Subtype /FreeText /Rect [10 100 70 120] /DA (/Helv 12 Tf 0 g) /T (Alpha) /NM (same) /Contents (Boxed) >> endobj\ntrailer");
-    for deleted in [false, true] {
-        let mut h = app_on(twins.clone().into_bytes(), |_| {});
-        let ctx = h.ctx.clone();
-        edit_card(&mut h, " mine");
-        let edit = if deleted { Edit::DeleteAnnotation { page: 0, index: 1 } } else { Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 } };
+    let mut h = app_on(twins.into_bytes(), |_| {});
+    let ctx = h.ctx.clone();
+    edit_card(&mut h, " mine");
+    for edit in [Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }, Edit::DeleteAnnotation { page: 1, index: 0 }] {
         assert!(h.state_mut().apply_edit(&ctx, edit));
         h.run_steps(2);
-        h.state_mut().views[0].view.go_to(usize::from(!deleted));
-        h.run_steps(3);
-        press(&mut h, Key::Escape);
-        let all = &h.state().session.get(h.state().views[0].id).unwrap().info.annotations;
-        let found: Vec<_> = all.iter().map(|a| (a.page, a.subtype.as_str(), a.rect[1] > 50.0, a.contents.as_deref().unwrap_or_default())).collect();
-        if deleted {
-            assert_eq!((found[0], found[1].1, found[1].3), ((0, "FreeText", true, "Boxed"), "Text", "Boxed mine"));
-        } else {
-            assert_eq!(found, [(1, "FreeText", true, "Boxed"), (1, "FreeText", false, "Boxed mine")]);
+    }
+    h.state_mut().views[0].view.go_to(1);
+    h.run_steps(3);
+    press(&mut h, Key::Escape);
+    let all = &h.state().session.get(h.state().views[0].id).unwrap().info.annotations;
+    assert_eq!(all.iter().map(|a| (a.page, a.contents.as_deref())).collect::<Vec<_>>(), [(1, Some("Boxed mine"))]);
+}
+
+/// Marks the text box for redaction and applies it.
+fn redact_box(h: &mut App) {
+    let shape = Shape::Redact { quads: vec![rect_quad([5.0, 5.0, 75.0, 35.0])], overlay: String::new(), look: Default::default() };
+    let mark = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+    let ctx = h.ctx.clone();
+    for edit in [Edit::AddAnnotation(mark), Edit::ApplyRedactions { pages: None }] {
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+    }
+}
+
+/// A redaction takes the comment's text out of the file for good, so the card that was editing it closes and none of its
+/// text is written again: not by Save, by leaving the page, or by Undo in the next card. The comment can lack an object
+/// of its own, and the card can be one the document refused before, or be in the other pane.
+#[test]
+fn a_redacted_comments_card_closes_and_its_text_stays_out_of_the_file() {
+    let inline = String::from_utf8_lossy(FIXTURE)
+        .replace("[5 0 R]", "[<< /Type /Annot /Subtype /FreeText /Rect [10 10 70 30] /DA (/Helv 12 Tf 0 g) /T (Alpha) /Contents (Boxed) >>]");
+    for case in ["object", "inline", "refused", "other pane"] {
+        for save_at_once in [true, false] {
+            let mut h = app_on(if case == "inline" { inline.clone().into_bytes() } else { FIXTURE.to_vec() }, |_| {});
+            let ctx = h.ctx.clone();
+            if case == "other pane" {
+                support::fire_menu(&mut h, "view.split");
+                h.run_steps(4);
+                click_pt(&mut h, 150.0, 100.0);
+            }
+            edit_card(&mut h, " again");
+            if case == "refused" {
+                h.state_mut().views[0].session.comments.composer.as_mut().unwrap().page = 9;
+                assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace));
+            }
+            if case == "other pane" {
+                h.state_mut().active = Some(1);
+            }
+            redact_box(&mut h);
+            if !save_at_once {
+                h.run_steps(3);
+                assert_eq!(card(&h), None, "{case}");
+                h.set_option("quick", "note").unwrap();
+                click_pt(&mut h, 200.0, 180.0);
+                typed(&mut h, "New");
+                h.event(key(Key::Z, Modifiers::COMMAND));
+                h.run_steps(2);
+                assert_eq!(card(&h).as_deref(), Some(""), "{case}");
+                press(&mut h, Key::Escape);
+            }
+            // It asks for a new name; what it would write is known already.
+            h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace);
+            let app = h.state();
+            let saved = app.session.save_bytes(app.views[0].id).unwrap().to_vec();
+            assert_eq!(texts(&app_on(saved, |_| {})), Vec::<String>::new(), "{case}, at once {save_at_once}");
         }
+    }
+}
+
+/// A comment written in the page's own list has no object to be found by: its card stays while nothing in the list moves.
+#[test]
+fn the_card_of_a_comment_without_an_object_stays_while_its_place_is_the_same() {
+    let inline = String::from_utf8_lossy(FIXTURE)
+        .replace("[5 0 R]", "[<< /Type /Annot /Subtype /FreeText /Rect [10 10 70 30] /DA (/Helv 12 Tf 0 g) /T (Alpha) /Contents (Boxed) >>]");
+    let mut h = app_on(inline.clone().into_bytes(), |_| {});
+    let ctx = h.ctx.clone();
+    edit_card(&mut h, " more");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![1], degrees: 90 }));
+    h.run_steps(3);
+    assert_eq!(card(&h).as_deref(), Some("Boxed more"));
+    press(&mut h, Key::Escape);
+    assert_eq!((texts(&h), card(&h)), (vec!["Boxed more".into()], None));
+
+    let mut h = app_on(inline.into_bytes(), |_| {});
+    edit_card(&mut h, " and");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
+    h.run_steps(3);
+    assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into()], None), "its place is another's now");
+}
+
+/// Quitting asks once about a document shown in two panes: Don't Save drops the cards in both and Save writes both. The
+/// quit then ends, and nothing is left asking.
+#[test]
+fn quitting_answers_for_the_cards_in_both_panes() {
+    for save in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("text.pdf");
+        std::fs::write(&file, FIXTURE).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let mut h = app(move |app| {
+            app.close_tab(0);
+            app.open_bytes(&egui::Context::default(), "text.pdf", Some(path), FIXTURE.to_vec()).unwrap();
+        });
+        support::fire_menu(&mut h, "view.split");
+        h.run_steps(4);
+        for (view, text) in ["Left", "Right"].into_iter().enumerate() {
+            h.state_mut().views[view].session.comments.composer =
+                Some(Composer { page: 0, at: [150.0, 180.0], kind: ComposerKind::Note, text: text.into(), focus: true });
+        }
+        h.run_steps(3);
+        h.ctx.set_os(egui::os::OperatingSystem::Nix);
+        h.event(key(Key::Q, Modifiers::COMMAND));
+        h.run_steps(4);
+        assert!(h.query_all_by_label_contains("Save changes to “text.pdf”").next().is_some(), "it asks");
+        let answer = |l: &str| if save { l == "Save" } else { l.starts_with("Don") && l.to_lowercase().contains("save") };
+        h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| answer(&l))).last().expect("the answer").click();
+        h.run_steps(6);
+        assert!(h.query_all_by_label_contains("Save changes to").next().is_none(), "save {save}: it asks once");
+        assert!(!h.state().views.iter().any(|v| v.session.comments.composer.is_some()), "save {save}: no card is left");
+        let h = app_on(std::fs::read(&file).unwrap(), |_| {});
+        let all: &[&str] = if save { &["Boxed", "Left", "Right"] } else { &["Boxed"] };
+        assert_eq!(texts(&h), all, "save {save}");
     }
 }
 
