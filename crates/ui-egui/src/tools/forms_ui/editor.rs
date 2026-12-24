@@ -151,8 +151,9 @@ impl FieldLayout {
         self.scroll = next;
     }
 
-    fn reveal_caret(&mut self, caret: usize) {
-        let [top, bottom] = self.caret_box(caret, self.row_of(caret));
+    fn reveal_caret(&mut self, caret: usize, affinity: CaretAffinity) {
+        let row = caret_rows::row_at(&self.row_chars(), caret, affinity);
+        let [top, bottom] = self.caret_box(caret, row);
         let visible_top = self.frame.upright.min.y + 1.0;
         let visible_bottom = visible_top + self.inner_height;
         // A caret taller than the viewport cannot show both ends. Align its top consistently.
@@ -545,7 +546,7 @@ pub(crate) fn show(
                 FieldWheel { common: Common::new(), layout }.id_salt((f.obj, widget)).show_at(ui, clip);
             }
             if out.changed || out.selection_changed || navigated || dragged {
-                layout.reveal_caret(selection.caret);
+                layout.reveal_caret(selection.caret, selection.affinity);
             }
             *scroll_y = Some(layout.scroll / zoom);
             if layout.scroll != painted_scroll || out.changed {

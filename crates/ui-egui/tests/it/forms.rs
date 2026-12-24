@@ -139,6 +139,15 @@ fn overflowing_multiline(out: &std::path::Path) -> (Harness<'static, PdfCraftApp
 }
 
 fn overflowing_multiline_in(out: &std::path::Path, bounds: [f64; 4]) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>, String, egui::Rect) {
+    let text = (1..=20).map(|n| format!("Line {n}: editable text\n")).collect::<String>() + "LAST LINE: reachable";
+    overflowing_multiline_text(out, bounds, text)
+}
+
+fn overflowing_multiline_text(
+    out: &std::path::Path,
+    bounds: [f64; 4],
+    text: String,
+) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>, String, egui::Rect) {
     let (mut h, files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", out);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().apply_edit(
@@ -161,7 +170,6 @@ fn overflowing_multiline_in(out: &std::path::Path, bounds: [f64; 4]) -> (Harness
             }),
         }
     ));
-    let text = (1..=20).map(|n| format!("Line {n}: editable text\n")).collect::<String>() + "LAST LINE: reachable";
     assert!(
         h.state_mut().apply_edit(
             &ctx,
@@ -184,13 +192,15 @@ fn overflow_selection(h: &Harness<'static, PdfCraftApp>) -> craft::text::ui::edi
 
 /// Inspect the actual painted galley and clip, rather than only checking cursor indices.
 fn multiline_paint(h: &Harness<'static, PdfCraftApp>, text: &str, at: usize) -> (egui::Rect, egui::Rect) {
+    multiline_paint_cursor(h, text, egui::text::CCursor::new(at))
+}
+
+fn multiline_paint_cursor(h: &Harness<'static, PdfCraftApp>, text: &str, cursor: egui::text::CCursor) -> (egui::Rect, egui::Rect) {
     h.output()
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text() == text => {
-                Some((t.galley.pos_from_cursor(egui::text::CCursor::new(at)).translate(t.pos.to_vec2()), s.clip_rect))
-            }
+            egui::Shape::Text(t) if t.galley.text() == text => Some((t.galley.pos_from_cursor(cursor).translate(t.pos.to_vec2()), s.clip_rect)),
             _ => None,
         })
         .expect("the focused field paints its text")
@@ -261,6 +271,49 @@ fn repeated_navigation_keeps_a_tall_caret_at_the_same_scroll_position() {
     assert_eq!(overflow_selection(&h).caret, at);
     let (after, _) = multiline_paint(&h, &text, at);
     assert_eq!(before.top(), after.top());
+}
+
+/// At a soft wrap End belongs to the preceding row, while Home on the next row belongs to its
+/// start. Both share a char offset but must reveal their own row in a field that shows only one.
+#[test]
+fn multiline_overflow_reveals_both_sides_of_a_soft_wrap() {
+    use craft::text::ui::editor::CaretAffinity;
+    let (mut h, _, text, rect) =
+        overflowing_multiline_text(std::path::Path::new("unused.pdf"), [35.0, 100.0, 115.0, 115.0], "short text wraps onto another row".into());
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
+    h.key_press(egui::Key::Home);
+    h.run_steps(3);
+    assert_eq!(overflow_selection(&h).caret, 0);
+    h.key_press(egui::Key::End);
+    h.run_steps(3);
+    let end = overflow_selection(&h);
+    assert_eq!(end.affinity, CaretAffinity::Upstream);
+    assert!(end.caret > 0 && end.caret < text.chars().count(), "End reaches a soft wrap, not the end of the field");
+    let mut at = egui::text::CCursor::new(end.caret);
+    at.prefer_next_row = false;
+    let (upstream, clip) = multiline_paint_cursor(&h, &text, at);
+    at.prefer_next_row = true;
+    let (downstream, _) = multiline_paint_cursor(&h, &text, at);
+    assert!(downstream.top() > upstream.top(), "the two affinities have distinct rows");
+    assert!(upstream.height() <= clip.height() && downstream.bottom() - upstream.top() > clip.height(), "the field fits one row but not both");
+    assert!(
+        rect.expand(1.0).contains_rect(upstream) && clip.expand(1.0).contains_rect(upstream),
+        "End's caret stays visible: {upstream:?}, {clip:?}"
+    );
+
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::Home);
+    h.run_steps(3);
+    let start = overflow_selection(&h);
+    assert_eq!(start.caret, end.caret, "Home on the next row reaches the same wrap offset");
+    assert_eq!(start.affinity, CaretAffinity::Downstream);
+    let (downstream, clip) = multiline_paint_cursor(&h, &text, at);
+    assert!(
+        rect.expand(1.0).contains_rect(downstream) && clip.expand(1.0).contains_rect(downstream),
+        "Home's caret stays visible: {downstream:?}, {clip:?}"
+    );
+    assert_eq!(value(&h, "overflow"), [text], "navigation never edits the field");
 }
 
 /// Point and line wheel input reveal overflow without moving the caret, page or stored value;
