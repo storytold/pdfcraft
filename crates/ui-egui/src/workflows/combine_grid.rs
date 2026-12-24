@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, IconId, ReorderKeys, Selection, keyed};
+use craft::keymap::mnemonic::literal;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, ReorderMove, ReorderRule, ShowCollection as _, SpaceAction};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{TextureState, ThumbRequest};
@@ -288,7 +289,7 @@ pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<us
     // A right-click offers the tile's own actions, and Unlock… on a locked file, for the tile it was opened on.
     if let Some(key) = shown.response.menu.as_ref().map(|request| request.key) {
         let mut entries: Vec<Entry<TileRow>> =
-            view.acts(&key).into_iter().map(|act| Entry::new(TileRow::Act(act), view.act_label(act, &key)).icon(act.icon())).collect();
+            view.acts(&key).into_iter().map(|act| Entry::new(TileRow::Act(act), literal(&view.act_label(act, &key))).icon(act.icon())).collect();
         let locked = match key {
             CombineKey::File(id) => view.file(id).is_some_and(|(_, f)| f.lock.is_some()),
             CombineKey::Page(..) => false,

@@ -2,6 +2,7 @@ use super::right::PanelResult;
 use super::{Nav, PdfCraftApp};
 use craft::behavior::GesturePhase;
 use craft::keymap::CommandRef;
+use craft::keymap::mnemonic::literal;
 use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
 use craft::ui::contract::{Props, Show, ShowContainer};
 use craft::ui::display::Text;
@@ -124,10 +125,10 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             if MenuItem::new(tl!("Paste after")).enabled(editable).show(ui).ran {
                 view.pending_action = Some(crate::canvas::ViewAction::PastePages);
             }
-            if MenuItem::new(tl!("Duplicate & insert before").replace('&', "&&")).enabled(editable).show(ui).ran {
+            if MenuItem::new(literal(tl!("Duplicate & insert before"))).enabled(editable).show(ui).ran {
                 result.command = Some("page.duplicate_before");
             }
-            if MenuItem::new(tl!("Duplicate & insert after").replace('&', "&&")).enabled(editable).show(ui).ran {
+            if MenuItem::new(literal(tl!("Duplicate & insert after"))).enabled(editable).show(ui).ran {
                 result.command = Some("page.duplicate");
             }
             // Never every page: a document keeps at least one.
