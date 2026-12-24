@@ -39,6 +39,8 @@ use boa_engine::property::Attribute;
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
+mod af;
+pub use af::{AfFormat, AfFormatter};
 mod document;
 mod format;
 mod globals;
