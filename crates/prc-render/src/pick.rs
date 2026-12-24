@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Picking: the model point under an image position, the inverse of the projection
 //! [`crate::render`] draws with, so a pick lands on what the image shows there.
 
