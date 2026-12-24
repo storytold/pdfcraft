@@ -654,7 +654,7 @@ fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
 /// file, and leaves nothing selected.
 fn place(p: &Placement, map: &PageMap<'_>, view: &mut CommentView) {
     // The click that leaves a card with text typed posts it, and starts no other.
-    if view.card_typed(map.info) {
+    if view.card_typed() {
         return;
     }
     let mut at = map.to_user(p.page, p.at);

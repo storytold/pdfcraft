@@ -89,7 +89,10 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     if !view.session.comments.tool.drawing().is_empty() && view.session.comments.tool.page >= shifted_from {
         view.session.comments.tool.cancel_drawing();
     }
-    if view.session.comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from) {
+    let comments = &view.session.comments;
+    if !comments.card_typed()
+        && comments.composer.as_ref().is_some_and(|c| !matches!(c.kind, crate::comments::ComposerKind::Edit(_)) && c.page >= shifted_from)
+    {
         view.session.comments.composer = None;
     }
 }
@@ -285,7 +288,6 @@ impl PdfCraftApp {
             _ => Vec::new(),
         };
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
-        let cards = self.hold_cards(id);
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -361,7 +363,6 @@ impl PdfCraftApp {
                 {
                     refresh_open_form_drafts(&mut self.views, id, &before, &doc.form);
                 }
-                self.put_cards_back(ctx, id, cards);
                 // Text saved as typed but drawn with `?` (its font can't draw it), or pages whose
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
@@ -522,7 +523,6 @@ impl PdfCraftApp {
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
-        let cards = self.hold_cards(id);
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -541,7 +541,6 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
-                self.put_cards_back(ctx, id, cards);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
@@ -561,10 +560,7 @@ impl PdfCraftApp {
                     self.notify_fmt("Redid {label}", &[("label", &label)]);
                 }
             }
-            Err(e) => {
-                self.put_cards_back(ctx, id, cards);
-                self.notify_error(e);
-            }
+            Err(e) => self.notify_error(e),
         }
     }
 
@@ -1876,7 +1872,7 @@ impl PdfCraftApp {
             || v.session.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
             || new_text_typed(v)
-            || v.session.comments.card_typed(&doc.info)
+            || v.session.comments.card_typed()
             || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
     }
 }

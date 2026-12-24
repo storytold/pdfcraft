@@ -30,7 +30,6 @@ impl PdfCraftApp {
                     continue;
                 }
                 self.run_fired(ctx, fired);
-                self.command_ran_over_card(ctx);
             }
             for declined in &output.declined {
                 self.run_declined(declined);

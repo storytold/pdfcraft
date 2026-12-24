@@ -643,7 +643,7 @@ mod tests {
 
         app.set_tab_pinned(0, true);
         // Move second.pdf (index 3) to the second pane, leaving Main tabs interleaved around it in `views`.
-        app.move_tab_to(3, crate::panes::Place::Second);
+        app.move_tab_to(&egui::Context::default(), 3, crate::panes::Place::Second);
         assert_eq!(app.views[3].place(), crate::panes::Place::Second);
         assert_eq!(app.views[4].place(), crate::panes::Place::Main);
 
@@ -710,8 +710,8 @@ mod tests {
         app.settle_panes(&ctx);
 
         // Put grouped.pdf and unrelated.pdf in the second (right) pane, with grouped.pdf before unrelated.pdf.
-        app.move_tab_to(1, crate::panes::Place::Second);
-        app.move_tab_to(2, crate::panes::Place::Second);
+        app.move_tab_to(&egui::Context::default(), 1, crate::panes::Place::Second);
+        app.move_tab_to(&egui::Context::default(), 2, crate::panes::Place::Second);
         let gid = app.create_tab_group("RightBundle".into(), TabGroupColor::Blue);
         app.add_tab_to_group(1, gid);
         app.active = Some(1);

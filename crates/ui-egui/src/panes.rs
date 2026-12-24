@@ -171,7 +171,7 @@ impl PdfCraftApp {
         if split {
             let has = |p: Place| self.views.iter().any(|v| v.pane.place == p);
             if !has(Place::Main) || !has(Place::Second) {
-                self.unsplit();
+                self.unsplit(ctx);
             }
         }
         self.sync_views(ctx);
@@ -283,20 +283,17 @@ impl PdfCraftApp {
     }
 
     /// Remove tab `index` but not its document, which another tab still shows. When it was the
-    /// active tab, that other tab of the document becomes active.
-    fn drop_view(&mut self, index: usize) {
-        let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
-        let active = self.active_key();
-        let mut gone = self.views.remove(index);
-        // Text typed in a comment's card goes on in the tab that still shows the document.
-        let card = &mut gone.session.comments;
-        if card.card_dirty
-            && let Some(view) = self.views.iter_mut().find(|v| v.id == id && !v.session.comments.card_dirty)
-        {
-            let comments = &mut view.session.comments;
-            (comments.composer, comments.replace, comments.card_dirty) = (card.composer.take(), card.replace.take(), true);
+    /// active tab, that other tab of the document becomes active. A comment's card open in it is posted first; false,
+    /// and the tab stays, when the document refuses that.
+    fn drop_view(&mut self, ctx: &egui::Context, index: usize) -> bool {
+        if !self.post_card(ctx, index, true) {
+            return false;
         }
+        let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return true };
+        let active = self.active_key();
+        self.views.remove(index);
         self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
+        true
     }
 
     /// Tab `index`'s right-click Split right (or Split down). The tab the main pane shows gets a
@@ -322,7 +319,7 @@ impl PdfCraftApp {
                 if shown || alone {
                     self.show_twin(index, Place::Second);
                 } else {
-                    self.move_tab_to(index, Place::Second);
+                    self.move_tab_to(ctx, index, Place::Second);
                 }
             }
         }
@@ -349,7 +346,7 @@ impl PdfCraftApp {
     pub fn toggle_split(&mut self, ctx: &egui::Context) {
         self.settle_panes(ctx);
         if self.panes.split.is_some() {
-            self.unsplit();
+            self.unsplit(ctx);
         } else if let Some(i) = self.active {
             self.split_tab(ctx, i, false);
         }
@@ -357,16 +354,17 @@ impl PdfCraftApp {
 
     /// End split view: the second pane's tabs join the main strip, except second views of
     /// documents the main pane has open already, which close.
-    pub fn unsplit(&mut self) {
+    pub fn unsplit(&mut self, ctx: &egui::Context) {
         self.panes.split = None;
         for i in (0..self.views.len()).rev() {
             let Some((id, place)) = self.views.get(i).map(|v| (v.id, v.pane.place)) else { continue };
             if place != Place::Second {
                 continue;
             }
-            if self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main) {
-                self.drop_view(i);
-            } else if let Some(v) = self.views.get_mut(i) {
+            let twin = self.views.iter().any(|v| v.id == id && v.pane.place == Place::Main);
+            if !(twin && self.drop_view(ctx, i))
+                && let Some(v) = self.views.get_mut(i)
+            {
                 v.pane.place = Place::Main;
             }
         }
@@ -374,7 +372,7 @@ impl PdfCraftApp {
 
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
     /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
-    pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
+    pub fn move_tab_to(&mut self, ctx: &egui::Context, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
         if from == place {
             self.active = Some(index);
@@ -385,7 +383,9 @@ impl PdfCraftApp {
         }
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
             let keep = self.views.get(there).map(|v| v.pane.key);
-            self.drop_view(index);
+            if !self.drop_view(ctx, index) {
+                return Some(index);
+            }
             self.active = keep.and_then(|k| self.tab_with_key(k));
             return self.active;
         }
@@ -400,11 +400,11 @@ impl PdfCraftApp {
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked
     /// about once (a tab with typing of its own stays, to be asked about).
-    fn one_tab_per_document(&mut self) {
+    fn one_tab_per_document(&mut self, ctx: &egui::Context) {
         for i in (0..self.views.len()).rev() {
             let Some(id) = self.views.get(i).map(|v| v.id) else { continue };
             if self.views.iter().take(i).any(|v| v.id == id) && !self.has_unsaved_typing(i) {
-                self.drop_view(i);
+                self.drop_view(ctx, i);
             }
         }
     }
@@ -457,7 +457,7 @@ impl PdfCraftApp {
 /// once).
 pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
-        app.one_tab_per_document();
+        app.one_tab_per_document(ctx);
     }
     app.drain_reveals();
     app.settle_panes(ctx);
@@ -531,14 +531,14 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 TabDropTarget::Pane(pane) => {
                     let place = if pane == 0 { Place::Main } else { Place::Second };
                     if app.place_of(index) != Some(place) {
-                        app.move_tab_to(index, place);
+                        app.move_tab_to(ui.ctx(), index, place);
                     }
                 }
                 TabDropTarget::SplitEnd => {
                     // The strip selects a tab as its drag starts. With other tabs in the pane,
                     // dropping it on a new split moves it rather than making a second view of it.
                     if app.place_of(index) == Some(Place::Main) && app.tabs_in(Place::Main).len() > 1 {
-                        app.move_tab_to(index, Place::Second);
+                        app.move_tab_to(ui.ctx(), index, Place::Second);
                     } else {
                         app.split_tab(ui.ctx(), index, false);
                     }

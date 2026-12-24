@@ -800,12 +800,12 @@ impl DocView {
         let continuous = self.view.continuous;
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
-        // A card with text typed has its place in the changed document already (`put_cards_back`).
         let comments = &mut self.session.comments;
-        let card = comments.card_kept(ctx).then(|| (comments.composer.take(), comments.replace.take()));
+        let card = comments.card_typed().then(|| (comments.composer.take(), comments.card.take(), comments.replace.take()));
         self.document_replaced(ctx, info);
         if let Some(card) = card {
-            (self.session.comments.composer, self.session.comments.replace) = card;
+            let comments = &mut self.session.comments;
+            (comments.composer, comments.card, comments.replace) = card;
         }
         self.view.continuous = continuous;
         self.imported_image_baseline = baseline;
@@ -2167,7 +2167,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let view = &mut app.views[index];
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
-    if !covered && let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
+    if covered {
+        view.session.comments.card_field = None;
+    } else if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.pending_edit = Some(e);
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
@@ -2185,7 +2187,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let form_notice = view.session.forms.notice.take();
     // A click, a drag or the page's menu leaves a comment's card; the Hand tool's drag only moves the pages.
     let left = matches!(out.canvas.press.phase, PressPhase::Release { click, .. } if click || chosen != QuickTool::Hand);
-    if (left || body_out.context.is_some()) && view.session.comments.card_typed(info) {
+    if (left || body_out.context.is_some()) && view.session.comments.card_typed() {
         view.session.comments.card_left = true;
     }
     let mut tool = app.quick_tool;

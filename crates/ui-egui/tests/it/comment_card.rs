@@ -239,33 +239,82 @@ fn choosing_another_tool_posts_the_card_and_keeps_that_tool() {
     }
 }
 
-/// A command that reads the document or only moves the view posts the card.
+/// Another command or a dialog leaves the card open, with the caret after its text.
 #[test]
-fn a_command_posts_the_card() {
+fn a_command_or_a_dialog_leaves_the_card_open() {
     for tool in CARD_TOOLS {
-        for command in ["view.zoom.in", "view.read_mode", "file.print"] {
+        for command in ["view.rulers", "app.preferences"] {
             let mut h = app(|_| {});
-            tool_card(&mut h, tool, "Under it");
+            tool_card(&mut h, tool, "Under");
             support::fire_menu(&mut h, command);
-            h.run_steps(6);
+            h.run_steps(4);
+            assert_eq!((texts(&h), card(&h).as_deref()), (vec!["Boxed".into()], Some("Under")), "{tool}, {command}");
+            if command == "app.preferences" {
+                press(&mut h, Key::Escape);
+            }
+            typed(&mut h, " it");
+            press(&mut h, Key::Escape);
             assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "Under it".into()], None), "{tool}, {command}");
         }
     }
 }
 
-/// A dialog covers the card, which is there after it with the caret after its text.
+/// A command that brings another tab forward leaves the card open there alone.
 #[test]
-fn a_dialog_leaves_the_card_open() {
-    for tool in CARD_TOOLS {
-        let mut h = app(|_| {});
-        tool_card(&mut h, tool, "Under");
-        support::fire_menu(&mut h, "app.preferences");
-        h.run_steps(4);
-        assert_eq!((texts(&h), card(&h).as_deref()), (vec!["Boxed".into()], Some("Under")), "{tool}");
+fn a_command_that_changes_the_tab_does_not_post_the_card_of_the_next_one() {
+    let mut h = app(|_| {});
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(3);
+    let mine = Composer { page: 0, at: [200.0, 180.0], kind: ComposerKind::Note, text: "Mine".into(), focus: true };
+    h.state_mut().views[0].session.comments.composer = Some(mine);
+    support::fire_menu(&mut h, "view.next_tab");
+    h.run_steps(4);
+    assert_eq!((h.state().active, texts(&h), card(&h).as_deref()), (Some(0), vec!["Boxed".into()], Some("Mine")));
+}
+
+/// An edit card nobody typed in takes the comment's text as Undo leaves it, and writes nothing over it.
+#[test]
+fn an_untouched_edit_card_is_not_posted_over_an_undo() {
+    let mut h = app(|_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, Edit::SetAnnotationContents { page: 0, index: 0, text: "Changed".into() }));
+    let p = at(&h, 40.0, 20.0);
+    support::input::double_click(&mut h, p);
+    h.run_steps(4);
+    assert_eq!(card(&h).as_deref(), Some("Changed"));
+    undo(&mut h);
+    assert_eq!(card(&h).as_deref(), Some("Boxed"));
+    click_pt(&mut h, 250.0, 60.0);
+    press(&mut h, Key::Escape);
+    assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into()], None));
+}
+
+/// Two comments can have the same name, author and text: the card stays with the one it opened for, by its object. When
+/// that one is deleted, what is typed is a new note's.
+#[test]
+fn an_edit_card_stays_with_its_own_comment() {
+    let twins = String::from_utf8_lossy(FIXTURE)
+        .replace("/Contents (Boxed)", "/NM (same) /Contents (Boxed)")
+        .replace("/Annots [5 0 R]", "/Annots [6 0 R 5 0 R]")
+        .replace("trailer", "6 0 obj << /Type /Annot /Subtype /FreeText /Rect [10 100 70 120] /DA (/Helv 12 Tf 0 g) /T (Alpha) /NM (same) /Contents (Boxed) >> endobj\ntrailer");
+    for deleted in [false, true] {
+        let mut h = app_on(twins.clone().into_bytes(), |_| {});
+        let ctx = h.ctx.clone();
+        edit_card(&mut h, " mine");
+        let edit = if deleted { Edit::DeleteAnnotation { page: 0, index: 1 } } else { Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 } };
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+        h.run_steps(2);
+        h.state_mut().views[0].view.go_to(usize::from(!deleted));
+        h.run_steps(3);
         press(&mut h, Key::Escape);
-        typed(&mut h, " it");
-        press(&mut h, Key::Escape);
-        assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "Under it".into()], None), "{tool}");
+        let all = &h.state().session.get(h.state().views[0].id).unwrap().info.annotations;
+        let found: Vec<_> = all.iter().map(|a| (a.page, a.subtype.as_str(), a.rect[1] > 50.0, a.contents.as_deref().unwrap_or_default())).collect();
+        if deleted {
+            assert_eq!((found[0], found[1].1, found[1].3), ((0, "FreeText", true, "Boxed"), "Text", "Boxed mine"));
+        } else {
+            assert_eq!(found, [(1, "FreeText", true, "Boxed"), (1, "FreeText", false, "Boxed mine")]);
+        }
     }
 }
 
@@ -300,9 +349,9 @@ fn escape_on_the_cards_button_posts_it() {
     assert_eq!((texts(&h), card(&h)), (vec!["Boxed".into(), "From Post".into()], None));
 }
 
-/// The card stays with its page and its comment when a command moves them.
+/// The card stays with its page when a command moves it.
 #[test]
-fn the_card_follows_its_page_and_its_comment() {
+fn the_card_follows_its_page() {
     let mut h = app(|_| {});
     let ctx = h.ctx.clone();
     tool_card(&mut h, "note", "Moved");
@@ -313,25 +362,13 @@ fn the_card_follows_its_page_and_its_comment() {
     undo(&mut h);
     assert_eq!(on(&h), Some((0, "Moved".into())));
 
-    // A comment before the one being edited is deleted, then its own page.
+    // Its page is moved, then deleted.
     let mut h = app(|_| {});
-    let note = pdfcraft_engine::Shape::Note { at: [200.0, 180.0], icon: pdfcraft_engine::NoteIcon::Comment };
-    let (style, author) = (h.state().comment_prefs.style(CommentTool::Note), String::new());
-    assert!(
-        h.state_mut()
-            .apply_edit(&ctx, Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { page: 0, shape: note, style, contents: "Later".into(), author }))
-    );
-    h.run_steps(3);
-    h.state_mut().views[0].session.comments.composer =
-        Some(Composer { page: 0, at: [220.0, 180.0], kind: ComposerKind::Edit(1), text: "Later on".into(), focus: true });
-    h.run_steps(2);
-    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
-    h.run_steps(2);
-    press(&mut h, Key::Escape);
-    assert_eq!((texts(&h), card(&h)), (vec!["Later on".into()], None), "the edit is saved to its own comment");
-
     tool_card(&mut h, "note", "Homeless");
-    assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+    assert!(h.state_mut().apply_edit(&ctx, Edit::MovePages { pages: vec![0], to: 1 }));
+    h.run_steps(3);
+    assert_eq!(on(&h), Some((1, "Homeless".into())));
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeletePages { pages: vec![1] }));
     h.run_steps(3);
     assert_eq!(on(&h), Some((0, "Homeless".into())), "on the page left");
 }
@@ -454,19 +491,33 @@ fn escape_posts_the_card_of_its_own_pane() {
     assert!(h.state().views[1].session.comments.composer.is_none());
 }
 
-/// Ending split view closes the second pane's view of the document, not what is typed in it.
+/// Ending split view, or dragging a tab onto the pane that shows its document, closes a view. Its card is posted first,
+/// whatever the other view holds, and a refusal keeps the view.
 #[test]
-fn ending_split_view_posts_the_card_of_the_pane_that_closes() {
-    let mut h = app(|_| {});
-    support::fire_menu(&mut h, "view.split");
-    h.run_steps(4);
-    let second = h.state().active.expect("the second pane is in front");
-    h.state_mut().views[second].session.comments.composer =
-        Some(Composer { page: 0, at: [150.0, 180.0], kind: ComposerKind::Note, text: "Second pane".into(), focus: true });
-    h.run_steps(3);
-    support::fire_menu(&mut h, "view.split");
-    h.run_steps(4);
-    assert_eq!((h.state().views.len(), texts(&h), card(&h)), (1, vec!["Boxed".into(), "Second pane".into()], None));
+fn a_view_that_closes_posts_its_card_first() {
+    for drag in [false, true] {
+        for refused in [false, true] {
+            let mut h = app(|_| {});
+            support::fire_menu(&mut h, "view.split");
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            for (view, page, text) in [(0, 0, "First pane"), (1, if refused { 9 } else { 0 }, "Second pane")] {
+                h.state_mut().views[view].session.comments.composer =
+                    Some(Composer { page, at: [150.0, 180.0], kind: ComposerKind::Note, text: text.into(), focus: true });
+            }
+            h.run_steps(3);
+            if drag {
+                h.state_mut().move_tab_to(&ctx, 1, pdfcraft_ui_egui::panes::Place::Main);
+            } else {
+                h.state_mut().toggle_split(&ctx);
+            }
+            h.run_steps(4);
+            let kept: Vec<String> = h.state().views.iter().filter_map(|v| v.session.comments.composer.as_ref().map(|c| c.text.clone())).collect();
+            let all = texts(&h).into_iter().chain(kept.iter().cloned());
+            assert_eq!(all.filter(|t| t.ends_with("pane")).count(), 2, "drag {drag}, refused {refused}: neither is lost");
+            assert_eq!((h.state().views.len(), kept.iter().any(|t| t == "Second pane")), if refused { (2, true) } else { (1, false) }, "drag {drag}");
+        }
+    }
 }
 
 /// Closing one of a document's two tabs asks about the card before anything is posted, and Don't Save drops the card
