@@ -4644,6 +4644,7 @@ fn a_header_and_footer_swaps_sides_on_even_pages_through_tools() {
     let plain = json!({ "doc": doc, "update": id, "footer_right": "No.", "margins": [36, 36, 72, 18] });
     ok(&mut a, "doc_header_footer", plain);
     let plain = edges(&mut a);
+    assert_eq!(plain.len(), 3, "{plain:?}");
     assert!(plain.iter().all(|(left, right)| right < left), "{plain:?}");
     let listed = only_header_footer(&mut a, doc);
     assert_ne!(listed["id"], id);
