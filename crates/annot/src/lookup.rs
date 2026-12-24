@@ -70,8 +70,8 @@ impl Iterator for PageWalk<'_> {
 }
 
 /// The clockwise rotation (0, 90, 180 or 270) pages are displayed with, as the renderer reads it:
-/// a page's own `/Rotate` if that is an integer (a null or other value counts as missing), else
-/// the nearest ancestor's (ISO 32000-2 §7.7.3.4); one that isn't a multiple of 90 counts as 0. The
+/// a page's own `/Rotate` if that is a number (a real is truncated, a null or other value counts as
+/// missing), else the nearest ancestor's (ISO 32000-2 §7.7.3.4); one that isn't a multiple of 90 counts as 0. The
 /// `/Parent` chain is followed to any depth and stops at a loop; each node is read once across
 /// all the pages asked about, so the work stays linear in the page tree.
 pub(crate) struct PageRotations<'a> {
@@ -101,7 +101,12 @@ impl<'a> PageRotations<'a> {
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { break };
             chain.push(node);
-            if let Some(turn) = d.get(b"Rotate").and_then(|o| self.doc.resolve(o).as_int()) {
+            let own = d.get(b"Rotate").and_then(|o| match &*self.doc.resolve(o) {
+                Object::Int(i) => Some(*i),
+                Object::Real(r) => Some(*r as i64),
+                _ => None,
+            });
+            if let Some(turn) = own {
                 found = Some(turn);
                 break;
             }

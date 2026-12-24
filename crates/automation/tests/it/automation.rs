@@ -17373,6 +17373,36 @@ fn comments_on_a_turned_page_are_listed_from_its_top_as_displayed() {
     assert!(places.is_sorted(), "the summary follows the list: {text}");
 }
 
+/// Review on #10991: turning a page changes the order of its comments, not what they say. A
+/// strikeout without text shows the same one of its two carets' texts, and a reviewer who set two
+/// states that don't chain keeps the same one, whichever way up the page is.
+#[test]
+fn turning_a_page_changes_no_comments_text_or_status() {
+    let dir = workdir("turned-comment-content");
+    let mut a = auto(&dir);
+    for turn in [0, 90, 180, 270] {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate {turn} /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            page.as_str(),
+            "<< /Type /Annot /Subtype /StrikeOut /Rect [20 90 200 110] /QuadPoints [20 110 200 110 20 90 200 90] /NM (strike) /T (Ada) >>",
+            "<< /Type /Annot /Subtype /Caret /Rect [200 200 220 220] /NM (c1) /T (Ada) /Contents (upper) /IRT 4 0 R /RT /Group >>",
+            "<< /Type /Annot /Subtype /Caret /Rect [40 40 60 60] /NM (c2) /T (Ada) /Contents (lower) /IRT 4 0 R /RT /Group >>",
+            "<< /Type /Annot /Subtype /Square /Rect [100 120 160 160] /NM (square) /T (Ada) /Contents (Check) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [200 200 220 220] /NM (s1) /T (Eve) /IRT 7 0 R /StateModel /Review /State /Accepted >>",
+            "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /NM (s2) /T (Eve) /IRT 7 0 R /StateModel /Review /State /Rejected >>",
+        ];
+        let file = format!("turned-{turn}.pdf");
+        std::fs::write(dir.join(&file), pdf_of(&objs)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
+        let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
+        let find = |id: &str| list["comments"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("no {id}: {list}"));
+        assert_eq!(find("strike")["contents"], "upper", "/Rotate {turn}");
+        assert_eq!(find("square")["status"], "Rejected", "/Rotate {turn}");
+    }
+}
+
 /// #7684: a sticky note is NoRotate, so on a turned page it is drawn upright about its upper-left
 /// corner, not where its `/Rect` lies. A note pasted `at` a point is centred there as it is drawn,
 /// on a page turned any quarter (with a crop box off the origin), not one icon away from it.

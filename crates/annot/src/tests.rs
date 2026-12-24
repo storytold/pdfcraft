@@ -1091,6 +1091,17 @@ fn a_pages_turn_is_read_from_its_own_or_an_ancestors_rotate_at_any_depth() {
     assert_eq!(lookup::PageRotations::new(&looped).of(page), 0);
 }
 
+/// Review on #10991: a page's own fractional `/Rotate` is truncated, as the renderer reads it, not
+/// passed over for the one it would inherit.
+#[test]
+fn a_pages_fractional_rotate_is_truncated_not_inherited() {
+    let mut doc = fixture();
+    let page = page_refs(&doc).unwrap()[0];
+    doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Real(180.5))).unwrap();
+    assert_eq!(lookup::PageRotations::new(&doc).of(page), 180);
+}
+
 /// On a page turned a quarter, typed text is laid out as the page is shown (`/PCTextRotate`), and a
 /// circle made with it goes around the text as shown: as large as around the same text on an
 /// upright page. (Made before the turn was set, its text wrapped at the box's displayed height and
