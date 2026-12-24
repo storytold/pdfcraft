@@ -110,7 +110,8 @@ clips the content after it can be neither resized nor moved, since that would mo
 clip of that content; the edit, or a group move that includes it, is refused.
 A whole `q … Q` graphic moves with its clip, so a clip box that wraps its artwork (as pasted or
 exported icons often have) travels with it; a fill-only whole `q … Q` graphic also scales as one
-piece, so enlarging is not cut off at the old box.
+piece, so enlarging is not cut off at the old box. A pattern-painted graphic can be listed, but
+moving or resizing it is refused and leaves the document unchanged.
 A degenerate or unchanged box and a missing index are refused without changing the document, as is
 a resize that would take the graphic entirely off the page, leave a clip cutting it short, or
 split it or drop it from the list. A box that the page edge partly cuts is accepted, and the

@@ -6055,6 +6055,23 @@ fn moving_an_image_moves_its_own_clip_too() {
     assert!(close(first_rect_in_user_space(&doc), [100.0, 100.0, 300.0, 200.0]));
 }
 
+/// An image clipped in a scope that an unfinished outer path keeps from moving is refused, not
+/// moved without its clip.
+#[test]
+fn moving_an_image_with_a_private_clip_under_an_open_path_is_refused() {
+    let content = "0 0 m q 100 100 20 20 re W n 20 0 0 20 100 100 cm /Im0 Do Q";
+    let mut doc = image_page_with(content);
+    let before = page_content_bytes(&doc, 0);
+    let error = images::translate_images(&mut doc, 0, &[0], [30.0, 0.0]).unwrap_err();
+    assert!(error.to_string().contains("clip"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+    let rect = images::page_images(&doc, 0).unwrap()[0].rect;
+    let error =
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(rect, [130.0, 100.0, 150.0, 120.0]))).unwrap_err();
+    assert!(error.to_string().contains("clip"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
 /// Dark pixels of page 0 (an 800 pt page rendered at scale 1) inside user-space box `r`.
 fn ink_in(doc: &Document, r: [f64; 4]) -> usize {
     let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();

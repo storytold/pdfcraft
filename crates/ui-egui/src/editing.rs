@@ -1301,6 +1301,7 @@ impl PdfCraftApp {
         let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
         if let Some(posted) = view.session.applied_composer.take()
             && view.session.comments.composer.is_none()
+            && !matches!(posted.composer.kind, crate::comments::ComposerKind::Edit(_))
         {
             view.session.comments.composer = Some(posted.composer);
             view.session.comments.replace = posted.replace;

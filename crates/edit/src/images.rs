@@ -2328,6 +2328,8 @@ struct ImageScopes {
     clipped: bool,
     /// An enclosing scope holding this image was skipped because a path escaped its `Q`.
     unsafe_scope: bool,
+    /// A clip was set inside the single-image scope that the path guard skipped.
+    private_clip: bool,
 }
 
 impl ImageScopes {
@@ -2372,6 +2374,8 @@ fn image_scopes_of(
         /// How many things the page had painted when this scope opened.
         paint_start: usize,
         other_paint: bool,
+        /// A clip was set while this scope was the innermost one.
+        local_clip: bool,
     }
     let mut stack: Vec<Scope> = Vec::new();
     let mut paints = 0usize;
@@ -2385,6 +2389,7 @@ fn image_scopes_of(
     let mut isolated: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
     let mut outermost: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
     let mut unsafe_scope: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut private_clip: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (index, op) in ops.iter().enumerate() {
         if index == hidden {
             for scope in &mut stack {
@@ -2395,7 +2400,15 @@ fn image_scopes_of(
             b"q" => {
                 // Deep nesting elsewhere on the page must not block a bare image's move: keep
                 // reading, with the operator count as the bound.
-                stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, paint_start: paints, other_paint: false });
+                stack.push(Scope {
+                    start: index,
+                    matrix,
+                    inherited_clip: clipped,
+                    inherited_path: path,
+                    paint_start: paints,
+                    other_paint: false,
+                    local_clip: false,
+                });
             }
             b"Q" => {
                 if let Some(scope) = stack.pop() {
@@ -2405,22 +2418,20 @@ fn image_scopes_of(
                         && let Some(&first_paint) = paint_indices.get(scope.paint_start)
                         && targets.contains(&first_paint)
                         && !scope.other_paint
-                        && !scope.inherited_path
                     {
-                        let found = (scope.start, index, scope.matrix);
-                        if !scope.inherited_clip {
-                            isolated.entry(first_paint).or_insert(found);
+                        if scope.local_clip {
+                            private_clip.insert(first_paint);
                         }
-                        // Scopes close inner first, so the last one recorded is the outermost.
-                        outermost.insert(first_paint, found);
-                    } else if count == 1
-                        && let Some(&first_paint) = paint_indices.get(scope.paint_start)
-                        && targets.contains(&first_paint)
-                        && !scope.other_paint
-                        && !scope.inherited_path
-                        && path
-                    {
-                        unsafe_scope.insert(first_paint);
+                        if !scope.inherited_path {
+                            let found = (scope.start, index, scope.matrix);
+                            if !scope.inherited_clip {
+                                isolated.entry(first_paint).or_insert(found);
+                            }
+                            // Scopes close inner first, so the last one recorded is the outermost.
+                            outermost.insert(first_paint, found);
+                        } else if path {
+                            unsafe_scope.insert(first_paint);
+                        }
                     }
                     matrix = scope.matrix;
                     clipped = scope.inherited_clip;
@@ -2454,6 +2465,9 @@ fn image_scopes_of(
             paints = paints.saturating_add(1);
         }
         if matches!(op.op.as_slice(), b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") {
+            if pending_clip && let Some(scope) = stack.last_mut() {
+                scope.local_clip = true;
+            }
             clipped |= pending_clip;
             pending_clip = false;
             path = false;
@@ -2470,6 +2484,7 @@ fn image_scopes_of(
                 placement,
                 clipped,
                 unsafe_scope: unsafe_scope.contains(target),
+                private_clip: private_clip.contains(target),
             },
         );
     }
@@ -2809,6 +2824,9 @@ fn transform_image(
         None if image.has_editor_crop() => return Err(EditError::Invalid("the image crop cannot be moved independently".into())),
         None if scopes.unsafe_scope && scopes.clipped => {
             return Err(EditError::Invalid("the image's clip shares a path that escapes its scope; it can't be moved alone".into()));
+        }
+        None if scopes.private_clip => {
+            return Err(EditError::Invalid("the image's clip is set inside its own scope; it can't be moved alone".into()));
         }
         None => (target, target, Matrix(image.draw_matrix)),
     };
@@ -3220,6 +3238,9 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             None if has_editor_crop => return Err(EditError::Invalid("the image crop cannot be moved independently".into())),
             None if scopes_of.get(target).is_some_and(|scopes| scopes.unsafe_scope && scopes.clipped) => {
                 return Err(EditError::Invalid("an image's clip shares a path that escapes its scope; it can't be moved alone".into()));
+            }
+            None if scopes_of.get(target).is_some_and(|scopes| scopes.private_clip) => {
+                return Err(EditError::Invalid("an image's clip is set inside its own scope; it can't be moved alone".into()));
             }
             None => (*target, *target, *placement),
         };
