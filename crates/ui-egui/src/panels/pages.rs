@@ -29,8 +29,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let editable = doc.allows_assembly() && doc.read_only_reason.is_none() && !modal;
     let count = doc.info.pages.len();
     let pass = ui.ctx().cumulative_pass_nr();
-    // Every document's pass counts, so going back to another tab leaves its thumbnails where they were scrolled to.
-    let opening = !app.views.iter().any(|view| pass.saturating_sub(view.pages_panel_pass) <= 1);
+    let opening = pass.saturating_sub(app.pages_panel_pass) > 1;
     let Some(view) = app.views.get_mut(index) else { return result };
 
     if view.selected.items.len() > 1 {
@@ -53,6 +52,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         view.panel_zoom_followed = before;
         view.panel_rotation_followed = view.view.rotation;
         view.pages_panel_pass = pass;
+        app.pages_panel_pass = pass;
     }
     let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
         .id(grid_id)

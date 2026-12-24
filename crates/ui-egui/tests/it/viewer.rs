@@ -2486,6 +2486,23 @@ fn opening_the_pages_panel_shows_the_current_pages_thumbnail() {
     assert!(thumbnail_in_view(&h, 12), "page 12's thumbnail is in view when the panel opens again on the same page");
 }
 
+/// The Pages panel is open all along, so the document shown next keeps its thumbnails where they were scrolled to.
+#[test]
+fn closing_a_tab_leaves_the_next_documents_thumbnails_where_they_were() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    scroll_at(&mut h, panel.center(), 1500.0);
+    assert!(!thumbnail_in_view(&h, 1), "the panel is scrolled away from the current page");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, sized_fixture(&[(200, 300); 3])).unwrap();
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(1));
+    h.state_mut().request_close_tab(&ctx, 1);
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(0));
+    assert!(!thumbnail_in_view(&h, 1), "the thumbnails stay where they were scrolled to");
+}
+
 /// Scrolls down by `points` with the pointer at `at`.
 fn scroll_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2, points: f32) {
     h.hover_at(at);
