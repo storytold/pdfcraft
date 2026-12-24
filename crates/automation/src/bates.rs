@@ -412,7 +412,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let identity = Command::new("whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
         assert!(identity.status.success());
-        let identity = String::from_utf8(identity.stdout).unwrap();
+        // `whoami` writes in the console's code page, so an account name with a non-ASCII letter is not
+        // UTF-8 (#7701). Only the SID is read, and it is always ASCII.
+        let identity = String::from_utf8_lossy(&identity.stdout);
         let sid = identity.split('"').nth(3).unwrap();
         let acl = Command::new("icacls.exe").arg(dir.path()).arg("/deny").arg(format!("*{sid}:(AD)")).status().unwrap();
         assert!(acl.success());
