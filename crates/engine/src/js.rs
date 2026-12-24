@@ -578,6 +578,7 @@ impl JsRunner {
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
+            doc_id: document_ids(cos),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
             xfa,
@@ -646,6 +647,29 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
         Request::Highlight(on) => Some(*on),
         _ => None,
     })
+}
+
+/// Doc.docID exposes the trailer's two byte strings in order (ISO 32000-1 §14.4).
+/// Read the stored bytes without text decoding or generating replacement identifiers.
+fn document_ids(cos: &pdfcraft_cos::Document) -> Option<[String; 2]> {
+    use std::fmt::Write as _;
+
+    let ids = cos.resolve(cos.trailer().get(b"ID")?);
+    let [permanent, current] = ids.as_array()?.as_slice() else { return None };
+    let hex = |part: &pdfcraft_cos::Object| {
+        let part = cos.resolve(part);
+        let bytes = &part.as_string()?.bytes;
+        // Bound each snapshot by the PDF string limit used in preflight (ISO 32000-1, Table C.1).
+        if bytes.is_empty() || bytes.len() > 32_767 {
+            return None;
+        }
+        let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+        for byte in bytes {
+            write!(text, "{byte:02X}").ok()?;
+        }
+        Some(text)
+    };
+    Some([hex(permanent)?, hex(current)?])
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).

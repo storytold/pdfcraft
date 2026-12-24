@@ -533,6 +533,12 @@ fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(s(&host(ctx)?.borrow().doc.file_name))
 }
 
+/// Give each read its own array so a script cannot edit the snapshot through a previous result.
+fn document_id_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let ids = host(ctx)?.borrow().doc.doc_id.as_ref().map(|pair| pair.each_ref().map(|id| s(id)));
+    Ok(JsArray::from_iter(ids.into_iter().flatten(), ctx).into())
+}
+
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
 fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let info = host(ctx)?.borrow().doc.info.clone();
@@ -593,6 +599,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
+        ("docID", document_id_get),
         ("info", document_info_get),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
