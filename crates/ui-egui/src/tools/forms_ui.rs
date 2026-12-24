@@ -888,6 +888,19 @@ pub fn field_screen_font(painter: &egui::Painter, f: &FormField, w: &FormWidget,
     if font.is_nan() { 3.0 } else { font.clamp(3.0, MAX_SCREEN_FONT) }
 }
 
+/// The layout of a field's text painted without an appearance, each line aligned by `q` (`/Q`) in the upright box
+/// `b`, and the point to paint it at.
+fn unbaked_text_job(text: String, font: egui::FontId, wrap: f32, q: i64, b: Rect) -> (egui::text::LayoutJob, egui::Pos2) {
+    let (halign, x) = match q {
+        1 => (egui::Align::Center, b.center().x),
+        2 => (egui::Align::Max, b.max.x - 3.0),
+        _ => (egui::Align::Min, b.min.x + 3.0),
+    };
+    let mut job = egui::text::LayoutJob::simple(text, font, Color32::BLACK, wrap);
+    job.halign = halign;
+    (job, egui::pos2(x, b.min.y + 1.0))
+}
+
 fn paint_unbaked_widget(
     draw: &Draw<'_>,
     painter: &egui::Painter,
@@ -909,16 +922,12 @@ fn paint_unbaked_widget(
                 let p = painter.with_clip_rect(r);
                 // Laid out upright in the frame's box, then turned onto the field (#4296).
                 let b = frame.upright;
-                let (align, pos) = match w.quadding.unwrap_or(f.quadding) {
-                    1 => (egui::Align2::CENTER_TOP, egui::pos2(b.center().x, b.min.y + 1.0)),
-                    2 => (egui::Align2::RIGHT_TOP, egui::pos2(b.max.x - 3.0, b.min.y + 1.0)),
-                    _ => (egui::Align2::LEFT_TOP, egui::pos2(b.min.x + 3.0, b.min.y + 1.0)),
-                };
                 // Multiline fields wrap at the box, as their page appearance does.
                 // At the width the size was fitted to: the box less 3 pt each side, scaled.
                 let wrap = if f.has(field_flags::MULTILINE) { (b.width() - 6.0 * zoom).max(1.0) } else { f32::INFINITY };
-                let galley = p.layout(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
-                frame.paint_galley(&p, align.anchor_size(pos, galley.size()).min, galley, Color32::BLACK);
+                let font = egui::FontId::proportional(font_size);
+                let (job, pos) = unbaked_text_job(display_text, font, wrap, w.quadding.unwrap_or(f.quadding), b);
+                frame.paint_galley(&p, pos, p.layout_job(job), Color32::BLACK);
             }
         }
         FormFieldKind::List => {
@@ -1112,6 +1121,19 @@ mod tests {
         combo.text = "Apple".into();
         refresh_draft(&mut combo, ("Apple", &["a".to_string()]), ("Banana".into(), &["b".to_string()]));
         assert_eq!((combo.text.as_str(), combo.picked.as_slice()), ("Banana", ["b".to_string()].as_slice()));
+    }
+
+    /// Each line of a right-aligned text painted without an appearance ends at the same place (#10233).
+    #[test]
+    fn text_without_an_appearance_aligns_each_line() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let b = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 100.0));
+        let (job, _) = unbaked_text_job("LONG LINE\nX".to_string(), egui::FontId::proportional(10.0), 190.0, 2, b);
+        let galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));
+        let end = |at: usize| galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+        assert!((end(9) - end(11)).abs() < 1.0, "{} and {}", end(9), end(11));
+        ctx.end_pass().textures_delta.clear();
     }
 
     /// A multiline text field holding `value`, with one widget on page 0.

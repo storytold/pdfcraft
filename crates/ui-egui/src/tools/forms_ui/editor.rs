@@ -115,6 +115,8 @@ impl FieldLayout {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
             if multiline {
+                // The galley's x = 0 is where its lines are aligned: the left margin, the middle or the right margin.
+                origin.x += inner_w * factor;
                 origin.y -= (caret_at.max.y - inner_h).max(0.0);
             } else {
                 origin.x += ((inner_w - width) * factor).max(0.0) - (caret_at.max.x - inner_w).max(0.0);
@@ -436,7 +438,7 @@ pub(crate) fn show(
     let Some(focus) = session.forms.focus.as_mut() else { return shown };
     let was_open = focus.list_open;
     // A list box is picked from in place on the page, so only a combo box has a drop-down list.
-    let picked = if combo { super::choice_list(ui, f, rect, zoom, &mut focus.list_open) } else { None };
+    let picked = if combo { super::choice_list(ui, f, w, rect, zoom, &mut focus.list_open) } else { None };
     let list_closed = combo && !types && was_open && !focus.list_open;
     let date = match &f.actions.format {
         pdfcraft_engine::form_scripts::Format::Date(fmt) if types => super::calendar(ui, rect, &focus.text, fmt, today, &mut focus.calendar_open),
@@ -491,10 +493,33 @@ mod tests {
                 caption: None,
                 list: None,
                 round: false,
+                quadding: None,
             }],
             actions: Default::default(),
             button: None,
         }
+    }
+
+    /// A right-aligned or centred field of several lines keeps each line, and its caret, inside the box (#10233).
+    #[test]
+    fn the_editor_keeps_aligned_lines_inside_the_box() {
+        let mut f = comb();
+        f.flags = field_flags::MULTILINE;
+        f.max_len = None;
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let upright = Rect::from_min_size(pos2(50.0, 30.0), vec2(200.0, 100.0));
+        let geo = Geometry { frame: TextFrame { upright, turn: 0 }, zoom: 1.0 };
+        for q in [1, 2] {
+            f.widgets[0].quadding = Some(q);
+            let laid = FieldLayout::build(&ctx, &f, &f.widgets[0], geo, "LONG LINE\nX", 0);
+            for (offset, row) in [(0, 0), (9, 0), (10, 1), (11, 1)] {
+                let x = laid.x_of(offset, row);
+                assert!(x > upright.min.x && x < upright.max.x, "/Q {q}, char {offset}: {x}");
+            }
+            assert!(laid.x_of(10, 1) > laid.x_of(0, 0), "/Q {q}: the short line starts further right");
+        }
+        ctx.end_pass().textures_delta.clear();
     }
 
     /// The editor's combs are the appearance's: `W / n` wide from the field's left edge, at every zoom (#10242).
