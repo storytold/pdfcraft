@@ -1335,6 +1335,83 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// XFA 3.3 pp. 511–512, 527. A transform can supply the missing bind picture
+/// of a date. Match ordinary same-name bindings only: an explicit data reference
+/// might point to a different tag. The existing date path then handles both
+/// parsing and writing, including its round-trip check.
+fn config_date_pictures(root: XmlNode, form: &mut Subform, warnings: &mut Vec<String>) {
+    let Some(config) = children(root, "config").find(|n| n.tag_name().namespace().is_none_or(|ns| ns.starts_with("http://www.xfa.org/schema/xci/")))
+    else {
+        return;
+    };
+    let ns = config.tag_name().namespace();
+    let in_config = |n: &XmlNode| n.tag_name().namespace() == ns;
+    let Some(data) = children(config, "common").find(in_config).and_then(|c| children(c, "data").find(in_config)) else { return };
+    let mut by_name = std::collections::HashMap::new();
+    let mut fallback = None;
+    // Keep references into the XML. Bound the number of lookups a long list
+    // of names creates, and the picture copied to each matching field.
+    let mut left = 10_000usize;
+    for transform in children(data, "transform").filter(in_config) {
+        let Some(names) = transform.attribute("ref").map(str::trim) else { continue };
+        let picture = children(transform, "picture").find(in_config).and_then(|p| p.text()).map(str::trim);
+        if matches!(names, "" | "*") {
+            if picture.is_some() {
+                fallback = picture;
+            }
+            continue;
+        }
+        for name in names.split_whitespace() {
+            if left == 0 {
+                warnings.push("Too many data transform names. Configuration date pictures were skipped.".into());
+                return;
+            }
+            left -= 1;
+            // A named transform excludes the fallback. The last picture for
+            // that name wins even when other transforms intervene.
+            let slot = by_name.entry(name).or_insert(None);
+            if picture.is_some() {
+                *slot = picture;
+            }
+        }
+    }
+    if by_name.is_empty() && fallback.is_none() {
+        return;
+    }
+    fn visit(form: &mut Subform, apply: &impl Fn(&mut Field)) {
+        nodes(&mut form.children, apply);
+        if let Some(set) = &mut form.page_set {
+            for page in &mut set.areas {
+                nodes(&mut page.items, apply);
+            }
+        }
+    }
+    fn nodes(items: &mut [Node], apply: &impl Fn(&mut Field)) {
+        for node in items {
+            match node {
+                Node::Subform(s) => visit(s, apply),
+                Node::Area(a) => nodes(&mut a.children, apply),
+                Node::Field(f) => apply(f),
+                _ => {}
+            }
+        }
+    }
+    visit(form, &|f| {
+        if f.ui != Ui::DateTimeEdit || f.time || f.data_picture.is_some() || !f.binds_data() || f.data_shared {
+            return;
+        }
+        let Some(name) = f.common.name.as_deref() else { return };
+        let Some(picture) = by_name.get(name).copied().unwrap_or(fallback) else { return };
+        if picture.len() <= 64
+            && !picture.contains('|')
+            && (!picture.contains('{') || picture.starts_with("date{") && picture.ends_with('}'))
+            && crate::data::date_letters(picture).is_some()
+        {
+            f.data_picture = Some(picture.to_owned());
+        }
+    });
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1389,6 +1466,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
     }
+    config_date_pictures(root, &mut root_sf, &mut warnings);
     // The form packet beside the template holds the state the form was saved in.
     let saved = root
         .children()

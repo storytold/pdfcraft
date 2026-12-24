@@ -9142,3 +9142,32 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn config_date_picture_is_the_binding_default_on_read_and_write() {
+    let base = bound_date_template("<form><page><due>20261018</due><when>19.10.2026</when></page></form>");
+    let config = r#"<config xmlns="http://www.xfa.org/schema/xci/3.1/"><common><data>
+       <transform ref="when"><picture>date{YYYYMMDD}</picture></transform>
+       <transform ref="due when"><picture>date{DD.MM.YYYY}</picture></transform>
+       <transform ref=""><picture>date{MM/DD/YYYY}</picture></transform>
+    </data></common></config>"#;
+    let xml = base.replace("</xdp:xdp>", &format!("{config}</xdp:xdp>"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
+    assert_eq!(node_at(&live, "form[0].page[0].when[0]").unwrap().value, "2026-10-19");
+    assert_eq!(node_at(&live, "form[0].page[0].due[0]").unwrap().value, "2026-10-18", "explicit bind wins");
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let when = fields.iter_mut().find(|f| f.name == "when").unwrap();
+    assert!(matches!(&when.data, FieldData::Text(t) if t=="10/19/2026"));
+    when.data = FieldData::Text("10/20/2026".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    let saved = String::from_utf8(xfa_bytes(&doc)).unwrap();
+    assert!(saved.contains("<when>20.10.2026</when>"), "{saved}");
+    assert!(saved.contains("<due>20261018</due>"));
+    let nested = base.replace("<form>", &format!("<form>{config}"));
+    let (tpl, _) = parse(&nested).unwrap();
+    assert!(crate::data::template_field(&tpl, "form[0].page[0].when[0]").unwrap().data_picture.is_none());
+}
