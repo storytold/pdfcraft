@@ -6,7 +6,7 @@ use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
 use super::bridge::{self, PageMap};
 use super::geometry::{frame, is_markup};
 use super::tool::PastePlacement;
-use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect, Shape};
+use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect};
 
 /// The user's login name, which Acrobat uses as the default comment author.
 pub(super) fn login_name() -> String {
@@ -73,50 +73,6 @@ pub(crate) struct Settling {
     pub committed: bool,
     /// The comment it became, once its annotation is in the document.
     pub made: Option<(usize, usize)>,
-    /// That comment's box (`/Rect`) in user space, which a resize gives anew.
-    pub frame: Option<[f64; 4]>,
-}
-
-impl Settling {
-    /// Takes the drawing where `edit` takes the comment it became: a move, resize or reshape of that comment. `None`
-    /// when `edit` is not one of those; `Some(false)` when the drawing can't follow it (no box to resize from).
-    pub(crate) fn follow(&mut self, edit: &Edit) -> Option<bool> {
-        let made = self.made?;
-        match edit {
-            Edit::MoveAnnotation { page, index, dx, dy } if (*page, *index) == made => {
-                for p in &mut self.points {
-                    *p = [p[0] + dx, p[1] + dy];
-                }
-                self.frame = self.frame.map(|f| [f[0] + dx, f[1] + dy, f[2] + dx, f[3] + dy]);
-                Some(true)
-            }
-            Edit::ResizeAnnotation { page, index, rect } if (*page, *index) == made => {
-                let (Some(old), Some(first)) = (self.frame, self.points.first()) else { return Some(false) };
-                let new = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
-                // The drawing keeps its margin to the box (half its line); what is inside is scaled to the new box.
-                let inner = self
-                    .points
-                    .iter()
-                    .fold([first[0], first[1], first[0], first[1]], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-                let to = [new[0] + inner[0] - old[0], new[1] + inner[1] - old[1], new[2] - (old[2] - inner[2]), new[3] - (old[3] - inner[3])];
-                // An axis with no extent (a straight stroke) is centred, as the engine does (`pdfcraft_annot`).
-                let scale = |v: f64, from: (f64, f64), to: (f64, f64)| {
-                    if from.1 > from.0 { to.0 + (v - from.0) * (to.1 - to.0) / (from.1 - from.0) } else { (to.0 + to.1) / 2.0 }
-                };
-                for p in &mut self.points {
-                    *p = [scale(p[0], (inner[0], inner[2]), (to[0], to[2])), scale(p[1], (inner[1], inner[3]), (to[1], to[3]))];
-                }
-                self.frame = Some(new);
-                Some(true)
-            }
-            Edit::ReshapeAnnotation { page, index, points } if (*page, *index) == made => {
-                self.points.clone_from(points);
-                self.frame = None;
-                Some(true)
-            }
-            _ => None,
-        }
-    }
 }
 
 /// Longest a released drawing stays painted without its page raster, and how many are kept.
@@ -137,7 +93,7 @@ impl CommentView {
         if self.settling.len() >= SETTLE_MAX {
             self.settling.remove(0);
         }
-        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false, made: None, frame: None });
+        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false, made: None });
     }
 
     /// How many released drawings are still painted from their points (waiting for a raster).
@@ -151,45 +107,29 @@ impl CommentView {
         self.settling.retain(|s| s.page != page || !s.committed);
     }
 
-    /// Whether `edit` moves, resizes or reshapes one comment, which a drawing of it follows (`Settling::follow`).
-    fn follows(edit: &Edit) -> bool {
-        matches!(edit, Edit::MoveAnnotation { .. } | Edit::ResizeAnnotation { .. } | Edit::ReshapeAnnotation { .. })
-    }
-
-    /// A drawing moved, resized or reshaped before its page is drawn goes along, painted where it went until the
-    /// page is drawn; one that can't follow is dropped.
-    fn follow_edit(&mut self, edit: &Edit) {
-        self.settling.retain_mut(|s| s.follow(edit) != Some(false));
-    }
-
-    /// `edit` was applied. The one adding a released drawing: rasters from now on draw it. One that leaves the
-    /// drawings as they are keeps them on screen; one that changes a drawing leaves it to its drag layer; any other
-    /// may remove or move them.
+    /// `edit` was applied. The one adding a released drawing: rasters from now on draw it. A move of the comment it
+    /// became (alone, or in a batch of moves) takes it along until its page is drawn, and a move of another comment
+    /// leaves it; any other edit may remove or change it, so it goes.
     pub(crate) fn drawings_after(&mut self, edit: &Edit, info: &DocInfo) {
-        match edit {
+        let moves: Vec<&Edit> = match edit {
             Edit::AddAnnotation(new) => {
-                // A card posted in the same pass adds a comment of its own: the drawing is still to come.
-                if matches!(
-                    new.shape,
-                    Shape::Note { .. } | Shape::TextBox { .. } | Shape::Callout { .. } | Shape::Caret { .. } | Shape::Typewriter { .. }
-                ) {
-                    return;
-                }
                 let made =
                     info.annotations.iter().filter(|a| a.page == new.page && a.subtype != "Popup").map(|a| a.index).max().map(|i| (new.page, i));
-                let frame = made
-                    .and_then(|(page, index)| info.annotations.iter().find(|a| a.page == page && a.index == index))
-                    .map(|a| a.rect.map(f64::from));
                 for s in self.settling.iter_mut().filter(|s| !s.committed) {
                     s.committed = true;
                     s.made = made.filter(|(page, _)| *page == s.page);
-                    s.frame = frame.filter(|_| s.made.is_some());
                 }
+                return;
             }
-            Edit::Batch { edits, .. } if edits.iter().all(Self::follows) => edits.iter().for_each(|e| self.follow_edit(e)),
-            e if Self::follows(e) => self.follow_edit(e),
-            Edit::ReplyToAnnotation { .. } | Edit::SetAnnotationContents { .. } => {}
-            _ => self.settling.clear(),
+            Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::MoveAnnotation { .. })) => edits.iter().collect(),
+            Edit::MoveAnnotation { .. } => vec![edit],
+            _ => return self.settling.clear(),
+        };
+        for m in moves {
+            let Edit::MoveAnnotation { page, index, dx, dy } = m else { continue };
+            for s in self.settling.iter_mut().filter(|s| s.made == Some((*page, *index))) {
+                s.points.iter_mut().for_each(|p| *p = [p[0] + dx, p[1] + dy]);
+            }
         }
     }
 

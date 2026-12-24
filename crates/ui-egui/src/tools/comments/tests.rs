@@ -642,8 +642,7 @@ fn the_oval_preview_is_stroked_inside_the_dragged_box() {
     let map = page_map(&placed, &info, 0);
     let prefs = CommentPrefs::default();
     let points = vec![[50.0, 50.0], [150.0, 120.0]];
-    let released =
-        super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false, made: None, frame: None };
+    let released = super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false, made: None };
     let oval = super::overlay::settling_annotation(&released, &prefs, bridge::id_of(0, 0), &map).expect("the oval preview");
     let dragged = craft::behavior::kurbo::Rect::from_points(map.to_doc(0, points[0]), map.to_doc(0, points[1]));
     let half = oval.stroke_width / 2.0;
@@ -692,63 +691,44 @@ fn only_a_shape_that_becomes_an_edit_settles_and_hands_back() {
     assert_eq!(cv.settling.len(), 1, "the shape is kept on screen until its page is drawn");
 }
 
-/// A just-drawn shape goes where an applied edit of its comment takes it: a move, a resize keeping its margin to the
-/// box (a straight stroke centred on the flat axis, as the engine does), a batch of moves. An edit of another comment
-/// leaves it; a batch with anything else drops it, as the page may have changed under it.
+/// A just-drawn shape goes along with a move of its comment, alone or in a batch of moves, and stays through a move of
+/// another comment; any other edit, a resize of it included, drops it, as main does for every edit but a creation.
 #[test]
-fn a_just_drawn_shape_follows_the_edits_of_its_comment() {
-    let drawn = |points: Vec<[f64; 2]>, frame: [f64; 4]| super::state::Settling {
-        page: 0,
-        tool: CommentTool::Rectangle,
-        points,
-        since: 0.0,
-        committed: true,
-        made: Some((0, 0)),
-        frame: Some(frame),
-    };
-    let after = |s: super::state::Settling, edit: &Edit| {
+fn a_just_drawn_shape_follows_the_moves_of_its_comment() {
+    let after = |edit: &Edit| {
         let mut cv = CommentView::default();
-        cv.settling.push(s);
+        let points = vec![[11.0, 11.0], [59.0, 39.0]];
+        cv.settling.push(super::state::Settling { page: 0, tool: CommentTool::Rectangle, points, since: 0.0, committed: true, made: Some((0, 0)) });
         cv.drawings_after(edit, &DocInfo::default());
         cv.settling.first().map(|s| s.points.clone())
     };
-    let boxed = || drawn(vec![[11.0, 11.0], [59.0, 39.0]], [10.0, 10.0, 60.0, 40.0]);
     let moved = Edit::MoveAnnotation { page: 0, index: 0, dx: 5.0, dy: -5.0 };
-    assert_eq!(after(boxed(), &moved), Some(vec![[16.0, 6.0], [64.0, 34.0]]));
-    let resized = Edit::ResizeAnnotation { page: 0, index: 0, rect: [10.0, 10.0, 110.0, 90.0] };
-    assert_eq!(after(boxed(), &resized), Some(vec![[11.0, 11.0], [109.0, 89.0]]), "the line keeps its margin to the box");
-    let upright = drawn(vec![[20.0, 11.0], [20.0, 59.0]], [19.0, 10.0, 21.0, 60.0]);
-    let widened = Edit::ResizeAnnotation { page: 0, index: 0, rect: [10.0, 10.0, 50.0, 60.0] };
-    assert_eq!(after(upright, &widened), Some(vec![[30.0, 11.0], [30.0, 59.0]]), "a straight stroke is centred on its flat axis");
+    assert_eq!(after(&moved), Some(vec![[16.0, 6.0], [64.0, 34.0]]));
     let other = Edit::MoveAnnotation { page: 0, index: 3, dx: 1.0, dy: 1.0 };
-    let batch = Edit::Batch { label: String::new(), edits: vec![other.clone(), moved.clone()] };
-    assert_eq!(after(boxed(), &batch), Some(vec![[16.0, 6.0], [64.0, 34.0]]), "its move in a batch of moves");
-    assert_eq!(after(boxed(), &other), Some(vec![[11.0, 11.0], [59.0, 39.0]]), "another comment's move");
-    let mixed = Edit::Batch { label: String::new(), edits: vec![moved, Edit::DeleteAnnotation { page: 0, index: 3 }] };
-    assert_eq!(after(boxed(), &mixed), None, "a batch that deletes may change the page under it");
+    assert_eq!(after(&Edit::Batch { label: String::new(), edits: vec![other.clone(), moved.clone()] }), Some(vec![[16.0, 6.0], [64.0, 34.0]]));
+    assert_eq!(after(&other), Some(vec![[11.0, 11.0], [59.0, 39.0]]), "another comment's move");
+    assert_eq!(after(&Edit::ResizeAnnotation { page: 0, index: 0, rect: [10.0, 10.0, 110.0, 90.0] }), None, "a resize, as on main");
+    assert_eq!(after(&Edit::Batch { label: String::new(), edits: vec![moved, Edit::DeleteAnnotation { page: 0, index: 3 }] }), None);
 }
 
-/// In the frame of a release the overlay paints the edit made but not yet applied as a gesture in flight: the comment
-/// it moves or resizes is drawn, frame and handles included, where the applied edit will put it.
+/// In the frame of a release the overlay paints the move made but not yet applied as a move in flight: the comments it
+/// moves are drawn, frame and handles included, where the applied move will put them.
 #[test]
-fn a_pending_edit_is_painted_where_it_will_put_the_comment() {
+fn a_pending_move_is_painted_where_it_will_put_the_comment() {
     let page = PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
     let info = DocInfo { pages: vec![page], ..Default::default() };
     let xf = PageXform { rect: Rect::from_min_size(Pos2::new(30.0, 20.0), vec2(600.0, 800.0)), rot: 0, pw: 300.0, ph: 400.0 };
     let placed = [placed_page(&xf, 2.0)];
     let map = page_map(&placed, &info, 0);
-    let with_rect = |rect: [f32; 4]| Annotation { rect, ..annotation("Square", None, false) };
-    let shown = |rect: [f32; 4]| bridge::marked(&map, &with_rect(rect), &[], true).expect("on the page").rect;
-    let before = bridge::marked(&map, &with_rect([40.0, 20.0, 70.0, 40.0]), &[], true).expect("on the page");
-    let live = |edit: &Edit| before.edited(&bridge::pending_live(edit, &map).expect("a live edit")).expect("its own").rect;
-    let close = |a: craft::behavior::kurbo::Rect, b: craft::behavior::kurbo::Rect| {
-        (a.x0 - b.x0).abs() + (a.y0 - b.y0).abs() + (a.x1 - b.x1).abs() + (a.y1 - b.y1).abs() < 1e-6
-    };
+    let shown = |rect: [f32; 4]| bridge::marked(&map, &Annotation { rect, ..annotation("Square", None, false) }, &[], true).expect("on the page");
+    let before = shown([40.0, 20.0, 70.0, 40.0]);
+    let live = |edit: &Edit| before.edited(&bridge::pending_move(edit, &map).expect("a live move")).expect("its own").rect;
     let moved = Edit::MoveAnnotation { page: 0, index: 0, dx: 15.0, dy: 30.0 };
-    assert!(close(live(&moved), shown([55.0, 50.0, 85.0, 70.0])), "moved up and right, as applied");
+    let want = shown([55.0, 50.0, 85.0, 70.0]).rect;
+    let close = |a: craft::behavior::kurbo::Rect| (a.origin() - want.origin()).hypot() + (a.size() - want.size()).to_vec2().hypot() < 1e-6;
+    assert!(close(live(&moved)), "moved up and right, as applied");
     let batch = Edit::Batch { label: String::new(), edits: vec![Edit::MoveAnnotation { page: 0, index: 5, dx: 15.0, dy: 30.0 }, moved] };
-    assert!(close(live(&batch), shown([55.0, 50.0, 85.0, 70.0])), "a batch of moves by one amount");
+    assert!(close(live(&batch)), "a batch of moves by one amount");
     let resized = Edit::ResizeAnnotation { page: 0, index: 0, rect: [40.0, 10.0, 90.0, 40.0] };
-    assert!(close(live(&resized), shown([40.0, 10.0, 90.0, 40.0])), "resized, as applied");
-    assert!(bridge::pending_live(&Edit::DeleteAnnotation { page: 0, index: 0 }, &map).is_none(), "nothing else is painted live");
+    assert!(bridge::pending_move(&resized, &map).is_none(), "only moves are painted live");
 }
