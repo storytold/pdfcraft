@@ -276,7 +276,14 @@ impl Automation {
                 continue;
             }
             if self.listed.get(&(doc, page)).is_some_and(|(_, keys)| keys.len() == blocks.len()) {
-                if let Some((_, keys)) = self.listed.get_mut(&(doc, page)) {
+                // Refresh by position only when no saved key already names a restored block at
+                // another position: after an undo that reordered the page, restamping the keys
+                // by position would replace the listed paragraph's identity with its neighbour.
+                let order_kept = self.listed[&(doc, page)].1.iter().enumerate().all(|(i, key)| match key.find_unique(&blocks) {
+                    Some(at) => at == i,
+                    None => true,
+                });
+                if order_kept && let Some((_, keys)) = self.listed.get_mut(&(doc, page)) {
                     for (key, block) in keys.iter_mut().zip(&blocks) {
                         *key = BlockKey::of(block);
                     }

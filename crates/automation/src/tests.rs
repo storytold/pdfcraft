@@ -38,6 +38,32 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
     a.session.open("synthetic.pdf", None, Arc::new(numbered_pages(pages)), None).unwrap()
 }
 
+/// One page with two single-row paragraphs, "Alpha." above "Bravo.".
+fn two_paragraphs_pdf() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    let content = "BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Alpha.) Tj ET \
+                   BT /F1 12 Tf 14.4 TL 1 0 0 1 10 200 Tm (Bravo.) Tj ET";
+    let mut doc = Document::open(Arc::new(numbered_pages(1))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// A restore that puts the same paragraphs back in another order must not restamp the listing
+/// keys by position: number 1 keeps naming the paragraph the listing showed.
+#[test]
+fn refresh_after_restore_does_not_restamp_a_reordered_listing() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    let listed = json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    assert_eq!(listed["count"], 2, "{listed}");
+    // A listing taken before the restore saw the two paragraphs in the other order.
+    a.listed.get_mut(&(doc, 0)).unwrap().1.reverse();
+    a.refresh_listings_after_restore(doc);
+    let blocks = a.session.get(doc).unwrap().text_blocks(0);
+    let first = a.paragraph_index(doc, 0, 1, &blocks).unwrap();
+    assert_eq!(blocks[first].text, "Bravo.", "number 1 still names the listed paragraph");
+}
+
 #[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
