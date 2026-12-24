@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Usage applications (`/AS`) of the default configuration (ISO 32000-2 §8.11.4.4), read within
 //! the limits of the code that applies them.
 
@@ -59,13 +61,21 @@ pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], catego
     let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return found };
     walk_applied(doc, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, _, group| {
         found.insert(group);
+        true
     });
     found
 }
 
 /// Calls `visit` with each application and group of `list` that [`applies`] is true for, as many
-/// as a reader reads within `caps`.
-pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], category: &[u8], caps: &Caps, visit: &mut dyn FnMut(&Dict, usize, ObjRef)) {
+/// as a reader reads within `caps`. The walk ends when `visit` returns false.
+pub(crate) fn walk_applied(
+    doc: &Document,
+    list: &[Object],
+    event: &[u8],
+    category: &[u8],
+    caps: &Caps,
+    visit: &mut dyn FnMut(&Dict, usize, ObjRef) -> bool,
+) {
     let mut left = caps.items;
     for (index, application) in list.iter().enumerate().take(caps.applications) {
         let application = doc.resolve(application);
@@ -85,9 +95,41 @@ pub(crate) fn walk_applied(doc: &Document, list: &[Object], event: &[u8], catego
         for group in groups.as_array().into_iter().flatten() {
             let Some(rest) = left.checked_sub(1) else { return };
             left = rest;
-            if let (true, Some(group)) = (requested, group.as_ref()) {
-                visit(application, index, group);
+            if let (true, Some(group)) = (requested, group.as_ref())
+                && !visit(application, index, group)
+            {
+                return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn application(groups: &[ObjRef]) -> Object {
+        let mut d = Dict::new();
+        d.set("Event", Object::name("Print"));
+        d.set("Category", Object::Array(vec![Object::name("Print")]));
+        d.set("OCGs", Object::Array(groups.iter().map(|g| Object::Ref(*g)).collect()));
+        Object::Dict(d)
+    }
+
+    #[test]
+    fn the_walk_ends_when_the_visitor_says_so_and_otherwise_reads_every_group() {
+        let mut doc = Document::new_empty();
+        let group = doc.add(Object::Dict(Dict::new()));
+        let list = vec![application(&[group, group]), application(&[group, group])];
+        let (mut all, mut first) = (0, 0);
+        walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
+            all += 1;
+            true
+        });
+        walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
+            first += 1;
+            false
+        });
+        assert_eq!((all, first), (4, 1));
     }
 }
