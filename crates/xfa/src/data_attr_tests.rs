@@ -283,6 +283,25 @@ fn a_data_value_given_children_promotes_only_the_attributes_a_field_binds() {
 }
 
 #[test]
+fn the_field_save_and_template_less_script_paths_promote_only_the_bound_attributes_too() {
+    let xdp = registration("");
+    let apt_moved = |packet: &str| {
+        assert!(packet.contains("<apt>2</apt>") && packet.contains("<line>Flat 2</line>"), "{packet}");
+        assert!(packet.contains("note='kept'") && !packet.contains("<note>") && !packet.contains("apt="), "{packet}");
+    };
+    // A field saved under the value `street`.
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let typed = [FieldDatum { obj: ObjRef::new(90, 0), name: "registration[0].street[0].line[0]".into(), data: FieldData::Text("Flat 2".into()) }];
+    assert!(write_datasets(&mut doc, &typed).unwrap().written);
+    apt_moved(&saved(&doc));
+    // A script edit through `write_data_ops`, which reads the template from the document.
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
+    assert!(write_data_ops(&mut doc, &[line], None).unwrap().written);
+    apt_moved(&saved(&doc));
+}
+
+#[test]
 fn without_a_template_no_attribute_is_known_bound_so_all_stay() {
     let xdp = registration("");
     let line = DataOp::Value { path: som_to_path("registration[0].street[0].line[0]"), text: "Flat 2".into() };
