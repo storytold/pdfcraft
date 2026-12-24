@@ -234,8 +234,31 @@ impl<'a> Copier<'a> {
         }
     }
 
-    /// Rewrite `/P`, `/Dest` and GoTo actions on copied annotations.
-    pub(crate) fn fix_annotations(&mut self, dst: &mut Document, annot_pages: &HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
+    /// A named parent-page selector in an embedded GoTo cannot yet be rebound to its
+    /// original attachment through catalog assembly and later page reordering. Keep
+    /// the link inactive rather than interpreting the source name in a new catalog.
+    fn has_named_embedded_parent(&self, action: &Dict) -> bool {
+        !action.contains(b"F")
+            && action.get(b"S").is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if n.as_slice() == b"GoToE"))
+            && action.get(b"T").is_some_and(|target| {
+                let target = self.src.resolve(target);
+                target.as_dict().is_some_and(|t| {
+                    t.get(b"R").is_some_and(|r| matches!(self.src.resolve(r).as_ref(), Object::Name(n) if n.as_slice() == b"C"))
+                        && !t.contains(b"N")
+                        && !t.contains(b"T")
+                        && t.get(b"P").is_some_and(|p| self.src.resolve(p).as_string().is_some())
+                })
+            })
+    }
+
+    /// Rewrite `/P`, `/Dest` and GoTo actions on copied annotations. When a new
+    /// destination catalog is assembled, never leave an unbound embedded parent name active.
+    pub(crate) fn fix_annotations(
+        &mut self,
+        dst: &mut Document,
+        annot_pages: &HashMap<ObjRef, ObjRef>,
+        preserve_catalog_names: bool,
+    ) -> Result<(), OrganizeError> {
         for &a in &std::mem::take(&mut self.annots) {
             let src_dict = dst.get(a).as_dict().cloned();
             let Some(d) = src_dict else { continue };
@@ -268,7 +291,7 @@ impl<'a> Copier<'a> {
                                 d.remove(b"A");
                             }
                         }
-                    } else if self.acts_on_none(&action) {
+                    } else if self.acts_on_none(&action) || (preserve_catalog_names && self.has_named_embedded_parent(ad)) {
                         d.remove(b"A");
                     } else {
                         // Other actions (URI, Launch, JavaScript…) carry no page references. The

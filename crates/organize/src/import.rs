@@ -101,7 +101,7 @@ fn import_pages_registering(
     fields: Option<FieldConflicts>,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_copied(dst, src, src_pages, at, fields) {
+    let imported = match import_pages_copied(dst, src, src_pages, at, fields, false) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -141,7 +141,7 @@ pub fn insert_file_pages(
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
+    let imported = import_pages_mapped(dst, src, src_pages, at, conflicts, false)?;
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
     let outline = source_outline(src, imported.page_map);
@@ -239,8 +239,9 @@ fn import_pages_mapped(
     src_pages: &[usize],
     at: usize,
     conflicts: FieldConflicts,
+    preserve_catalog_names: bool,
 ) -> Result<Imported, OrganizeError> {
-    import_pages_copied(dst, src, src_pages, at, Some(conflicts))
+    import_pages_copied(dst, src, src_pages, at, Some(conflicts), preserve_catalog_names)
 }
 
 /// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
@@ -250,6 +251,7 @@ fn import_pages_copied(
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    preserve_catalog_names: bool,
 ) -> Result<Imported, OrganizeError> {
     let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
@@ -403,7 +405,7 @@ fn import_pages_copied(
         done.insert(page, new);
         new_pages.push(new);
     }
-    copier.fix_annotations(dst, &annot_pages)?;
+    copier.fix_annotations(dst, &annot_pages, preserve_catalog_names)?;
     let renamed_fields = match fields {
         Some(FieldConflicts::Rename) => resolve_field_conflicts(dst, &copier.fields)?,
         Some(FieldConflicts::Merge) | None => Vec::new(),

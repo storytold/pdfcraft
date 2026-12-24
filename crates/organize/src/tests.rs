@@ -1990,6 +1990,37 @@ fn legacy_only_local_strings_are_resolved_without_substituting_a_modern_target()
     assert!(!annots(&out, 0)[0].contains(b"Dest"));
 }
 
+/// A named parent-page selector refers to the source catalog. Until the attachment
+/// can be bound to the copied page and annotation, do not publish an active selector
+/// built against a different catalog. Ordinary links and the source stay unchanged.
+#[test]
+fn new_copies_leave_unbound_embedded_parent_names_inactive() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /P (appendix) /A 0 >> /D [0 /Fit] >> >> << /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI (https://example.com) >> >>] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 10 10] /FS << /Type /Filespec /F (notes.txt) /EF << /F 6 0 R >> >> >>] >>".into(),
+            "<< /Names [(appendix) [4 0 R /Fit]] >>".into(),
+            "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let assert_inactive = |doc: &Document| {
+        let links = annots(doc, 0);
+        assert_eq!(links.len(), 2);
+        assert!(!links[0].contains(b"A"), "an unbound source parent name cannot remain an active action in the copy");
+        assert_eq!(doc.resolve(links[1].get(b"A").unwrap()).as_dict().unwrap().name(b"S"), Some(b"URI".as_slice()));
+    };
+    let copied = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert_inactive(&copied);
+    assert!(copied_destination(&copied, b"appendix", false).is_some(), "the catalog destination itself stays available");
+    assert_eq!(annots(&copied, 1)[0].name(b"Subtype"), Some(b"FileAttachment".as_slice()), "the attachment annotation is retained");
+    let other = doc_a();
+    assert_inactive(&full_roundtrip(&combine_selected(&[("Source", &source, Some(&[0])), ("Other", &other, None)]).unwrap()));
+    assert!(annots(&source, 0)[0].contains(b"A"), "the source link remains intact");
+}
+
 /// Read a saved destination from the relevant catalog table.
 fn copied_destination(doc: &Document, key: &[u8], legacy: bool) -> Option<Vec<Object>> {
     let catalog = catalog(doc);
