@@ -1,8 +1,8 @@
 use super::{Dict, Object, PartOpacity, Rgb, Stream, color, dash, dash_pattern, ext_gstate, form, n, normalised_rect, part_opacity, rg_stroke};
 
-/// The shortest dash pattern a link's border repeats, in points. A shorter one looks solid and
-/// takes a page of links seconds to stroke, so it is drawn solid.
-const SHORTEST_DASH_PATTERN: f64 = 0.1;
+/// The shortest dash that shows, in points. A pattern with none as long is drawn solid: its dashes
+/// would be invisible, or so many that a page of links takes seconds to stroke.
+const SHORTEST_DASH: f64 = 0.1;
 
 /// The share of the shorter side of `/Rect` from which a border is drawn as a thin line instead.
 /// A link's box is about as high as its line of text, so a wider border would run over the letters.
@@ -19,7 +19,8 @@ pub(crate) fn border_entries(link: &Dict) -> Dict {
 /// bottom edge for an underlined one, just inside `/Rect`. `None` for any other annotation, a link
 /// that states no border or a transparent one, and a `/Rect` with no area.
 ///
-/// `layer`, the link's `/OC` as written, goes on the drawing too: the renderer reads it there.
+/// `layer`, the link's `/OC` as written, goes on the drawing too: the renderer reads it there, and
+/// so does a printed page that can't name the layer itself.
 /// For display only ([`crate::with_missing_appearances`]): [`super::build`] declines links, so no
 /// edit writes this drawing into the file.
 pub(crate) fn display_link(d: &Dict, layer: Option<&Object>) -> Option<Stream> {
@@ -44,9 +45,10 @@ pub(crate) fn display_link(d: &Dict, layer: Option<&Object>) -> Option<Stream> {
     Some(drawing)
 }
 
+/// Whether `rect` has an area, at coordinates the renderer's single-precision numbers hold: with
+/// larger ones, turning the drawing upright on a printed page could overflow, which printing refuses.
 fn has_area(rect: &[f64; 4]) -> bool {
-    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-    w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
+    rect.iter().all(|v| v.abs() <= f64::from(f32::MAX)) && rect[2] > rect[0] && rect[3] > rect[1]
 }
 
 /// The border's colour: black without a `/C`, `None` (nothing to draw) for an empty one, which
@@ -74,8 +76,14 @@ fn readable_width(width: f64, rect: [f64; 4]) -> f64 {
 }
 
 fn visible_dash(d: &Dict) -> String {
-    let repeats = dash_pattern(d).is_some_and(|p| p.iter().sum::<f64>() >= SHORTEST_DASH_PATTERN);
-    if repeats { dash(d) } else { String::new() }
+    if dash_pattern(d).is_some_and(|p| has_visible_dash(&p)) { dash(d) } else { String::new() }
+}
+
+/// Whether `pattern` paints a dash that shows. Dashes and gaps alternate; with an odd number of
+/// lengths they swap places at each repeat, so every length is painted (ISO 32000-2 §8.4.3.6).
+fn has_visible_dash(pattern: &[f64]) -> bool {
+    let step = if pattern.len().is_multiple_of(2) { 2 } else { 1 };
+    pattern.iter().step_by(step).any(|dash| *dash >= SHORTEST_DASH)
 }
 
 /// The stroked path of a border `width` wide, kept inside `rect`. Beveled and inset borders are

@@ -163,8 +163,8 @@ const INLINE_DEPTH: usize = 4;
 /// copied or scanned for every entry that points at it.
 pub(crate) const INLINE_BUDGET: usize = 1 << 16;
 
-/// Values copied or walked for all the annotations one display pass draws
-/// ([`with_missing_appearances_cached`]), so a large object that many annotations point at is
+/// Values copied or walked for all the comments one display pass draws, and as many again for all
+/// its links ([`with_missing_appearances_cached`]), so a large object that many annotations point at is
 /// not copied, or scanned and found too large, for each of them without bound. Past it,
 /// references are left as they are.
 pub(crate) const PASS_BUDGET: usize = 1 << 22;
@@ -410,20 +410,6 @@ impl AppearanceCache {
     }
 }
 
-/// Whether the `/OC` of `d`, if any, is a layer or a layer membership. Printing refuses a page where
-/// an annotation with an appearance has another one, so a link with such an entry is given none.
-fn is_on_a_readable_layer(doc: &Document, d: &Dict) -> bool {
-    let Some(layer) = d.get(b"OC") else { return true };
-    match &*doc.resolve(layer) {
-        Object::Null => true,
-        Object::Dict(group) => match group.name(b"Type") {
-            Some(b"OCG") => layer.as_ref().is_some(),
-            other => other == Some(b"OCMD"),
-        },
-        _ => false,
-    }
-}
-
 /// A copy of `doc` in which every annotation without a normal appearance (`/AP /N`) has the one
 /// [`appearance::build`] draws from its dictionary, for displaying the document (`None` when no
 /// annotation needs one). Many files carry comments without appearances (FreeText, Ink, notes,
@@ -445,7 +431,9 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
     let mut seen = std::collections::HashSet::new();
     // Pages' visible regions, read once and only when an annotation drawn through its points is.
     let mut crops: Option<std::collections::HashMap<ObjRef, [f64; 4]>> = None;
-    let mut budget = PASS_BUDGET;
+    // Links have an allowance of their own, so that however many a file has, the comments after them
+    // are drawn as if there were none.
+    let (mut budget, mut link_budget) = (PASS_BUDGET, PASS_BUDGET);
     for page in page_refs(doc).ok()? {
         for r in annots(doc, page).iter().filter_map(Object::as_ref) {
             if !seen.insert(r) {
@@ -460,9 +448,6 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 continue;
             }
             let link = d.name(b"Subtype") == Some(b"Link");
-            if link && !is_on_a_readable_layer(doc, &d) {
-                continue;
-            }
             let layer = if link { d.get(b"OC").cloned() } else { None };
             let d = if link { appearance::border_entries(&d) } else { d };
             let crop = is_drawn_from_points(doc, &d)
@@ -480,7 +465,7 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 bare.remove(b"AP");
                 appearance::display_stamp(&bare)
             };
-            let direct = with_direct_values_within(doc, &d, &mut budget);
+            let direct = with_direct_values_within(doc, &d, if link { &mut link_budget } else { &mut budget });
             let display_only = || appearance::display_link(&direct, layer.as_ref()).or_else(other_stamp);
             let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(display_only) else { continue };
             let built = Built::new(stream, &direct);

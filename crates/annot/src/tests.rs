@@ -2522,6 +2522,8 @@ fn a_stated_link_border_is_drawn_for_display_only() {
         assert_eq!(displayed_link(&format!("{AT} {invisible}")), None, "{invisible:?}");
     }
     assert_eq!(displayed_link("/Rect [40 700 200 700] /Border [0 0 2]"), None, "no area");
+    let far = "9".repeat(200);
+    assert_eq!(displayed_link(&format!("/Rect [40 700 {far} {far}] /Border [0 0 2]")), None, "printing it turned upright would overflow");
     // No edit can write the border into the file as artwork.
     let mut doc = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -2551,10 +2553,32 @@ fn a_link_border_is_drawn_on_the_links_layer() {
         assert_eq!(drawing.dict.get(b"OC"), annot.get(b"OC"), "{layer:?}");
         assert_eq!(drawing.dict.contains(b"OC"), stated, "{layer:?}");
     }
-    // 6 0 R of `displayed_link` is an array. Printing refuses a drawing on what is no layer.
-    for no_layer in ["/OC 6 0 R", "/OC 5 0 R", "/OC << /Type /OCG /Name (Notes) >>", "/OC /Notes"] {
-        assert_eq!(displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2] {no_layer}")), None, "{no_layer}");
+    // 6 0 R of `displayed_link` is an array. What is no layer can't be off, so the border shows.
+    for no_layer in ["/OC 6 0 R", "/OC 5 0 R", "/OC /Notes", "/OC 99 0 R"] {
+        assert!(displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2] {no_layer}")).is_some(), "{no_layer}");
     }
+}
+
+/// Links used up the allowance for values given by reference, and a comment after them that needed
+/// some was not shown (review on #11068).
+#[test]
+fn links_leave_comments_the_references_they_need() {
+    // Each link takes all that one may, the array counting as one value more than its numbers.
+    let numbers = format!("[{}]", "0 ".repeat(crate::draw::INLINE_BUDGET - 1));
+    let links = crate::draw::PASS_BUDGET / crate::draw::INLINE_BUDGET;
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", (6..=6 + links).map(|n| format!("{n} 0 R ")).collect::<String>()).into_bytes(),
+        numbers.into_bytes(),
+        b"[0 0 1]".to_vec(),
+    ];
+    objects.extend((0..links).map(|_| b"<< /Type /Annot /Subtype /Link /Rect [40 700 200 730] /Border [0 0 2] /C 4 0 R >>".to_vec()));
+    objects.push(b"<< /Type /Annot /Subtype /Square /Rect [40 600 200 630] /C 5 0 R >>".to_vec());
+    let doc = document_of(&objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let shown = with_missing_appearances(&doc).expect("the square is drawn");
+    let square = list(&shown, 0).pop().expect("the square");
+    assert!(ap_content(&shown, &square).contains("0 0 1 RG"), "in its colour");
 }
 
 /// `/Border [0 0 112]` around one line of text covered the text and what is near it, and 5 pt on a
@@ -2576,12 +2600,18 @@ fn a_thick_link_border_leaves_at_least_half_of_the_box_open() {
     assert_eq!(opening(3.0, 14.0).0, 3.0, "a border with room for it keeps its width");
 }
 
-/// Dashes too short to see were written as `[0 0]`, which is no pattern, or took seconds to stroke.
+/// Dashes too short to see were written as `[0 0]`, which is no pattern, took seconds to stroke, or
+/// left a border of gaps only (`[0 4]`).
 #[test]
 fn a_link_border_with_invisibly_short_dashes_is_solid() {
-    for dash in ["[0.0001 0.0002]", "[0.001 0.002]", "[0 0]", "[-1 2]", "[]"] {
+    for dash in ["[0.0001 0.0002]", "[0.001 0.002]", "[0 0]", "[-1 2]", "[]", "[0.0001 4]", "[0 4]", "[0 4 0.001 4]"] {
         let c = displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2 {dash}]")).expect("drawn");
         assert!(c.contains(" re S") && !c.contains(" d\n"), "{dash}: {c}");
+    }
+    // One visible dash is enough. With an odd number of lengths each is a dash in turn.
+    for dash in ["[3]", "[4 0.0001]", "[0 4 3 4]", "[0 4 3]"] {
+        let c = displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2 {dash}]")).expect("drawn");
+        assert!(c.contains(" d\n"), "{dash}: {c}");
     }
 }
 
