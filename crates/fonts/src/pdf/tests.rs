@@ -65,6 +65,27 @@ fn many_unicode_entries_look_up_their_cids_in_few_steps() {
     assert!(reads <= n * 64, "{reads} span reads");
 }
 
+/// A font whose ToUnicode has more cluster ranges than the index reads still encodes a cluster
+/// from a range past that limit, looked up when it is needed, and the longest one wins, also over
+/// a shorter one the index has. A two-unit range gives its nukta form in its own script (#2509).
+#[test]
+fn a_cluster_past_the_indexed_ranges_still_encodes() {
+    // 33 ranges of 128 codes for क् + a consonant, more than the index reads; then ख्ष/ख्स and
+    // ख्ष्क/ख्ष्ख past it; the half form ख् on its own; and Bengali क + a sign (क़ at 506F).
+    let ranges: String = (0..33u32).map(|i| format!("<{:04X}> <{:04X}> <0915094D0915> ", 0x1000 + i * 0x80, 0x107F + i * 0x80)).collect();
+    let to_unicode = format!(
+        "1 beginbfchar <0041> <0916094D> endbfchar 36 beginbfrange {ranges}<3000> <3001> <0916094D0937> \
+         <4000> <4001> <0916094D0937094D0915> <5000> <507F> <0995094D> endbfrange"
+    );
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, "", vec![Object::Int(0), Object::Int(65535), Object::Int(500)], &to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for text in ["\u{0916}\u{094D}\u{0937}", "\u{0916}\u{094D}\u{0937}\u{094D}\u{0915}", "\u{0995}\u{09BC}"] {
+        let bytes = m.encode(text).unwrap_or_else(|| panic!("{text} encodes"));
+        assert_eq!(m.decode(&bytes), text);
+    }
+}
+
 /// Every glyph of a sequential range builds its text from the destination, so a long one is cut
 /// to the CMap limit once, when it is read.
 #[test]

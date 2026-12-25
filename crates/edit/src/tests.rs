@@ -9776,7 +9776,7 @@ fn fill_sign_flatten_bakes_marks_keeps_other_comments_and_does_not_reuse_pcfl0()
 }
 
 /// A one-page document from its objects (object 1 is the catalog).
-fn build(objs: &[&str]) -> Document {
+pub(crate) fn build(objs: &[&str]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -9792,7 +9792,7 @@ fn build(objs: &[&str]) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
-fn stream(dict: &str, data: &str) -> String {
+pub(crate) fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
@@ -11759,6 +11759,478 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
     assert_eq!(lines.len(), 1);
     assert!(!lines[0].visual_order);
     assert_eq!(lines[0].text, "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}");
+}
+
+/// One page in a Unicode font named `base_font` (not a legacy visual-order name) whose ToUnicode
+/// maps one glyph per code the way a shaping producer writes it: pre-base vowel signs, reph and
+/// conjunct glyphs each map to the text they stand for (#2509).
+///
+/// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
+/// O त् (half form), P क्त, Q ् (virama), R र, and the comma ।; from a range, S क ऻ and T क़.
+/// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
+fn shaped_indic_page(base_font: &str, content: &str) -> Document {
+    let [font, cmap] = shaped_indic_font(base_font, 6);
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", content),
+        &font,
+        &cmap,
+    ])
+}
+
+/// The font of [`shaped_indic_page`], and its ToUnicode stream, which is object `to_unicode`.
+fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
+    let map: [(u8, &str); 29] = [
+        (b' ', " "),
+        (b',', "\u{0964}"),
+        (b'A', "\u{092C}"),
+        (b'B', "\u{093F}"),
+        (b'C', "\u{0922}\u{093C}"),
+        (b'D', "\u{092F}"),
+        (b'E', "\u{093E}"),
+        (b'F', "\u{0915}"),
+        (b'G', "\u{0924}"),
+        (b'H', "\u{0927}"),
+        (b'I', "\u{092E}"),
+        (b'J', "\u{0930}\u{094D}"),
+        (b'K', "\u{0915}\u{094D}\u{0937}"),
+        (b'L', "\u{0940}"),
+        (b'M', "\u{0926}"),
+        (b'N', "\u{0928}"),
+        (b'O', "\u{0924}\u{094D}"),
+        (b'P', "\u{0915}\u{094D}\u{0924}"),
+        (b'Q', "\u{094D}"),
+        (b'R', "\u{0930}"),
+        (b'a', "\u{0A95}"),
+        (b'b', "\u{0ABF}"),
+        (b'c', "\u{0AA4}"),
+        (b'd', "\u{0ABE}"),
+        (b'e', "\u{0AAC}"),
+        (b'f', "\u{0AA7}"),
+        (b'g', "\u{0AAE}"),
+        (b'h', "\u{0AB0}\u{0ACD}"),
+        (b'i', "\u{0A95}\u{0ACD}\u{0AB7}"),
+    ];
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(code, text)| {
+            let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            format!("<{code:02X}> <{units}>")
+        })
+        .collect();
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+         1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar \
+         1 beginbfrange <53> <54> <0915093B> endbfrange endcmap \
+         CMapName currentdict /CMap defineresource pop end end",
+        entries.len(),
+        entries.join(" ")
+    );
+    let widths: Vec<&str> = (32..=122u8)
+        .map(|c| {
+            if c == b' ' {
+                "250"
+            } else if matches!(c, b'S' | b'T') || map.iter().any(|(m, _)| *m == c) {
+                "500"
+            } else {
+                "0"
+            }
+        })
+        .collect();
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 32 /LastChar 122 /Widths [{}] /ToUnicode {to_unicode} 0 R >>",
+        widths.join(" ")
+    );
+    [font, stream("", &cmap)]
+}
+
+/// A Unicode font drawn in visual order (a pre-base vowel sign begins a word, which typing order
+/// never does) is read in typing order, and so is every other line in that font on the page,
+/// where the order alone doesn't show it: "बढ़िया" must not stay "बिढ़या" (#2509).
+#[test]
+fn unicode_indic_font_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -20 Td (ABCDE) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}", "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"]);
+    assert!(lines.iter().all(|l| l.visual_order));
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(texts.iter().all(|t| reading.contains(t)), "{reading:?}");
+}
+
+/// A reph is drawn after the syllable it sits on; it is read back before it, in Devanagari and
+/// Gujarati, also with a pre-base vowel sign in the same syllable: धर्म, कीर्ति, ધર્મ (#2509).
+#[test]
+fn reph_drawn_after_its_syllable_reads_before_it() {
+    // ध म र्  |  क ी ि त र्  |  ધ મ ર્
+    let doc = shaped_indic_page("ABCDEF+NirmalaUI", "BT /F1 12 Tf 40 500 Td (HIJ) Tj 0 -20 Td (FLBGJ) Tj 0 -20 Td (fgh) Tj ET");
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["\u{0927}\u{0930}\u{094D}\u{092E}", "\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}",]);
+}
+
+/// Gujarati in a Unicode font drawn in visual order: "કિતાબ" is drawn િ ક ત ા બ.
+#[test]
+fn gujarati_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0A95}\u{0ABF}\u{0AA4}\u{0ABE}\u{0AAC}");
+}
+
+/// An edited line in a Unicode font drawn in visual order is written in that order with the
+/// font's own conjunct and reph glyphs, and reads back as typed: no stray ि after its consonant,
+/// no क ् ष for क्ष (#2509).
+#[test]
+fn edited_line_in_a_visual_order_unicode_font_keeps_matras_reph_and_conjuncts() {
+    let devanagari = [
+        // दिन: ि is drawn first.
+        ("\u{0926}\u{093F}\u{0928}", "(BMN)"),
+        // क्षमा: one conjunct glyph.
+        ("\u{0915}\u{094D}\u{0937}\u{092E}\u{093E}", "(KIE)"),
+        // धर्म: the reph after the syllable.
+        ("\u{0927}\u{0930}\u{094D}\u{092E}", "(HIJ)"),
+        // कीर्ति: pre-base vowel sign and reph in one syllable.
+        ("\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "(FLBGJ)"),
+    ];
+    for (typed, drawn) in devanagari {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed, "{content}");
+    }
+    // ક્ષ and ધર્મ in Gujarati, in a line whose page shows visual order (િ first).
+    for (typed, drawn) in [("\u{0A95}\u{0ACD}\u{0AB7}\u{0ABE}", "(id)"), ("\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}", "(fgh)")] {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    }
+}
+
+/// The page's only visual-order evidence is the line being edited, and the new text shows none
+/// ("बढ़िया" drawn ब ि ढ़ या reads as valid text): it still reads back as typed, and a second edit
+/// is still written in visual order (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_removes_its_evidence() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    // दिन: ि is drawn before द.
+    text::replace_line(&mut doc, 0, 0, "\u{0926}\u{093F}\u{0928}").unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(BMN)"), "{content}");
+}
+
+/// A word ending in a dead RA (नर् drawn as typed) looks like a reph drawn after its syllable, so
+/// it is no sign that the font is drawn in visual order: the font's other lines are left in
+/// typing order, and "दिन" does not read "दनि" (#2509).
+#[test]
+fn word_ending_in_a_dead_ra_does_not_flag_its_font() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj 0 -20 Td (NJ) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0926}\u{093F}\u{0928}");
+    assert!(lines.iter().all(|l| !l.visual_order));
+}
+
+/// A typed word ending in a dead RA, edited in a font drawn in visual order, is drawn with RA and
+/// virama, not the reph glyph, and reads back as typed: reading would otherwise move its RA
+/// before the syllable, as for a reph (#2509).
+#[test]
+fn typed_dead_ra_in_a_visual_order_font_is_drawn_and_read_back_as_typed() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(NRQ)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    // A reph in another word of the same line keeps its glyph: र्क is drawn क र्.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0930}\u{094D}\u{0915} \u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(FJ NRQ)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    // र्न and नर् are drawn as the same text, न र्: each keeps its own glyphs, in either order and
+    // whether the line or the paragraph is rewritten.
+    let (reph, dead) = ("\u{0930}\u{094D}\u{0928}", "\u{0928}\u{0930}\u{094D}");
+    for (typed, codes) in [(format!("{reph} {dead}"), "(NJ NRQ)"), (format!("{dead} {reph}"), "(NRQ NJ)")] {
+        for paragraph in [false, true] {
+            let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+            if paragraph {
+                text::rewrite_block(&mut doc, 0, 0, Some(&typed), &text::BlockStyle::default()).unwrap();
+            } else {
+                text::replace_line(&mut doc, 0, 0, &typed).unwrap();
+            }
+            let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            assert!(content.contains(codes), "{codes} in {content}");
+            assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+        }
+    }
+}
+
+/// Two forms each have an `/F1` with the same `/BaseFont` and a different font: one drawn in
+/// visual order (किताब drawn ि first), the other in typing order (दिन). Only the first is read in
+/// typing order, before and after a save (#2509).
+#[test]
+fn visual_order_stays_with_its_own_font_object() {
+    let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+    let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 10);
+    let form = |font: usize, text: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R >> >>"),
+            &format!("BT /F1 12 Tf 40 500 Td ({text}) Tj ET"),
+        )
+    };
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R /X2 6 0 R >> >> >>",
+        &stream("", "q /X1 Do Q q 1 0 0 1 0 -100 cm /X2 Do Q"),
+        &form(7, "BFGEA"),
+        &form(9, "MBN"),
+        &visual,
+        &visual_map,
+        &typed,
+        &typed_map,
+    ]);
+    let kitab = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}";
+    let din = "\u{0926}\u{093F}\u{0928}";
+    for doc in [doc.clone(), reopen(&doc)] {
+        let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        let reading = reading.join("\n");
+        assert!(reading.contains(kitab) && reading.contains(din), "{reading:?}");
+    }
+}
+
+/// An edit whose text is the same in both orders (कम, or no Indic text) replaces the page's only
+/// sign of visual order. After a reopen the font's other line still reads in typing order, and a
+/// second edit is still written ि-first, for a line and for a paragraph (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_reads_the_same_in_both_orders() {
+    let badhiya = "बढ़िया";
+    for neutral in ["कम", "क", "कम मन"] {
+        for paragraph in [false, true] {
+            let edit = |doc: &mut Document, text: &str| {
+                if paragraph {
+                    text::rewrite_block(doc, 0, 0, Some(text), &text::BlockStyle::default()).unwrap();
+                } else {
+                    text::replace_line(doc, 0, 0, text).unwrap();
+                }
+            };
+            let mut doc =
+                shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET BT /F1 12 Tf 40 300 Td (ABCDE) Tj ET");
+            edit(&mut doc, neutral);
+            let mut doc = reopen(&doc);
+            let lines = text::text_lines(&doc, 0).unwrap();
+            assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [neutral, badhiya]);
+            assert!(lines.iter().all(|l| l.visual_order), "{neutral}");
+            // दिन: ि is drawn before द. The first edit's span goes with its text.
+            edit(&mut doc, "दिन");
+            let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            assert!(content.contains("(BMN)"), "{content}");
+            assert_eq!(content.matches("PCVisualOrder").count(), 1, "{content}");
+            let texts: Vec<String> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+            assert_eq!(texts, ["दिन", badhiya]);
+        }
+    }
+}
+
+/// A line that joins `/ActualText` and plain glyphs of a font drawn in visual order: the plain
+/// glyphs are put into typing order, and the `/ActualText` stays as it is (#2509).
+#[test]
+fn plain_glyphs_beside_actual_text_read_in_typing_order() {
+    let read = |content: &str| {
+        let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", content);
+        text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>()
+    };
+    // कि with its text, then दिन in the same line: another word, and the same word.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (BF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} ( BMN) Tj ET")), ["कि दिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {ki} (BMN) Tj ET")), ["किदिन"]);
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (BMN) Tj {ki} ET")), ["दिनकि"]);
+    // The plain word alone shows the font's order; नर् in `/ActualText` is no र्न.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC ( BMN) Tj ET"), ["नर् दिन"]);
+    // The same word: the ि after नर् follows no consonant, so its glyphs still show the order.
+    assert_eq!(read("BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF09280930094D> >> BDC (NRQ) Tj EMC (BMN) Tj ET"), ["नर्दिन"]);
+    // In typing order र्कि can be split the same way, and is no evidence.
+    let rka = "/Span << /ActualText <FEFF0930094D0915> >> BDC (RQF) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td {rka} (BN) Tj ET BT /F1 12 Tf 40 300 Td (MBN) Tj ET")), ["र्किन", "दिन"]);
+    // Which box a word of `/ActualText` is in isn't known, so its run is not cut between words, and
+    // the runs stay as drawn.
+    let doc = shaped_indic_page(
+        "ABCDEF+NotoSansDevanagari-Regular",
+        "BT /F1 12 Tf 40 500 Td (B) Tj /Span << /ActualText <FEFF0915092E002009150928> >> BDC (FN) Tj ( F) Tj EMC ET",
+    );
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].runs().map(|(text, ink, _)| (text, ink.len())).collect::<Vec<_>>(), [("\u{093F}", 1), ("कम कन", 2)]);
+    // A conjunct with its text in the middle of a word takes the ि drawn before it: क्षि.
+    let ksha = "/Span << /ActualText <FEFF0915094D0937> >> BDC (K) Tj EMC";
+    assert_eq!(read(&format!("BT /F1 12 Tf 40 500 Td (B) Tj {ksha} (N) Tj ET")), ["क्षिन"]);
+}
+
+/// Two font objects with one `/BaseFont` join into a line, F1 in typing order and F2 in visual order. What
+/// F2's words show does not count for F1: दिन in F1 stays as it is, and an edit of the joined line
+/// is written in F1's typing order. A word drawn in both fonts is one word in visual order (#2509).
+#[test]
+fn a_joined_line_keeps_each_fonts_own_order() {
+    let page = |content: &str| {
+        let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+        let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+            &stream("", content),
+            &typed,
+            &typed_map,
+            &visual,
+            &visual_map,
+        ])
+    };
+    // For editing, and for reading.
+    let read = |doc: &Document| -> [Vec<String>; 2] {
+        [
+            text::text_lines(doc, 0).unwrap().into_iter().map(|l| l.text).collect(),
+            text::reading_blocks(doc, 0).unwrap().iter().flat_map(|b| b.text.lines().map(str::to_owned)).collect(),
+        ]
+    };
+    let kitab = "किताब";
+    let din = "दिन";
+    let badhiya = "बढ़िया";
+
+    let mut doc = page("BT /F1 12 Tf 40 500 Td (I ) Tj /F2 12 Tf (BFGEA) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    let joined = format!("म {kitab}");
+    for lines in read(&doc) {
+        assert_eq!(lines, [joined.as_str(), din]);
+    }
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)"), "{content}");
+    for lines in read(&reopen(&doc)) {
+        assert_eq!(lines, [badhiya, din]);
+    }
+
+    // F1 draws only the danda (।) of a word in F2: that shows nothing about F1.
+    let doc = page("BT /F2 12 Tf 40 500 Td (BFGEA) Tj /F1 12 Tf (,) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [format!("{kitab}\u{0964}").as_str(), din]);
+    }
+
+    // F1's `/ActualText` कि in a word with F2's plain िदन shows F2's order, not F1's: दिन in F1 stays.
+    let ki = "/Span << /ActualText <FEFF0915093F> >> BDC (FB) Tj EMC";
+    let doc =
+        page(&format!("BT /F1 12 Tf 40 500 Td {ki} /F2 12 Tf (BMN) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET BT /F2 12 Tf 40 300 Td (BMN) Tj ET"));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| (l.text.as_str(), l.visual_order)).collect::<Vec<_>>(), [("किदिन", false), (din, false), (din, true)]);
+
+    // One word in two fonts, and F2's own line that shows nothing by itself.
+    let doc = page("BT /F1 12 Tf 40 500 Td (B) Tj /F2 12 Tf (FGEA) Tj ET BT /F2 12 Tf 40 400 Td (ABCDE) Tj ET");
+    for lines in read(&doc) {
+        assert_eq!(lines, [kitab, badhiya]);
+    }
+}
+
+/// The font's own glyphs for a reph and a half form are used only where they belong: the reph
+/// glyph in text not drawn in visual order would sit on the consonant before it, and a half form
+/// at the end of a word drops its halant. A conjunct the ToUnicode maps with a range is the
+/// font's own glyph too (#2509).
+#[test]
+fn reph_and_half_form_glyphs_only_where_they_belong() {
+    // No sign of visual order on the page: धर्म is not drawn with the reph glyph after ध.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    // Without a substitute font (no craft-fonts in the build) the edit is refused, which is fine.
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{0927}\u{0930}\u{094D}\u{092E}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(HJI)"), "{content}");
+    // मत्: the half form त् does not end a word.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{092E}\u{0924}\u{094D}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(IO)"), "{content}");
+    // क़ from the second code of a bfrange whose first code (क ऻ) is no cluster.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let typed = "\u{0915}\u{093C}";
+    assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(T)"), "{content}");
+}
+
+/// An edit on a page whose font is drawn in typing order, while a form on the same page draws a
+/// different `/F1` of the same `/BaseFont` in visual order: the edit is written in typing order,
+/// and after a save the form's text still reads as before (#2509).
+#[test]
+fn edit_beside_a_form_in_a_visual_order_font_of_the_same_name_keeps_typing_order() {
+    let [page_font, page_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 7);
+    let [form_font, form_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 9);
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /X1 5 0 R >> >> >>",
+        &stream("", "BT /F1 12 Tf 40 600 Td (MBN) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 8 0 R >> >>", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET"),
+        &page_font,
+        &page_map,
+        &form_font,
+        &form_map,
+    ]);
+    // बढ़िया typed: in typing order ब ढ़ ि य ा; in visual order it would be ब ि ढ़ य ा.
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)") && !content.contains("(ABCDE)"), "{content}");
+    let doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains(badhiya) && reading.contains("\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}"), "{reading:?}");
+}
+
+/// Formatting part of a paragraph in a font drawn in visual order is refused, not dropped (#2509).
+#[test]
+fn formatting_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let style = text::BlockStyle { resource: Some("F1".into()), ..text::BlockStyle::default() };
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("\u{0926}\u{093F}\u{0928}"), &style).is_err());
+}
+
+/// A paragraph in a font drawn in visual order whose lines differ in colour is refused, not
+/// written back in its first line's colour (#2509).
+#[test]
+fn rewriting_mixed_formatting_in_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -14 Td 1 0 0 rg (MBN) Tj ET");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].lines.len(), 2);
+    let before = page_content_bytes(&doc, 0);
+    let typed = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}\n\u{0926}\u{093F}\u{0928}";
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &text::BlockStyle::default()).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// An inline font dictionary has the same identity on every read, and in a form that inherits the
+/// page's resources: lines of two reads compare equal, and the page's visual-order evidence reaches
+/// the form's line in that font (बढ़िया drawn ब ि ढ़ य ा, which also reads as text) (#2509).
+#[test]
+fn an_inline_font_is_one_font_across_reads_and_inheriting_forms() {
+    let [font, cmap] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 {font} >> /XObject << /X1 5 0 R >> >> >>"
+        ),
+        &stream("", "BT /F1 12 Tf 40 600 Td (BFGEA) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800]", "BT /F1 12 Tf 40 600 Td (ABCDE) Tj ET"),
+        &cmap,
+    ]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains("\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"), "{reading:?}");
 }
 
 /// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)

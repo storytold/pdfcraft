@@ -5730,7 +5730,29 @@ fn selected_text_formatting_keeps_the_rest_of_the_paragraph_and_reopens() {
     let saved = h.state_mut().session.save_bytes(id).unwrap();
     let mut reopen = pdfcraft_engine::Session::new();
     let rid = reopen.open("saved.pdf", None, saved, None).unwrap();
-    assert_eq!(reopen.get(rid).unwrap().text_lines(0), lines);
+    // What the file keeps: text, geometry, font and styling. Saving can renumber or rewrite the
+    // font object a line is in, so whole lines are not compared.
+    let kept = |lines: &[pdfcraft_engine::TextLine]| -> Vec<_> {
+        lines
+            .iter()
+            .map(|l| {
+                (
+                    l.text.clone(),
+                    l.rect,
+                    l.ink.clone(),
+                    l.font.clone(),
+                    l.base_font.clone(),
+                    l.size,
+                    l.bold,
+                    l.italic,
+                    l.color,
+                    l.decodable,
+                    l.visual_order,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(kept(&reopen.get(rid).unwrap().text_lines(0)), kept(&lines));
 }
 
 /// Drag with the pointer from `from` to `to` in a few steps.

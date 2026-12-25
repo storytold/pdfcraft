@@ -64,11 +64,15 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let ops = pieces.parse().ops;
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
-    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= target.visual_order;
+        m
+    });
     let visual_indic = font.as_ref().is_some_and(|m| m.visual_order) || target.visual_order;
-    let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
-    let shown = crate::bidi::to_visual(&indic_text);
+    let shown = crate::bidi::to_visual(&text);
     let reused = font.as_ref().filter(|m| source_encodes(m, &shown));
     let mut substituted = None;
     let mut replacement: Vec<Op> = Vec::new();
@@ -84,10 +88,9 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
             target.origin.state.word_spacing,
         )?),
         None => {
-            let fallback_shown = crate::bidi::to_visual(&text);
             if needs_type3(&text) {
                 let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
-                let runs = type3_encode(&fallback, &fallback_shown)
+                let runs = type3_encode(&fallback, &shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
                 let spacing = target.origin.state.char_spacing;
@@ -111,15 +114,15 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 // into Helvetica. Reordered text (right to left, Indic) keeps one run as before.
                 let mixed = font
                     .as_ref()
-                    .filter(|_| !visual_indic && fallback_shown == text)
+                    .filter(|_| !visual_indic && shown == text)
                     .map(|m| source_runs(m, &text))
                     .filter(|runs| runs.iter().any(|(own, _)| *own));
                 // What the substitute has to show: only the runs the line's font can't.
                 let for_substitute: String = match &mixed {
                     Some(runs) => runs.iter().filter(|(own, _)| !*own).map(|(_, run)| run.as_str()).collect(),
-                    None => fallback_shown.clone(),
+                    None => shown.clone(),
                 };
-                let win = pdfcraft_fonts::win_ansi(&fallback_shown);
+                let win = pdfcraft_fonts::win_ansi(&shown);
                 // WinAnsi turns what it can't show into '?'; refuse rather than print the wrong thing.
                 let checked = pdfcraft_fonts::win_ansi(&for_substitute);
                 let back: String = checked.iter().map(|b| char::from_u32(u32::from(*b)).unwrap_or('?')).collect();
@@ -351,9 +354,23 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a font drawn in Indic visual order is written back by the single-style path too,
+    // which has no formatted ranges or document font: refuse rather than drop them (#2509).
+    if visual_indic && (!style.ranges.is_empty() || style.resource.is_some()) {
+        return Err(EditError::Invalid(
+            "formatting part of Indic text in a font drawn in visual order, or choosing a document font for it, isn't supported yet".into(),
+        ));
+    }
+    // Nor does it carry a paragraph's own mix of fonts, sizes or colours: each would take the first
+    // line's, so refuse rather than drop them.
+    if visual_indic && members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color) {
+        return Err(EditError::Invalid(
+            "editing a paragraph of mixed formatting with Indic text in a font drawn in visual order isn't supported yet".into(),
+        ));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
-    if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
+    if !upright && !style.ranges.is_empty() {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
     }
     // Vertical text (a `-V` or `WMode 1` CMap) advances down the page; the styled path lays runs
@@ -599,10 +616,7 @@ impl Advance<'_> {
         // A variation selector draws nothing and adds no spacing: it takes no room.
         let extra = s.chars().filter(|ch| !is_variation_selector(*ch)).count() as f64 * self.char_spacing;
         let t = match (self.source, self.type3) {
-            (Some(m), _) => {
-                let visual_s = if m.visual_order { crate::indic::to_visual(s) } else { s.to_owned() };
-                source_width(m, &visual_s, self.size, self.space, self.char_spacing, self.word_spacing)
-            }
+            (Some(m), _) => source_width(m, s, self.size, self.space, self.char_spacing, self.word_spacing),
             (None, Some(fallback)) => {
                 // Each character's count in `s`, from one pass over `s`.
                 let mut counts: HashMap<char, usize> = HashMap::new();
@@ -929,8 +943,7 @@ impl LineWriter<'_> {
         let visual = crate::bidi::to_visual(shown);
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
         if let Some(metrics) = self.source.filter(|m| self.partial_chars.is_none() && m.encode(" ").is_none()) {
-            let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
-            ops.extend(source_show(metrics, &indic_line, self.size, self.space, self.char_spacing, tw + stretch)?);
+            ops.extend(source_show(metrics, &visual, self.size, self.space, self.char_spacing, tw + stretch)?);
         } else {
             // Stretched without word spacing: shown up to and including each space, then moved on.
             let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
@@ -956,8 +969,7 @@ impl LineWriter<'_> {
                     ops.push(Op::new("Tf", vec![Object::name(self.source_name), n(self.size)]));
                     cursor.shown_font = self.source_name.to_owned();
                 }
-                let indic_piece = if metrics.visual_order { crate::indic::to_visual(run) } else { run.to_owned() };
-                ops.extend(source_show(metrics, &indic_piece, self.size, self.space, self.char_spacing, tw)?);
+                ops.extend(source_show(metrics, run, self.size, self.space, self.char_spacing, tw)?);
             } else {
                 for run in (self.encode)(run).ok_or_else(|| EditError::Invalid(format!("\"{line}\" can't be shown")))? {
                     if run.name != cursor.shown_font {
@@ -1108,10 +1120,13 @@ struct SourceFont {
 }
 
 fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLine, flat: &str, style: &BlockStyle) -> SourceFont {
-    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
-    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
-    let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
-    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= first.visual_order;
+        m
+    });
+    let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, flat));
     let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, fonts_res, m));
     SourceFont { metrics, reuse, space }
 }

@@ -586,6 +586,11 @@ fn line_nominal_width(
     // has no metrics leaves the line uncalibrated rather than measured in a font that may not
     // encode it. A row restyled into another face keeps the runs it was read from, but is
     // written in that face (`apply_range_styles`): it is measured whole in it, as before.
+    // A word drawn in several fonts is a run that names none (`reordered_runs`): no one font
+    // measures the line, wherever in it the word is.
+    if source.runs.iter().any(|run| run.3.is_empty()) {
+        return None;
+    }
     let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
     if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
         return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font)| {
@@ -2342,7 +2347,31 @@ pub(crate) fn rewrite_styled_block(
 
 #[cfg(test)]
 mod tests {
-    use super::styled_run_end;
+    use super::{Metrics, line_nominal_width, styled_run_end};
+
+    /// A line with a word drawn in several fonts is not measured in its first font, also when it
+    /// starts with that word (#2509).
+    #[test]
+    fn a_line_with_a_run_without_a_font_has_no_nominal_width() {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+        let doc = crate::tests::build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            &crate::tests::stream("", "BT /F1 12 Tf 40 500 Td (ab) Tj ( ba) Tj ET"),
+            font,
+        ]);
+        let mut line = crate::text_lines(&doc, 0).unwrap().remove(0);
+        let font = doc.get(pdfcraft_cos::ObjRef::new(5, 0));
+        let metrics = std::collections::BTreeMap::from([(line.font.clone(), Metrics::from_dict(&doc, font.as_dict().unwrap()))]);
+        let width = |line: &_| line_nominal_width(0, line, &[], &metrics, &|_, _| 0.25);
+        assert!(width(&line).is_some_and(|width| width > 0.0));
+        for i in 0..2 {
+            let named = std::mem::take(&mut line.runs[i].3);
+            assert_eq!(width(&line), None, "run {i}");
+            line.runs[i].3 = named;
+        }
+    }
 
     #[test]
     fn styled_runs_stop_at_style_or_font_changes() {

@@ -71,6 +71,11 @@ pub struct Metrics {
     code_len: usize,
     /// Valid single-character explicit mappings, preindexed once for large full CJK fonts.
     explicit_reverse: HashMap<char, u32>,
+    /// Glyphs a shaping producer drew for an Indic consonant cluster (a conjunct such as क्ष, a
+    /// half form such as क्, a reph र्), by the text the ToUnicode gives them, longest first. See
+    /// [`indic_cluster`].
+    /// Built on the first [`Metrics::encode`], so reading text pays nothing for it.
+    cluster_reverse: Clusters,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1106,6 +1111,7 @@ impl Metrics {
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
+            cluster_reverse: Clusters::default(),
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1468,10 +1474,82 @@ impl Metrics {
         self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
     }
 
+    /// Glyphs a shaping producer drew for an Indic consonant cluster, by the text the ToUnicode
+    /// gives them, longest first, and whether the range codes read stopped at
+    /// [`MAX_CLUSTER_CANDIDATES`] (then [`Metrics::range_cluster`] looks further ranges up). From
+    /// explicit entries, and from sequential ranges, where only the last unit moves on: with two
+    /// units, only the codes whose second unit is a nukta or virama can be a cluster, at most two
+    /// a range; with more, the second must be one, and up to 128 codes (one block) are read.
+    fn clusters(&self) -> &(Vec<(String, u32)>, bool) {
+        self.cluster_reverse.0.get_or_init(|| {
+            let mut clusters: HashMap<String, u32> = HashMap::new();
+            let pairs = self.unicode.ranges.iter().filter(|r| r.units.len() == 2 && r.units.first().is_some_and(|&u| (0x0900..=0x0D7F).contains(&u)));
+            let pair_codes = pairs.flat_map(|r| {
+                let first = r.units.first().copied().unwrap_or_default();
+                let last = r.units.get(1).copied().unwrap_or_default();
+                // The nukta and virama of the first character's block.
+                [0x3C, 0x4D].into_iter().filter_map(move |offset| {
+                    let k = ((first & !0x7F) | offset).checked_sub(last)?;
+                    let code = r.lo.checked_add(u32::from(k)).filter(|&code| code <= r.hi)?;
+                    Some((code, r.text_at(code)))
+                })
+            });
+            let mut longer = self
+                .unicode
+                .ranges
+                .iter()
+                .filter(|r| long_cluster_range(r))
+                .flat_map(|r| (r.lo..=r.hi.min(r.lo.saturating_add(0x7F))).map(move |code| (code, r.text_at(code))));
+            let longer_codes: Vec<(u32, String)> = longer.by_ref().take(MAX_CLUSTER_CANDIDATES).collect();
+            let truncated = longer.next().is_some();
+            let explicit_codes =
+                self.unicode.explicit.iter().filter(|(_, (_, text))| indic_cluster(text)).map(|(&code, (_, text))| (code, text.clone()));
+            for (code, text) in explicit_codes.chain(pair_codes).chain(longer_codes) {
+                if self.draws_cluster(code, &text) {
+                    clusters.entry(text).and_modify(|c| *c = (*c).min(code)).or_insert(code);
+                }
+            }
+            let mut clusters: Vec<(String, u32)> = clusters.into_iter().collect();
+            clusters.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
+            (clusters, truncated)
+        })
+    }
+
+    /// Whether `code` draws the Indic cluster `text`: the text it reads as, which a later entry
+    /// may have remapped, is the cluster, and it has a glyph.
+    fn draws_cluster(&self, code: u32, text: &str) -> bool {
+        indic_cluster(text) && self.unicode.text(code).is_some_and(|t| t == text) && self.has_glyph(code) && !self.text_is_guess(code)
+    }
+
+    /// A cluster at the start of `rest` from a range of three units or more, looked up directly:
+    /// only when [`Metrics::clusters`] stopped reading such ranges at its limit, so a font with
+    /// many of them still finds the cluster a word needs, at one pass over the ranges per lookup.
+    fn range_cluster(&self, rest: &str, fits: impl Fn(&str) -> bool) -> Option<(u32, usize)> {
+        let found = self.unicode.ranges.iter().filter(|r| long_cluster_range(r)).filter_map(|r| {
+            let (&last, fixed) = r.units.split_last()?;
+            let prefix: String = char::decode_utf16(fixed.iter().copied()).collect::<Result<_, _>>().ok()?;
+            let next = rest.strip_prefix(prefix.as_str())?.chars().next()?;
+            let k = u32::from(next).checked_sub(u32::from(last))?;
+            let code = r.lo.checked_add(k).filter(|&code| code <= r.hi && k <= 0x7F)?;
+            let text = format!("{prefix}{next}");
+            (self.draws_cluster(code, &text) && fits(&text)).then_some((code, text.len()))
+        });
+        // The longest, as the index has it; the lowest code among equals.
+        found.max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+    }
+
     /// The bytes that show `text` in this font, or `None` if some character has no code or
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
+        self.encode_with_dead_ra(text, &[])
+    }
+
+    /// [`Metrics::encode`] for text in Indic visual order, where RA + virama starting at a byte
+    /// offset in `dead_ra` (ascending) is not a reph (पुनर्, नर्): drawn, it looks like a reph after its
+    /// syllable, so only the caller can tell them apart. It gets the font's RA and virama, not its
+    /// reph glyph (#2509).
+    pub fn encode_with_dead_ra(&self, text: &str, dead_ra: &[usize]) -> Option<Vec<u8>> {
         // A glyphless OCR font has no real letterforms; a refused read cannot establish the mappings
         // or glyphs needed to write new text (empty text still encodes unless glyphless).
         if self.glyphless || (self.past_allowance && !text.is_empty()) {
@@ -1494,10 +1572,33 @@ impl Metrics {
             }
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
-        for ch in text.chars() {
-            let code = *reverse.get(&ch)?;
+        let mut rest = text;
+        while let Some(ch) = rest.chars().next() {
+            // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
+            // it: one character per glyph would draw क्ष as क ् ष (#2509). Text with no Indic character
+            // never builds the index. The reph glyph only in visual order, and not for a dead RA.
+            let reph = self.visual_order && dead_ra.binary_search(&(text.len() - rest.len())).is_err();
+            let fits = |cluster: &str| rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), reph));
+            let indic = matches!(u32::from(ch), 0x0900..=0x0D7F);
+            let cluster = indic
+                .then(|| {
+                    let (index, truncated) = self.clusters();
+                    let found = index.iter().find(|(cluster, _)| fits(cluster)).map(|(cluster, code)| (*code, cluster.len()));
+                    // Past the index's limit, a longer cluster from a range it did not read wins.
+                    let more = truncated.then(|| self.range_cluster(rest, fits)).flatten();
+                    match (found, more) {
+                        (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+                        (a, b) => a.or(b),
+                    }
+                })
+                .flatten();
+            let (code, len) = match cluster {
+                Some(found) => found,
+                None => (*reverse.get(&ch)?, ch.len_utf8()),
+            };
             let bytes = code.to_be_bytes();
             out.extend_from_slice(&bytes[4 - self.code_len.clamp(1, 4)..]);
+            rest = rest.get(len..).unwrap_or_default();
         }
         Some(out)
     }
@@ -1522,6 +1623,90 @@ fn only_char(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
+}
+
+/// Whether a sequential range of three units or more can map codes to Indic clusters: it starts
+/// with an Indic character, then a nukta or virama of an Indic block (see [`Metrics::clusters`]).
+fn long_cluster_range(r: &BfRange) -> bool {
+    r.units.len() >= 3
+        && r.units.first().is_some_and(|&u| (0x0900..=0x0D7F).contains(&u))
+        && r.units.get(1).is_some_and(|&u| (0x0900..=0x0D7F).contains(&u) && matches!(u & 0x7F, 0x3C | 0x4D))
+}
+
+/// Most codes [`Metrics::clusters`] reads from ranges of three units or more, however many a font
+/// declares: 32 ranges of 128. Past it, [`Metrics::range_cluster`] looks a cluster up when needed.
+const MAX_CLUSTER_CANDIDATES: usize = 4096;
+
+/// The lazily built index of [`Metrics::clusters`]. It is derived from the font's other fields, so
+/// two metrics are equal whether or not either has built it yet.
+#[derive(Clone, Debug, Default)]
+struct Clusters(std::sync::OnceLock<(Vec<(String, u32)>, bool)>);
+
+impl PartialEq for Clusters {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Whether `text` is an Indic consonant cluster one glyph can stand for: two or more characters
+/// of one Indic block (U+0900–U+0D7F), consonants each with an optional nukta, joined by viramas
+/// (each optionally followed by ZWJ or ZWNJ), optionally ending in a virama: क्ष, त्र, श्र, क्
+/// (half form), र् (reph), ड़ (with a nukta). Vowel signs are left out: a producer that maps a
+/// glyph to a whole syllable (कि) gives that text to one of its glyphs, not to what it draws.
+/// Every Indic block puts its nukta at offset 0x3C, its virama at 0x4D and its consonants at
+/// 0x15–0x39 (Devanagari, Bengali, Gurmukhi and Oriya also 0x58–0x5F).
+fn indic_cluster(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    let Some(first) = chars.peek().copied() else { return false };
+    let block = u32::from(first) & !0x7F;
+    if !(0x0900..=0x0D00).contains(&block) {
+        return false;
+    }
+    let offset = |c: char| (u32::from(c) & !0x7F == block).then_some(u32::from(c) & 0x7F);
+    let consonant = |c: char| offset(c).is_some_and(|o| (0x15..=0x39).contains(&o) || (block <= 0x0B00 && (0x58..=0x5F).contains(&o)));
+    let mut count = 0usize;
+    loop {
+        match chars.next() {
+            Some(c) if consonant(c) => count += 1,
+            _ => return false,
+        }
+        if chars.next_if(|&c| offset(c) == Some(0x3C)).is_some() {
+            count += 1;
+        }
+        if chars.next_if(|&c| offset(c) == Some(0x4D)).is_none() {
+            return chars.next().is_none() && count >= 2;
+        }
+        count += 1;
+        if chars.next_if(|&c| matches!(c, '\u{200C}' | '\u{200D}')).is_some() {
+            count += 1;
+        }
+        if chars.peek().is_none() {
+            return count >= 2;
+        }
+    }
+}
+
+/// Whether a cluster glyph ([`indic_cluster`]) draws `cluster` where `next` follows it. A reph
+/// (Devanagari or Gujarati RA + virama) is drawn after its syllable, so its glyph belongs only in
+/// text in visual order. A half form (a cluster ending in a virama) belongs only before a
+/// consonant other than RA, or an explicit ZWJ: at the end of a word (पश्चात्) the halant shows,
+/// and before RA (क्र) the font draws RA below. Neither belongs before a ZWJ or ZWNJ that makes
+/// an eyelash RA or an explicit halant form.
+fn cluster_fits(cluster: &str, next: Option<char>, visual_order: bool) -> bool {
+    let offset = |c: char| u32::from(c) & 0x7F;
+    let same_block = |c: char, of: char| u32::from(c) & !0x7F == u32::from(of) & !0x7F;
+    let mut chars = cluster.chars();
+    let (Some(first), Some(last)) = (chars.next(), cluster.chars().last()) else { return false };
+    let reph_start = matches!(first, '\u{0930}' | '\u{0AB0}') && chars.next().is_some_and(|c| same_block(c, first) && offset(c) == 0x4D);
+    if reph_start {
+        return visual_order && !next.is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}'));
+    }
+    if !(same_block(last, first) && offset(last) == 0x4D) {
+        return true;
+    }
+    next.is_some_and(|c| {
+        c == '\u{200D}' || (same_block(c, first) && ((0x15..=0x39).contains(&offset(c)) || (0x58..=0x5F).contains(&offset(c))) && offset(c) != 0x30)
+    })
 }
 
 /// Keeps the lowest code found for `c`.

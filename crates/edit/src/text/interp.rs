@@ -412,6 +412,8 @@ pub(super) struct Ts {
     /// The operators that set the current fill colour (`g`, `rg`, `k`, or `cs` + `sc`/`scn`).
     pub(super) fill: Vec<Op>,
     pub(super) font: Option<(Vec<u8>, Rc<Metrics>)>,
+    /// Which font object `font` is (see [`FontId`]).
+    pub(super) font_id: Option<FontId>,
     /// The Japanese or Hebrew fallback face the font subsets, when the font is one (see [`is_type3_fallback`]).
     pub(super) face: Option<String>,
     pub(super) size: f64,
@@ -524,6 +526,9 @@ pub(super) struct Shown {
     pub(super) frame: [f64; 4],
     /// The boxes of its words (see [`TextLine::ink`]).
     pub(super) ink: Vec<[f64; 4]>,
+    /// Where in `text` each box of `ink` starts. Empty for `/ActualText`, whose words can't be matched
+    /// to boxes.
+    pub(super) ink_at: Vec<usize>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -531,6 +536,7 @@ pub(super) struct Shown {
     pub(super) bt: usize,
     pub(super) font: Vec<u8>,
     pub(super) base_font: String,
+    pub(super) font_id: Option<FontId>,
     pub(super) face: Option<String>,
     pub(super) size: f64,
     pub(super) bold: bool,
@@ -722,6 +728,7 @@ impl Carry {
             shape: Rc::default(),
             fill: Vec::new(),
             font: None,
+            font_id: None,
             face: None,
             size: 0.0,
             char_spacing: 0.0,
@@ -754,7 +761,33 @@ impl Carry {
 
 /// A font resource's metrics, fallback face and vertical advance (see [`Ts`]), read once per page.
 /// The advance is an error message when the font's writing mode can't be read.
-type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>);
+type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>, FontId);
+
+/// Which font a run is drawn in: its indirect object, or, for a font dictionary written inline, a
+/// hash of that dictionary as written, so every read of the page, and every scope that uses the
+/// same dictionary (a form that inherits the page's resources), gives it the same identity. Two scopes can each have an `/F1` with
+/// the same `/BaseFont` and different programs, so the resource name and `/BaseFont` don't tell
+/// fonts apart (#2509).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FontId {
+    Object(pdfcraft_cos::ObjRef),
+    Inline(u64),
+}
+
+impl FontId {
+    /// The identity of an inline font dictionary (or of a missing one, `None`).
+    fn inline(dict: Option<&Object>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut written = Vec::new();
+        if let Some(dict) = dict {
+            pdfcraft_cos::serialize(dict, &mut written);
+        }
+        // A fixed-key hasher: the same bytes give the same identity on every read.
+        let mut hasher = std::hash::DefaultHasher::new();
+        written.hash(&mut hasher);
+        FontId::Inline(hasher.finish())
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -772,7 +805,9 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
-    actual_text: Vec<Option<(usize, usize, String)>>,
+    // Where each `/ActualText` span starts in the shown runs and the operators, its text, and
+    // whether an edit marked its font as drawn in visual order.
+    actual_text: Vec<Option<(usize, usize, String, bool)>>,
 }
 
 impl MarkedContent {
@@ -795,19 +830,36 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
-        self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        let marked = list.as_ref().is_some_and(|dict| matches!(dict.get(super::fallback::VISUAL_ORDER_MARK), Some(Object::Bool(true))));
+        self.actual_text.push(logical.map(|text| (shown_count, index, text, marked)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, logical))) = self.actual_text.pop() {
+        if let Some(Some((start, open, logical, marked))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
+            // Glyphs drawn exactly as the visual order of their Indic `/ActualText` show their
+            // font is drawn in visual order, so an edit writes it that way again (#2509), and so
+            // does an earlier edit's mark. Only a span drawn in one font says which font that is.
+            let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
+            let one_font = tail
+                .windows(2)
+                .all(|pair| pair[0].font_id == pair[1].font_id && pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
+            let shows_order = || {
+                let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
+                drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && logical != drawn && crate::indic::to_visual(&logical) == drawn
+            };
+            let indic_visual = one_font && (marked || shows_order());
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
+                        // A nested span's visual order belongs to its own font only.
+                        if item.font_id == first.font_id && item.font == first.font && item.base_font == first.base_font {
+                            first.visual_order |= item.visual_order;
+                        }
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
                         first.extra_ops.push(item.op);
                         first.extra_ops.extend(item.extra_ops);
@@ -820,11 +872,13 @@ impl MarkedContent {
                         first.frame = union(first.frame, item.frame);
                         first.ink.extend(item.ink);
                     }
+                    first.ink_at.clear();
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
                     first.logical_order = logical.chars().any(crate::bidi::is_rtl);
                     first.actual_text = true;
+                    first.visual_order |= indic_visual;
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];
@@ -899,6 +953,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // Where each word's glyphs start and end along the run (text space), and whether
     // the next glyph continues the last word.
     let mut words: Vec<(f64, f64)> = Vec::new();
+    let mut ink_at: Vec<usize> = Vec::new();
     let mut in_word = false;
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
@@ -937,6 +992,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
+                    let at = text.len();
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -956,7 +1012,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                             let (lo, hi) = (y_text.min(ink_end), y_text.max(ink_end));
                             match words.last_mut() {
                                 Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                                _ => words.push((lo, hi)),
+                                _ => {
+                                    words.push((lo, hi));
+                                    ink_at.push(at);
+                                }
                             }
                         }
                         in_word = !blank;
@@ -970,7 +1029,10 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         let (lo, hi) = (x_text.min(ink_end), x_text.max(ink_end));
                         match words.last_mut() {
                             Some(word) if in_word => *word = (word.0.min(lo), word.1.max(hi)),
-                            _ => words.push((lo, hi)),
+                            _ => {
+                                words.push((lo, hi));
+                                ink_at.push(at);
+                            }
                         }
                     }
                     in_word = !blank;
@@ -1064,6 +1126,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         rect,
         frame,
         ink,
+        ink_at,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,
@@ -1071,6 +1134,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         bt,
         font: name,
         base_font: m.base_font.clone(),
+        font_id: ts.font_id.clone(),
         face: ts.face.clone(),
         size: if size_user > 0.0 { size_user } else { ts.size },
         bold: m.bold,
@@ -1264,7 +1328,7 @@ pub(super) fn interpret(
             b"Tf" => {
                 ts.size = op.num(1).unwrap_or(ts.size);
                 if let Some(name) = op.name(0) {
-                    let (m, face, vertical) = cache.entry(name.to_vec()).or_insert_with(|| {
+                    let (m, face, vertical, id) = cache.entry(name.to_vec()).or_insert_with(|| {
                         // Names that refer to one font object share what was built for it: a
                         // thousand aliases of one font are one set of metrics, not a thousand.
                         let font = fonts_res.get(name).and_then(Object::as_ref);
@@ -1277,13 +1341,15 @@ pub(super) fn interpret(
                         let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
                         let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
                         let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        let built: CachedFont = (Rc::new(metrics), face, vertical);
+                        let id = font.map_or_else(|| FontId::inline(fonts_res.get(name)), FontId::Object);
+                        let built: CachedFont = (Rc::new(metrics), face, vertical, id);
                         if let Some(r) = font {
                             by_font.insert(r, built.clone());
                         }
                         built
                     });
                     ts.font = Some((name.to_vec(), m.clone()));
+                    ts.font_id = Some(id.clone());
                     ts.face = face.clone();
                     // Which way the glyphs advance is unknown (§9.7.4.3): list the font's text as
                     // horizontal and record why, so editing its lines is refused (not the page).
