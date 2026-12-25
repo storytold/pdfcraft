@@ -610,11 +610,16 @@ mod review13_ui_tests {
             app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT + 1);
             app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
             let ctx = egui::Context::default();
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while app.script_pending.is_some() && Instant::now() < deadline {
-                app.poll_script_dialog(&ctx);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // Wait for the real worker, then deliver its event to a single UI pass. The test
+            // covers completion routing; worker scheduling must not trigger the UI's timeout.
+            let pending = app.script_pending.as_mut().expect("script started");
+            let event = pending.run.receiver.recv_timeout(Duration::from_secs(60)).expect("script worker completed");
+            assert!(matches!(event, InteractiveEvent::Complete(_)), "this script has no prompts");
+            let (send, receive) = std::sync::mpsc::channel();
+            send.send(event).expect("completion queued");
+            pending.run.receiver = receive;
+            pending.started = Instant::now();
+            app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());
             assert_eq!(
                 app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(),

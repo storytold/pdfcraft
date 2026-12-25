@@ -84,6 +84,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "page_render" => return self.page_render(&a),
+            "doc_compare_overlay" => return self.doc_compare_overlay(&a),
             "model_render" => return self.model_render(&a),
             "comment_image_preview" => return self.comment_image_preview(&a),
             "text_extract" => self.text_extract(&a)?,
@@ -364,13 +365,20 @@ impl Automation {
                 let id = self.doc(&a)?.id;
                 let before = self.doc(&a)?.bytes.len();
                 let path = self.resolve(a.str("path")?, true)?;
-                let (bytes, merged, images_refused) = self.session.reduced_bytes(id).map_err(failed)?;
-                // As in the app, a copy that isn't smaller is not written (#490).
+                use pdfcraft_engine::optimize::ReduceQuality;
+                let quality = match a.opt_str("quality")? {
+                    None => ReduceQuality::default(),
+                    Some(name) => ReduceQuality::from_name(name)
+                        .ok_or_else(|| ToolError::InvalidArgs(format!("unknown reduce quality {name:?} (screen, print)")))?,
+                };
+                let (bytes, report, check) = self.session.optimized_candidate(id, &quality.settings(), &[]).map_err(failed)?;
+                // As in the app, only check copies that would be written (#490).
                 let written = bytes.len() < before;
                 if written {
+                    check.check(&bytes, pdfcraft_engine::CopyOf::Reduce).map_err(failed)?;
                     write_atomic(&path, &bytes)?;
                 }
-                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": merged, "images_refused": images_refused })
+                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": report.merged, "images_refused": report.optimize.images_refused })
             }
             "doc_optimize" => self.doc_optimize(&a)?,
             "doc_initial_view" => self.doc_initial_view(&a)?,

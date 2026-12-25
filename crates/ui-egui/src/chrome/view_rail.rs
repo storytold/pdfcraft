@@ -6,8 +6,9 @@ use craft::behavior::{DockSide, IconId};
 use craft::pages::PageDisplay;
 use craft::theme::TypeRole;
 use craft::ui::buttons::{IconButton, ToggleButton};
-use craft::ui::contract::{Bind, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Gap, PopupKind, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::{env::Env, focus};
 use craft::ui::text::{TextField, ZoomField, ZoomScale};
@@ -17,9 +18,12 @@ use crate::PdfCraftApp;
 
 /// Shows the rail's view cluster in its column; nothing without an active document or a current page to view, and
 /// nothing while the controls sit in the bar above the document (#5240).
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui, max_height: f32) {
     if !app.rail_controls_top {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui, false));
+        // Keep the full width for the page and zoom fields when the controls overflow.
+        Stack::new().gap(Gap::None).fill_width().room_height(max_height).scroll(Scroll::vertical().overlay()).show(ui, |ui, _| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui, false));
+        });
     }
 }
 

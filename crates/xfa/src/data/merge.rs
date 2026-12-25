@@ -446,8 +446,32 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
 pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
+    merge_all_within(text, within, ops, warnings, removed, MAX_MERGE_WORK)
+}
+
+/// Bytes of packet all the merges of one [`merge_all`] may read in all: each op parses and copies
+/// the whole packet, so many ops over a large one cost their number times its size.
+const MAX_MERGE_WORK: usize = 1 << 30;
+
+fn merge_all_within(
+    text: &str,
+    within: Within,
+    ops: &[Op],
+    warnings: &mut Vec<String>,
+    removed: &mut Vec<DataPath>,
+    mut work: usize,
+) -> Option<String> {
     let mut current: Option<String> = None;
     for op in ops {
+        let size = current.as_deref().unwrap_or(text).len();
+        match work.checked_sub(size) {
+            Some(left) => work = left,
+            None => {
+                // What merged so far stays, as for a merge that fails; the rest is not tried.
+                warnings.push("Some XFA data changes were not written: the datasets are too large for this many edits".into());
+                break;
+            }
+        }
         match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
             Merged::Changed(t) => {
                 if let Op::Remove(path) = *op {
@@ -477,4 +501,31 @@ pub(super) fn readable(text: &str, within: Within, warnings: &mut Vec<String>) -
         warnings.push("The XFA data would not be well-formed XML after this change; it was not written".into());
     }
     ok
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    /// Each op reads the whole packet, so the ops of one call are bounded by the bytes they read in
+    /// all: past it the earlier ones stay applied and a warning says the rest were not written.
+    #[test]
+    fn many_ops_over_a_packet_stop_at_the_work_budget() {
+        let text = fresh_datasets("<a>1</a><b>2</b><c>3</c>");
+        let text = text.as_str();
+        let paths: Vec<DataPath> = ["a", "b", "c"].iter().map(|n| vec![((*n).to_string(), 0)]).collect();
+        let ops: Vec<Op> = paths.iter().map(Op::Remove).collect();
+        let (mut warnings, mut removed) = (Vec::new(), Vec::new());
+        let all = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 10 * text.len());
+        assert_eq!(removed.len(), 3, "{warnings:?}");
+        assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
+        let (mut warnings, mut removed) = (Vec::new(), Vec::new());
+        let cut = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
+        assert_eq!(removed.len(), 2, "the first two removals stay applied: {warnings:?}");
+        assert!(
+            cut.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),
+            "the packet keeps what the last op would have removed"
+        );
+        assert!(warnings.iter().any(|w| w.contains("too large for this many edits")), "{warnings:?}");
+    }
 }

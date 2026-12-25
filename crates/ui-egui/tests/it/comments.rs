@@ -2489,6 +2489,17 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
     assert_eq!(note(&h), None, "the editor closes on redo");
     assert_eq!(edit_fields(&h), 0, "no draft is left to save over C");
     assert_eq!(h.query_all_by_label("Cancel").count(), 0, "the inline edit controls closed");
+
+    // Deleting a reply after the edited one moves nothing under the editor, so the draft stays.
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    draft_reply(&mut h, "Reply B", "B's draft");
+    reply_options(&h, "Reply C").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["The comment", "Reply B"]);
+    assert_eq!(note(&h).as_deref(), Some("B's draft"), "the draft on the earlier reply is kept");
 }
 
 // Contributor-original PDF. Page 1: an unnamed comment with a reply and a reply to that reply,

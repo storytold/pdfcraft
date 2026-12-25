@@ -1283,6 +1283,11 @@ pub(crate) fn shown_under_redactions(
                 None => {
                     let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
                     let fine = (4.0 / dx.min(dy)).clamp(2.0, 400.0).min(4000.0 / dx.max(dy));
+                    // The renderer draws a tile at 0.01 pixel a point or more: one asked for finer (a
+                    // part over 400,000 points long) would be drawn at another scale than it is read at.
+                    if fine < 0.01 {
+                        return Err(RedactError::Unreadable(pi + 1).into());
+                    }
                     let corner = |v: f32| (v * fine).floor() as u32;
                     let length = |v: f32| ((v * fine).ceil() as u32).saturating_add(2);
                     let tile = pdfcraft_render::Tile { x: corner(lo[0]), y: corner(lo[1]), w: length(dx), h: length(dy) };
