@@ -1,5 +1,7 @@
-//! Agents in the open window: while the ArtCraft Launcher's *Settings › AI agents* switch names
-//! PdfCraft, the window serves its control channel to agents on loopback.
+//! Agents in the open window: while the person lets agents use PdfCraft, the window serves its
+//! control channel to agents on loopback. Without the suite's `AI-MCP` flag that is PdfCraft's own
+//! consent in Preferences › AI Integrations ([`AgentPrefs::connect_agents`]); with the flag, the
+//! ArtCraft Launcher's *Settings › AI agents* switch.
 //!
 //! The switch, the control server, its token and the connection file `pdfcraft-cli mcp` finds the
 //! window by are the framework's (`craft::automation::agents::AgentSwitch` and `AgentLink`).
@@ -20,7 +22,7 @@ use serde_json::{Value, json};
 use crate::PdfCraftApp;
 use crate::agent_scope::{self, Guard};
 
-pub use crate::agent_settings::{SETTINGS_FILE, read_settings};
+pub use crate::agent_settings::{AgentPrefs, CONNECT_AGENTS, SETTINGS_FILE, read_prefs, read_settings};
 
 /// The id the ArtCraft Launcher's app list names PdfCraft by (its catalog id).
 pub const LAUNCHER_APP_ID: &str = "pdfcraft";
@@ -32,15 +34,25 @@ pub const PAGE: &str = "integrations";
 pub const PAGE_TITLE: &str = "AI Integrations";
 
 /// Saves the agent settings where `pdfcraft-cli mcp` reads them; `Err` says why it couldn't.
-pub type SaveFn = Box<dyn Fn(&AgentSettings) -> Result<(), String>>;
+pub type SaveFn = Box<dyn Fn(&AgentPrefs) -> Result<(), String>>;
 /// What agents may open and save with these folders; `Err` says why a folder can't be used.
 pub type GuardFn = Box<dyn Fn(&AgentFolders) -> Result<Guard, String>>;
 
-/// Saves `settings` in `dir` (created when missing), replacing the file in one step, so a
+/// The saved form of `prefs` ([`SETTINGS_FILE`]): the framework's settings, flat, and
+/// [`CONNECT_AGENTS`].
+pub fn prefs_json(prefs: &AgentPrefs) -> Value {
+    let mut saved = serde_json::to_value(&prefs.settings).unwrap_or_else(|_| Value::Object(Default::default()));
+    if let Value::Object(map) = &mut saved {
+        map.insert(CONNECT_AGENTS.into(), Value::Bool(prefs.connect_agents));
+    }
+    saved
+}
+
+/// Saves `prefs` in `dir` (created when missing), replacing the file in one step, so a
 /// `pdfcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
-pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<()> {
+pub fn write_settings(dir: &Path, prefs: &AgentPrefs) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let text = serde_json::to_vec_pretty(&prefs_json(prefs)).map_err(std::io::Error::other)?;
     let partial = dir.join(format!("{SETTINGS_FILE}.{}.tmp", std::process::id()));
     std::fs::write(&partial, text)?;
     std::fs::rename(&partial, dir.join(SETTINGS_FILE)).inspect_err(|_| {
@@ -56,6 +68,8 @@ pub struct Agents {
     launch: AgentLinkStatus,
     switch: AgentSwitch,
     settings: AgentSettings,
+    /// PdfCraft's own consent, which decides without the `AI-MCP` flag ([`AgentPrefs::connect_agents`]).
+    connect_agents: bool,
     save: SaveFn,
     guard_for: GuardFn,
     default_folder: Option<PathBuf>,
@@ -66,12 +80,14 @@ impl Agents {
     /// `app` (the version string) in the connection file, following `switch` with the saved
     /// `settings`; `save` stores the settings when the person changes them, `guard_for` turns the
     /// agent folders into the check every file an agent's request opens or saves goes through.
-    pub fn new(settings_dir: PathBuf, app: String, switch: AgentSwitch, settings: AgentSettings, save: SaveFn, guard_for: GuardFn) -> Self {
+    pub fn new(settings_dir: PathBuf, app: String, switch: AgentSwitch, settings: impl Into<AgentPrefs>, save: SaveFn, guard_for: GuardFn) -> Self {
+        let AgentPrefs { settings, connect_agents } = settings.into();
         Self {
             link: Some(AgentLink::new(Some(settings_dir), app)),
             launch: AgentLinkStatus::default(),
             switch,
             settings,
+            connect_agents,
             save,
             guard_for,
             default_folder: craft::control::agents::default_folder(APP_NAME),
@@ -108,42 +124,53 @@ impl Agents {
         self.switch.mcp_flag()
     }
 
-    /// Whether the launcher's switch lets agents use PdfCraft now.
+    /// Whether agents may use the open window now: with the suite's `AI-MCP` flag the launcher's
+    /// switch, without it PdfCraft's own consent ([`AgentPrefs::connect_agents`]).
     pub fn allowed(&self) -> bool {
-        // PdfCraft had no agent consent of its own before the switch.
-        self.switch.allows(false)
+        self.switch.allows(self.connect_agents)
+    }
+
+    /// The saved agent settings with PdfCraft's own consent.
+    pub fn prefs(&self) -> AgentPrefs {
+        AgentPrefs { settings: self.settings.clone(), connect_agents: self.connect_agents }
     }
 }
 
 impl PdfCraftApp {
-    /// Lets agents into this window while the ArtCraft Launcher's switch names PdfCraft
-    /// ([`crate::agents`]): their requests, the input they queue and the files the window opens
+    /// Lets agents into this window while the person lets them use PdfCraft ([`crate::agents`]):
+    /// their requests, the input they queue and the files the window opens
     /// and saves for them stay inside the agent folders.
     pub fn with_agents(&mut self, agents: Agents) {
         self.agents = Some(Box::new(agents));
     }
 
-    /// Saves `settings` as the agent settings; the link applies them on the next pass. Refused
-    /// while an agent's request or its input is handled: widening the agent folders is the
-    /// person's choice.
-    pub(crate) fn set_agent_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
+    /// Saves `prefs` as the agent settings; the link applies them on the next pass. Only the
+    /// person's own Preferences change them: refused while an agent's request or its input is
+    /// handled, so an agent can't grant or keep its own consent (`connectAgents`, Allow Agent
+    /// Control, Control Port) or widen its folders, and refused all run long in a window started
+    /// with `--control`, whose requests and input a script sends.
+    pub(crate) fn set_agent_settings(&mut self, prefs: AgentPrefs) -> Result<(), String> {
         let Some(agents) = self.agents.as_mut() else { return Err("this window lets no agents in".into()) };
         if agent_scope::confined() {
             return Err(format!("agents can't change the agent settings: the person sets them in Preferences › {PAGE_TITLE}"));
         }
-        if settings.control_port > u32::from(u16::MAX) {
-            return Err(format!("the control port must be 0 to {}, not {}", u16::MAX, settings.control_port));
+        if agents.link.is_none() {
+            return Err("the agent settings can't be changed while PdfCraft runs with --control; change them in a run without it".into());
         }
-        (agents.save)(&settings)?;
-        agents.settings = settings;
+        if prefs.settings.control_port > u32::from(u16::MAX) {
+            return Err(format!("the control port must be 0 to {}, not {}", u16::MAX, prefs.settings.control_port));
+        }
+        (agents.save)(&prefs)?;
+        agents.settings = prefs.settings;
+        agents.connect_agents = prefs.connect_agents;
         Ok(())
     }
 
     /// What Preferences' Agents page needs: the saved settings, the link's status and the suite's
     /// `AI-MCP` flag; `None` when the window lets no agents in.
-    pub(crate) fn agents_page_state(&self) -> Option<(AgentSettings, AgentLinkStatus, bool)> {
+    pub(crate) fn agents_page_state(&self) -> Option<(AgentPrefs, AgentLinkStatus, bool)> {
         let agents = self.agents.as_ref()?;
-        Some((agents.settings().clone(), agents.status().clone(), agents.mcp_flag()))
+        Some((agents.prefs(), agents.status().clone(), agents.mcp_flag()))
     }
 
     /// `ui.state`'s `agents`: the link's status, the launcher's switch and the flag.
@@ -225,4 +252,64 @@ pub(crate) fn bound_request(app: &PdfCraftApp, params: &Value) -> Result<(String
         );
     }
     Ok((method.to_owned(), params.get("params").cloned().unwrap_or_else(|| json!({}))))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use craft::automation::agents::AgentSwitch;
+    use craft::host::{AppInfo, Host, Wake};
+    use craft::platform::open::FileIntake;
+    use craft::platform::watch::FileWatch;
+
+    use super::*;
+
+    /// An app whose agent settings live in `dir`, PdfCraft's own consent off, without the flag.
+    fn app(dir: &Path) -> PdfCraftApp {
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).build();
+        let services = crate::AppServices::new(
+            Wake::none(),
+            craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
+            None,
+            None,
+            FileIntake::new(Wake::none()).0,
+            FileWatch::new(Wake::none()).inline(),
+        );
+        let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        let save_dir = dir.to_path_buf();
+        let save: SaveFn = Box::new(move |prefs| write_settings(&save_dir, prefs).map_err(|e| e.to_string()));
+        let guard_for: GuardFn = Box::new(|_| Ok(agent_scope::deny_all()));
+        let agents = Agents::new(dir.to_path_buf(), "PdfCraft test".into(), AgentSwitch::fixed(false, false), read_prefs(dir), save, guard_for);
+        app.with_agents(agents);
+        app
+    }
+
+    fn consent(app: &PdfCraftApp, dir: &Path) -> (bool, bool) {
+        (app.agents_page_state().unwrap().0.connect_agents, read_prefs(dir).connect_agents)
+    }
+
+    // An agent can't grant itself consent: a change made while an agent's request or its input is
+    // handled (the agent folders in force) is refused and leaves the saved setting as it was;
+    // the person's own Preferences change it.
+    #[test]
+    fn only_the_person_can_turn_on_connect_agents() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-agents-consent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app(&dir);
+        let mut on = app.agents_page_state().unwrap().0;
+        on.connect_agents = true;
+        on.settings.control_port = 7878;
+        let before = consent(&app, &dir);
+        let refused = agent_scope::confine(Some(&agent_scope::deny_all()), || app.set_agent_settings(on.clone()));
+        assert!(refused.is_err(), "an agent's request may not set its own consent");
+        assert_eq!(consent(&app, &dir), before, "and nothing changed, in the window or on disk");
+        assert!(!app.agents.as_ref().unwrap().allowed(), "agents stay out");
+        app.set_agent_settings(on).unwrap();
+        assert!(app.agents.as_ref().unwrap().allowed() && consent(&app, &dir) != before, "the person's own change lets them in");
+        assert_eq!(read_prefs(&dir), app.agents.as_ref().unwrap().prefs(), "saved as the window holds it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

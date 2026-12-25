@@ -135,6 +135,7 @@ impl PdfCraftApp {
                     "tags" => Some(RightPanel::Tags),
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
+                    "properties" => Some(RightPanel::Properties),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };
@@ -429,9 +430,12 @@ impl PdfCraftApp {
                             .find(|k| k.name().trim_start_matches("PC").eq_ignore_ascii_case(&stamp[6..]))
                             .ok_or_else(|| format!("unknown stamp {stamp}"))?,
                     ),
-                    field if field.starts_with("field-") => QuickTool::Field(
-                        prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?,
-                    ),
+                    field if field.starts_with("field-") => {
+                        let tool =
+                            prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?;
+                        self.settle_for_field_tool(self.active);
+                        QuickTool::Field(tool)
+                    }
                     fill if fill.starts_with("fill-") => {
                         let tool =
                             fill_sign::FillTool::from_command(&format!("sign.fill.{}", &fill[5..])).ok_or_else(|| format!("unknown tool {fill}"))?;
@@ -469,6 +473,10 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("selection_footer_percent", _) => {
+                let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
+                self.set_selection_footer_percent(percent);
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
@@ -483,6 +491,14 @@ impl PdfCraftApp {
                     "true" => true,
                     "false" => false,
                     _ => return Err("secured-notice must be true or false".into()),
+                };
+            }
+            // `--signature-badges false`: no validation outline and mark over signed signatures.
+            ("signature-badges", _) => {
+                self.show_signature_badges = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("signature-badges must be true or false".into()),
                 };
             }
             ("system-title-bar", _) => {
@@ -632,6 +648,7 @@ impl PdfCraftApp {
                 self.cancel_dialogs(ctx);
                 // Preferences is a separate live window, not part of the dialog host.
                 self.preferences = None;
+                self.shortcuts = None;
                 self.redact_props = None;
                 self.redact_search_open = false;
                 self.hidden_draft = None;
