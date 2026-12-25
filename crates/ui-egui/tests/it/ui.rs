@@ -899,13 +899,16 @@ fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
         assert!(!notices.iter().any(|n| n.contains("The dock does not allow")), "{notices:?}");
     };
     check_notices(&h);
+    let before = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks is docked");
+    assert!(matches!(before, PanelPlace::Node(_)));
     h.state_mut().choose_right_panel(None);
     h.run_steps(3);
     assert_ne!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
     h.state_mut().choose_right_panel(Some(RightPanel::Bookmarks));
     h.run_steps(3);
     assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
-    assert!(matches!(h.state().dock.layout().place(&PanelId::Bookmarks), Some(PanelPlace::Node(_))));
+    let after = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks reopened");
+    assert_eq!(after, before);
     check_notices(&h);
 }
 
