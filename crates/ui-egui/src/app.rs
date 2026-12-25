@@ -918,11 +918,16 @@ impl PdfCraftApp {
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
         let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
+        let compare_old = self.active.and_then(|active| crate::compare_ui::side_by_side(self, active)).map(|(old, _)| old);
         for (index, view) in self.views.iter_mut().enumerate() {
             let shut = blocked || self.active != Some(index);
+            let zoom_shut = blocked || (self.active != Some(index) && compare_old != Some(index));
             view.session.objects.set_input_blocked(shut);
             if shut {
                 view.left_screen();
+            }
+            if zoom_shut {
+                view.cancel_middle_zoom();
             }
             // Edit text and Add text's drags end while their input is blocked rather than wait, to
             // land wherever the pointer is once it opens again.

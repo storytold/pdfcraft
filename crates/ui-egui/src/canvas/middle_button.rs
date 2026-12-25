@@ -138,6 +138,7 @@ impl MiddleZoomDrag {
     pub(crate) fn handle_input(&mut self, ctx: &Context, rect: Rect, unobstructed: bool, invert: bool, view: &mut PageViewState) {
         let mut released = false;
         let mut cancelled = false;
+        let mut started_this_pass = false;
         let mut latest_pos: Option<Pos2> = None;
 
         ctx.input_mut(|i| {
@@ -146,7 +147,6 @@ impl MiddleZoomDrag {
                 return;
             }
 
-            let mut started_this_pass = false;
             let mut held_pos: Option<Pos2> = None;
 
             i.events.retain(|event| match event {
@@ -194,6 +194,7 @@ impl MiddleZoomDrag {
         if !cancelled
             && !released
             && self.active.is_some()
+            && !started_this_pass
             && craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take_exact(&craft::behavior::Intent::Cancel))
         {
             cancelled = true;

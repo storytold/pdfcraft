@@ -602,6 +602,10 @@ impl DocView {
     /// production's scroll did when the active view changed.
     pub(crate) fn left_screen(&mut self) {
         self.middle_scrolling = false;
+    }
+
+    /// Clear any active middle-button drag-to-zoom gesture when its view is hidden or blocked.
+    pub(crate) fn cancel_middle_zoom(&mut self) {
         self.middle_zoom.cancel();
     }
 
