@@ -763,7 +763,7 @@ impl PdfCraftApp {
         let Some(d) = self.session.get(doc) else { return };
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
         let Ok(bytes) = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att) else { return };
-        if pdfcraft_engine::source_kind(&att.name, &bytes) != Some(pdfcraft_engine::SourceKind::Pdf) {
+        if !looks_like_pdf(&bytes) {
             return;
         }
         if let Err(e) = self.open_attachment_tab(ctx, doc, &safe_file_name(&att.name, "attachment"), bytes) {

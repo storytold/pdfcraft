@@ -19,7 +19,7 @@ pub(crate) enum Input {
 
 pub(crate) enum ResultKind {
     Conversion(Arc<Vec<u8>>),
-    /// An Office document LibreOffice converted here, off the frame thread, or why it couldn't.
+    /// An Office document LibreOffice converted here, or a comic, off the frame thread, or why not.
     Converted(Result<Arc<Vec<u8>>, String>),
     Prepared {
         bytes: Arc<Vec<u8>>,
@@ -85,7 +85,9 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     if cancel.is_cancelled() {
         return ResultKind::Failed("the open was cancelled".into());
     }
-    match pdfcraft_engine::source_kind(&job.name, &bytes) {
+    // Only a PDF asks for a password, so a retry with one is never a file to convert.
+    let kind = if job.password.is_some() { Some(SourceKind::Pdf) } else { pdfcraft_engine::source_kind(&job.name, &bytes) };
+    match kind {
         Some(SourceKind::Image | SourceKind::Text) => return ResultKind::Conversion(bytes),
         // A comic can hold hundreds of megabytes of pages: it is unpacked and written here too.
         Some(SourceKind::Comic) => return ResultKind::Converted(pdfcraft_engine::comic_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),

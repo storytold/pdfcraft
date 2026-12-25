@@ -765,6 +765,26 @@ fn file_open_converts_a_comic_on_the_worker() {
     assert!(doc.path.is_none(), "the PDF is new and unsaved, not the .cbr on disk");
 }
 
+/// A PDF may start with other bytes, here a ZIP's. The password it asked for goes to it, however
+/// its name and first bytes look.
+#[test]
+fn a_retry_with_a_password_is_never_converted() {
+    let bytes = Arc::new([b"PK\x03\x04".to_vec(), encrypted_fixture()].concat());
+    let open = |password: Option<&str>| {
+        let job = super::Job {
+            context: pdfcraft_engine::Session::new().open_context(),
+            name: "secret.cbz".into(),
+            path: None,
+            password: password.map(|p| zeroize::Zeroizing::new(p.to_string())),
+            input: super::Input::Bytes(bytes.clone()),
+            named: None,
+        };
+        super::run(job, &craft::host::queue::Cancel::new())
+    };
+    assert!(matches!(open(None), super::ResultKind::Converted(Err(_))), "by itself it is taken for a damaged comic");
+    assert!(matches!(open(Some("tool-password")), super::ResultKind::Prepared { result, .. } if result.is_ok()));
+}
+
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {
