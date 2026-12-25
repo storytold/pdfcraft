@@ -1,0 +1,21 @@
+[package]
+name = "pdfcraft-region"
+description = "Save an area of a page as a new one-page PDF with everything outside the area removed from the file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-annot = { workspace = true }
+pdfcraft-cos = { workspace = true }
+pdfcraft-edit = { workspace = true }
+pdfcraft-model = { workspace = true }
+pdfcraft-organize = { workspace = true }
+pdfcraft-redact = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pdfcraft-testkit = { workspace = true }

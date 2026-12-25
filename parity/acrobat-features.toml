@@ -7476,6 +7476,18 @@ evidence = ["crates/engine/src/export.rs::image_number_is_padded_to_the_image_co
 notes = "each image once (page resources and nested forms), up to what one export may decode and hold of files (2 GiB or twice the document), images past that left out with the reason; JPEG unchanged unless it has transparency, others PNG (gray/RGB/CMYK/ICC/Indexed, 1–16 bpc, stencil masks); transparency as PNG alpha: /SMask (scaled to the image size, /Matte un-blended), stencil /Mask and colour-key /Mask, JPEG images included (#645); JPX masks are left out (image exported opaque); JPX images and separations reported as skipped; minimum size filter. Files are named <name>_Page_<n>_Image_<k>, n and k zero-padded to the page and image counts' digits so they sort in order (#2208); the naming options #2208 also asks for (a custom pattern, original image names) are not offered. Lossless images apply per-component Decode; Indexed values round and clip before palette lookup. Missing, null or malformed Decode arrays keep the default mapping. Soft-mask Decode intervals preserve opacity before resizing, including indirect arrays and endpoints. Still limited: 16-bit samples use high bytes; general JPEG image Decode, ICC transforms, and calibrated colors remain unsupported. CCITT fax images (Group 3 and 4, with their /DecodeParms, behind other filters too) export as their picture, masks included; byte-aligned Group 3 is read by the end-of-line codes when the data starts with one and on bytes otherwise, and one cut short is reported. Still limited: byte-aligned Group 3 with codes but none before the first row (not as T.4 sends them) is reported, or at /K 0 may export wrong. JBIG2 images (with the /JBIG2Globals of their own /DecodeParms entry, within 32 MiB, behind other filters too) export as their picture, masks included; the JBIG2 page has to be the image's size (the renderer draws the whole page into the image)."
 
 [[feature]]
+id = "create.save-area-pdf"
+title = "Save a selected area of a page as a one-page PDF"
+area = "J"
+tier = "P2"
+milestone = "M10"
+status = "shipped"
+commands = []
+tools = ["doc_export_area_pdf"]
+evidence = ["crates/region/src/tests.rs::outside_content_is_gone_from_the_saved_file_and_inside_stays", "crates/region/src/tests.rs::content_too_far_away_to_cut_is_refused_not_kept", "crates/automation/tests/it/area_pdf.rs::the_saved_area_holds_no_text_or_image_data_from_outside_it", "crates/automation/tests/it/area_pdf.rs::the_area_draws_as_it_did_on_the_page_and_the_source_is_unchanged"]
+notes = "headless only for now (no menu item yet); keeps vectors and text, cuts glyphs, paths and image pixels at the edge by redaction and proves nothing outside survives, drops metadata, attachments, links, outlines and other pages; refuses when content lies beyond about 8.5 million units from the page or the document forbids extraction; invisible text inside the area stays; unused layers are dropped by scanning the page content, which is a heuristic"
+
+[[feature]]
 id = "create.export-html"
 title = "Export to HTML"
 area = "J"
