@@ -44,7 +44,7 @@ published (`gh workflow run release.yml --ref <branch>`).
 
 | Platform | Artifacts | Built on |
 |---|---|---|
-| macOS 11+ (universal: Apple silicon + Intel) | `pdfcraft-<v>-macos-universal.dmg`, `pdfcraft-cli-<v>-macos-universal.zip` | `macos-15` (each architecture on its own runner, then packaged) |
+| macOS 11+ (Apple silicon, Intel, and universal) | `pdfcraft-<v>-macos-<arch>.dmg`, `pdfcraft-cli-<v>-macos-<arch>.zip` | `macos-15` (each architecture on its own runner, then packaged) |
 | Windows 10+ x64 | `pdfcraft-<v>-windows-x64.msi`, `pdfcraft-<v>-windows-x64-portable.zip` | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `pdfcraft-<v>-windows-x86.msi`, `pdfcraft-<v>-windows-x86-portable.zip` | `windows-latest` |
 | Windows 11 on ARM64 | `pdfcraft-<v>-windows-arm64.msi`, `pdfcraft-<v>-windows-arm64-portable.zip` | `windows-latest` (cross-compiled) |
@@ -55,6 +55,8 @@ published (`gh workflow run release.yml --ref <branch>`).
 | Flatpak aarch64 | `pdfcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04-arm` (repackages the Linux tarball) |
 | FreeBSD 15.1+ x86_64 | `pdfcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD VM on `ubuntu-latest` |
 | Web | `pdfcraft-web-<v>.zip` (a static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 The ARM64 Windows build is cross-compiled on the x64 runner, so signing and WiX work as for the
 other Windows builds; `.github/workflows/windows-arm64.yml` installs and runs it on ARM64 hardware.
@@ -198,6 +200,15 @@ install), a **.deb** and an **.rpm** (built with [nfpm](https://nfpm.goreleaser.
 `nfpm.yaml`; they integrate with the menu, MIME and icon caches), a **.tar.gz**, and a CLI-only
 **`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the licences and
 README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
+
+The tree also carries the file managers' own entries that add "Combine files in PdfCraft" to the right-click menu of
+selected PDFs and pictures (#585): a KDE service menu for Dolphin (`kio-servicemenus/`, `usr/share/kio/servicemenus/`),
+a Nemo action (`nemo-actions/`, `usr/share/nemo/actions/`) and a libfm action for PCManFM (`file-manager-actions/`,
+`usr/share/file-manager/actions/`), each running `pdfcraft --combine %F`. The `.desktop` file's `Combine` action is only a
+launcher quicklist entry (it has no selection). GNOME Files has no declarative menu format: `nautilus-scripts/` holds a
+script the .deb and .rpm put in `usr/share/pdfcraft/nautilus-scripts/`, to copy to `~/.local/share/nautilus/scripts/`.
+The .deb and .rpm install all of these; the Nightly .deb and .rpm leave them out, since Nightly installs no `pdfcraft` command and the stable package owns those paths. The AppImage and the .tar.gz carry the files but do not install them (copy them
+to the file manager's user folder by hand, for example `~/.local/share/kio/servicemenus/`), and the Flatpak exports none.
 
 The binaries are built on Ubuntu 22.04, the oldest GitHub-hosted image, so they need only
 **glibc ≥ 2.35**: Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10. Windowing (X11, Wayland,

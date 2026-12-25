@@ -16,11 +16,14 @@ pub struct JsConsole {
     pub log: Vec<String>,
 }
 
-/// One queued form-script failure, with the document label captured at enqueue time.
+/// One queued script failure, with the document label captured at enqueue time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptFailure {
     pub error: String,
     document: String,
+    /// The document has a form. Without one the script was a link's or the document's own, so the notice doesn't
+    /// speak of a form (#10302).
+    form: bool,
 }
 
 /// Most form script messages that wait for a notice; past it, more are left out and counted, and
@@ -31,12 +34,15 @@ const MAX_WAITING_MESSAGES: usize = 100;
 /// Most characters of a script's error the failure notice quotes; the console keeps it whole.
 const MAX_FAILURE_CHARS: usize = 120;
 
-/// The notice that a form script failed, quoting `error` (already clipped) when it says anything.
-pub(crate) fn failure_notice(error: &str) -> String {
-    if error.is_empty() {
-        return tl!("A script in this form failed.").to_string();
+/// The notice that a script failed, quoting `error` (already clipped) when it says anything: a script "in this form"
+/// when the document has a `form`, else "in this document".
+pub(crate) fn failure_notice(error: &str, form: bool) -> String {
+    match (form, error.is_empty()) {
+        (true, true) => tl!("A script in this form failed.").to_string(),
+        (true, false) => crate::i18n::fmt(tl!("A script in this form failed: {error}"), &[("error", error)]),
+        (false, true) => tl!("A script in this document failed.").to_string(),
+        (false, false) => crate::i18n::fmt(tl!("A script in this document failed: {error}"), &[("error", error)]),
     }
-    crate::i18n::fmt(tl!("A script in this form failed: {error}"), &[("error", error)])
 }
 
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
@@ -146,8 +152,8 @@ impl PdfCraftApp {
             self.notify(scripts_off_notice());
         }
         // A document-level script failed or was skipped (today, one over the 256 KiB limit):
-        // say so where the user looks, not only in the JavaScript console. Field-script
-        // errors stay console-only. The console keeps the whole text; the notice names the
+        // say so where the user looks, not only in the JavaScript console. A field-script
+        // error raises its own failure notice below. The console keeps the whole text; this notice names the
         // first error, shortened. It joins the form-message queue at the front: this run may
         // also ask to submit, whose notice takes the toast, and a notice set now would be
         // replaced before it was seen.
@@ -227,7 +233,8 @@ impl PdfCraftApp {
             && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
         {
             let document = self.session.get(id).map(|d| document_name(&d.name)).unwrap_or_default();
-            self.note_script_failure(ctx, e, document);
+            let form = self.session.get(id).is_some_and(|d| !d.form.is_empty());
+            self.note_script_failure(ctx, e, document, form);
         }
     }
 
@@ -235,8 +242,8 @@ impl PdfCraftApp {
     /// console. It waits, like a script message, for the one on screen and the messages ahead of it; one waits at
     /// most, the latest action's. When a failure notice is on screen and nothing waits, this one takes its place, so
     /// failures in a row are one notice.
-    pub fn note_script_failure(&mut self, ctx: &egui::Context, error: &str, document: String) {
-        self.script_failure = Some(ScriptFailure { error: clip_error(error), document });
+    pub fn note_script_failure(&mut self, ctx: &egui::Context, error: &str, document: String, form: bool) {
+        self.script_failure = Some(ScriptFailure { error: clip_error(error), document, form });
         if let Some(ScriptShown::Failure(shown)) = self.script_shown
             && self.script_messages.is_empty()
             && self.script_messages_dropped == 0
@@ -312,7 +319,7 @@ impl PdfCraftApp {
                 if self.js_dialog == Some(crate::JsDialog::Console) {
                     return false;
                 }
-                let text = failure_notice(&failure.error);
+                let text = failure_notice(&failure.error, failure.form);
                 let text = if failure.document.is_empty() {
                     text
                 } else {
@@ -516,8 +523,8 @@ impl PdfCraftApp {
                     alerts: o.alerts,
                     console: o.console,
                     requests: o.requests,
-                    errors: o.error.into_iter().collect(),
-                    doc_errors: Vec::new(),
+                    errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
+                    doc_errors: o.doc_errors,
                 };
                 self.append_set_off_output(id, &mut out);
                 self.handle_js(ctx, id, out);
@@ -578,8 +585,8 @@ impl PdfCraftApp {
                     alerts: o.alerts,
                     console: o.console,
                     requests: o.requests,
-                    errors: o.error.into_iter().collect(),
-                    doc_errors: Vec::new(),
+                    errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
+                    doc_errors: o.doc_errors,
                 };
                 self.handle_js(ctx, id, out);
             }
@@ -649,8 +656,9 @@ mod tests {
         assert!(clipped.ends_with('…') && clipped.starts_with('é'));
         assert_eq!(clip_error(&"x".repeat(MAX_FAILURE_CHARS)), "x".repeat(MAX_FAILURE_CHARS), "at the limit nothing is cut");
         assert_eq!(clip_error(" \n "), "");
-        assert_eq!(failure_notice(""), "A script in this form failed.");
-        assert_eq!(failure_notice("TypeError: boom"), "A script in this form failed: TypeError: boom");
+        assert_eq!(failure_notice("", true), "A script in this form failed.");
+        assert_eq!(failure_notice("TypeError: boom", true), "A script in this form failed: TypeError: boom");
+        assert_eq!(failure_notice("", false), "A script in this document failed.");
     }
 }
 
@@ -695,14 +703,15 @@ mod doc_error_notice_tests {
 
     /// A document-level script that failed or was skipped (today, one over the 256 KiB
     /// limit) is queued as a notice naming the script and its error; an ordinary field-script
-    /// error stays a JavaScript console line. The console keeps the error either way, and an
-    /// empty frame queues nothing more.
+    /// error raises the failure notice instead, not a queued message. The console keeps the error either way,
+    /// and an empty frame queues nothing more.
     #[test]
-    fn a_failed_document_script_is_queued_but_a_field_error_is_not() {
+    fn a_failed_document_script_is_queued_but_a_field_error_raises_the_failure_notice() {
         let ctx = egui::Context::default();
         let (mut app, id) = app(&ctx);
         app.handle_js(&ctx, id, JsOutput { errors: vec!["TypeError: can't access property".into()], ..Default::default() });
-        assert!(app.script_messages.is_empty(), "a field-script error is console-only");
+        assert!(app.script_messages.is_empty(), "a field-script error is not a queued message");
+        assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a field-script error raises the failure notice");
         assert!(app.js_console.log.iter().any(|l| l.contains("can't access property")), "{:?}", app.js_console.log);
         let detail = "document script 1: the script is too long (270 KiB; the limit is 256 KiB)";
         app.handle_js(&ctx, id, JsOutput { errors: vec![detail.into()], doc_errors: vec![detail.into()], ..Default::default() });
@@ -752,13 +761,27 @@ mod doc_error_notice_tests {
         assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a click's failure is said");
     }
 
+    /// #10302: a script failing in a document with no form (a link's script in a plain PDF) is said to be the
+    /// document's, not a form's.
+    #[test]
+    fn a_failing_script_in_a_document_without_a_form_is_not_called_a_forms() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        assert!(app.session.get(id).is_some_and(|d| d.form.is_empty()), "the blank document has no form");
+        app.handle_js(&ctx, id, JsOutput { errors: vec!["ReferenceError: go is not defined".into()], ..Default::default() });
+        app.script_tick(&ctx);
+        let failure = app.script_failure_shown.as_ref().or(app.script_failure.as_ref()).expect("the click's failure is said");
+        let notice = failure_notice(&failure.error, failure.form);
+        assert_eq!(notice, "A script in this document failed: ReferenceError: go is not defined");
+    }
+
     /// A failure that waited while the console was opened is not posted: the console's log shows the error.
     #[test]
     fn a_waiting_failure_is_skipped_once_the_console_is_open() {
         let ctx = egui::Context::default();
         let (mut app, id) = app(&ctx);
         app.script_shown = None;
-        app.script_failure = Some(ScriptFailure { error: "boom".into(), document: String::new() });
+        app.script_failure = Some(ScriptFailure { error: "boom".into(), document: String::new(), form: true });
         app.js_dialog = Some(crate::JsDialog::Console);
         let _ = id;
         assert!(!app.next_script_message(&ctx));

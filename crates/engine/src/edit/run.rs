@@ -1,3 +1,4 @@
+use super::scale::scale_pages;
 use super::{
     AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, a11y, copy_image, decode_data_file, embed_image, fit_picture,
     image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
@@ -111,6 +112,10 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ConvertColours { settings, .. } if settings.annotations && !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Scaling moves the comments on the pages with their content.
+        Edit::ScalePages { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
         // Spots in the appearances of comments and form fields are converted too.
         Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
@@ -189,7 +194,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
-        | Edit::FlattenFillSign => {
+        | Edit::FlattenFillSign
+        // It changes the pages' content, not only which pages there are (Table 22, bit 4).
+        | Edit::ScalePages { .. } => {
             if p.modify() {
                 Ok(())
             } else {
@@ -353,6 +360,7 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_answers: xfa::XfaAnswers,
     /// The form's scripts or new data laid it out again: its pages and widgets were replaced.
     pub(crate) xfa_relaid: bool,
+    pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
     /// Pages in the document, for `xfa.layout.pageCount()`.
@@ -429,6 +437,7 @@ impl EditCtx {
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
+            xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
             pages: 0,
             highlight: false,
@@ -695,6 +704,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
+        Edit::ScalePages { pages, request } => {
+            // The marks an earlier redaction of this edit applied are in the page's old geometry;
+            // checked against the scaled page, they would miss what is under them. Fail closed.
+            if !cx.redaction_marks.is_empty() {
+                return Err(EditError::Invalid(
+                    "a batch that applies redactions can't also scale pages: the scaled pages can't be checked against the marks; the document was not changed"
+                        .into(),
+                ));
+            }
+            scale_pages(doc, pages, request.clone())?
+        }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
@@ -939,6 +959,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 time_scale: cx.xfa_time_scale,
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
+                instances_removed: &mut cx.xfa_instances_removed,
             };
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())

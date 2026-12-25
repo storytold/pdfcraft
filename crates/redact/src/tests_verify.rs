@@ -1666,3 +1666,26 @@ fn page_content(doc: &Document) -> String {
     let (_, data) = page_streams(doc, &p.dict, 0).unwrap();
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
 }
+
+/// Six thin lines wandering down a 400 x 400 one-bit image: Group 4 codes it smaller than Flate.
+#[test]
+fn a_cleared_one_bit_image_written_as_group_4_passes_the_proof() {
+    let mut data = vec![0u8; 50 * 400];
+    let mut x = 12345u32;
+    let mut pos = [30i32, 90, 150, 210, 270, 330];
+    for r in 0..400usize {
+        for p in pos.iter_mut() {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345);
+            *p = (*p + ((x >> 16) % 3) as i32 - 1).clamp(2, 390);
+            for b in *p as usize..*p as usize + 3 {
+                data[r * 50 + b / 8] |= 0x80 >> (b % 8);
+            }
+        }
+    }
+    let image = stream("/Type /XObject /Subtype /Image /Width 400 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 1", &data);
+    let spec = Spec { resources: "/XObject << /Im1 7 0 R >>", extra: vec![image], ..Spec::default() };
+    let mut doc = marked_region(b"q 100 0 0 100 100 100 cm /Im1 Do Q", spec);
+    let (r, proof) = run(&mut doc);
+    assert_eq!(r.unwrap().images_cleared, 1);
+    assert!(proof.passed(), "{}", proof.to_text());
+}

@@ -275,7 +275,7 @@ impl PdfCraftApp {
                 Some(Err(error)) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
                 None => {}
             },
-            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created) {
+            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created, false) {
                 Ok(()) => {
                     if let Some(idx) = self.active {
                         self.attach_tab_to_target_group(idx, pending.target_group);
@@ -378,6 +378,8 @@ impl PdfCraftApp {
                     after_open: None,
                     display_override: None,
                     target_group: None,
+                    #[cfg(target_arch = "wasm32")]
+                    attachment: false,
                 });
                 return Ok(());
             }
@@ -626,6 +628,7 @@ impl PdfCraftApp {
         let _ = doc;
         let before = self.views.len();
         self.open_bytes(ctx, name, None, bytes)?;
+        self.note_attachment_tab(before);
         // Opening bytes adds their tab at once (unless a password is asked for first).
         if self.views.len() <= before {
             return Ok(None);
@@ -636,6 +639,22 @@ impl PdfCraftApp {
             self.attachment_zones.insert(id, zone);
         }
         Ok(Some(id))
+    }
+
+    /// Record the tab an attachment's bytes just opened in, `before` being the number of tabs
+    /// there were; when a password is asked for first, the prompt remembers it (web only: only
+    /// an embedding page is told).
+    pub(super) fn note_attachment_tab(&mut self, before: usize) {
+        if self.views.len() <= before {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(prompt) = self.password_prompt.as_mut() {
+                prompt.attachment = true;
+            }
+            return;
+        }
+        if let Some(id) = self.views.last().map(|v| v.id) {
+            self.attachment_tabs.insert(id);
+        }
     }
 
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
@@ -851,6 +870,9 @@ impl PdfCraftApp {
             Err(e) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &p.name), ("e", &e.to_string())]),
             // A recovered encrypted document is open once its prompt is gone.
             Ok(()) if self.password_prompt.is_none() => {
+                if p.attachment {
+                    self.note_attachment_tab(before);
+                }
                 if self.views.len() > before {
                     self.attach_tab_to_target_group(self.views.len() - 1, target_group);
                 }
@@ -875,6 +897,7 @@ impl PdfCraftApp {
                     prompt.after_open = after_open;
                     prompt.display_override = p.display_override;
                     prompt.target_group = target_group;
+                    prompt.attachment = p.attachment;
                 }
             }
         }
@@ -1238,6 +1261,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }

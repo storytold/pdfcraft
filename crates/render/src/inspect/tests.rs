@@ -2395,7 +2395,8 @@ fn outline_items_carry_their_colour_and_style() {
 /// go-to's `/D` is a page of this document: a remote go-to's names a page or destination of the
 /// other file (§12.6.4.3), so `[0 /FitH 200]` there is not this file's first page. A web address,
 /// another PDF, a PDF attached to this one (GoToE, §12.6.4.4) and actions PdfCraft doesn't run
-/// are kept for the bookmark to run or report. An action without a type is still read as the go-to its `/D` suggests.
+/// are kept for the bookmark to run or report. An action without a type is still read as the go-to
+/// its `/D` suggests, unless it names a usable file (`/F`): then it is a remote go-to.
 #[test]
 fn bookmark_actions_are_read_as_links_read_them() {
     use DestView::*;
@@ -2409,6 +2410,8 @@ fn bookmark_actions_are_read_as_links_read_them() {
         ("Menu item", "/A << /S /Named /N /NextPage >>"),
         ("Script", "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
         ("No type", "/A << /D [3 0 R /Fit] >>"),
+        ("No type, other file", "/A << /F (other.pdf) /D [0 /FitH 500] >>"),
+        ("No type, no usable file", "/A << /F () /D [3 0 R /Fit] >>"),
     ];
     let n = actions.len();
     let items: Vec<String> = actions
@@ -2449,6 +2452,8 @@ fn bookmark_actions_are_read_as_links_read_them() {
             ("Menu item", None, Top, Some(LinkTarget::Other("Named".into()))),
             ("Script", None, Top, Some(LinkTarget::Other("JavaScript".into()))),
             ("No type", Some(0), Fit, None),
+            ("No type, other file", None, Top, remote(RemoteDestination::Page { page: 0, view: FitH { top: Some(500.0) } }, None)),
+            ("No type, no usable file", Some(0), Fit, None),
         ]
     );
 }

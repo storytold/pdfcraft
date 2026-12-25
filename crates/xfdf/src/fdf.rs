@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_by_name, place};
+use super::xfdf::{add_popup, apply_values, find_on_page, find_other, place};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -537,7 +537,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     // Comments: parents first, then replies (whose /IRT needs the parent's new reference).
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
-    let mut later: HashMap<ObjRef, (Option<ObjRef>, Option<String>)> = HashMap::new();
+    let mut later: HashMap<ObjRef, (ObjRef, Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
@@ -599,13 +599,16 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         if let Some(irt) = irt {
             let parent_name = fdf.resolve(&irt).as_dict().and_then(|p| text_of(&fdf, p, b"NM"));
-            later.insert(r, (irt.as_ref(), parent_name));
+            later.insert(r, (page, irt.as_ref(), parent_name));
         }
         report.comments += 1;
     }
-    for (r, (parent_obj, parent_name)) in later {
-        // The parent imported from this file, else one already in the document with its name.
-        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(|nm| find_by_name(doc, &nm)));
+    for (r, (page, parent_obj, parent_name)) in later {
+        // The parent imported from this file, else one already in the document with its name: on
+        // the reply's page first, as names repeat across pages. The reply may bear that name
+        // too, and is passed over.
+        let named = |nm: String| find_on_page(doc, page, &nm, Some(r)).or_else(|| find_other(doc, &nm, Some(r)));
+        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(named));
         if let Some(parent) = parent.filter(|p| *p != r) {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }

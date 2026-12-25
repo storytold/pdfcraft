@@ -106,11 +106,13 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
     h.query_all_by_role_and_label(egui::accesskit::Role::Button, command).next().unwrap_or_else(|| panic!("no toolbar slot named {command:?}"))
 }
 
-/// The row of the Fill & Sign slot's flyout that runs `command` (its label).
+/// The row of the Fill & Sign slot's flyout that runs `command` (its label). A row whose command
+/// carries a check state is a check item.
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 
@@ -569,6 +571,62 @@ fn the_type_box_text_matches_the_page_zoom_in_a_turned_view() {
             assert!((d - size * zoom).abs() < 0.5, "{rotate}°: drawn at {d}, the page shows it at {}", size * zoom);
         }
     }
+}
+
+/// #10940: text is typed at the size it is placed at, its border too, also on a page whose
+/// `/UserUnit` makes the page's own units larger, in an unturned and a turned view.
+#[test]
+fn text_is_typed_at_the_size_it_is_placed_at_on_a_user_unit_page() {
+    /// The line widths of the frames stroked in the last frame.
+    fn frame_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<f32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 => out.push(r.stroke.width),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+        out
+    }
+    let text = "Ada Lovelace, Countess of Lovelace, wrote this";
+    let mut wrong = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for rotate in ["0", "90"] {
+            let mut h = harness_bytes(fixture.as_bytes());
+            h.set_option("zoom", "100").unwrap();
+            h.set_option("rotate", rotate).unwrap();
+            h.state_mut().fill_text_border = 3.0;
+            h.run_steps(3);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+            let (typed, lines, editor) = (drawn_sizes(&h, text), frame_lines(&h), type_box_rect(&h));
+            let drawn = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), egui::FontId::proportional(typed[0]), egui::Color32::BLACK).size().x);
+            commit_typed_text(&mut h);
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            let a = doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
+            let props = doc.comment_props(a.page, a.index).unwrap();
+            // Lengths of the placed annotation are in the page's own units: on screen, as the page maps them.
+            let on_screen = |length: f64| at(&h, 0.0, 0.0).distance(at(&h, 0.0, length as f32));
+            let (size, line) = (on_screen(props.font_size.expect("a font size")), on_screen(props.width.expect("a border")));
+            let case = format!("UserUnit {unit}, view {rotate}°");
+            if !typed.iter().all(|d| (d - size).abs() < 0.5) {
+                wrong.push(format!("{case}: typed at {typed:?}, placed at {size}"));
+            }
+            if !lines.iter().any(|w| (w - line).abs() < 0.1) {
+                wrong.push(format!("{case}: no frame {line} wide as placed, only {lines:?}"));
+            }
+            if drawn > editor.width() {
+                wrong.push(format!("{case}: the box is {} wide around text {drawn} wide", editor.width()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "typed unlike it is placed:\n{}", wrong.join("\n"));
 }
 
 /// With a placed text selected, the toolbar shows its own border, also after Comment Properties
@@ -1143,7 +1201,9 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
     h.hover_at(h.get_by_label("Use initials").rect().center());
     h.run_steps(2);
-    h.get_by_label("Remove saved initials").click();
+    // The initials card runs past the panel's fold, and a part cut off there reports no bounds to
+    // click, so the button is pressed the way assistive tech does
+    h.get_by_label("Remove saved initials").click_accesskit();
     h.run_steps(3);
     assert_eq!(h.state().initials, None);
     h.get_by_label("Add initials").click();
@@ -2224,7 +2284,13 @@ fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32,
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
-    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point());
+    craft::ui::canvas::ViewCommands::FitOnScreen.apply(
+        &mut view,
+        &target,
+        None,
+        h.ctx.pixels_per_point(),
+        &craft::behavior::canvas::ZoomScheme::PHOTOSHOP,
+    );
     let to_screen = |p: (f32, f32)| view.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.0), f64::from(p.1)));
     let (a, b) = (to_screen(from), to_screen(to));
     h.hover_at(a);
@@ -2477,7 +2543,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     // The save after the answer doesn't ask twice in a row, but the failed one left the signature
     // unsaved: the next save asks again.
     // The refused file stays refused, so the retry is a Save As, answered with a file that writes.
-    files.queue(Picked::Paths(vec![good.clone()]));
+    files.queue(Picked::Saved { path: good.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::As), "asks again");
     h.run_steps(2);
@@ -2773,7 +2839,10 @@ fn mode_tab(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rect {
 /// Scroll the page until `what` lies across every mode bar tab.
 fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&Harness<'static, PdfCraftApp>) -> egui::Rect) {
     let page = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
-    let y = what(h).center().y - page(h).top();
+    // Where `what` is before the scroll: once it lies under the tabs the platform reports the part of it the canvas
+    // cuts off with no bounds, so its place there is its place now moved with the page.
+    let (first, first_top) = (what(h), page(h).top());
+    let y = first.center().y - first_top;
     let tabs = mode_tab(h, "Convert").center().y;
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
     h.run_steps(4);
@@ -2781,7 +2850,7 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     let fraction = f64::from((top - (tabs - y)) / page(h).height());
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
-    let under = what(h);
+    let under = first.translate(egui::vec2(0.0, page(h).top() - first_top));
     for label in ["All tools", "Edit", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");

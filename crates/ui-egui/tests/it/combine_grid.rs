@@ -240,7 +240,7 @@ fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     h.get_by_label("List view").click();
     h.run_steps(2);
     assert_eq!(h.state().combine_view, CombineView::List);
-    h.get_by_label("File name");
+    h.get_by_role_and_label(Role::ColumnHeader, "File name");
     // Kept in the settings, and read back.
     let saved = h.state().settings_snapshot();
     let mut fresh = crate::control::new_app();
