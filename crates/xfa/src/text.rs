@@ -1,9 +1,9 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
 //! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
-//! bundled here).
+//! bundled here). Thai is measured as the Thai face shapes it, as it is drawn.
 
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
-use pdfcraft_fonts::Std14;
+use pdfcraft_fonts::{Std14, shaped_text};
 
 /// The standard-14 family a typeface maps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,10 +129,12 @@ impl Face {
 
     /// Advance of `s` at this face's size: the standard-14 font it is drawn in, at that font's
     /// own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
+    /// Thai is drawn shaped from the Thai face (see `pdf.rs`), so it is measured that way.
     pub fn width(&self, s: &str) -> f64 {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
-        self.family.std14(self.bold, self.italic).text_width(s, self.size) * self.h_scale
+        let std14 = self.family.std14(self.bold, self.italic);
+        shaped_text::thai_width(s, self.size, |t, size| std14.text_width(t, size)) * self.h_scale
     }
 }
 
@@ -252,15 +254,24 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         size: f64,
         first: bool,
     }
-    let avail = (rect.w - para.margin_left - para.margin_right).max(1.0);
+    // Every paragraph's words first (the hang depends on the widest glyph), in order, so
+    // embedded fields share one text budget as they did paragraph by paragraph.
+    let mut embed_left = MAX_EMBEDDED;
+    let paragraphs: Vec<Vec<Word>> = rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left)).collect();
+    // A negative textIndent is a hanging indent: the first line starts left of the others. It
+    // never starts left of the box, so the others move in to make room, as other viewers lay
+    // such labels out; never so far that a line after the first has no room for the widest
+    // glyph, however wide the hang.
+    let widest = paragraphs.iter().flatten().map(widest_glyph).fold(1.0, f64::max);
+    let hang = (-para.text_indent).min((rect.w - para.margin_right - widest).max(0.0));
+    let (margin_left, first_indent) = indents(para, hang);
+    let avail = (rect.w - margin_left - para.margin_right).max(1.0);
     let mut lines: Vec<(Line, Option<HAlign>)> = Vec::new();
     let mut total = 0.0;
-    let mut embed_left = MAX_EMBEDDED;
-    for (pi, p) in rich.paragraphs.iter().enumerate() {
-        let ws = words(&p.runs, base, embed, &mut embed_left);
+    for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
         let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
         let mut first_in_para = true;
-        let indent = |first: bool| if first { para.text_indent.max(0.0) } else { 0.0 };
+        let indent = |first: bool| if first { first_indent } else { 0.0 };
         for w in ws {
             // A word fits when what it draws does: the spaces after it would end the line. Spaces
             // alone draw nothing, so they always stay on the line (keeping their width, so a word
@@ -273,24 +284,24 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
-                // A word longer than a line: break it by character. The piece's advance grows by
-                // each character's (widths add up), so no prefix is measured again.
+                // A word longer than a line: break it by character, a Thai vowel or tone mark
+                // staying on its letter. The piece's advance grows by each character's (widths
+                // add up), so no prefix is measured again.
                 let mut piece = String::new();
                 let mut advance = 0.0;
-                let mut buf = [0u8; 4];
-                for ch in w.text.chars() {
-                    let ch_width = w.face.width(ch.encode_utf8(&mut buf));
-                    piece.push(ch);
+                for ch in char_clusters(&w.text) {
+                    let ch_width = w.face.width(ch);
+                    piece.push_str(ch);
                     advance += ch_width;
-                    if advance > avail - indent(line.first) && piece.len() > ch.len_utf8() {
-                        piece.pop();
+                    if advance > avail - indent(line.first) && piece.len() > ch.len() {
+                        piece.truncate(piece.len() - ch.len());
                         let width = w.face.width(&piece);
                         line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                         lines.push((done, p.h_align));
-                        piece.push(ch);
+                        piece.push_str(ch);
                         advance = ch_width;
                     }
                 }
@@ -323,7 +334,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let mut spans = Vec::new();
     let mut y = start_y + para.space_above;
     for ((line, align), lh) in lines.into_iter().zip(heights) {
-        let indent = if line.first { para.text_indent.max(0.0) } else { 0.0 };
+        let indent = if line.first { first_indent } else { 0.0 };
         // Trailing spaces don't count for alignment: those of the last word with ink, and any
         // words of spaces alone after it.
         let mut trailing = 0.0;
@@ -335,7 +346,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             }
         }
         let used = (line.width - trailing).max(0.0);
-        let mut x = rect.x + para.margin_left + indent;
+        let mut x = rect.x + margin_left + indent;
         x += match align.unwrap_or(para.h_align) {
             HAlign::Left | HAlign::Justify => 0.0,
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
@@ -368,11 +379,51 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
 /// The width `rich` takes with no line wrapped (its longest paragraph, with the paragraph's
 /// margins and first-line indent): how wide a box without an explicit width grows.
 pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> f64 {
-    let indent = para.text_indent.max(0.0);
+    // Unwrapped, every line is a paragraph's first line; the hang is as wide as asked, since the
+    // box will be as wide as this.
+    let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
     let widest =
         rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
-    (para.margin_left + indent + widest + para.margin_right).max(0.0)
+    (margin_left + first_indent + widest + para.margin_right).max(0.0)
+}
+
+/// The width of the widest glyph `w` draws (spaces draw nothing).
+fn widest_glyph(w: &Word) -> f64 {
+    char_clusters(&w.text).filter(|c| *c != " ").map(|c| w.face.width(c)).fold(0.0, f64::max)
+}
+
+/// `s` split where a line may break inside a word: before each character but a Thai vowel or
+/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
+/// Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
+fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices().peekable();
+        // Leading vowels stay with the consonant that follows them.
+        while chars.next_if(|(_, c)| matches!(u32::from(*c), 0x0E40..=0x0E44)).is_some() {}
+        if rest.is_empty() {
+            return None;
+        }
+        chars.next();
+        let end = chars.find(|(_, c)| !shaped_text::joins_previous(*c)).map_or(rest.len(), |(i, _)| i);
+        let (cluster, tail) = rest.split_at(end);
+        rest = tail;
+        Some(cluster)
+    })
+}
+
+/// The left margin of a paragraph's lines and where its first line starts from them, for a
+/// hanging indent of `hang` (the negative textIndent, as far as the box allows): the first line
+/// never starts left of the box, so the other lines move in to make room.
+/// Without a negative textIndent the margins are as given (a negative marginLeft still moves
+/// every line left) and the first line's indent is the textIndent, at least 0.
+fn indents(para: &Para, hang: f64) -> (f64, f64) {
+    if para.text_indent >= 0.0 || para.text_indent.is_nan() {
+        return (para.margin_left, para.text_indent.max(0.0));
+    }
+    let margin_left = para.margin_left.max(hang);
+    (margin_left, para.text_indent.max(-margin_left))
 }
 
 /// Height `rich` needs at `width` (for boxes without an explicit height).

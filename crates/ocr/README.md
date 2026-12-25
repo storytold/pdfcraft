@@ -67,7 +67,8 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   Type3 character programs and `/ToUnicode` maps for non-WinAnsi words, leaving the scan
   unchanged. WinAnsi words use `/PCHelv`; the `/OCR` layer is fitted to each word's box.
 - **Editable output uses display glyphs.** `visible_text_layer` writes visible text whose
-  size comes from the box height and whose horizontal scaling uses real font advances.
+  size comes from the box's extent across the baseline (its height for an upright word, its
+  width for a sideways one) and whose horizontal scaling uses real font advances.
   Beyond WinAnsi, attributed craft-fonts faces supply outline Type3 glyphs with `/ToUnicode`.
   Uncovered characters become `?` and are reported in editable output notes; searchable
   output retains them. The engine refuses nonfinite geometry or oversized input before
@@ -96,6 +97,13 @@ applies text corrections at the stored original boxes through its stale-document
 or discards the result. Empty corrections remove words. Searchable acceptance is one undo
 step; editable acceptance writes a separate file. `ocr_dictionary` reads or atomically
 updates the UI's per-language dictionary format through an explicitly root-confined path.
+
+`ocr_engines` lists the engines this install can run (Tesseract, `ocrs`, and any add-on under the
+add-on folders, each with its languages and whether it can run); `engine` or `model` on the
+recognition tools names an add-on, and `language` takes one code or a `+` set (`en+fr`) every
+code of which the chosen engine reads. On "automatic" beside a named add-on, Tesseract joins
+only when it reads every requested code as named. An add-on whose alphabet is fixed lists as
+runnable, but a page whose text falls outside that alphabet is skipped, not read.
 
 Not yet: languages beyond the tested set (the `ocrs` models read only unaccented Latin; the
 Tesseract side is bounded by its allow-list and whatever its installed language packs cover),
