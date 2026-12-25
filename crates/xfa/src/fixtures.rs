@@ -182,6 +182,11 @@ pub fn static_shell(data: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// A dynamic form of one line of text: no fields, no data, and a page area without a name.
+pub fn text_only_template() -> String {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea><contentArea w="7in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><draw w="2in" h="0.3in"><value><text>Hello</text></value></draw></subform></template></xdp:xdp>"#.into()
+}
+
 /// A static XFA form with one exclusion group `form1[0].page1[0].lang[0]` (items `1` English,
 /// `2` French) bound to the data by name, laid out as an AcroForm radio group whose `/Opt` holds
 /// the items and whose on states are the buttons' positions `/0` and `/1` (ISO 32000-2 Table 230),

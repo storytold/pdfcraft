@@ -101,17 +101,26 @@ pub struct XfaShape {
     pub needs_rendering: bool,
     /// The AcroForm has fields of its own.
     pub has_fields: bool,
-    /// PdfCraft laid the form out: the layout mark is there, and so is what it laid out, on a
-    /// page of the document.
+    /// PdfCraft laid the form out: the layout mark is there.
     pub laid_out: bool,
+    /// A page of the document shows that layout: [`Self::laid_out`], and what it wrote is there.
+    pub layout_shown: bool,
 }
 
 impl XfaShape {
-    /// Whether taking the XFA out leaves a form every viewer shows: the pages PdfCraft laid out
-    /// (with their fields), or a static form's own pages and fields. A dynamic form that was
-    /// never laid out has only placeholder pages: stripping it would leave nothing.
+    /// Whether taking the XFA out leaves the pages every viewer shows: those PdfCraft laid out, or
+    /// a static form's own. A dynamic form that was never laid out has only placeholder pages:
+    /// stripping it would leave nothing. The mark alone says that a form was laid out, as it does
+    /// on opening: a layout without fields from before each page carried its key shows it nowhere
+    /// else.
     pub fn strippable(self) -> bool {
         self.laid_out || (!self.needs_rendering && self.has_fields)
+    }
+
+    /// Whether the form can be made a static one: it has fields to keep, on pages of its own or
+    /// on those a page of the document shows PdfCraft laid out.
+    pub fn convertible(self) -> bool {
+        self.has_fields && (self.layout_shown || !self.needs_rendering)
     }
 }
 
@@ -126,10 +135,11 @@ pub fn xfa_shape(doc: &Document) -> Option<XfaShape> {
     let bool_of = |v: Option<&Object>| matches!(v.map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true)));
     let needs_rendering = bool_of(catalog.get(b"NeedsRendering")) || bool_of(acro.get(b"NeedsRendering"));
     let has_fields = acro.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().map(|a| !a.is_empty())).unwrap_or(false);
+    let laid_out = acro.get(LAYOUT_KEY).is_some_and(|m| marked_pages(&doc.resolve(m)).is_some());
     // The mark alone doesn't show it: another program may have put the placeholder pages back, or
     // kept the mark when it made the file anew.
-    let laid_out = acro.get(LAYOUT_KEY).is_some_and(|m| marked_pages(&doc.resolve(m)).is_some()) && shows_layout(doc, catalog);
-    Some(XfaShape { needs_rendering, has_fields, laid_out })
+    let layout_shown = laid_out && shows_layout(doc, catalog);
+    Some(XfaShape { needs_rendering, has_fields, laid_out, layout_shown })
 }
 
 /// How many pages a layout mark says were laid out, when it is one [`super::write_form`] leaves: a
@@ -256,7 +266,7 @@ const MAX_STRIP_FIELDS: usize = 1_000_000;
 /// becomes a plain PDF; one with its fields becomes a static form that Adobe's viewers no
 /// longer lay out again. The report says what stopped working, so the user can be told (data no
 /// field held is asked for before: [`crate::unheld_values`]); the caller decides whether the form
-/// is one to strip ([`XfaShape::strippable`]). A document without XFA is left as it is.
+/// is one to strip ([`XfaShape::strippable`], [`XfaShape::convertible`]). A document without XFA is left as it is.
 pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
     let mut out = Stripped::default();
     let Some(root) = doc.root() else { return Ok(out) };

@@ -162,16 +162,45 @@ impl XfaDataLosses {
     }
 }
 
+/// The values a choice field's XFA data `text` picks: saved values, one per line for a multi-select
+/// list; shown text stands for its saved value (an older viewer may have written it).
+fn picked_values(f: &pdfcraft_forms::Field, text: &str) -> Vec<String> {
+    let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
+    if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
+    } else {
+        vec![saved(text.trim())]
+    }
+}
+
 /// How many fields hold a value other than the one the form's data has for them.
 fn differing_fields(doc: &pdfcraft_cos::Document, data: &[pdfcraft_xfa::FieldDatum]) -> usize {
+    use pdfcraft_forms::FieldKind as K;
     let fields = pdfcraft_forms::fields(doc);
+    // Check boxes whose data is neither of their items: it reads as not checked, which the box may
+    // well be, but the text itself is only in the data. Read as text, the data comes as it is.
+    let boxes: Vec<_> = data.iter().filter(|d| matches!(d.data, pdfcraft_xfa::FieldData::Check(_))).collect();
+    let as_text: Vec<_> = boxes
+        .iter()
+        .map(|d| pdfcraft_xfa::FieldDatum { obj: d.obj, name: d.name.clone(), data: pdfcraft_xfa::FieldData::Text(String::new()) })
+        .collect();
+    let unread: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &as_text)
+        .into_iter()
+        .filter(|(name, text)| {
+            let pdfcraft_xfa::FieldData::Text(text) = text else { return false };
+            boxes.iter().find(|d| d.name == *name).is_some_and(|d| !pdfcraft_xfa::is_check_item(doc, d, text))
+        })
+        .map(|(name, _)| name)
+        .collect();
     pdfcraft_xfa::read_values(doc, data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
             match value {
-                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t && !t.trim().is_empty(),
-                pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on,
+                pdfcraft_xfa::FieldData::Text(t) if t.trim().is_empty() => false,
+                pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, K::Combo | K::List) => f.value != picked_values(f, t),
+                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t,
+                pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on || unread.contains(name),
                 // The field holds an on-state name; the data names a button by its item. They agree
                 // when the data holds what saving writes (`/PCOn`, the `/Opt` entry or the state
                 // name), or names the same button as opening reads it ([`radio_button`]).
@@ -338,14 +367,7 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
         let Some(f) = by_name.get(name.as_str()) else { continue };
         let new = match value {
             pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {
-                // Saved values, one per line for a multi-select list; shown text stands for
-                // its saved value (an older viewer may have written it).
-                let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
-                let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
-                    t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
-                } else {
-                    vec![saved(t.trim())]
-                };
+                let picked = picked_values(f, &t);
                 (f.value != picked).then_some(FieldValue::Choice(picked))
             }
             pdfcraft_xfa::FieldData::Text(t) => (f.value.join("\n") != t).then_some(FieldValue::Text(t)),

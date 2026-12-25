@@ -1348,8 +1348,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let Some(shape) = pdfcraft_xfa::xfa_shape(doc) else {
                 return Err(EditError::Invalid("this document is not an XFA form".into()));
             };
-            if !shape.strippable() {
-                return Err(EditError::Invalid("this dynamic XFA form was not laid out, so there is no static form to keep".into()));
+            if !shape.convertible() {
+                let why = if shape.needs_rendering && !shape.layout_shown {
+                    "this dynamic XFA form was not laid out, so there is no static form to keep"
+                } else {
+                    "this XFA form has no form fields to keep; flattening its form fields takes the XFA out"
+                };
+                return Err(EditError::Invalid(why.into()));
             }
             let lost = XfaDataLosses::of(doc);
             strip_xfa(doc, cx, &lost)?;

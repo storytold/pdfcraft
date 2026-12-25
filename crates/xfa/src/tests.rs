@@ -5341,10 +5341,10 @@ fn assert_stripping_handles_unbound_data_and_shared_field_tree() {
     // check needs no packet decoded and tells a never-laid-out dynamic form from one to strip.
     let mut doc = Document::open(Arc::new(shell(&scripted_template().replace("</template>", "</template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form><page1><qty>3</qty><extra>kept nowhere</extra><more2>x</more2></page1></form></xfa:data></xfa:datasets>")))).unwrap();
     let before = crate::xfa_shape(&doc).unwrap();
-    assert_eq!(before, crate::XfaShape { needs_rendering: true, has_fields: false, laid_out: false });
+    assert_eq!(before, crate::XfaShape { needs_rendering: true, has_fields: false, laid_out: false, layout_shown: false });
     assert!(!before.strippable(), "nothing laid out yet: stripping would leave the placeholder page");
     render_into(&mut doc).unwrap();
-    assert!(crate::xfa_shape(&doc).unwrap().strippable());
+    assert!(crate::xfa_shape(&doc).is_some_and(|s| s.strippable() && s.convertible()));
     assert_eq!(unheld(&doc), Some(2));
     let r = strip(&mut doc).unwrap();
     assert_eq!(r.script_buttons, 4, "addRow, removeRow, hello, legacy: {r:?}");
@@ -5499,6 +5499,10 @@ fn values_are_counted_in_the_datasets_packet_that_is_exported() {
     assert_eq!(with(&|_| vec![("template", whole()), ("datasets", Object::Int(42))]), None);
     assert_eq!(with(&|_| vec![("template", whole()), ("datasets", Object::Ref(pdfcraft_cos::ObjRef::new(900, 0)))]), None);
     assert_eq!(with(&|d| vec![("template", whole()), ("datasets", packet(d, "<xfa:datasets>"))]), None);
+    // No packet of the name: data in another counts, but not when the array has no template, as its
+    // packets then aren't read.
+    assert_eq!(with(&|_| vec![("config", whole())]), Some(0));
+    assert_eq!(with(&|d| vec![("config", packet(d, &datasets(ada)))]), None);
     // Another packet's datasets element comes first in the XDP: the fields are read from it, and
     // Export Data writes the packet that is named.
     let other = |first: &'static str, named: &'static str| {
@@ -5527,8 +5531,9 @@ fn values_are_counted_in_the_datasets_packet_that_is_exported() {
     assert_eq!(with(&twice), None);
 }
 
-/// A dynamic form is laid out when it has the mark PdfCraft leaves and a page the layout wrote:
-/// a mark of any other kind, or one left beside placeholder pages, keeps nothing worth having.
+/// A dynamic form can be made static when it has the mark PdfCraft leaves, a page the layout wrote
+/// and fields: with a mark of any other kind, or one left beside placeholder pages, there is no form
+/// to keep. The XFA is taken out of flattened pages by the mark alone.
 #[test]
 fn a_form_is_laid_out_only_when_its_pages_show_it() {
     let laid_out = |xdp: &str| {
@@ -5543,41 +5548,51 @@ fn a_form_is_laid_out_only_when_its_pages_show_it() {
         Object::Dict(d)
     };
     let mut doc = laid_out(&template(2));
-    assert!(xfa_shape(&doc).is_some_and(|s| s.laid_out && s.strippable()));
+    assert!(xfa_shape(&doc).is_some_and(|s| s.layout_shown && s.convertible() && s.strippable()));
     for not_ours in [Object::Null, Object::Int(1), Object::Dict(Dict::new()), mark(0)] {
         set_acro(&mut doc, crate::pdf::LAYOUT_KEY, not_ours.clone());
         let shape = xfa_shape(&doc).unwrap();
-        assert!(!shape.laid_out && !shape.strippable(), "{not_ours:?}: {shape:?}");
+        assert!(!shape.laid_out && !shape.strippable() && !shape.convertible(), "{not_ours:?}: {shape:?}");
         assert!(existing_layout(&doc).is_none(), "{not_ours:?}");
     }
-    // The mark, but the placeholder page: stripping would leave only that.
+    // The mark, but the placeholder page: there is no form to keep, also with a field beside it.
     let mut stale = Document::open(Arc::new(shell(&template(2)))).unwrap();
     set_acro(&mut stale, crate::pdf::LAYOUT_KEY, mark(1));
+    let field = stale.add(Object::Dict(Dict::new()));
+    set_acro(&mut stale, b"Fields", Object::Array(vec![Object::Ref(field)]));
     let shape = xfa_shape(&stale).unwrap();
-    assert!(!shape.laid_out && !shape.strippable(), "{shape:?}");
+    assert!(shape.has_fields && !shape.layout_shown && !shape.convertible(), "{shape:?}");
 
-    // A form of text alone, its page area unnamed: the page says it was laid out.
-    let bare = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea><contentArea w="7in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><draw w="2in" h="0.3in"><value><text>Hello</text></value></draw></subform></template></xdp:xdp>"#;
-    assert!(xfa_shape(&laid_out(bare)).is_some_and(|s| s.strippable()));
+    // A form of text alone, its page area unnamed: the page says it was laid out, but there are no
+    // fields for a static form to keep.
+    let mut bare = laid_out(&crate::fixtures::text_only_template());
+    assert!(xfa_shape(&bare).is_some_and(|s| s.layout_shown && s.strippable() && !s.convertible()));
 
-    // A file laid out before pages were named shows it by its widgets, here down a page tree.
+    // Laid out before pages carried their keys, it can still be flattened.
+    let unkeyed = |doc: &mut Document| -> (pdfcraft_cos::ObjRef, Vec<Object>) {
+        let root = doc.root().unwrap();
+        let pages = doc.get(root).as_dict().and_then(|c| c.get(b"Pages")).and_then(Object::as_ref).unwrap();
+        let kids = doc.get(pages).as_dict().and_then(|p| p.get(b"Kids").map(|k| doc.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap();
+        for k in kids.iter().filter_map(Object::as_ref) {
+            doc.update_dict(k, |d| {
+                d.remove(crate::AREA_KEY);
+            })
+            .unwrap();
+        }
+        (pages, kids)
+    };
+    unkeyed(&mut bare);
+    assert!(xfa_shape(&bare).is_some_and(|s| !s.layout_shown && s.strippable() && !s.convertible()));
+    // A form with fields shows such a layout by its widgets, here down a page tree.
     let mut old = laid_out(&template(2));
-    let root = old.root().unwrap();
-    let pages = old.get(root).as_dict().and_then(|c| c.get(b"Pages")).and_then(Object::as_ref).unwrap();
-    let kids = old.get(pages).as_dict().and_then(|p| p.get(b"Kids").map(|k| old.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap();
-    for k in kids.iter().filter_map(Object::as_ref) {
-        old.update_dict(k, |d| {
-            d.remove(crate::AREA_KEY);
-        })
-        .unwrap();
-    }
+    let (pages, kids) = unkeyed(&mut old);
     let mut inner = Dict::new();
     inner.set(b"Type".to_vec(), Object::name("Pages"));
     inner.set(b"Kids".to_vec(), Object::Array(kids));
     let inner = old.add(Object::Dict(inner));
     // The tree's own node among its kids, as a broken file may have it: looked at once.
     old.update_dict(pages, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(pages), Object::Ref(inner)]))).unwrap();
-    assert!(xfa_shape(&old).is_some_and(|s| s.strippable()));
+    assert!(xfa_shape(&old).is_some_and(|s| s.convertible()));
 }
 
 #[test]

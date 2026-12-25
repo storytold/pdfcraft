@@ -58,8 +58,9 @@ fn form_data(doc: &Document) -> Option<Option<DataNode>> {
 
 /// The text the form's datasets are in, and whether it is a packet named for them: the whole XDP,
 /// the XFA array's one `datasets` packet, or, when the array names none, its packets put together
-/// (`xdp`), as another of them may hold the datasets. `None` when the packet doesn't read, or the
-/// array names several: only the first is written and exported.
+/// (`xdp`), as another of them may hold the datasets. `None` when the packet doesn't read, when the
+/// array names several (only the first is written and exported), or when it names none and has no
+/// template: its packets were then left out of `xdp`, whatever they hold.
 fn datasets_text(doc: &Document, xdp: String) -> Option<(String, bool)> {
     let root = doc.root()?;
     let catalog = doc.get(root);
@@ -69,7 +70,7 @@ fn datasets_text(doc: &Document, xdp: String) -> Option<(String, bool)> {
     match &*xfa {
         Object::Stream(_) => Some((packet()?, false)),
         Object::Array(items) => match items.iter().filter(|i| doc.resolve(i).as_string().is_some_and(|s| s.to_text() == "datasets")).count() {
-            0 => Some((xdp, false)),
+            0 => (!xdp.is_empty()).then_some((xdp, false)),
             1 => Some((packet()?, true)),
             _ => None,
         },

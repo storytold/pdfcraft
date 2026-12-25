@@ -43,7 +43,7 @@ pub enum Needs {
     /// Form data that may be exported: exporting copies it out of the document.
     HasFieldsCopying,
     /// The document is an XFA form whose pages and fields can stand as an ordinary static form
-    /// (a static XFA form, or a dynamic one that was laid out), and it allows changes.
+    /// (a static XFA form, or a dynamic one that was laid out, with fields), and it allows changes.
     XfaForm,
     /// The document's security allows some import: comments or changes (ISO 32000-2 Table 22,
     /// bits 6 or 4), or filling in form fields (bit 9) where it has fields or an XFA form to take
@@ -528,9 +528,9 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
         HasCommentsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.info.annotations.is_empty()),
         HasFieldsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.form.is_empty()),
         // The same check `Edit::XfaToStatic` makes: a dynamic form keeps only placeholder pages
-        // until it is laid out, so only a laid-out one, or a static form with fields, has a static
-        // form to keep. It reads `/NeedsRendering` in the AcroForm too, which the inspector doesn't.
-        XfaForm => doc.is_some_and(|d| d.allows_modification() && d.xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::strippable)),
+        // until it is laid out, so only a laid-out one, or a static form, has a static form
+        // to keep, and only with fields. It reads `/NeedsRendering` in the AcroForm too, which the inspector doesn't.
+        XfaForm => doc.is_some_and(|d| d.allows_modification() && d.xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::convertible)),
         HasRedactions => doc.is_some_and(|d| d.allows_modification() && d.redaction_marks() > 0),
         Security => doc.is_some_and(|d| d.allows_security_change() || d.can_unlock()),
         ProtectedSecurity => doc.is_some_and(|d| (d.allows_security_change() || d.can_unlock()) && d.security_summary().is_some()),
