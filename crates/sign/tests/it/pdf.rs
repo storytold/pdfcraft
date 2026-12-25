@@ -627,6 +627,151 @@ fn changes_after_an_unmatched_signed_revision_are_not_permitted() {
 }
 
 #[test]
+fn a_no_changes_certification_refuses_another_signature() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let certified = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
+    let again = |bytes: &[u8]| pdfcraft_sign::sign(&open(bytes), &id, &SignOptions { rect: None, ..opts() });
+    let e = again(&certified).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "{e}");
+    // The signature's own level counts, not the catalog's link to it: without the link, or with a
+    // later revision that relaxes both the link and the signature's /P, it is still P 1.
+    let unlinked = edit_after(&certified, |doc| {
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.remove(b"Perms");
+        })
+        .unwrap();
+    });
+    let e = again(&unlinked).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "unlinked: {e}");
+    let relaxed = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let sig = doc.resolve(catalog.get(b"Perms").unwrap()).as_dict().and_then(|p| p.get(b"DocMDP").and_then(Object::as_ref)).unwrap();
+        doc.update_dict(sig, |v| {
+            if let Some(Object::Array(r)) = v.get_mut(b"Reference")
+                && let Some(Object::Dict(sr)) = r.first_mut()
+                && let Some(Object::Dict(tp)) = sr.get_mut(b"TransformParams")
+            {
+                tp.set(b"P".to_vec(), Object::Int(3));
+            }
+        })
+        .unwrap();
+        doc.update_dict(doc.root().unwrap(), |c| {
+            c.remove(b"Perms");
+        })
+        .unwrap();
+    });
+    let e = again(&relaxed).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "relaxed: {e}");
+    // A later revision that rewrites the /ByteRange so it no longer matches the
+    // signed revision cannot hide the historical P 1 certification.
+    let reranged = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let sig = doc.resolve(catalog.get(b"Perms").unwrap()).as_dict().and_then(|p| p.get(b"DocMDP").and_then(Object::as_ref)).unwrap();
+        doc.update_dict(sig, |v| {
+            if let Some(Object::Array(range)) = v.get_mut(b"ByteRange")
+                && let Some(Object::Int(n)) = range.get_mut(1)
+            {
+                *n -= 1;
+            }
+            if let Some(Object::Array(range)) = v.get_mut(b"ByteRange")
+                && let Some(Object::Int(n)) = range.get_mut(3)
+            {
+                *n += 1;
+            }
+            if let Some(Object::Array(r)) = v.get_mut(b"Reference")
+                && let Some(Object::Dict(sr)) = r.first_mut()
+                && let Some(Object::Dict(tp)) = sr.get_mut(b"TransformParams")
+            {
+                tp.set(b"P".to_vec(), Object::Int(3));
+            }
+        })
+        .unwrap();
+        doc.update_dict(doc.root().unwrap(), |c| {
+            c.remove(b"Perms");
+        })
+        .unwrap();
+    });
+    let e = again(&reranged).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "reranged: {e}");
+    // A later revision that removes the signature field, or only its /V, leaves no field to
+    // read the level from, and the earlier revisions still say P 1.
+    let unfielded = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let form = doc.resolve(catalog.get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+        let fields = doc.resolve(form.get(b"Fields").unwrap()).as_array().cloned().unwrap();
+        for field in fields.iter().filter_map(Object::as_ref) {
+            doc.update_dict(field, |f| {
+                f.remove(b"V");
+            })
+            .unwrap();
+        }
+    });
+    let e = again(&unfielded).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "unfielded: {e}");
+    let fieldless = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let mut form = doc.resolve(catalog.get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+        form.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+        match catalog.get(b"AcroForm").and_then(Object::as_ref) {
+            Some(form_ref) => doc.update_dict(form_ref, |f| *f = form).unwrap(),
+            None => doc
+                .update_dict(doc.root().unwrap(), |c| {
+                    c.set(b"AcroForm".to_vec(), Object::Dict(form));
+                })
+                .unwrap(),
+        }
+    });
+    let e = again(&fieldless).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "fieldless: {e}");
+    // A /ByteRange rewritten to end exactly at a later revision that relaxes /P to 3 reads that
+    // revision's level, but the P 1 revision before it still counts.
+    let ends_here = |target: usize| {
+        edit_after(&certified, |doc| {
+            let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+            let sig = doc.resolve(catalog.get(b"Perms").unwrap()).as_dict().and_then(|p| p.get(b"DocMDP").and_then(Object::as_ref)).unwrap();
+            doc.update_dict(sig, |v| {
+                if let Some(Object::Array(range)) = v.get_mut(b"ByteRange") {
+                    let start = match range.get(2) {
+                        Some(Object::Int(n)) => *n,
+                        _ => 0,
+                    };
+                    if let Some(n) = range.get_mut(3) {
+                        *n = Object::Int(target as i64 - start);
+                    }
+                }
+                if let Some(Object::Array(r)) = v.get_mut(b"Reference")
+                    && let Some(Object::Dict(sr)) = r.first_mut()
+                    && let Some(Object::Dict(tp)) = sr.get_mut(b"TransformParams")
+                {
+                    tp.set(b"P".to_vec(), Object::Int(3));
+                }
+            })
+            .unwrap();
+        })
+    };
+    let mut target = certified.len() + 200;
+    let mut rerange_to_end = ends_here(target);
+    for _ in 0..8 {
+        if rerange_to_end.len() == target {
+            break;
+        }
+        target = rerange_to_end.len();
+        rerange_to_end = ends_here(target);
+    }
+    assert_eq!(rerange_to_end.len(), target, "the rewritten range should end at its own revision");
+    let e = again(&rerange_to_end).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "rerange_to_end: {e}");
+    // P 2 and P 3 permit signing, and an approval signature never forbids it.
+    for level in [2, 3] {
+        let c = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(level), ..opts() }).unwrap();
+        again(&c).unwrap();
+    }
+    let approved = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    again(&approved).unwrap();
+}
+
+#[test]
 fn invisible_signatures_and_refusals() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { rect: None, ..opts() }).unwrap();
@@ -1602,6 +1747,11 @@ fn attribute(oid: &str, value: &[u8]) -> Vec<u8> {
 /// encapsulated content typed `encap_type`, the rest of the CMS built as the signer builds it, so
 /// only those differ.
 fn resigned_with_attributes(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &str, attrs: &[Vec<u8>]) -> Vec<u8> {
+    resigned_with_content(signed, id, encap_type, None, attrs)
+}
+
+/// [`resigned_with_attributes`], with `econtent` encapsulated in the CMS when there is one.
+fn resigned_with_content(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &str, econtent: Option<&[u8]>, attrs: &[Vec<u8>]) -> Vec<u8> {
     use pdfcraft_sign::DigestAlg;
     use pdfcraft_sign::der::tag;
     let alg = DigestAlg::Sha256;
@@ -1613,7 +1763,10 @@ fn resigned_with_attributes(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &
     let cert = &id.certificate;
     let sid = der::seq(&[&cert.issuer.raw, &der::uint(&cert.serial)]);
     let signer = der::seq(&[&der::int(1), &sid, &alg.algorithm(), &signed_attrs, &id.key.signature_algorithm(alg), &der::octets(&signature)]);
-    let encap = der::seq(&[&der::oid(encap_type)]);
+    let encap = match econtent {
+        Some(c) => der::seq(&[&der::oid(encap_type), &der::explicit(0, &der::octets(c))]),
+        None => der::seq(&[&der::oid(encap_type)]),
+    };
     let signed_data =
         der::seq(&[&der::int(1), &der::set_of(&[&alg.algorithm()]), &encap, &der::tlv(tag::ctx(0), &cert.raw), &der::set_of(&[&signer])]);
     let cms = der::seq(&[&der::oid("1.2.840.113549.1.7.2"), &der::explicit(0, &signed_data)]);
@@ -1689,6 +1842,97 @@ fn signed_attributes_must_bind_the_document() {
         let s = check(&[data_type.clone(), second.clone(), message_digest.clone()]);
         assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
         assert!(unreadable_because(&s, "one content type with one value"), "{:?}", s.details);
+    }
+}
+
+/// `signed` with its `/SubFilter` written as `sub_filter` (or left out) and its signature made
+/// again by `id` with SHA-256 over the signed attributes a signer writes: detached, or, when
+/// `encapsulate`, over the document's SHA-1 digest carried as encapsulated content, the
+/// adbe.pkcs7.sha1 shape.
+fn resigned_as(signed: &[u8], id: &pkcs12::DigitalId, sub_filter: Option<&str>, encapsulate: bool) -> Vec<u8> {
+    use pdfcraft_sign::DigestAlg;
+    let mut pdf = signed.to_vec();
+    let was = b"/SubFilter /ETSI.CAdES.detached";
+    let at = pdf.windows(was.len()).position(|w| w == was).expect("the signer writes a CAdES /SubFilter");
+    let now = sub_filter.map(|f| format!("/SubFilter /{f}")).unwrap_or_default();
+    // Padded with spaces, so no offset moves.
+    pdf[at..at + was.len()].copy_from_slice(format!("{now:<width$}", width = was.len()).as_bytes());
+    let (a, b) = contents_span(&pdf);
+    let ranges: [&[u8]; 2] = [&pdf[..a - 1], &pdf[b + 1..]];
+    let econtent = encapsulate.then(|| DigestAlg::Sha1.digest(&ranges));
+    let digest = match &econtent {
+        Some(c) => DigestAlg::Sha256.digest(&[c]),
+        None => DigestAlg::Sha256.digest(&ranges),
+    };
+    let attrs = [attribute(CONTENT_TYPE, &der::oid(DATA)), attribute(MESSAGE_DIGEST, &der::octets(&digest))];
+    resigned_with_content(&pdf, id, DATA, econtent.as_deref(), &attrs)
+}
+
+/// The `/SubFilter` says how a signature binds the document (#9108). A detached one digests the
+/// signed bytes itself; only adbe.pkcs7.sha1 signs their SHA-1 digest, carried inside the CMS. A
+/// signature marked detached that carries such a digest is bound by SHA-1 alone, so it is not
+/// valid; one that is what it says validates, and the SHA-1 binding is reported as SHA-1.
+#[test]
+fn the_sub_filter_decides_how_the_document_is_bound() {
+    use pdfcraft_sign::DigestAlg;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let check = |pdf: &[u8]| signatures(&open(pdf), pdf, &trust).into_iter().find(|s| s.signed).unwrap();
+    let said = |s: &pdfcraft_sign::SignatureInfo, sentence: &str| s.details.iter().any(|d| d.message == sentence);
+    let sha1_weak = DigestAlg::Sha1.weakness().unwrap();
+    let refusal = "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.";
+
+    // PdfCraft's own signature validates.
+    let s = check(&signed);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert_ne!(s.digest, Some(DigestAlg::Sha1));
+
+    for detached in ["ETSI.CAdES.detached", "adbe.pkcs7.detached"] {
+        let s = check(&resigned_as(&signed, &id, Some(detached), false));
+        assert_eq!(s.status, Status::Valid, "{detached}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha256), "{detached}");
+        // The same signer, the same document, but bound by its SHA-1 digest.
+        let mismatched = resigned_as(&signed, &id, Some(detached), true);
+        let s = check(&mismatched);
+        assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
+        // Refused, it is still checked and said: who signed, with what, and a later change it does
+        // not permit.
+        assert!(s.signer.is_some() && s.algorithm.is_some(), "{detached}: {:?} {:?}", s.signer, s.algorithm);
+        let s = check(&edit_after(&mismatched, change_text));
+        assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
+        assert!(
+            s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
+            "{detached}: {:?}",
+            s.details
+        );
+    }
+
+    // The rule runs one way. An adbe.pkcs7.sha1 signature without encapsulated content, and one
+    // whose /SubFilter is not known here, are read by their CMS's shape: detached, bound by the
+    // signature's own hash, and valid.
+    for sub_filter in ["adbe.pkcs7.sha1", "x.unknown"] {
+        let s = check(&resigned_as(&signed, &id, Some(sub_filter), false));
+        assert_eq!(s.status, Status::Valid, "{sub_filter}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha256), "{sub_filter}");
+    }
+
+    // What adbe.pkcs7.sha1 names, a signature with no /SubFilter that has its shape, and one whose
+    // /SubFilter is not known here: they validate, and say the document is bound by SHA-1.
+    for sub_filter in [Some("adbe.pkcs7.sha1"), None, Some("x.unknown")] {
+        let pdf = resigned_as(&signed, &id, sub_filter, true);
+        let s = check(&pdf);
+        assert_eq!(s.status, Status::Valid, "{sub_filter:?}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha1), "{sub_filter:?}");
+        assert!(s.algorithm.as_deref().is_some_and(|a| a.contains("SHA-1")), "{sub_filter:?}: {:?}", s.algorithm);
+        assert!(said(&s, sha1_weak), "{sub_filter:?}: {:?}", s.details);
+        // The SHA-1 digest still has to be the document's.
+        let mut tampered = pdf.clone();
+        let i = tampered.windows(13).position(|w| w == b"Contract text").unwrap();
+        tampered[i] = b'K';
+        assert_eq!(check(&tampered).status, Status::Invalid, "{sub_filter:?}");
     }
 }
 
@@ -2338,6 +2582,32 @@ fn a_revoked_certificate_stays_invalid_when_it_was_also_expired_at_signing() {
         assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
         assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{:?}", s.details);
     }
+}
+
+/// A `/M` that is there but cannot be read gives no time to check the signer's certificate
+/// against, so the signature is not Valid, whether the certificate has expired or was revoked.
+#[test]
+fn an_unreadable_signing_date_keeps_an_expired_or_revoked_signer_from_being_valid() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor], ..TrustStore::default() };
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    for date in ["D:20401301120000Z", "D:20261002120060Z", "D:20401301120000+01'00'", "not a date"] {
+        let bad = SignOptions { date: date.into(), ..opts() };
+        let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &bad).unwrap();
+        let crl = self_crl(&id, t(2026), t(2041), t(2026));
+        let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+        for file in [&signed, &ltv] {
+            let s = signatures(&open(file), file, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+            assert_eq!(s.status, Status::Unknown, "{date}: {:?}", s.details);
+            assert!(s.details.iter().any(|d| d.message.contains("signing time could not be read")), "{date}: {:?}", s.details);
+        }
+    }
+    // A readable date is still checked as before.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
 }
 
 #[test]
@@ -3776,7 +4046,23 @@ fn certify_level_one_forbids_adding_signature_fields_or_counter_signing() {
     let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
     let trust = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
     let certified_p1 = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
-    let counter_p1 = pdfcraft_sign::sign(&open(&certified_p1), &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
+    // `sign` itself refuses a document certified with no changes allowed, so the counter-signature
+    // is put in by hand: an incremental edit that fills the Approval field with a signature value.
+    let e = pdfcraft_sign::sign(&open(&certified_p1), &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "{e}");
+    let counter_p1 = edit_after(&certified_p1, |doc| {
+        let mut v = pdfcraft_cos::Dict::new();
+        v.set(b"Type".to_vec(), Object::name("Sig"));
+        v.set(b"Filter".to_vec(), Object::name("Adobe.PPKLite"));
+        v.set(b"SubFilter".to_vec(), Object::name("ETSI.CAdES.detached"));
+        v.set(b"ByteRange".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(10), Object::Int(20), Object::Int(10)]));
+        v.set(b"Contents".to_vec(), Object::String(PdfString::literal("placeholder")));
+        let v = doc.add(Object::Dict(v));
+        doc.update_dict(pdfcraft_cos::ObjRef { num: 6, generation: 0 }, |f| {
+            f.set(b"V".to_vec(), Object::Ref(v));
+        })
+        .unwrap();
+    });
     let first_p1 = signatures(&open(&counter_p1), &counter_p1, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
     assert_eq!(first_p1.status, Status::Invalid, "{:?}", first_p1.modification);
     assert_eq!(first_p1.modification, Modification::Disallowed(vec![kind::SIGNATURE]));
