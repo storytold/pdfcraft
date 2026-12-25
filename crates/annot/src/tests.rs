@@ -2407,6 +2407,38 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+/// One pass over several drawings: the reply that goes with an emptied one, listed before the
+/// others, moves none of them under the eraser's indexes.
+#[test]
+fn the_eraser_empties_several_drawings_and_leaves_the_rest() {
+    let line = |y: f64| vec![[100.0, y], [300.0, y]];
+    let mut doc = fixture();
+    let ys = [700.0, 600.0, 500.0, 400.0];
+    for (k, y) in ys.iter().enumerate() {
+        add_annotation(&mut doc, &new(0, Shape::Ink { strokes: vec![line(*y)] }), &meta(&format!("ink{k}"))).unwrap();
+    }
+    let index = |doc: &Document, name: &str| list(doc, 0).iter().position(|d| text(d, b"NM") == name).unwrap();
+    let last = index(&doc, "ink3");
+    add_reply(&mut doc, 0, last, "a reply", "Ada", &meta("reply")).unwrap();
+    // The reply comes first in /Annots.
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    entries.rotate_right(1);
+    set_annots(&mut doc, p, entries).unwrap();
+    let rub = |doc: &Document, name: &str, path: Vec<[f64; 2]>| InkErasure { page: 0, index: index(doc, name), path, radius: 5.0 };
+    let drawings = [
+        rub(&doc, "ink3", line(ys[3])),
+        rub(&doc, "ink0", line(ys[0])),
+        rub(&doc, "ink1", vec![[200.0, 590.0], [200.0, 610.0]]),
+        rub(&doc, "ink2", vec![[200.0, 10.0]]),
+    ];
+    erase_inks(&mut doc, &drawings, &meta("e")).unwrap();
+    let left = list(&reopen(&doc), 0);
+    let strokes = |name: &str| left.iter().find(|d| text(d, b"NM") == name).map(|d| d.get(b"InkList").unwrap().as_array().unwrap().len());
+    assert_eq!(["ink0", "ink1", "ink2", "ink3"].map(strokes), [None, Some(2), Some(1), None], "two emptied, one cut, one missed");
+    assert_eq!(left.len(), 3, "the reply went with its drawing, the fixture's square stays");
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {

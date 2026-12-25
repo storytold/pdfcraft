@@ -12,6 +12,7 @@ use craft::pages::ui::PlacedPage;
 use craft::review::annotate::{marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
+use pdfcraft_engine::InkErasure;
 
 use super::geometry::{CARET_SIZE, frame, on_text, reshapable, resizable};
 use super::popups::has_popup;
@@ -497,16 +498,8 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
             engine(info, page, index).filter(|a| reshapable(a))?;
             Some(Edit::ReshapeAnnotation { page, index, points: points.iter().map(|p| map.to_user(page, *p)).collect() })
         }
-        AnnotationEdit::Delete(ids) => {
-            let keys: Vec<(usize, usize)> = ids.into_iter().map(key_of).collect();
-            // A group member picked on the page, with its group the selection alone, goes by itself.
-            let raw = match view.target() {
-                Some(member) if view.selection().len() <= 1 => vec![member],
-                _ => keys,
-            };
-            view.clear_selection();
-            delete_edit(raw, info)
-        }
+        // The tool names the selected comments of one page: those selected on others go too.
+        AnnotationEdit::Delete(_) => delete_selected(view, info),
         AnnotationEdit::EraseAlong { ids, path, radius } => erased(&ids, &path, radius, map, info),
         AnnotationEdit::Open(id) => {
             let (page, index) = key_of(id);
@@ -567,46 +560,38 @@ fn moved(ids: &[AnnotationId], delta: Vec2, map: &PageMap<'_>, info: &DocInfo) -
     }
 }
 
-/// The edit deleting `raw` (one undo step for several): locked and stale slots are dropped, later positions go first
-/// so each deletion leaves the earlier ones where they are.
-fn delete_edit(raw: Vec<(usize, usize)>, info: &DocInfo) -> Option<Edit> {
-    let mut keys: Vec<(usize, usize)> = raw.into_iter().filter(|(page, index)| engine(info, *page, *index).is_some_and(|a| !a.locked)).collect();
-    keys.sort_unstable_by(|a, b| b.cmp(a));
-    keys.dedup();
-    match keys.as_slice() {
-        [] => None,
-        [(page, index)] => Some(Edit::DeleteAnnotation { page: *page, index: *index }),
-        _ => Some(Edit::Batch {
-            label: tl!("Delete comments").to_owned(),
-            edits: keys.into_iter().map(|(page, index)| Edit::DeleteAnnotation { page, index }).collect(),
-        }),
-    }
-}
-
-/// The edit that deletes every selected comment, and clears the selection. A group's member picked on the page, with
-/// its group the selection alone, goes by itself, as Acrobat deletes the member clicked ([`CommentView::target`]).
+/// The edit that deletes every selected comment, one undo step for several, and clears the
+/// selection: locked and stale slots are dropped. A group's member picked on the page, with its
+/// group the selection alone, goes by itself, as Acrobat deletes the member clicked
+/// ([`CommentView::target`]).
 pub(crate) fn delete_selected(cv: &mut CommentView, info: &DocInfo) -> Option<Edit> {
     let raw = if cv.selection().len() <= 1 { cv.target().into_iter().collect() } else { cv.selection() };
     cv.clear_selection();
-    delete_edit(raw, info)
+    let mut targets: Vec<(usize, usize)> = raw.into_iter().filter(|(page, index)| engine(info, *page, *index).is_some_and(|a| !a.locked)).collect();
+    targets.sort_unstable();
+    targets.dedup();
+    match targets.as_slice() {
+        [] => None,
+        [(page, index)] => Some(Edit::DeleteAnnotation { page: *page, index: *index }),
+        _ => Some(Edit::DeleteAnnotations { targets }),
+    }
 }
 
 fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, info: &DocInfo) -> Option<Edit> {
     let mut hits: Vec<(usize, usize)> =
         ids.iter().map(|id| key_of(*id)).filter(|(p, i)| engine(info, *p, *i).is_some_and(|a| a.subtype == "Ink" && !a.locked)).collect();
-    // Later indices first: deleting an emptied drawing shifts the ones after it.
-    hits.sort_unstable_by(|a, b| b.cmp(a));
+    hits.sort_unstable();
     hits.dedup();
-    let edits: Vec<Edit> = hits
+    let drawings: Vec<InkErasure> = hits
         .into_iter()
-        .map(|(page, index)| Edit::EraseInk {
+        .map(|(page, index)| InkErasure {
             page,
             index,
             path: path.iter().map(|q| map.to_user(page, *q)).collect(),
             radius: map.user_len(page, radius),
         })
         .collect();
-    (!edits.is_empty()).then(|| Edit::Batch { label: "Erase".into(), edits })
+    (!drawings.is_empty()).then_some(Edit::EraseInk { drawings })
 }
 
 fn create(a: &Marked, map: &PageMap<'_>, prefs: &CommentPrefs) -> Option<Edit> {
