@@ -794,14 +794,14 @@ impl MarkedContent {
     ) -> Result<bool, EditError> {
         let Some(visibility) = visibility else { return Ok(true) };
         let draw = op.is("Do");
-        let (draws_form, draws_image) = if draw {
+        let (draws_form, draws_non_text) = if draw {
             op.name(0).and_then(|name| xobjects.and_then(|objects| objects.get(name))).map_or((false, false), |object| {
                 let mut held = None;
                 match crate::optional_content::resolve_in_place(doc, object, &mut held) {
                     Object::Stream(stream) => {
                         let mut subtype = None;
                         let name = crate::optional_content::resolved_name(doc, &stream.dict, b"Subtype", &mut subtype);
-                        (name == Some(b"Form"), name == Some(b"Image"))
+                        (name == Some(b"Form"), matches!(name, Some(b"Image" | b"PS")))
                     }
                     _ => (false, false),
                 }
@@ -809,14 +809,15 @@ impl MarkedContent {
         } else {
             (false, false)
         };
-        // A confirmed image contributes no glyphs. Do not spend the text reader's
-        // membership allowance on it unless an active logical replacement can
-        // supply text for it. Forms and unknown XObjects retain visibility checks.
-        // Retain a line-continuation boundary in a visible enclosing scope;
-        // the text walk never enters this image or returns its content.
-        let skip_image = draws_image && self.active_actual_text == 0;
+        // Images and legacy PostScript XObjects contribute no glyphs to this
+        // text reader. It never enters either. In a visible enclosing scope retain
+        // the line-continuation boundary, but only spend membership work on them
+        // when an active logical replacement can supply text. Forms and unknown
+        // XObjects retain visibility checks.
+        let skip_non_text = draws_non_text && self.active_actual_text == 0;
         visibility.apply(doc, resources, op);
-        let visible = visibility.visible() && (!draw || skip_image || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
+        let visible =
+            visibility.visible() && (!draw || skip_non_text || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
         visibility.check_budget()?;
         let nonempty = |o: &Object| matches!(o, Object::String(s) if !s.bytes.is_empty());
         // A numeric-only TJ changes position, not the glyphs covered by ActualText.
@@ -1566,10 +1567,10 @@ mod tests {
         assert!(read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Span <</ActualText (New)>> BDC /Im Do BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC EMC").is_err());
     }
 
-    /// Original one-pixel image and ordinary text, using a tiny injected work allowance.
-    /// Image membership cannot affect text outside an ActualText replacement.
+    /// Original one-pixel image, empty legacy PostScript and ordinary text, using a
+    /// tiny injected work allowance. Their membership cannot affect text outside ActualText.
     #[test]
-    fn unrelated_image_membership_does_not_refuse_text_read() {
+    fn unrelated_non_text_membership_does_not_refuse_text_read() {
         let mut doc = Document::new_empty();
         let mut group = Dict::new();
         group.set(b"Type".to_vec(), Object::name("OCG"));
@@ -1583,8 +1584,17 @@ mod tests {
         image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
         image.set(b"OC".to_vec(), Object::Ref(group));
         let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        // Empty legacy PostScript and unrecognized XObjects. Neither body is executed or read.
         let mut objects = Dict::new();
         objects.set(b"Im".to_vec(), Object::Ref(image));
+        for (resource, subtype) in [("Ps", "PS"), ("Unknown", "Unknown")] {
+            let mut unused = Dict::new();
+            unused.set(b"Type".to_vec(), Object::name("XObject"));
+            unused.set(b"Subtype".to_vec(), Object::name(subtype));
+            unused.set(b"OC".to_vec(), Object::Ref(group));
+            let unused = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(unused, &[])));
+            objects.set(resource.as_bytes().to_vec(), Object::Ref(unused));
+        }
         let mut font = Dict::new();
         font.set(b"Type".to_vec(), Object::name("Font"));
         font.set(b"Subtype".to_vec(), Object::name("Type1"));
@@ -1607,5 +1617,12 @@ mod tests {
         // An image within ActualText may contribute logical text; retain the
         // visibility requirement rather than silently reporting that span.
         assert!(read(b"/Span <</ActualText (Logical)>> BDC /Im Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET EMC").is_err());
+        // PostScript is a known, unconsumed subtype. The text walk can read
+        // surrounding ordinary text without deciding its membership.
+        let shown = read(b"/Ps Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // Retain refusal for ActualText and arbitrary, unrecognized subtypes.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /Ps Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET EMC").is_err());
+        assert!(read(b"/Unknown Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").is_err());
     }
 }
