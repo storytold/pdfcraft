@@ -825,6 +825,8 @@ pub struct Run {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub size: Option<f64>,
+    /// Relative size and baseline of a rich-text subscript or superscript.
+    pub script_position: Option<ScriptPosition>,
     /// `xfa-font-horizontal-scale`, as a fraction.
     pub h_scale: Option<f64>,
     /// A floating field embedded in the text (`xfa:embed="#id"`), shown by its value.
@@ -832,6 +834,13 @@ pub struct Run {
     /// Where the text links to (`<a href="…">`), as the template writes it: shared by every run
     /// of the link's text, not copied.
     pub link: Option<std::sync::Arc<str>>,
+}
+
+/// Fractions of the unscaled font size, including any enclosing subscript or superscript.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptPosition {
+    pub scale: f64,
+    pub rise: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

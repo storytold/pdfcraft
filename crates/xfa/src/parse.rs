@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
+    ScriptPosition, Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -554,6 +554,7 @@ fn parse_rich(body: XmlNode) -> RichText {
         underline: Option<bool>,
         size: Option<f64>,
         h_scale: Option<f64>,
+        script_position: Option<ScriptPosition>,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
@@ -599,6 +600,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                             underline: style.underline,
                             size: style.size,
                             h_scale: style.h_scale,
+                            script_position: style.script_position,
                             embed: None,
                             link: style.link.clone(),
                         },
@@ -626,9 +628,16 @@ fn parse_rich(body: XmlNode) -> RichText {
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(true);
                 }
-                "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
+                "span" | "b" | "i" | "u" | "a" | "div" | "font" | "sub" | "sup" => {
                     let mut st = styled(style, c.attribute("style"));
                     match c.tag_name().name() {
+                        tag @ ("sub" | "sup") => {
+                            // XFA 3.3 pp. 1204–1205. Each level shifts by a fraction of
+                            // the enclosing size, before reducing its own type.
+                            let outer = style.script_position.unwrap_or(ScriptPosition { scale: 1.0, rise: 0.0 });
+                            let shift = if tag == "sup" { 0.31 } else { -0.15 };
+                            st.script_position = Some(ScriptPosition { scale: outer.scale * 0.66, rise: outer.rise + shift * outer.scale });
+                        }
                         "b" => st.bold = Some(true),
                         "i" => st.italic = Some(true),
                         "u" => st.underline = Some(true),
@@ -653,6 +662,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
+                                script_position: st.script_position,
                                 embed: Some(e),
                                 link: st.link.clone(),
                             },
