@@ -20,7 +20,19 @@ fn choosing_and_placing_stamps() {
     h.run_steps(6);
     assert!(h.execute("comment.stamp"));
     h.run_steps(2);
-    h.get_by_label("Stamps");
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::Button, "Custom");
+    for (group, item) in [("Sign Here", "WITNESS"), ("Standard Business", "DRAFT"), ("Dynamic", "APPROVED")] {
+        assert!(h.query_all_by_label(item).next().is_none());
+        h.get_by_role_and_label(Role::Button, group).click();
+        h.run_steps(12);
+        assert!(h.query_all_by_label(item).next().is_some(), "{group} opens");
+        h.get_by_role_and_label(Role::Button, group).click();
+        h.run_steps(12);
+        assert!(h.query_all_by_label(item).next().is_none(), "{group} closes");
+    }
+    h.get_by_role_and_label(Role::Button, "Dynamic").click();
+    h.run_steps(12);
     h.get_all_by_label("APPROVED").next().expect("dynamic approved").click();
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved));
@@ -303,6 +315,8 @@ fn enter_places_focused_stamp(custom: bool) {
         h.run_steps(2);
         ("keyboard-stamp", QuickTool::CustomStamp(0))
     } else {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Dynamic").click();
+        h.run_steps(12);
         h.get_all_by_label("APPROVED").next().expect("built-in dynamic stamp").click();
         h.run_steps(2);
         ("APPROVED", QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved))
@@ -337,9 +351,9 @@ fn enter_places_focused_stamp(custom: bool) {
     // Move the focus lead to the row without making the selection that pointer choice or arrows can make.
     h.get_all_by_label(label).next().unwrap().focus();
     h.run_steps(2);
-    let parent = if custom { "Custom stamps" } else { "Stamps" };
+    let parent = if custom { "Custom stamps" } else { "Dynamic" };
     assert!(
-        h.get_by_label(parent).is_focused() || h.get_all_by_label(label).next().unwrap().is_focused(),
+        h.get_all_by_label(parent).any(|node| node.is_focused()) || h.get_all_by_label(label).next().unwrap().is_focused(),
         "the keyboard focus is in the stamp collection"
     );
     assert_eq!(h.state().quick_tool, QuickTool::Select, "focusing a row does not choose it");
