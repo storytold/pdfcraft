@@ -94,8 +94,10 @@ page is left unchanged. A stream that can't be decoded or is damaged is kept as 
 is, and nothing is drawn after it from the outside. Such a page can't be restacked: both level
 moves and the validation that resolves their targets refuse before changing the document. An added item moves as a whole
 `/Contents` entry with its `/PCAdded` parameters, so it remains editable. `Front` inserts after all
-content, above marks already there; `Back` inserts after a leading background or watermark but
-below everything else. The move is one undo step. When the object or group is already at that end
+content, above marks already there; `Back` inserts after the contiguous leading `/Contents`
+streams tagged `/PCMark /Background` or `/PCMark /Watermark` (the backgrounds and watermarks PdfCraft
+adds) but below everything else. An ordinary background in an imported PDF, such as a filled
+rectangle drawn first, is not recognized, so an object sent to the back can end up under it. The move is one undo step. When the object or group is already at that end
 nothing moves: the engine reports success without recording an undo step (the redo steps stay and the
 document is not marked changed). It is refused as a whole when an object shares its text object or content stream with
 content that would have to move with it, and when any target no longer exists. The Edit panel always
