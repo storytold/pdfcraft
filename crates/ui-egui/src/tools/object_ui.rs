@@ -26,12 +26,16 @@ const CACHED_PAGES: usize = 32;
 /// A page narrower than this on screen shows no faint graphic outlines: they would be specks.
 const MIN_OUTLINE_PAGE_WIDTH: f32 = 160.0;
 
+/// A page's listing: the document and layer-visibility generation it was listed at, the
+/// inventory, and whether the page's vector graphics were left out.
+type CachedInventory = ((u64, u64), Result<Vec<EditableObject>, String>, bool);
+
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<(u64, u64)>,
     /// Per page: the document and layer-visibility generation it was listed at, its inventory,
     /// and whether the page's vector graphics were left out.
-    cache: HashMap<usize, ((u64, u64), Result<Vec<EditableObject>, String>, bool)>,
+    cache: HashMap<usize, CachedInventory>,
     /// Whether each page's latest inventory omitted vector graphics, kept apart from the cache so
     /// evicting the inventory does not hide the page's warning for the current generation.
     omitted: HashMap<usize, ((u64, u64), bool)>,

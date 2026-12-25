@@ -1086,10 +1086,11 @@ impl PdfCraftApp {
             let before_generation = self.session.get(id).map(|d| d.object_inventory_generation());
             match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
                 Ok(changed) => {
-                    if !changed && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation {
-                        if let Some(view) = self.views.get_mut(i) {
-                            view.invalidate_content();
-                        }
+                    if !changed
+                        && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation
+                        && let Some(view) = self.views.get_mut(i)
+                    {
+                        view.invalidate_content();
                     }
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
@@ -1126,10 +1127,11 @@ impl PdfCraftApp {
             let before_generation = self.session.get(id).map(|d| d.object_inventory_generation());
             match self.session.field_trigger_target(id, &name, Some(object), widget, trigger) {
                 Ok(changed) => {
-                    if !changed && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation {
-                        if let Some(view) = self.views.get_mut(i) {
-                            view.invalidate_content();
-                        }
+                    if !changed
+                        && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation
+                        && let Some(view) = self.views.get_mut(i)
+                    {
+                        view.invalidate_content();
                     }
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())

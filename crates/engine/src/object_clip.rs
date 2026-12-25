@@ -13,6 +13,9 @@ use pdfcraft_cos::Object;
 
 use crate::{DocId, Document, Edit, EditError, EditableObject, ObjectKind, ObjectTarget};
 
+/// A removed text block: its rows, whether it is invisible, its rotation and glyph height.
+type RemovedBlock = (Vec<(String, [f64; 4], Option<pdfcraft_edit::TextLine>)>, bool, f64, f64);
+
 /// The most objects a paste copies into another document.
 const MAX_IMPORT_OBJECTS: usize = 20_000;
 /// The most stream data (fonts, images…) a paste copies into another document.
@@ -253,7 +256,7 @@ pub(crate) fn delete(
         run(doc, &Edit::DeletePageGraphics { page, indexes: graphics })?;
     }
     let mut removed_keys = Vec::new();
-    let mut removed_blocks: Vec<(Vec<(String, [f64; 4], Option<pdfcraft_edit::TextLine>)>, bool, f64, f64)> = Vec::new();
+    let mut removed_blocks: Vec<RemovedBlock> = Vec::new();
     for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
@@ -299,7 +302,7 @@ pub(crate) fn delete(
                                 })
                             })
                         });
-                    if matches.is_empty() && (removed_keys.iter().any(|removed| *removed == key) || coincident) {
+                    if matches.is_empty() && (removed_keys.contains(&key) || coincident) {
                         continue;
                     }
                     return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(

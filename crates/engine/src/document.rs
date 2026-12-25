@@ -14,6 +14,9 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// Where each moved graphic index of a page went: the old index and the new one, if it survived.
+pub(crate) type GraphicMoves = Vec<(usize, Option<usize>)>;
+
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -91,7 +94,7 @@ pub struct Document {
     pub edit_notices: Vec<EditNotice>,
     /// The source edit and visibility generations, current edit generation and page of the last
     /// successful move's verified graphic indexes.
-    pub(crate) moved_graphics: Option<(u64, u64, u64, usize, Vec<(usize, Option<usize>)>)>,
+    pub(crate) moved_graphics: Option<(u64, u64, u64, usize, GraphicMoves)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }

@@ -21,8 +21,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pdfcraft_content::{Matrix, Op, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
+#[cfg(test)]
+use super::editable_objects;
 use super::{
-    EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, editable_objects_with_layers,
+    EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects_with_layers,
     object_inventory_with_layers, valid_rect,
 };
 use crate::EditError;
@@ -256,6 +258,349 @@ fn path_in_ctm(path: &[(Op, Option<Matrix>)], ctm: Option<Matrix>) -> Result<Vec
     Ok(out)
 }
 
+/// Matching saved-state scopes of the page's operators.
+struct SavedScopes {
+    /// Where each `q` is closed by its `Q`.
+    ends: BTreeMap<usize, usize>,
+    /// The `q` enclosing each `q`.
+    parents: BTreeMap<usize, Option<usize>>,
+}
+
+/// The saved-state scopes of `ops`.
+fn saved_scopes(ops: &[Op]) -> SavedScopes {
+    let mut ends = BTreeMap::new();
+    let mut parents = BTreeMap::new();
+    let mut stack = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if op.is("q") {
+            parents.insert(i, stack.last().copied());
+            stack.push(i);
+        } else if op.is("Q")
+            && let Some(q) = stack.pop()
+        {
+            ends.insert(q, i);
+        }
+    }
+    SavedScopes { ends, parents }
+}
+
+impl SavedScopes {
+    /// Where the innermost of `open` (the open `q` starts, innermost last) is closed; past `last` when none is open.
+    fn innermost_end(&self, open: &[usize], last: usize) -> usize {
+        open.last().and_then(|q| self.ends.get(q).copied()).unwrap_or_else(|| last.saturating_add(1))
+    }
+}
+
+/// Scopes enclosing several selected graphics stay state-only, so pasted icons don't merge into
+/// one object.
+fn state_only_scopes(scopes: &SavedScopes, graphics: &[std::ops::Range<usize>], last: usize) -> BTreeSet<usize> {
+    let mut by_start: Vec<(usize, usize)> = graphics.iter().map(|r| (r.start, r.end)).collect();
+    by_start.sort_unstable_by_key(|(start, _)| *start);
+    let mut state_only = BTreeSet::new();
+    for &q in scopes.parents.keys() {
+        let end = scopes.ends.get(&q).copied().unwrap_or(last.saturating_add(1));
+        let own_graphic = by_start.iter().any(|(start, _)| *start == q);
+        let lo = by_start.partition_point(|(start, _)| *start <= q);
+        let hi = by_start.partition_point(|(start, _)| *start <= end);
+        let contained = by_start[lo..hi].iter().filter(|(_, range_end)| *range_end <= end.saturating_add(1)).take(2).count();
+        if !own_graphic && contained >= 2 {
+            state_only.insert(q);
+        }
+    }
+    state_only
+}
+
+/// Where the source-page crop is applied around the copied graphics.
+#[derive(Default)]
+struct CropPlan {
+    /// The graphics that start a crop, with the crop.
+    starts: BTreeMap<usize, [f64; 4]>,
+    /// Where the wrappers opened for the crops close.
+    ends: BTreeSet<usize>,
+    /// The crops that reuse an enclosing wrapper.
+    reused_starts: BTreeSet<usize>,
+    /// The crops applied inside the graphic's own scope.
+    in_scope_starts: BTreeSet<usize>,
+    in_scope_ranges: Vec<std::ops::Range<usize>>,
+    wrapped_ranges: Vec<std::ops::Range<usize>>,
+}
+
+/// Where to apply `crop` around the `graphics` that are cut.
+fn crop_plan(
+    ops: &[Op],
+    keep: &BTreeSet<usize>,
+    crop: Option<[f64; 4]>,
+    graphics: &[std::ops::Range<usize>],
+    cut_starts: &BTreeSet<usize>,
+    scopes: &SavedScopes,
+    last: usize,
+) -> CropPlan {
+    let mut plan = CropPlan::default();
+    let Some(crop) = crop else { return plan };
+    for range in graphics.iter().filter(|range| cut_starts.contains(&range.start)) {
+        if closes_own_scope(ops, range) {
+            plan.in_scope_starts.insert(range.start);
+            plan.starts.insert(range.start, crop);
+            plan.in_scope_ranges.push(range.clone());
+        } else {
+            let enclosing = scopes
+                .parents
+                .keys()
+                .copied()
+                .filter(|&q| q < range.start && scopes.ends.get(&q).is_some_and(|end| *end >= range.end.saturating_sub(1)))
+                .max();
+            let reuse = enclosing.is_some_and(|q| {
+                let end = scopes.ends.get(&q).copied().unwrap_or(last.saturating_add(1));
+                !keep.range(q + 1..end).any(|i| !range.contains(i))
+            });
+            plan.starts.insert(range.start, crop);
+            if reuse {
+                plan.reused_starts.insert(range.start);
+            } else {
+                plan.ends.insert(range.end);
+            }
+            plan.wrapped_ranges.push(range.clone());
+        }
+    }
+    plan
+}
+
+/// Where each text object (`BT`) ends (`ET`).
+fn text_object_ends(ops: &[Op]) -> BTreeMap<usize, usize> {
+    let mut ends = BTreeMap::new();
+    let mut starts = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if op.is("BT") {
+            starts.push(i);
+        } else if op.is("ET")
+            && let Some(start) = starts.pop()
+        {
+            ends.insert(start, i);
+        }
+    }
+    ends
+}
+
+/// The operator after the `cm`s that follow the `q` at `q_index`, when the crop is representable
+/// under the transform they build and not under the current one.
+fn crop_deferral(ops: &[Op], q_index: usize, last: usize, ctm: Matrix, ctm_ok: bool, crop: [f64; 4]) -> Option<usize> {
+    let (mut scan_ctm, mut scan_ok) = (ctm, ctm_ok);
+    let mut at = q_index + 1;
+    while at <= last
+        && let Some(next) = ops.get(at)
+        && next.is("cm")
+        && let Some(m) = next.nums::<6>()
+    {
+        scan_ctm = Matrix(m).then(&scan_ctm);
+        scan_ok &= scan_ctm.0.iter().all(|v| v.is_finite());
+        at += 1;
+    }
+    (at <= last && crop_representable(scan_ctm, scan_ok, crop)).then_some(at)
+}
+
+/// The path being built, with the transforms held back until it is painted.
+#[derive(Default)]
+struct PathState {
+    /// The path operators with the transform each was constructed under.
+    path: Vec<(Op, Option<Matrix>)>,
+    /// Whether a clip operator is among them.
+    clips: bool,
+    /// Singular transforms that followed the path.
+    deferred_cms: Vec<Op>,
+    /// The transform the path was built under, when `deferred_cms` holds some.
+    base_ctm: Option<(Matrix, bool)>,
+}
+
+impl PathState {
+    /// Emit the held-back transforms, before the operators that follow use the current CTM.
+    fn flush_deferred(&mut self, out: &mut Vec<Op>) {
+        if !self.deferred_cms.is_empty() {
+            out.append(&mut self.deferred_cms);
+            self.base_ctm = None;
+        }
+    }
+}
+
+/// A path ready to be painted, with the transforms wrapped around it.
+struct PaintedPath {
+    prefix: Vec<Op>,
+    emitted: Vec<Op>,
+    suffix: Vec<Op>,
+    /// The transform the path was emitted under, when known.
+    clip_ctm: Option<Matrix>,
+}
+
+/// A clip that outlives the crop wrapper of its graphic, replayed after the wrapper closes.
+struct SurvivingClip {
+    prefix: Vec<Op>,
+    path: Vec<Op>,
+    suffix: Vec<Op>,
+    ctm: Option<Matrix>,
+    depth: usize,
+}
+
+/// A singular base has no inverse to normalize the path into. Replay the interleaved
+/// construction transforms in place and finish with the remaining deferred ones, so the
+/// paint-time CTM stays unchanged.
+fn path_with_singular_base(path: &[(Op, Option<Matrix>)], base: Matrix, deferred_cms: &mut Vec<Op>) -> Vec<Op> {
+    let mut emitted = Vec::with_capacity(path.len());
+    let mut current = base;
+    let mut deferred = std::mem::take(deferred_cms).into_iter();
+    for (op, from) in path {
+        if let Some(from) = from
+            && from.0 != current.0
+        {
+            for cm in deferred.by_ref() {
+                if let Some(m) = cm.nums::<6>() {
+                    current = Matrix(m).then(&current);
+                }
+                emitted.push(cm);
+                if current.0 == from.0 {
+                    break;
+                }
+            }
+        }
+        emitted.push(op.clone());
+    }
+    emitted.extend(deferred);
+    emitted
+}
+
+/// A construction transform to emit a path under, with the transforms to and from the CTM it
+/// must be painted under.
+struct ConstructionFallback {
+    ctm: Matrix,
+    to_clip: Matrix,
+    back: Matrix,
+    changed: Vec<Op>,
+}
+
+/// A construction CTM the path can be emitted under when `ctm` is not representable at the operator.
+fn construction_fallback(path: &[(Op, Option<Matrix>)], ctm: Matrix, ctm_ok: bool) -> Option<ConstructionFallback> {
+    let inverse = ctm_ok.then(|| ctm.invert()).flatten()?;
+    let within = |m: &Matrix| m.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_CONTENT_COORDINATE);
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    // Latest construction transform first: the reported fallback usually
+    // matches the transform nearest the path.
+    for clip_ctm in path.iter().rev().filter_map(|(_, from)| *from) {
+        if seen.insert(clip_ctm.0.map(f64::to_bits)) {
+            candidates.push(clip_ctm);
+        }
+    }
+    let mut work = 0usize;
+    for clip_ctm in candidates {
+        if work >= MAX_FALLBACK_PATH_WORK {
+            break;
+        }
+        work = work.saturating_add(path.len());
+        let Ok(changed) = path_in_ctm(path, Some(clip_ctm)) else { continue };
+        let to_clip = clip_ctm.then(&inverse);
+        let Some(back) = to_clip.invert() else { continue };
+        if within(&to_clip) && within(&back) {
+            return Some(ConstructionFallback { ctm: clip_ctm, to_clip, back, changed });
+        }
+    }
+    None
+}
+
+/// The buffered path of the painting operator `op`, in the coordinates it is painted under.
+fn painted_path(state: &mut PathState, ctm: Matrix, ctm_ok: bool, kept: bool, op: &Op) -> Result<PaintedPath, EditError> {
+    let mut painted = PaintedPath { prefix: Vec::new(), emitted: Vec::new(), suffix: Vec::new(), clip_ctm: None };
+    if !state.deferred_cms.is_empty() {
+        let Some((base, base_ok)) = state.base_ctm.take() else {
+            return Err(EditError::Invalid("the copied objects can't be converted to the page coordinates".into()));
+        };
+        painted.clip_ctm = base_ok.then_some(base);
+        painted.emitted = if base_ok && base.invert().is_none() {
+            path_with_singular_base(&state.path, base, &mut state.deferred_cms)
+        } else {
+            path_in_ctm(&state.path, base_ok.then_some(base))?
+        };
+        return Ok(painted);
+    }
+    match path_in_ctm(&state.path, ctm_ok.then_some(ctm)) {
+        Ok(emitted) => {
+            painted.clip_ctm = ctm_ok.then_some(ctm);
+            painted.emitted = emitted;
+        }
+        Err(err) if (state.clips && !kept) || (kept && matches!(op.op.as_slice(), b"f" | b"F" | b"f*")) => {
+            // An active clip or selected fill made under a transform that is not
+            // representable at the operator: emit the path under a construction CTM
+            // that is, then restore the required CTM without closing the saved state
+            // (a `Q` would remove the clip). Strokes keep the required CTM so their
+            // line width is unchanged.
+            let Some(fallback) = construction_fallback(&state.path, ctm, ctm_ok) else { return Err(err) };
+            painted.clip_ctm = Some(fallback.ctm);
+            painted.prefix.push(Op::new("cm", fallback.to_clip.0.map(Object::Real).to_vec()));
+            painted.suffix.push(Op::new("cm", fallback.back.0.map(Object::Real).to_vec()));
+            painted.emitted = fallback.changed;
+        }
+        Err(err) => return Err(err),
+    }
+    Ok(painted)
+}
+
+/// Where the glyphs of the clipping text shown inside a text object stop clipping: the end of the
+/// innermost scope that encloses the show, or, when the text object ends after that scope, of the
+/// innermost scope that encloses its `ET`.
+fn text_clip_end(scopes: &SavedScopes, open: &[usize], last: usize, text_end: Option<usize>) -> usize {
+    let scope_end = scopes.innermost_end(open, last);
+    match text_end {
+        Some(et) if et > scope_end => {
+            scopes.ends.iter().rfind(|(q, end)| **q < et && **end >= et).map_or_else(|| last.saturating_add(1), |(_, end)| *end)
+        }
+        _ => scope_end,
+    }
+}
+
+/// Replay the clips that outlive the crop wrapper that has just closed, at the graphics-state
+/// depth they were made at, under the transform the wrapper was opened under.
+fn reopen_surviving_clips(out: &mut Vec<Op>, surviving: Vec<SurvivingClip>, depth: usize, current: Option<Matrix>) {
+    for clip in surviving {
+        if clip.depth != depth {
+            continue;
+        }
+        let (prefix, suffix) = match (clip.ctm, current) {
+            (Some(target), Some(from)) if target.0 != from.0 => {
+                let Some(inverse) = from.invert() else { continue };
+                let to_clip = target.then(&inverse);
+                let Some(back) = to_clip.invert() else { continue };
+                (vec![Op::new("cm", to_clip.0.map(Object::Real).to_vec())], vec![Op::new("cm", back.0.map(Object::Real).to_vec())])
+            }
+            (Some(_), Some(_)) => (Vec::new(), Vec::new()),
+            _ => (clip.prefix, clip.suffix),
+        };
+        out.extend(prefix);
+        out.extend(clip.path);
+        out.push(Op::new("n", Vec::new()));
+        out.extend(suffix);
+    }
+}
+
+/// `"` sets the spacing for what follows, shown or not.
+fn push_show_spacing(out: &mut Vec<Op>, op: &Op) {
+    if !op.is("\"") {
+        return;
+    }
+    for (name, value) in ["Tw", "Tc"].into_iter().zip(op.operands.iter().take(2)) {
+        if value.as_f64().is_some() {
+            out.push(Op::new(name, vec![value.clone()]));
+        }
+    }
+}
+
+/// The current transform after the `cm` operator `op`, and whether it is still usable.
+fn concat_ctm(op: &Op, ctm: Matrix, ctm_ok: bool) -> (Matrix, bool) {
+    match op.nums::<6>() {
+        Some(m) if m.iter().all(|v| v.is_finite()) => {
+            let next = Matrix(m).then(&ctm);
+            (next, ctm_ok && next.0.iter().all(|v| v.is_finite()))
+        }
+        _ => (ctm, false),
+    }
+}
+
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
 /// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]).
 fn replay(
@@ -267,99 +612,19 @@ fn replay(
     cut_starts: &BTreeSet<usize>,
 ) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
-    // Matching saved-state scopes. Scopes enclosing several selected graphics stay state-only, so
-    // pasted icons don't merge into one object.
-    let mut q_end = BTreeMap::new();
-    let mut q_parent = BTreeMap::new();
-    let mut q_stack = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
-        if op.is("q") {
-            q_parent.insert(i, q_stack.last().copied());
-            q_stack.push(i);
-        } else if op.is("Q") {
-            if let Some(q) = q_stack.pop() {
-                q_end.insert(q, i);
-            }
-        }
-    }
-    let mut by_start: Vec<(usize, usize)> = graphics.iter().map(|r| (r.start, r.end)).collect();
-    by_start.sort_unstable_by_key(|(start, _)| *start);
-    let mut state_only_scopes = BTreeSet::new();
-    for &q in q_parent.keys() {
-        let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
-        let own_graphic = by_start.iter().any(|(start, _)| *start == q);
-        let lo = by_start.partition_point(|(start, _)| *start <= q);
-        let hi = by_start.partition_point(|(start, _)| *start <= end);
-        let mut contained = 0usize;
-        for &(_, range_end) in &by_start[lo..hi] {
-            if range_end <= end.saturating_add(1) {
-                contained += 1;
-                if contained >= 2 {
-                    break;
-                }
-            }
-        }
-        if !own_graphic && contained >= 2 {
-            state_only_scopes.insert(q);
-        }
-    }
-    let mut crop_starts = BTreeMap::new();
-    let mut crop_ends = BTreeSet::new();
-    let mut reused_crop_starts = BTreeSet::new();
-    let mut in_scope_starts = BTreeSet::new();
-    let mut in_scope_ranges = Vec::new();
-    let mut wrapped_ranges = Vec::new();
-    if let Some(crop) = crop {
-        for range in graphics {
-            if !cut_starts.contains(&range.start) {
-                continue;
-            }
-            if closes_own_scope(ops, range) {
-                in_scope_starts.insert(range.start);
-                crop_starts.insert(range.start, crop);
-                in_scope_ranges.push(range.clone());
-            } else {
-                let enclosing = q_parent
-                    .keys()
-                    .copied()
-                    .filter(|&q| q < range.start && q_end.get(&q).is_some_and(|end| *end >= range.end.saturating_sub(1)))
-                    .max();
-                let reuse = enclosing.is_some_and(|q| {
-                    let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
-                    !keep.range(q + 1..end).any(|i| !range.contains(&i))
-                });
-                crop_starts.insert(range.start, crop);
-                if reuse {
-                    reused_crop_starts.insert(range.start);
-                } else {
-                    crop_ends.insert(range.end);
-                }
-                wrapped_ranges.push(range.clone());
-            }
-        }
-    }
+    let scopes = saved_scopes(ops);
+    let state_only_scopes = state_only_scopes(&scopes, graphics, last);
+    let crops = crop_plan(ops, keep, crop, graphics, cut_starts, &scopes, last);
+    let text_ends = text_object_ends(ops);
     let mut out = Vec::new();
-    let mut text_ends = BTreeMap::new();
-    let mut text_starts = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
-        if op.is("BT") {
-            text_starts.push(i);
-        } else if op.is("ET")
-            && let Some(start) = text_starts.pop()
-        {
-            text_ends.insert(start, i);
-        }
-    }
     let (mut depth, mut crop_open, mut in_text) = (0usize, 0, false);
     let mut text_start = None;
-    let (mut path, mut clips): (Vec<(Op, Option<Matrix>)>, bool) = (Vec::new(), false);
+    let mut paths = PathState::default();
     let mut matrix_stack = Vec::new();
     let mut scope_starts: Vec<usize> = Vec::new();
     let mut ctm = Matrix::IDENTITY;
     let mut ctm_ok = true;
-    let mut path_base_ctm: Option<(Matrix, bool)> = None;
-    let mut deferred_path_cms: Vec<Op> = Vec::new();
-    let mut surviving_clips: Vec<(Vec<Op>, Vec<Op>, Vec<Op>, Option<Matrix>, usize)> = Vec::new();
+    let mut surviving_clips: Vec<SurvivingClip> = Vec::new();
     let mut crop_open_ctms: Vec<(Matrix, bool)> = Vec::new();
     let mut deferred_crops: BTreeMap<usize, [f64; 4]> = BTreeMap::new();
     let mut state_log: Vec<(usize, Op)> = Vec::new();
@@ -369,10 +634,10 @@ fn replay(
         if let Some(crop) = deferred_crops.remove(&i) {
             push_crop(&mut out, ctm, ctm_ok, crop)?;
         }
-        if let Some(&crop) = crop_starts.get(&i)
-            && !in_scope_starts.contains(&i)
+        if let Some(&crop) = crops.starts.get(&i)
+            && !crops.in_scope_starts.contains(&i)
         {
-            if reused_crop_starts.contains(&i) {
+            if crops.reused_starts.contains(&i) {
                 push_crop(&mut out, ctm, ctm_ok, crop)?;
             } else {
                 if depth.saturating_add(crop_open) >= MAX_NESTING {
@@ -388,10 +653,7 @@ fn replay(
         }
         match op.op.as_slice() {
             b"q" => {
-                if !deferred_path_cms.is_empty() {
-                    out.append(&mut deferred_path_cms);
-                    path_base_ctm = None;
-                }
+                paths.flush_deferred(&mut out);
                 if depth >= MAX_NESTING {
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
@@ -399,28 +661,15 @@ fn replay(
                 matrix_stack.push((ctm, ctm_ok));
                 scope_starts.push(i);
                 out.push(op.clone());
-                if let Some(&crop) = crop_starts.get(&i)
-                    && in_scope_starts.contains(&i)
+                if let Some(&crop) = crops.starts.get(&i)
+                    && crops.in_scope_starts.contains(&i)
                 {
-                    if crop_representable(ctm, ctm_ok, crop) {
-                        push_crop(&mut out, ctm, ctm_ok, crop)?;
+                    if !crop_representable(ctm, ctm_ok, crop)
+                        && let Some(at) = crop_deferral(ops, i, last, ctm, ctm_ok, crop)
+                    {
+                        deferred_crops.insert(at, crop);
                     } else {
-                        let (mut scan_ctm, mut scan_ok) = (ctm, ctm_ok);
-                        let mut at = i + 1;
-                        while at <= last
-                            && let Some(next) = ops.get(at)
-                            && next.is("cm")
-                            && let Some(m) = next.nums::<6>()
-                        {
-                            scan_ctm = Matrix(m).then(&scan_ctm);
-                            scan_ok &= scan_ctm.0.iter().all(|v| v.is_finite());
-                            at += 1;
-                        }
-                        if at <= last && crop_representable(scan_ctm, scan_ok, crop) {
-                            deferred_crops.insert(at, crop);
-                        } else {
-                            push_crop(&mut out, ctm, ctm_ok, crop)?;
-                        }
+                        push_crop(&mut out, ctm, ctm_ok, crop)?;
                     }
                 }
                 if state_only_scopes.contains(&i) && !in_text {
@@ -430,10 +679,7 @@ fn replay(
             }
             // An unmatched `Q` restores nothing; the renderer ignores it too.
             b"Q" if depth > 0 => {
-                if !deferred_path_cms.is_empty() {
-                    out.append(&mut deferred_path_cms);
-                    path_base_ctm = None;
-                }
+                paths.flush_deferred(&mut out);
                 depth -= 1;
                 scope_starts.pop();
                 (ctm, ctm_ok) = matrix_stack.pop().unwrap_or((Matrix::IDENTITY, true));
@@ -450,134 +696,49 @@ fn replay(
                 out.push(op.clone());
             }
             b"Q" | b"BT" | b"ET" => {}
-            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => path.push((op.clone(), ctm_ok.then_some(ctm))),
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => paths.path.push((op.clone(), ctm_ok.then_some(ctm))),
             b"W" | b"W*" => {
-                clips = true;
-                path.push((op.clone(), None));
+                paths.clips = true;
+                paths.path.push((op.clone(), None));
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
-                let scope_end = scope_starts.last().and_then(|q| q_end.get(q).copied()).unwrap_or_else(|| last.saturating_add(1));
-                let clip_needed = (kept && !op.is("n")) || (clips && keep.range(i.saturating_add(1)..scope_end).next().is_some());
+                let scope_end = scopes.innermost_end(&scope_starts, last);
+                let clip_needed = (kept && !op.is("n")) || (paths.clips && keep.range(i.saturating_add(1)..scope_end).next().is_some());
                 if clip_needed {
-                    let mut prefix = Vec::new();
-                    let mut suffix = Vec::new();
-                    let mut clip_ctm = None;
-                    let use_deferred = !deferred_path_cms.is_empty();
-                    let mut emitted = if use_deferred {
-                        let Some((base, base_ok)) = path_base_ctm.take() else {
-                            return Err(EditError::Invalid("the copied objects can't be converted to the page coordinates".into()));
-                        };
-                        clip_ctm = base_ok.then_some(base);
-                        if base_ok && base.invert().is_none() {
-                            // A singular base has no inverse to normalize the path into. Replay the
-                            // interleaved construction transforms in place and finish with the
-                            // remaining deferred ones, so the paint-time CTM stays unchanged.
-                            let mut emitted = Vec::with_capacity(path.len());
-                            let mut current = base;
-                            let mut deferred = std::mem::take(&mut deferred_path_cms).into_iter();
-                            for (op, from) in &path {
-                                if let Some(from) = from
-                                    && from.0 != current.0
-                                {
-                                    for cm in deferred.by_ref() {
-                                        if let Some(m) = cm.nums::<6>() {
-                                            current = Matrix(m).then(&current);
-                                        }
-                                        emitted.push(cm);
-                                        if current.0 == from.0 {
-                                            break;
-                                        }
-                                    }
-                                }
-                                emitted.push(op.clone());
-                            }
-                            emitted.extend(deferred);
-                            emitted
-                        } else {
-                            path_in_ctm(&path, base_ok.then_some(base))?
-                        }
-                    } else {
-                        match path_in_ctm(&path, ctm_ok.then_some(ctm)) {
-                            Ok(emitted) => {
-                                clip_ctm = ctm_ok.then_some(ctm);
-                                emitted
-                            }
-                            Err(err) if (clips && !kept) || (kept && matches!(op.op.as_slice(), b"f" | b"F" | b"f*")) => {
-                                // An active clip or selected fill made under a transform that is not
-                                // representable at the operator: emit the path under a construction CTM
-                                // that is, then restore the required CTM without closing the saved state
-                                // (a `Q` would remove the clip). Strokes keep the required CTM so their
-                                // line width is unchanged.
-                                let inverse = ctm_ok.then(|| ctm.invert()).flatten();
-                                let candidate = inverse.and_then(|inverse| {
-                                    let within = |m: &Matrix| m.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_CONTENT_COORDINATE);
-                                    let mut seen = HashSet::new();
-                                    let mut candidates = Vec::new();
-                                    // Latest construction transform first: the reported fallback usually
-                                    // matches the transform nearest the path.
-                                    for clip_ctm in path.iter().rev().filter_map(|(_, from)| *from) {
-                                        if seen.insert(clip_ctm.0.map(f64::to_bits)) {
-                                            candidates.push(clip_ctm);
-                                        }
-                                    }
-                                    let mut work = 0usize;
-                                    for clip_ctm in candidates {
-                                        if work >= MAX_FALLBACK_PATH_WORK {
-                                            break;
-                                        }
-                                        work = work.saturating_add(path.len());
-                                        let Ok(changed) = path_in_ctm(&path, Some(clip_ctm)) else { continue };
-                                        let to_clip = clip_ctm.then(&inverse);
-                                        let Some(back) = to_clip.invert() else { continue };
-                                        if within(&to_clip) && within(&back) {
-                                            return Some((clip_ctm, to_clip, back, changed));
-                                        }
-                                    }
-                                    None
-                                });
-                                let Some((fallback_ctm, to_clip, back, changed)) = candidate else { return Err(err) };
-                                clip_ctm = Some(fallback_ctm);
-                                prefix.push(Op::new("cm", to_clip.0.map(Object::Real).to_vec()));
-                                suffix.push(Op::new("cm", back.0.map(Object::Real).to_vec()));
-                                changed
-                            }
-                            Err(err) => return Err(err),
-                        }
-                    };
+                    let use_deferred = !paths.deferred_cms.is_empty();
+                    let mut painted = painted_path(&mut paths, ctm, ctm_ok, kept, op)?;
                     // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
                     // it again after the wrapper when its original graphics-state scope still holds.
                     if kept
-                        && clips
-                        && !in_scope_ranges.iter().any(|r| r.contains(&i))
-                        && wrapped_ranges.iter().any(|r| r.contains(&i) && !reused_crop_starts.contains(&r.start))
+                        && paths.clips
+                        && !crops.in_scope_ranges.iter().any(|r| r.contains(&i))
+                        && crops.wrapped_ranges.iter().any(|r| r.contains(&i) && !crops.reused_starts.contains(&r.start))
                     {
-                        surviving_clips.push((prefix.clone(), emitted.clone(), suffix.clone(), clip_ctm, depth));
+                        surviving_clips.push(SurvivingClip {
+                            prefix: painted.prefix.clone(),
+                            path: painted.emitted.clone(),
+                            suffix: painted.suffix.clone(),
+                            ctm: painted.clip_ctm,
+                            depth,
+                        });
                     }
-                    out.extend(prefix);
-                    out.append(&mut emitted);
+                    out.append(&mut painted.prefix);
+                    out.append(&mut painted.emitted);
                     if use_deferred {
-                        out.append(&mut deferred_path_cms);
+                        out.append(&mut paths.deferred_cms);
                     }
                     out.push(if kept { op.clone() } else { Op::new("n", Vec::new()) });
-                    out.extend(suffix);
-                } else if !deferred_path_cms.is_empty() {
+                    out.append(&mut painted.suffix);
+                } else {
                     // The discarded path no longer holds the transform it was built under: replay
                     // the deferred `cm`s before the operators that follow use the current CTM.
-                    out.append(&mut deferred_path_cms);
-                    path_base_ctm = None;
+                    paths.flush_deferred(&mut out);
                 }
-                path.clear();
-                clips = false;
+                paths.path.clear();
+                paths.clips = false;
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                // `"` sets the spacing for what follows, shown or not.
-                if op.is("\"") {
-                    for (name, value) in ["Tw", "Tc"].into_iter().zip(op.operands.iter().take(2)) {
-                        if value.as_f64().is_some() {
-                            out.push(Op::new(name, vec![value.clone()]));
-                        }
-                    }
-                }
+                push_show_spacing(&mut out, op);
                 match shows.get(&i) {
                     Some((tm, _)) if kept => {
                         out.push(Op::new("Tm", tm.0.map(Object::Real).to_vec()));
@@ -588,19 +749,8 @@ fn replay(
                     // When `ET` comes after the innermost `Q`, the pending glyphs still clip in
                     // the innermost scope that encloses `ET` until that scope ends.
                     Some((_, mode)) if *mode >= 4 => {
-                        let mut scope_end = scope_starts.last().and_then(|q| q_end.get(q).copied()).unwrap_or_else(|| last.saturating_add(1));
-                        if in_text
-                            && let Some(start) = text_start
-                            && let Some(&et) = text_ends.get(&start)
-                            && et > scope_end
-                        {
-                            scope_end = q_end
-                                .iter()
-                                .filter(|(q, end)| **q < et && **end >= et)
-                                .next_back()
-                                .map(|(_, end)| *end)
-                                .unwrap_or_else(|| last.saturating_add(1));
-                        }
+                        let text_end = if in_text { text_start.and_then(|start| text_ends.get(&start).copied()) } else { None };
+                        let scope_end = text_clip_end(&scopes, &scope_starts, last, text_end);
                         if keep.range(i.saturating_add(1)..scope_end).next().is_some() {
                             return Err(EditError::Invalid(
                                 "text used as a clipping path is drawn before the selected objects, so they can't be copied".into(),
@@ -619,36 +769,25 @@ fn replay(
             b"Td" | b"Tm" | b"T*" | b"BDC" | b"BMC" | b"EMC" | b"MP" | b"DP" => {}
             b"cm" => {
                 let (previous, previous_ok) = (ctm, ctm_ok);
-                match op.nums::<6>() {
-                    Some(m) if m.iter().all(|v| v.is_finite()) => {
-                        ctm = Matrix(m).then(&ctm);
-                        if !ctm.0.iter().all(|v| v.is_finite()) {
-                            ctm_ok = false;
-                        }
-                    }
-                    _ => ctm_ok = false,
-                }
+                (ctm, ctm_ok) = concat_ctm(op, ctm, ctm_ok);
                 if logging && state_operator(&op.op) {
                     state_log.push((depth, op.clone()));
                 }
                 // A path already constructed keeps its construction-time geometry. Hold a
                 // singular transform that follows it until the path is emitted and painted, so
                 // the path is drawn under the transform that was active when it was built.
-                if !path.is_empty() && (!deferred_path_cms.is_empty() || (ctm_ok && ctm.invert().is_none())) {
-                    if path_base_ctm.is_none() {
-                        path_base_ctm = Some((previous, previous_ok));
+                if !paths.path.is_empty() && (!paths.deferred_cms.is_empty() || (ctm_ok && ctm.invert().is_none())) {
+                    if paths.base_ctm.is_none() {
+                        paths.base_ctm = Some((previous, previous_ok));
                     }
-                    deferred_path_cms.push(op.clone());
+                    paths.deferred_cms.push(op.clone());
                 } else {
                     out.push(op.clone());
                 }
             }
             b"Do" | b"sh" | b"BI" => {
-                if kept && !deferred_path_cms.is_empty() {
-                    out.append(&mut deferred_path_cms);
-                    path_base_ctm = None;
-                }
                 if kept {
+                    paths.flush_deferred(&mut out);
                     out.push(op.clone());
                 }
             }
@@ -659,32 +798,13 @@ fn replay(
                 out.push(op.clone());
             }
         }
-        if crop_ends.contains(&(i + 1)) {
+        if crops.ends.contains(&(i + 1)) {
             out.push(Op::new("Q", Vec::new()));
             crop_open = crop_open.saturating_sub(1);
             let (before_ctm, before_ok) = crop_open_ctms.pop().unwrap_or((Matrix::IDENTITY, false));
             let persisted: Vec<Op> = if logging { state_log.drain(..).filter(|(d, _)| *d == depth).map(|(_, op)| op).collect() } else { Vec::new() };
             logging = false;
-            let current = before_ok.then_some(before_ctm);
-            for (prefix, clip_path, suffix, clip_ctm, clip_depth) in surviving_clips.drain(..) {
-                if clip_depth != depth {
-                    continue;
-                }
-                let (prefix, suffix) = match (clip_ctm, current) {
-                    (Some(target), Some(from)) if target.0 != from.0 => {
-                        let Some(inverse) = from.invert() else { continue };
-                        let to_clip = target.then(&inverse);
-                        let Some(back) = to_clip.invert() else { continue };
-                        (vec![Op::new("cm", to_clip.0.map(Object::Real).to_vec())], vec![Op::new("cm", back.0.map(Object::Real).to_vec())])
-                    }
-                    (Some(_), Some(_)) => (Vec::new(), Vec::new()),
-                    _ => (prefix, suffix),
-                };
-                out.extend(prefix);
-                out.extend(clip_path);
-                out.push(Op::new("n", Vec::new()));
-                out.extend(suffix);
-            }
+            reopen_surviving_clips(&mut out, std::mem::take(&mut surviving_clips), depth, before_ok.then_some(before_ctm));
             out.extend(persisted);
         }
     }

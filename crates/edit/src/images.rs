@@ -3085,17 +3085,9 @@ fn image_move_preserved(old: Matrix, new: Matrix, offset: [f64; 2]) -> bool {
     new.0.iter().zip(&expected.0).all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance)
 }
 
-/// Whether folding `folded` in place of `old_cm` keeps the final image placement moved by `offset`.
-fn folded_move_preserved(
-    ops: &[Op],
-    from: usize,
-    target: usize,
-    scope: Matrix,
-    at: usize,
-    folded: Matrix,
-    enclosing: bool,
-    offset: [f64; 2],
-) -> bool {
+/// Whether folding `fold` (the `cm` index and the matrix replacing it) in place of `old_cm` keeps the final image placement moved by `offset`.
+fn folded_move_preserved(ops: &[Op], from: usize, target: usize, scope: Matrix, fold: (usize, Matrix), enclosing: bool, offset: [f64; 2]) -> bool {
+    let (at, folded) = fold;
     let (from, base) = if enclosing { (at, ctm_at(ops, at)) } else { (from, scope) };
     let Some(old) = replay_image_ctm(ops, from, target, base, None, None) else { return false };
     let Some(new) = replay_image_ctm(ops, from, target, base, Some((at, folded)), None) else { return false };
@@ -3214,7 +3206,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
                 return Err(EditError::Invalid("the image move is too large".into()));
             }
-            if folded_move_preserved(&ops, start, image.op, placement, at, folded, enclosing, offset) {
+            if folded_move_preserved(&ops, start, image.op, placement, (at, folded), enclosing, offset) {
                 folds.insert(at, folded);
             } else {
                 insert_move_fallback(&ops, start, image.op, placement, offset, &mut inserts, &mut wrapped)?;
@@ -3250,7 +3242,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
             let folded = local.then(&cm);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                if folded_move_preserved(&ops, start, *target, scope, at, folded, true, offset) {
+                if folded_move_preserved(&ops, start, *target, scope, (at, folded), true, offset) {
                     folds.insert(at, folded);
                     continue;
                 }
@@ -3266,7 +3258,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             // path folds it); `local.then(&cm)` would scale the translation too.
             let folded = cm.then(&local);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                if folded_move_preserved(&ops, start, *target, scope, at, folded, false, offset) {
+                if folded_move_preserved(&ops, start, *target, scope, (at, folded), false, offset) {
                     folds.insert(at, folded);
                     continue;
                 }

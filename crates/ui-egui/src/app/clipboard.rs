@@ -156,7 +156,7 @@ pub(crate) fn is_object_clip_marker(text: &str) -> bool {
 /// these same bytes so a delivered picture still matches the copied bundle.
 fn canonical_pixels(rgba: &[u8]) -> Vec<u8> {
     let mut canonical = Vec::with_capacity(rgba.len());
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
         canonical.extend_from_slice(&egui::Color32::from_rgba_unmultiplied(r, g, b, a).to_srgba_unmultiplied());
     }

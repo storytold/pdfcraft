@@ -403,7 +403,7 @@ pub(crate) struct EditCtx {
     pub(crate) layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
     /// Verified graphic index mapping from a successful [`Edit::MoveObjects`] on a page, with the
     /// document generation the mapping starts from.
-    pub(crate) moved_graphics: Option<(u64, usize, Vec<(usize, Option<usize>)>)>,
+    pub(crate) moved_graphics: Option<(u64, usize, crate::document::GraphicMoves)>,
     /// Document generation before the edit, bound to the graphic mapping when one is kept.
     pub(crate) source_generation: u64,
     /// Visibility generation before the edit, bound to the graphic mapping when one is kept.

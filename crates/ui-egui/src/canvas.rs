@@ -150,6 +150,10 @@ pub(crate) fn snapshot_tab_name(title: &str, file_name: &str, snapshot: &Snapsho
 /// Markup quadrilaterals in user space, one entry per page: (page, quads).
 pub type PageMarks = Vec<(usize, Vec<[f64; 8]>)>;
 
+/// The added-text box whose edit was queued, the item it edits (page and index) and the original
+/// item identity.
+pub(crate) type AppliedDraft = (crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>);
+
 /// One document tab: what the page view shows ([`PageViewState`]), the data its page source reads, the records the
 /// last pass left for readers between frames, and the [`PageSession`] the page body works on.
 ///
@@ -390,7 +394,7 @@ pub struct PageSession {
     pub(crate) applied_editor: Option<crate::edit_text_ui::LineEditor>,
     /// The added-text box whose edit was just queued: restored, with its selection and original
     /// item identity, if the edit fails.
-    pub(crate) applied_draft: Option<(crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>)>,
+    pub(crate) applied_draft: Option<AppliedDraft>,
     /// The comment composer whose Post was queued, with any replacement quads: restored if the edit fails.
     pub(crate) applied_composer: Option<crate::comments::PostedComposer>,
     /// The box a click switched to while another paragraph was being edited: it opens once the
