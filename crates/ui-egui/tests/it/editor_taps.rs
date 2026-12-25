@@ -335,6 +335,27 @@ fn edit_paragraph(h: &mut Harness<'_, PdfCraftApp>) {
     assert!(h.ctx.egui_wants_keyboard_input(), "with the keyboard");
 }
 
+#[test]
+fn clicking_blank_page_space_commits_the_edited_paragraph() {
+    let mut h = open(text_pdf());
+    edit_paragraph(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text("Revised title".into()));
+    h.run_steps(2);
+    let view = &h.state().views[0];
+    let id = view.id;
+    assert_eq!(view.session.line_editor.as_ref().unwrap().text, "Revised title");
+    let blank = view.page_screen_rect(0).unwrap().center();
+    mouse_click(&mut h, blank);
+    assert!(h.state().views[0].session.line_editor.is_none());
+    let lines = h.state().session.get(id).unwrap().text_lines(0);
+    assert_eq!(lines[0].text, "Revised title");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(id).unwrap().text_lines(0)[0].text, "Signed and approved by the committee.");
+}
+
 /// The open paragraph's line spacing, if a paragraph is open.
 fn line_spacing(h: &Harness<'_, PdfCraftApp>) -> Option<f64> {
     h.state().views[0].session.line_editor.as_ref().map(|e| e.extras.line_spacing)

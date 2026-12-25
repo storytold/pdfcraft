@@ -94,7 +94,7 @@ impl PdfCraftApp {
         };
         let mut prompt = StandardPrompt::custom(crate::i18n::fmt(template, &[("who", tl!(pending.origin.noun()))]))
             .title(title)
-            .icon(IconId::new("external-link"))
+            .icon(IconId::new("open"))
             .button(PromptChoice::Proceed, open)
             .button(PromptChoice::Cancel, tl!("Cancel"))
             .default_choice(PromptChoice::Cancel)
@@ -117,7 +117,7 @@ impl PdfCraftApp {
         self.prompts.link = Some(self.dialogs.open(prompt));
     }
 
-    /// Absolute document-controlled local paths require consent before any filesystem access.
+    /// Document-controlled local paths, absolute or relative, require consent before any filesystem access.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn ask_remote_link(&mut self) {
         let Some(pending) = self.pending_remote_link.as_ref() else { return };

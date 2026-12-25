@@ -9,6 +9,27 @@ pub(crate) enum Action {
     /// Close a tab, by its view key (`DocView::view_key`: split view can show one document in two
     /// tabs).
     Close(u64),
+    /// Close all tabs except this one.
+    CloseOthers(u64),
+    /// Close all tabs to the right of this one.
+    CloseToRight(u64),
+    /// Duplicate this tab as a second view of the document.
+    Duplicate(u64),
+    /// Toggle pinned state of this tab.
+    TogglePin(u64),
+    /// Create a new group and add this tab to it.
+    AddToNewGroup(u64),
+    /// Add this tab to an existing group.
+    AddToGroup {
+        tab: u64,
+        group_id: crate::tab_group::TabGroupId,
+    },
+    /// Remove this tab from its current group.
+    RemoveFromGroup(u64),
+    /// Ungroup all tabs in a group.
+    Ungroup(crate::tab_group::TabGroupId),
+    /// Close all tabs in a group.
+    CloseGroup(crate::tab_group::TabGroupId),
     Reopen,
     Reveal(DocId),
     Rename(DocId),
@@ -58,6 +79,51 @@ impl crate::PdfCraftApp {
                 if let Some(i) = self.tab_with_key(tab) {
                     self.request_close_tab(ctx, i);
                 }
+            }
+            Action::CloseOthers(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.close_other_tabs(ctx, i);
+                }
+            }
+            Action::CloseToRight(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.close_tabs_to_right(ctx, i);
+                }
+            }
+            Action::Duplicate(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.duplicate_tab(i);
+                }
+            }
+            Action::TogglePin(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    let pinned = !self.views[i].pinned;
+                    self.set_tab_pinned(i, pinned);
+                }
+            }
+            Action::AddToNewGroup(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    let gid = self.create_tab_group(String::new(), crate::tab_group::TabGroupColor::Blue);
+                    self.add_tab_to_group(i, gid);
+                    self.editing_group = Some(gid);
+                    self.group_title_draft.clear();
+                }
+            }
+            Action::AddToGroup { tab, group_id } => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.add_tab_to_group(i, group_id);
+                }
+            }
+            Action::RemoveFromGroup(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.remove_tab_from_group(i);
+                }
+            }
+            Action::Ungroup(group_id) => {
+                self.ungroup(group_id);
+            }
+            Action::CloseGroup(group_id) => {
+                self.close_tab_group(ctx, group_id);
             }
             Action::Split { tab, down } => {
                 if let Some(i) = self.tab_with_key(tab) {
@@ -137,9 +203,8 @@ mod tests {
         use craft::i18n::WordSet as _;
         let dialog = craft::ui::dialog::DialogWords::english();
         let common = craft::ui::runtime::words::CommonWords::english();
-        // The app words the question as production does on every platform: "Don't save", in lower case.
-        let _ = dialog;
-        ("Don't save".to_string(), common.cancel.as_str().to_string())
+        // craft-libs fixes the buttons' words on every platform: "Don't Save".
+        (dialog.unsaved_dont_save.as_str().to_string(), common.cancel.as_str().to_string())
     }
 
     #[test]
