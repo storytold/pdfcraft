@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SourceKind, from_images, from_images_with, source_kind};
+use crate::{SourceKind, from_images, from_images_with, source_kind, tests::png_crc32};
 use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use craft_zip::{Compression, Writer};
 use rars::{ArchiveVersion, Builder};
@@ -177,7 +177,18 @@ fn a_page_whose_name_leaves_the_archive_is_not_skipped() {
     while let Some(at) = zip.windows(8).position(|w| w == b"xx/2.png") {
         zip[at..at + 2].copy_from_slice(b"..");
     }
-    assert!(open("a.cbz", &zip).unwrap_err().contains("../2.png"));
+    // In a RAR the header's checksum, before its one-byte size, covers the name too.
+    let mut rar = write(&builder(ArchiveVersion::Rar50, &[("1.png", png(10)), ("xx/2.png", png(20))]));
+    let name = rar.windows(8).position(|w| w == b"xx/2.png").unwrap();
+    let header = |rar: &[u8], at: usize| at + 4..at + 5 + usize::from(rar[at + 4]);
+    let at = (8..name).rev().find(|&at| rar.get(header(&rar, at)).is_some_and(|h| png_crc32(h).to_le_bytes() == rar[at..at + 4])).unwrap();
+    rar[name..name + 2].copy_from_slice(b"..");
+    let sum = png_crc32(&rar[header(&rar, at)]).to_le_bytes();
+    rar[at..at + 4].copy_from_slice(&sum);
+    for comic in [zip, rar] {
+        let error = open("a.cbz", &comic).unwrap_err();
+        assert!(error.contains("../2.png"), "{error}");
+    }
 }
 
 /// WinRAR can save identical files as references, and links have no data of their own.

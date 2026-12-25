@@ -426,7 +426,7 @@ fn a_small_png_claiming_a_large_frame_is_refused_before_zero_filling() {
 }
 
 /// Likewise a PNG: the png crate's limits don't cover the frame buffer, which its header sizes
-fn png_crc32(data: &[u8]) -> u32 {
+pub(crate) fn png_crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= u32::from(b);

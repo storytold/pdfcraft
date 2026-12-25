@@ -69,6 +69,11 @@ fn is_page(path: &str) -> bool {
         && extension(path).is_some_and(|e| [&IMAGE_EXTENSIONS[..], &MORE_IMAGES, &UNREADABLE_IMAGES].iter().any(|known| known.contains(&e.as_str())))
 }
 
+/// The refusal of a page whose name leads out of the archive (`../1.jpg`), which no comic has.
+fn unsafe_name(name: &str, page: &str) -> CreateError {
+    CreateError::Invalid(format!("{name}: the page {page} has an unsafe name"))
+}
+
 /// Reading order: folder by folder, each name as people sort it (`2.jpg` before `10.jpg`).
 fn reading_order(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (parts(a), parts(b));
@@ -111,11 +116,8 @@ fn zip_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
         if !is_page(&page) || archive.entry_is_dir(index).map_err(bad)? == Some(true) {
             continue;
         }
-        // `None` is a name that climbs out of the archive (`../1.jpg`), which no comic has.
-        let data = archive
-            .read_index(index, MAX_PAGE_BYTES)
-            .map_err(bad)?
-            .ok_or_else(|| CreateError::Invalid(format!("{name}: the page {page} has an unsafe name")))?;
+        // `None` is a name [`craft_zip::has_traversal_component`] finds unsafe.
+        let data = archive.read_index(index, MAX_PAGE_BYTES).map_err(bad)?.ok_or_else(|| unsafe_name(name, &page))?;
         out.push((page, data));
     }
     Ok(out)
@@ -146,6 +148,9 @@ fn rar_pages(name: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, CreateE
         let page = member.meta.name_lossy();
         if !is_page(&page) || member.meta.is_directory {
             continue;
+        }
+        if craft_zip::has_traversal_component(&page) {
+            return Err(unsafe_name(name, &page));
         }
         if !member.meta.has_payload() {
             return Err(CreateError::Invalid(format!("{name}: the page {page} is only a link to another file, which PdfCraft can't follow")));

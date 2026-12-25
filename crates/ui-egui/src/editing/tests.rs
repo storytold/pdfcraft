@@ -138,6 +138,32 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     assert_eq!(*asked.lock().unwrap(), [true, true, false]);
 }
 
+/// An attached comic that starts with a text about PDFs has a PDF's marker but is none: a link to
+/// it and the Attachments panel's Open, which open only PDFs, must not convert it.
+#[test]
+fn an_attached_comic_with_a_pdf_marker_is_not_converted() {
+    let image = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
+    let png = craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let mut zip = craft::zip::Writer::new();
+    zip.add("about.txt", b"%PDF-1.7 files start like this", craft::zip::Compression::Stored).unwrap();
+    zip.add("1.png", &png, craft::zip::Compression::Stored).unwrap();
+    let comic = zip.finish().unwrap();
+    // The second name is only a comic's once it is cleaned up for the tab.
+    for name in ["book.cbz", "book.cbz."] {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "outer.pdf", None, one_page_pdf()).unwrap();
+        let outer = app.views[0].id;
+        app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: name.into(), bytes: comic.clone(), description: None, mime: None });
+        let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
+        app.attachment_action(&ctx, outer, 0, true);
+        app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
+        assert_eq!(app.views.len(), 1, "{name}");
+        app.open_bytes(&ctx, "book.cbz", None, comic.clone()).unwrap();
+        assert_eq!(app.views.len(), 2, "opened by itself, it is converted");
+    }
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();

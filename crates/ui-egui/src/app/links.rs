@@ -93,7 +93,7 @@ impl PdfCraftApp {
             return;
         }
         let before = self.views.len();
-        if let Err(e) = self.open_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), None, bytes) {
+        if let Err(e) = self.open_pdf_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), bytes) {
             self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
             return;
         }

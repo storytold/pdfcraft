@@ -113,6 +113,14 @@ impl PdfCraftApp {
         self.open_bytes_with_focus(ctx, name, path, bytes, true)
     }
 
+    /// [`Self::open_bytes`] for `bytes` the caller found to be a PDF, such as an attachment's: they
+    /// are opened as one whatever `name` says, and never converted.
+    pub(super) fn open_pdf_bytes(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.startup_superseded = true;
+        self.apply_status_captions(i18n::Lang::from_pref(&self.language));
+        self.try_open(ctx, name, None, std::sync::Arc::new(bytes), None, true)
+    }
+
     pub(super) fn open_bytes_with_focus(
         &mut self,
         ctx: &egui::Context,
@@ -627,7 +635,7 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let _ = doc;
         let before = self.views.len();
-        self.open_bytes(ctx, name, None, bytes)?;
+        self.open_pdf_bytes(ctx, name, bytes)?;
         self.note_attachment_tab(before);
         // Opening bytes adds their tab at once (unless a password is asked for first).
         if self.views.len() <= before {
