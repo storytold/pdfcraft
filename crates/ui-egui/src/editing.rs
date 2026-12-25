@@ -1321,7 +1321,12 @@ impl PdfCraftApp {
                     .zip(posted.annotation)
                     .and_then(|((_, page_object), annotation)| doc.annotation_position(page_object, annotation));
                 match position {
-                    Some(index) => composer.kind = crate::comments::ComposerKind::Edit(index),
+                    Some(index) => {
+                        composer.kind = crate::comments::ComposerKind::Edit(index);
+                        if let Some(annotation) = doc.info.annotations.iter().find(|a| Some(a.page) == page && a.index == index) {
+                            composer.at = crate::comments::edit_anchor(&doc.info, annotation);
+                        }
+                    }
                     None => keep = false,
                 }
             }
