@@ -300,9 +300,9 @@ impl Automation {
                 // another position: after an undo that reordered the page, restamping the keys
                 // by position would replace the listed paragraph's identity with its neighbour.
                 let order_kept = self.listed.get(&(doc, page)).is_some_and(|l| {
-                    l.keys.iter().enumerate().all(|(i, key)| match key.find_unique(&blocks) {
-                        Some(at) => at == i,
-                        None => true,
+                    l.keys.iter().enumerate().all(|(i, key)| {
+                        // A key that still matches its own position needs no uniqueness scan.
+                        key.matches(&blocks[i]) || key.find_unique(&blocks).is_none_or(|at| at == i)
                     })
                 });
                 if order_kept && let Some(listing) = self.listed.get_mut(&(doc, page)) {
