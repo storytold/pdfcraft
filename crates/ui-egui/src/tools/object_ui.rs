@@ -283,7 +283,7 @@ impl ObjectSelection {
             // The page scrolled into view, or the document or layer visibility changed since it
             // was listed.
             while self.recent.len() > CACHED_PAGES {
-                let Some(index) = self.recent.iter().position(|page| !self.placed_pages.contains(page)) else { break };
+                let Some(index) = self.recent.iter().position(|p| *p != page && !self.placed_pages.contains(p)) else { break };
                 let oldest = self.recent.remove(index);
                 self.cache.remove(&oldest);
             }
@@ -873,6 +873,10 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
             if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
                 return None;
             }
+            // The Down on a graphic was refused while the draft is blocked, so the earlier selection must not move.
+            if matches!(press.owner, Owner::Graphic { .. }) && session.content.hold_blocked() {
+                return None;
+            }
             let xf = session.page_xform(page, geo)?;
             let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
             match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
@@ -1096,6 +1100,63 @@ mod tests {
         assert_eq!(selection.count(), 1, "the resized graphic is still selected");
         assert_eq!(selection.selected[0].target.index, 0);
         assert!(selection.selected[0].rect[2] - selection.selected[0].rect[0] > old[2] - old[0], "{:?}", selection.selected[0].rect);
+    }
+
+    /// With a full cache of placed pages, listing an unplaced page keeps that page tracked for
+    /// eviction: no cached inventory is left out of `recent`.
+    #[test]
+    fn an_unplaced_page_is_not_evicted_while_its_inventory_is_cached() {
+        let (session, id) = two_graphics(b"q 10 10 10 10 re f Q");
+        let doc = session.get(id).unwrap();
+        let mut selection = ObjectSelection::default();
+        let placed: Vec<PlacedPage> =
+            (0..CACHED_PAGES).map(|p| PlacedPage::new(p, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0)), 1.0, (0.0, 400.0))).collect();
+        selection.set_placed_pages(&placed);
+        for page in 0..CACHED_PAGES {
+            let _ = selection.inventory(doc, page);
+        }
+        for page in CACHED_PAGES..CACHED_PAGES + 4 {
+            let _ = selection.inventory(doc, page);
+            assert!(selection.recent.contains(&page), "page {page} stays tracked");
+            assert!(selection.cache.keys().all(|p| selection.recent.contains(p)), "every cached page is tracked: {:?}", selection.recent);
+        }
+    }
+
+    /// A drag of a graphic refused because added text the fonts can't draw is open leaves the
+    /// objects selected before it where they are.
+    #[test]
+    fn a_refused_graphic_press_does_not_move_the_earlier_selection() {
+        use craft::behavior::Sense;
+        use craft::behavior::press::{PassInput, PointerEvent, PressMachine};
+        let (docs, id) = two_graphics(b"q 10 10 10 10 re f Q q 110 10 10 10 re f Q");
+        let doc = docs.get(id).unwrap();
+        let info = doc.info.clone();
+        let mut view = DocView::new(id, &info, Default::default(), false);
+        let session = &mut view.session;
+        session.placed = vec![PlacedPage::new(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0)), 1.0, (0.0, 300.0))];
+        let sizes = [(300.0, 300.0)];
+        let geo = PageGeometry { sizes: &sizes, rotation: 0, viewport: Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0)) };
+        session.objects.prepare(doc, true);
+        session.objects.select_graphic(doc, 0, 0);
+        assert_eq!(session.objects.count(), 1);
+        // New text with a character the standard fonts can't draw.
+        let draft =
+            crate::tools::content_ui::TextDraft::new(0, None, [20.0, 200.0, 120.0, 230.0], "\u{4e2d}".into(), pdfcraft_engine::AddedText::default());
+        session.content.draft = Some(draft);
+        assert!(session.content.blocked().is_some(), "the draft can't be drawn");
+
+        let mut machine = PressMachine::<()>::new();
+        let pick = |_: Pos2, _| Some(craft::behavior::press::PressPick::new((), Sense::CLICK | Sense::DRAG));
+        let at = Pos2::new(115.0, 285.0);
+        let to = Pos2::new(215.0, 255.0);
+        let down = machine.step(PassInput::new(&[PointerEvent::pressed(at, 0.0, 1)], 4.0, at, true), pick).phase.unwrap();
+        machine.step(PassInput::new(&[PointerEvent::moved(to, None)], 4.0, to, true), pick);
+        let release = machine.step(PassInput::new(&[PointerEvent::released(to)], 4.0, to, false), pick).phase.unwrap();
+        let press = |phase| PagePress { owner: Owner::Graphic { index: 1 }, page: 0, phase, mods: Mods::default() };
+        assert!(matches!(down, PressPhase::Down { .. }) && matches!(release, PressPhase::Release { click: false, .. }), "{down:?} {release:?}");
+        assert!(objects_press(session, doc, &info, &press(down), geo).is_none());
+        assert!(objects_press(session, doc, &info, &press(release), geo).is_none(), "the earlier selection stays put");
+        assert!(session.objects.pending.is_none());
     }
 
     #[test]
