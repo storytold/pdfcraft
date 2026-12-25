@@ -85,6 +85,42 @@ struct Func {
     body: Vec<Stmt>,
 }
 
+/// One XFA event's FormCalc bindings. Host object indices belong to a single snapshot;
+/// only scalar values and function syntax can safely outlive it.
+#[derive(Default)]
+pub(crate) struct Globals {
+    values: HashMap<String, Val>,
+    functions: HashMap<String, Rc<Func>>,
+    /// Charge each script that contributed functions once, including its dynamic Eval source.
+    function_bytes: usize,
+}
+
+impl Globals {
+    fn save(&mut self, mut interp: Interp<'_>, source_len: usize) -> R<()> {
+        let mut values = interp.scopes.pop().unwrap_or_default();
+        values.retain(|_, v| matches!(v, Val::Str(_) | Val::Num(_) | Val::Null));
+        if values.len().saturating_add(interp.funcs.len()) > 1024 {
+            return Err("too many FormCalc globals in this event".into());
+        }
+        let mut function_bytes = self.function_bytes;
+        if interp.funcs.iter().any(|(name, f)| !self.functions.get(name).is_some_and(|old| Rc::ptr_eq(old, f))) {
+            function_bytes = function_bytes.saturating_add(source_len).saturating_add(interp.evaluated);
+        }
+        let mut total = function_bytes;
+        for (name, value) in &values {
+            total = total.saturating_add(name.len());
+            if let Val::Str(s) = value {
+                total = total.saturating_add(s.len());
+            }
+        }
+        if total > crate::MAX_SCRIPT_BYTES {
+            return Err("FormCalc globals in this event exceed the script size limit".into());
+        }
+        *self = Self { values, functions: interp.funcs, function_bytes };
+        Ok(())
+    }
+}
+
 struct Interp<'h> {
     h: &'h mut XHost,
     scopes: Vec<HashMap<String, Val>>,
@@ -115,7 +151,7 @@ type R<T> = Result<T, String>;
 /// Run a FormCalc `script` for `event` on the form `root`, as [`crate::xfa::run_xfa`] runs a
 /// JavaScript one.
 pub fn run_formcalc(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, limits: Limits) -> XfaOutcome {
-    run_formcalc_at(script, event, doc, std::sync::Arc::new(root.clone()), false, limits, None)
+    run_formcalc_at(script, event, doc, std::sync::Arc::new(root.clone()), None, limits, None)
 }
 
 /// [`run_formcalc`] on an owned form, giving up at `deadline` (the clock is read every
@@ -125,7 +161,7 @@ pub(crate) fn run_formcalc_at(
     event: &XfaEvent,
     doc: &XfaDoc,
     root: std::sync::Arc<XfaNode>,
-    reuse: bool,
+    globals: Option<&mut Globals>,
     limits: Limits,
     deadline: Option<std::time::Duration>,
 ) -> XfaOutcome {
@@ -140,14 +176,14 @@ pub(crate) fn run_formcalc_at(
         Ok(b) => b,
         Err(e) => return XfaOutcome { error: Some(e), ..Default::default() },
     };
-    let mut host = XHost::new(root, reuse, &event.target, doc);
+    let mut host = XHost::new(root, globals.is_some(), &event.target, doc);
     host.answers = event.answers.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {
         h: &mut host,
-        scopes: vec![HashMap::new()],
-        funcs: HashMap::new(),
+        scopes: vec![globals.as_ref().map_or_else(HashMap::new, |g| g.values.clone())],
+        funcs: globals.as_ref().map_or_else(HashMap::new, |g| g.functions.clone()),
         event: event.clone(),
         steps: 0,
         evaluated: 0,
@@ -188,6 +224,11 @@ pub(crate) fn run_formcalc_at(
             ..Default::default()
         };
     }
+    if out.error.is_none()
+        && let Some(globals) = globals
+    {
+        out.error = globals.save(interp, script.len()).err();
+    }
     out.notes = host.notes();
     out.effects = host.effects;
     out.console = host.console;
@@ -202,7 +243,7 @@ pub fn run_formcalc_within(script: &str, event: &XfaEvent, doc: &XfaDoc, root: X
     // FormCalc has no engine to start: its time (and its own deadline) begins at once.
     run_within("pdfcraft-formcalc", timeout, move |started| {
         started();
-        run_formcalc_at(&script, &event, &doc, std::sync::Arc::new(root), false, limits, Some(timeout))
+        run_formcalc_at(&script, &event, &doc, std::sync::Arc::new(root), None, limits, Some(timeout))
     })
 }
 

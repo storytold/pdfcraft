@@ -2530,7 +2530,7 @@ $host.gotoURL("https://example.org")"#,
             &ev,
             &doc,
             std::sync::Arc::new(form()),
-            false,
+            None,
             Limits { loop_iterations: u64::MAX, recursion: 32 },
             Some(std::time::Duration::ZERO),
         );
@@ -2543,7 +2543,7 @@ $host.gotoURL("https://example.org")"#,
             &ev,
             &doc,
             std::sync::Arc::new(form()),
-            false,
+            None,
             Limits { loop_iterations: u64::MAX, recursion: 32 },
             Some(std::time::Duration::from_millis(50)),
         );
@@ -2804,8 +2804,38 @@ mod session {
         assert_eq!(answerer.join().unwrap_or_default(), ["Clear?", "Sure?", "Save?"]);
     }
 
+    #[test]
+    fn formcalc_globals_are_local_to_an_event_and_survive_only_successful_scripts() {
+        let target = "form1[0].page1[0].total[0]";
+        let calc = |source: &str| script(source, true, target, "calculate");
+        let mut session = XfaSession::new(XfaDoc::default());
+        let init = session.run(calc("var multiplier = 2\nfunc Cost(n) do n * multiplier endfunc"));
+        assert_eq!(init.error, None);
+        assert_eq!(session.run(calc("COST(qty)")).result.as_deref(), Some("8"));
+        let failed = session.run(calc("multiplier = 9\nfunc Cost(n) do 0 endfunc\nUnknownFunction()"));
+        assert!(failed.error.is_some());
+        let mut next = calc("Cost(qty)");
+        std::sync::Arc::make_mut(&mut next.root).children[0].children[0].value = "10".into();
+        assert_eq!(session.run(next).result.as_deref(), Some("20"), "the function reads the new form");
+        assert_eq!(session.run(script("typeof multiplier", false, target, "calculate")).result.as_deref(), Some("undefined"));
+        let mut other = XfaSession::new(XfaDoc::default());
+        assert!(other.run(calc("Cost(qty)")).error.is_some());
+        assert!(other.run(calc("multiplier")).error.is_some());
+    }
+
+    #[test]
+    fn oversized_formcalc_globals_do_not_replace_the_last_usable_bindings() {
+        let target = "form1[0].page1[0].total[0]";
+        let calc = |source: &str| script(source, true, target, "calculate");
+        let mut session = XfaSession::new(XfaDoc::default());
+        assert!(session.run(calc("var label = \"ok\"")).error.is_none());
+        let result = session.run(calc("label = Space(300000)"));
+        assert!(result.error.as_deref().is_some_and(|e| e.contains("FormCalc globals")));
+        assert_eq!(session.run(calc("label")).result.as_deref(), Some("ok"));
+    }
+
     /// JavaScript and FormCalc scripts run in turn in one session, each on the form the caller
-    /// sends: nothing an earlier script changed or defined leaks into the next, a failing script
+    /// sends: JavaScript globals do not leak into the next script, a failing script
     /// doesn't end the session, and hundreds of scripts run on its one thread.
     #[test]
     fn scripts_of_one_event_run_on_one_thread_each_on_the_form_the_caller_sends() {
