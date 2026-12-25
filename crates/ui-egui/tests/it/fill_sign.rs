@@ -2851,7 +2851,7 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
     let under = first.translate(egui::vec2(0.0, page(h).top() - first_top));
-    for label in ["All tools", "Edit", "Convert", "E-Sign"] {
+    for label in ["All tools", "Edit a PDF", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");
     }
