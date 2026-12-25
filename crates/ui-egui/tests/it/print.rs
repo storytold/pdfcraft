@@ -532,6 +532,31 @@ fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
 }
 
 #[test]
+fn poster_margins_change_the_preview_and_the_saved_pdf() {
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(1190.55, 1683.78, 1).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "poster.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.set("handling", json!("poster"));
+    h.set("paper", json!("A4"));
+    h.set("poster_scale", json!(100));
+    h.set("overlap", json!(0));
+    h.set("cut_marks", json!(false));
+    let with_margins = h.pager().1;
+    for key in ["poster_left", "poster_top", "poster_right", "poster_bottom"] {
+        h.set(key, json!(0));
+    }
+    let borderless = h.pager().1;
+    assert!(borderless < with_margins);
+    h.pick(None);
+    h.ok();
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len() as u64, borderless);
+}
+
+#[test]
 fn print_dialog_lays_out_sheets_and_saves_a_pdf() {
     let mut h = harness();
     h.open();

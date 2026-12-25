@@ -7604,6 +7604,28 @@ fn structure_tags_are_listed_a_page_at_a_time() {
 }
 
 #[test]
+fn poster_margins_control_the_saved_sheets() {
+    let dir = workdir("poster-margins");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let mut args = json!({
+        "doc": doc, "pages": "1", "layout": "poster", "paper": "Letter",
+        "scale": 300, "overlap": 0, "cut_marks": false, "path": "default.pdf"
+    });
+    let default = ok(&mut a, "doc_print", args.clone());
+    args["poster_margins"] = json!([0, 0, 0, 0]);
+    args["path"] = json!("borderless.pdf");
+    let borderless = ok(&mut a, "doc_print", args.clone());
+    assert!(borderless["sheets"].as_u64().unwrap() < default["sheets"].as_u64().unwrap());
+    let printed = ok(&mut a, "doc_open", json!({ "path": "borderless.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": printed }))["document"]["pages"], borderless["sheets"]);
+    for margins in [json!([0, 0, 0]), json!([0, -1, 0, 0]), json!([0, 0, 900, 0])] {
+        args["poster_margins"] = margins;
+        assert!(a.call("doc_print", &args).is_err());
+    }
+}
+
+#[test]
 fn printing_through_tools() {
     let dir = workdir("print");
     let mut a = auto(&dir);
