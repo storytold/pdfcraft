@@ -2147,6 +2147,18 @@ evidence = ["crates/ui-egui/tests/it/content.rs::typing_moving_styling_and_delet
 notes = "PNG, JPEG, TIFF, GIF, BMP; centred at natural size or in a rect. ⌘V / Ctrl+V pastes a picture from the system clipboard onto the current page the same way (desktop only)"
 
 [[feature]]
+id = "edit.emf-add"
+title = "Add an EMF drawing as vector content"
+area = "C"
+tier = "P2"
+milestone = "M7"
+status = "partial"
+commands = []
+tools = ["page_add_emf", "page_insert_emf"]
+evidence = ["crates/automation/tests/it/automation.rs::an_emf_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools", "crates/emf-import/src/tests.rs::a_filled_rectangle_imports_at_its_frame_size_and_flips_into_pdf_space", "crates/emf-import/src/tests.rs::a_drawing_is_placed_on_a_page_in_the_box_asked_for"]
+notes = "Engine and automation part; there is no menu entry in the desktop app (a follow-up). Edit::PlaceEmf draws a Windows Enhanced Metafile as vector content on top of a page, in a box or centred at its natural size, and Edit::InsertEmfPage adds a page the size of the drawing; each is one undo step. The file is read by craft-metafile, which parses the records. Carried: filled and stroked paths (width, caps, joins, miter limit, dashes, fill rules, alpha), clip regions and clip paths, bitmaps (with alpha as a soft mask), hatch and pattern brushes as tiling patterns, and text in the nearest standard PDF font (so the face, and the glyphs outside WinAnsi, can differ; symbol-font text is not drawn). Left out and counted by the importer (`ImportedEmf::notes`), which the tools do not report yet: unknown records, undecodable bitmaps, ignored clips, raster operations that are not a plain copy (these are drawn as a plain copy). The drawing is not editable as an object afterwards. Input is refused past its size, object-count and output-byte limits; a bitmap past the pixel limit is left out."
+
+[[feature]]
 id = "edit.cut-copy-paste-objects"
 title = "Cut, copy and paste text boxes and images"
 area = "C"

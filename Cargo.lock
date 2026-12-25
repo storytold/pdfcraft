@@ -6589,6 +6589,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-emf-import"
+version = "0.23.1"
+dependencies = [
+ "craft-metafile",
+ "kurbo 0.13.1",
+ "pdfcraft-cos",
+ "pdfcraft-edit",
+ "pdfcraft-fonts",
+ "pdfcraft-model",
+ "pdfcraft-organize",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pdfcraft-engine"
 version = "0.23.1"
 dependencies = [
@@ -6610,6 +6624,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-create",
  "pdfcraft-edit",
+ "pdfcraft-emf-import",
  "pdfcraft-export",
  "pdfcraft-filters",
  "pdfcraft-fonts",

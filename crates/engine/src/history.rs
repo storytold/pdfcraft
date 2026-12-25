@@ -98,6 +98,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::EnhanceScan { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
+        | Edit::PlaceEmf { .. }
         | Edit::UpdateContent { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }

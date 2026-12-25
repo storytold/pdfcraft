@@ -905,6 +905,17 @@ pub fn tools() -> Vec<ToolDef> {
             json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "path": { "type": "string" }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } }),
             &["doc", "page", "path"],
         )),
+        t(
+            "page_add_emf",
+            "Add an EMF drawing to a page",
+            "Add a Windows Enhanced Metafile (.emf) as vector page content: in rect (points from the top-left of the page), or centred at its natural size (shrunk to fit). Lines, curves, fills, strokes, brushes, clips, bitmaps and text (drawn in a standard PDF font) are carried; unknown records are left out, and raster operations that are not a plain copy are drawn as one. The drawing is not editable as an object afterwards. Undoable.",
+        )
+        .with(schema(
+            json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "path": { "type": "string" }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } }),
+            &["doc", "page", "path"],
+        )),
+        t("page_insert_emf", "Insert an EMF drawing as a new page", "Insert a page the size of an EMF drawing holding the drawing as vector content, so it becomes page `at`. Undoable.")
+            .with(schema(json!({ "doc": doc(), "at": { "type": "integer", "minimum": 1 }, "path": { "type": "string" } }), &["doc", "at", "path"])),
         t("content_update", "Edit added content", "Move/resize (rect), retype (text) or restyle (font, size, bold, italic, color or gray or cmyk as page_add_text takes them, align, char_spacing in points) an added item (page, index from content_list). Images: rotate (degrees, multiple of 90, counter-clockwise), flip_h / flip_v (toggle), crop [left, bottom, right, top] as fractions trimmed, image (a file that replaces the picture). Undoable.")
             .with(schema(
                 json!({

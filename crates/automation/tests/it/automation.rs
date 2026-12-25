@@ -591,6 +591,72 @@ fn autotag_preview_proposes_text_without_changing_the_pdf() {
     assert!(preview["candidates"].as_array().unwrap().iter().any(|c| c["text"] == "First paragraph" && c["type"] == "P"));
 }
 
+fn rgb_at(a: &mut Automation, doc: u64, page: usize, x: usize, y: usize) -> [u8; 3] {
+    let (width, _, pixels) = a.render_pixels(doc, page, 1.0).unwrap();
+    let at = (y * width as usize + x) * 4;
+    let p = &pixels.as_ref()[at..at + 3];
+    [p[0], p[1], p[2]]
+}
+
+fn emf_record(out: &mut Vec<u8>, kind: u32, fields: &[i32]) {
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(8 + 4 * fields.len()).unwrap().to_le_bytes());
+    for v in fields {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// A 100 x 50 mm metafile: a red brush over the whole frame, then a blue square in its middle.
+fn two_colour_emf() -> Vec<u8> {
+    let mut header: Vec<u8> = [0i32, 0, 999, 499, 0, 0, 9_999, 4_999].iter().flat_map(|v| v.to_le_bytes()).collect();
+    header.extend_from_slice(b" EMF");
+    for v in [0x0001_0000u32, 0, 5, 8, 0, 0, 0, 1000, 1000, 100, 100, 0, 0, 0, 100_000, 100_000] {
+        header.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(8 + header.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&header);
+    emf_record(&mut out, 0x27, &[1, 0, 0x0000_00FF, 0]); // red brush
+    emf_record(&mut out, 0x25, &[1]);
+    emf_record(&mut out, 0x2B, &[0, 0, 1000, 500]);
+    emf_record(&mut out, 0x27, &[2, 0, 0x00FF_0000, 0]); // blue brush
+    emf_record(&mut out, 0x25, &[2]);
+    emf_record(&mut out, 0x2B, &[400, 150, 600, 350]);
+    emf_record(&mut out, 0x0E, &[0, 16, 20]);
+    out
+}
+
+/// An EMF drawing is placed on a page, and inserted as a page of its own, as vector content that
+/// draws where it was put.
+#[test]
+fn an_emf_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
+    let dir = workdir("emf-add");
+    std::fs::write(dir.join("mark.emf"), two_colour_emf()).unwrap();
+    std::fs::write(dir.join("bad.emf"), b"not a drawing").unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 300, "height": 400 }))["doc"].as_u64().unwrap();
+    assert_eq!(rgb_at(&mut a, doc, 1, 100, 60), [255, 255, 255]);
+
+    ok(&mut a, "page_add_emf", json!({ "doc": doc, "page": 1, "path": "mark.emf", "rect": [50, 50, 250, 150] }));
+    assert_eq!(rgb_at(&mut a, doc, 1, 60, 80), [255, 0, 0], "the drawing's red fills its box");
+    assert_eq!(rgb_at(&mut a, doc, 1, 150, 100), [0, 0, 255], "its square is at the middle");
+    assert_eq!(rgb_at(&mut a, doc, 1, 20, 20), [255, 255, 255], "nothing outside the box");
+    assert_eq!(rgb_at(&mut a, doc, 1, 100, 200), [255, 255, 255], "nothing below the box");
+
+    ok(&mut a, "page_insert_emf", json!({ "doc": doc, "at": 2, "path": "mark.emf" }));
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let (w, h) = (info["pages"][1]["width"].as_f64().unwrap(), info["pages"][1]["height"].as_f64().unwrap());
+    assert!((w - 283.46).abs() < 1.0 && (h - 141.73).abs() < 1.0, "{w} x {h}");
+    assert_eq!(rgb_at(&mut a, doc, 2, 20, 20), [255, 0, 0]);
+    assert_eq!(rgb_at(&mut a, doc, 2, 141, 70), [0, 0, 255]);
+
+    // A file that is not a drawing is refused and the document keeps its two pages.
+    assert!(a.call("page_add_emf", &json!({ "doc": doc, "page": 1, "path": "bad.emf" })).is_err());
+    assert!(a.call("page_insert_emf", &json!({ "doc": doc, "at": 1, "path": "bad.emf" })).is_err());
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn render_pixels_agrees_with_page_render_and_skips_the_png() {
     let dir = workdir("render-pixels");
