@@ -2140,3 +2140,37 @@ fn earlier_blank_run_with_ink_is_ignored_with_copying_allowed_or_withheld() {
     assert_eq!(withheld, None);
     assert_eq!(allowed, None);
 }
+
+#[test]
+fn nonblank_run_without_word_boxes_keeps_cover_between_runs() {
+    // /Differences [32 /A] decodes byte 32 as 'A', so `(   )` is nonblank text ("AAA") even though
+    // the interpreter classifies byte 32 as a space and emits no word boxes for it.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    let make = |content: &[u8]| {
+        let mut doc_b = Builder::new();
+        doc_b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        doc_b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        doc_b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        doc_b.add_stream(content);
+        doc_b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [32 /A] >> >>");
+        doc_b.build()
+    };
+    let between = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n0 0 0 rg 98 690 120 34 re f\n1 0 0 1 130 700 Tm (BBB) Tj ET\n";
+    let after = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n1 0 0 1 130 700 Tm (BBB) Tj\n0 0 0 rg 98 690 120 34 re f ET\n";
+    let doc_between = open(make(between));
+    let lines = pdfcraft_edit::text_lines(&doc_between, 0).expect("text");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let runs: Vec<_> = lines[0].runs_with_paint_pos().collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(!runs[0].0.trim().is_empty() && runs[0].1.is_empty(), "expected nonblank run without word boxes: {runs:?}");
+
+    let findings_between = audit_redactions(&doc_between).expect("audit must run");
+    let findings_after = audit_redactions(&open(make(after))).expect("audit must run");
+    assert_eq!(findings_between.len(), 1, "wide cover between nonblank boxless run and later run must still be reported: {findings_between:?}");
+    assert_eq!(findings_after.len(), 1, "{findings_after:?}");
+    assert_eq!(findings_between[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings_after[0].kind, FindingKind::CoveredText);
+}
