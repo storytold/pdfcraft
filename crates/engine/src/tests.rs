@@ -1098,7 +1098,7 @@ fn layer_choices_survive_edits() {
 #[test]
 fn set_layer_actions_toggle_in_order_and_keep_radio_groups() {
     use pdfcraft_render::LayerOp::{Off, On, Toggle};
-    let layer = |n: u32, visible: bool| Layer { id: (n, 0), name: format!("L{n}"), visible, initial: visible };
+    let layer = |n: u32, visible: bool| Layer { id: (n, 0), name: format!("L{n}"), visible, initial: visible, locked: false };
     let run = |changes: &[(LayerOp, u32)], preserve_rb: bool| {
         // L1 and L2 are a radio-button group; L3 is on its own.
         let mut layers = vec![layer(1, true), layer(2, false), layer(3, true)];
@@ -1172,6 +1172,25 @@ fn set_layer_actions_change_what_renders() {
     assert!(s.set_layer_state(id, &[(LayerOp::Off, (6, 0))], true));
     assert_eq!(halves(&s), (white.clone(), white));
     assert!(!s.set_layer_state(DocId(999), &[(LayerOp::On, (5, 0))], true));
+}
+
+#[test]
+fn scripts_read_layer_locks_by_reference_independently_of_visibility() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /Locked 6 0 R >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /OCG /Name (Shared) >>")
+        .obj("<< /Type /OCG /Name (Shared) >>")
+        .obj("[null 5 0 R 5 0 R]")
+        .build();
+    let mut session = Session::new();
+    let id = session.open("layers.pdf", None, Arc::new(pdf), None).unwrap();
+    let read = "this.getOCGs().map(function(l) { return l.locked; }).join(',')";
+    assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("false,true"));
+    let out = session.run_javascript(id, "this.getOCGs()[1].locked = false", None).unwrap();
+    assert!(out.error.as_deref().is_some_and(|s| s.contains("locked")));
+    assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("false,true"));
 }
 
 #[test]
@@ -4626,7 +4645,8 @@ fn print_states_of(auto: &str, groups: &[&str]) -> Vec<bool> {
     ];
     objs.extend(groups.iter().map(|g| g.as_bytes().to_vec()));
     let cos = pdfcraft_cos::Document::open(Arc::new(pdf_of_objects(&objs))).unwrap();
-    let layers: Vec<Layer> = (0..groups.len()).map(|i| Layer { id: (i as u32 + 5, 0), name: format!("{i}"), visible: true, initial: true }).collect();
+    let layers: Vec<Layer> =
+        (0..groups.len()).map(|i| Layer { id: (i as u32 + 5, 0), name: format!("{i}"), visible: true, initial: true, locked: false }).collect();
     crate::print_layer_states(&cos, &layers).expect("there are Print entries").iter().map(|l| l.visible).collect()
 }
 
@@ -4679,7 +4699,7 @@ fn the_print_auto_state_reads_a_bounded_number_of_categories() {
         names.into_bytes(),
     ];
     let cos = pdfcraft_cos::Document::open(Arc::new(pdf_of_objects(&objs))).unwrap();
-    let layer = Layer { id: (5, 0), name: "Layer".into(), visible: true, initial: true };
+    let layer = Layer { id: (5, 0), name: "Layer".into(), visible: true, initial: true, locked: false };
     let printed = crate::print_layer_states(&cos, std::slice::from_ref(&layer)).expect("there are Print entries");
     assert!(printed.iter().all(|l| l.visible), "past the bound nothing is read, so the layer prints as shown");
 }

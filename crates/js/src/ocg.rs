@@ -1,5 +1,5 @@
 //! `this.getOCGs()`: the document's layers (optional content groups) as OCG objects with
-//! `name`, `state` and `initState` (#169, ported from #4751). Setting `state` turns a layer on
+//! `name`, `state`, `initState` and `locked` (#169, ported from #4751). Setting `state` turns a layer on
 //! or off as the Layers panel does: how the document is shown, not the document; the caller
 //! reads the layers a run turned in [`crate::Outcome::layers`].
 
@@ -14,6 +14,8 @@ pub struct Layer {
     pub on: bool,
     /// Shown as the file opens (`ocg.initState`).
     pub initial: bool,
+    /// Listed in the default optional content configuration's `/Locked` array.
+    pub locked: bool,
 }
 
 const IGNORED_PAGE_FILTER: &str = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
@@ -54,6 +56,12 @@ fn ocg(ctx: &mut Context, index: usize) -> JsValue {
     fn initial(_: &JsValue, _: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
         Ok(JsValue::from(layer(c, *i)?.initial))
     }
+    fn locked(_: &JsValue, _: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
+        Ok(JsValue::from(layer(c, *i)?.locked))
+    }
+    fn set_locked(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+        Err(error("PdfCraft does not support setting OCG.locked"))
+    }
     fn set_state(_: &JsValue, args: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
         let on = arg(args, 0).to_boolean();
         let mut h = host(c)?.borrow_mut();
@@ -67,11 +75,14 @@ fn ocg(ctx: &mut Context, index: usize) -> JsValue {
     let state = function(ctx, NativeFunction::from_copy_closure_with_captures(state, i));
     let set_state = function(ctx, NativeFunction::from_copy_closure_with_captures(set_state, i));
     let initial = function(ctx, NativeFunction::from_copy_closure_with_captures(initial, i));
+    let locked = function(ctx, NativeFunction::from_copy_closure_with_captures(locked, i));
+    let set_locked = function(ctx, NativeFunction::from_fn_ptr(set_locked));
     let rw = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
     ObjectInitializer::new(ctx)
         .accessor(js_string!("name"), Some(name), None, rw)
         .accessor(js_string!("state"), Some(state), Some(set_state), rw)
         .accessor(js_string!("initState"), Some(initial), None, rw)
+        .accessor(js_string!("locked"), Some(locked), Some(set_locked), rw)
         .build()
         .into()
 }
