@@ -381,6 +381,22 @@ impl Interp<'_> {
                 }
                 _ => Ok(Val::Null),
             },
+            Val::List(items) if m == "item" => {
+                // Like the JavaScript node list, return the actual node so subsequent
+                // member access and assignment still operate on the form.
+                let index = match self.arg(args, 0)? {
+                    Val::Num(n) => n,
+                    Val::Str(s) => s.trim().parse().unwrap_or(f64::NAN),
+                    _ => return Ok(Val::Null),
+                };
+                if !index.is_finite() || index < 0.0 {
+                    return Ok(Val::Null);
+                }
+                Ok(match items.get(index as usize) {
+                    Some(Val::Node(i)) if self.node(*i).is_some() => Val::Node(*i),
+                    _ => Val::Null,
+                })
+            }
             Val::Event | Val::Sink | Val::List(_) => Ok(Val::Null),
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),

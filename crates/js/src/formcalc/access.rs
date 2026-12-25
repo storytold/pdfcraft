@@ -231,6 +231,7 @@ impl Interp<'_> {
     pub(super) fn member(&mut self, base: Val, name: &str) -> R<Val> {
         match base {
             Val::Node(i) => self.node_member(i, name),
+            Val::List(items) if name == "length" => Ok(Val::Num(items.len() as f64)),
             Val::List(items) => {
                 let mut out = Vec::new();
                 let mut seen = HashSet::new();

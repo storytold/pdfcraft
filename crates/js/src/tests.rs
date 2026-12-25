@@ -2302,6 +2302,19 @@ s"#
 
     /// FormCalc resolves form objects, assigns to them and records the effects.
     #[test]
+    fn formcalc_node_lists_select_live_objects() {
+        assert_eq!(calc("table.nodes.length"), "2");
+        assert_eq!(calc("table.nodes.item(0).amount"), "10");
+        assert_eq!(calc(r#"xfa.resolveNodes("table.row[*]").Item(1).amount"#), "5");
+        assert_eq!(calc(r#"xfa.resolveNodes("table.row[0]").length"#), "1");
+        assert_eq!(calc(r#"xfa.resolveNodes("missing").length"#), "0");
+        for index in ["", "-1", "2", "1e100", r#""bad""#] {
+            assert_eq!(calc(&format!("table.nodes.item({index}) == null")), "1", "{index}");
+        }
+        assert_eq!(calc("table.nodes.item(1).amount.rawValue = 7\nSum(table.row[*].amount)"), "17");
+    }
+
+    #[test]
     fn form_objects_resolve_assign_and_record_effects() {
         assert_formcalc_reads_fields_and_rows();
         assert_formcalc_reads_runtime_properties();
