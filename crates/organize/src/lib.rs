@@ -24,6 +24,8 @@ mod outline;
 mod outline_io;
 mod pdfx;
 mod prune;
+mod scale;
+mod separation;
 mod templates;
 mod transition;
 pub mod view;
@@ -44,6 +46,10 @@ pub use outline::{
     move_bookmark, rename_bookmark, set_bookmark_color, set_bookmark_open, set_bookmark_page, set_bookmark_style, top_level_bookmarks,
 };
 pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
+pub use scale::{
+    MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, MAX_RATIO_CHARS, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures,
+    SharedScale, rescaled_measures, scale_pages, shared_measures,
+};
 pub use templates::{Template, set_template_hidden, spawn_template, templates};
 pub use transition::{TRANSITION_DIRECTIONS, TRANSITION_STYLES, Transition, TransitionSpec, set_transition};
 pub use view::{InitialView, displays_doc_title, initial_view, set_initial_view};
@@ -409,21 +415,61 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     // otherwise keep it, with its content, in the saved file. Their form widgets leave the form,
     // and bookmarks and links that went to them lose that destination.
     let gone: Vec<ObjRef> = all.iter().map(|(r, _)| *r).filter(|r| !keep.iter().any(|(k, _)| k == r)).collect();
+    // A widget a kept page still lists stays in the form: one signature widget can sit in the
+    // /Annots of every page (a signature placed on all pages), and a page shows the
+    // annotations its /Annots lists (ISO 32000-2 §7.7.3.3, Table 31), so the field stays among
+    // the form's fields (§12.7.3, Table 224). An annotation a kept page lists whose /P named a
+    // deleted page names the first kept page that lists it instead (§12.5.2, Table 166).
+    // Entries and /P are compared where their reference chains end (§7.3.10), so one annotation
+    // listed directly on one page and through a chain on another is the same annotation.
+    let gone_set: std::collections::HashSet<ObjRef> = gone.iter().copied().collect();
+    let mut shown_on: std::collections::HashMap<ObjRef, ObjRef> = std::collections::HashMap::new();
+    for (p, _) in &keep {
+        for a in page_annots(doc, *p).iter().filter_map(Object::as_ref).map(|a| final_ref(doc, a)) {
+            shown_on.entry(a).or_insert(*p);
+        }
+    }
+    for (&a, &page) in &shown_on {
+        if doc.get(a).as_dict().and_then(|d| d.reference(b"P")).is_some_and(|p| gone_set.contains(&final_ref(doc, p))) {
+            doc.update_dict(a, |d| d.set(b"P".to_vec(), Object::Ref(page)))?;
+        }
+    }
     let mut widgets = Vec::new();
+    let mut queued = std::collections::HashSet::new();
     for r in &gone {
-        let annots = doc.get(*r).as_dict().and_then(|d| d.get(b"Annots").cloned()).map(|a| doc.resolve(&a).as_array().cloned().unwrap_or_default());
-        for a in annots.unwrap_or_default() {
-            if let Some(w) = a.as_ref().filter(|w| doc.get(*w).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget"))) {
-                widgets.push(w);
+        for a in page_annots(doc, *r).iter().filter_map(Object::as_ref).map(|a| final_ref(doc, a)) {
+            let widget = doc.get(a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget"));
+            if widget && !shown_on.contains_key(&a) && queued.insert(a) {
+                widgets.push(a);
             }
         }
     }
     drop_widgets(doc, widgets)?;
     drop_destinations_to(doc, &gone, &keep)?;
+    // The plates of a preseparated page that stay list only each other.
+    separation::drop_deleted_plates(doc, &keep.iter().map(|(r, _)| *r).collect::<Vec<_>>(), &gone)?;
     for r in gone {
         doc.free(r);
     }
     Ok(())
+}
+
+/// Where a reference to a reference (`9 0 obj 6 0 R endobj`, ISO 32000-2 §7.3.10) ends, within a
+/// few steps (a cycle stops there).
+fn final_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
+    for _ in 0..8 {
+        match *doc.get(r) {
+            Object::Ref(next) => r = next,
+            _ => break,
+        }
+    }
+    r
+}
+
+/// The entries of a page's /Annots array (empty when it has none or it is not an array).
+fn page_annots(doc: &Document, page: ObjRef) -> Vec<Object> {
+    let annots = doc.get(page).as_dict().and_then(|d| d.get(b"Annots").cloned());
+    annots.map(|a| doc.resolve(&a).as_array().cloned().unwrap_or_default()).unwrap_or_default()
 }
 
 /// Bookmarks, and links on the `keep` pages, that go to one of the `gone` pages lose that
@@ -435,12 +481,11 @@ fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Di
     let mut holders = outline::items(doc);
     let outline_items: HashSet<ObjRef> = holders.iter().copied().collect();
     for (p, _) in keep {
-        let annots = doc.get(*p).as_dict().and_then(|d| d.get(b"Annots").cloned()).map(|a| doc.resolve(&a).as_array().cloned().unwrap_or_default());
         holders.extend(
-            annots
-                .unwrap_or_default()
+            page_annots(doc, *p)
                 .iter()
                 .filter_map(Object::as_ref)
+                .map(|a| final_ref(doc, a))
                 .filter(|a| doc.get(*a).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Link"))),
         );
     }
@@ -652,36 +697,62 @@ fn prune_tree_node(doc: &Document, node: &mut Dict, gone: &[ObjRef], dead: &mut 
 
 /// Take widgets out of the form: out of their field's /Kids, or out of /AcroForm /Fields when
 /// they are fields themselves. A field left without kids goes too.
-fn drop_widgets(doc: &mut Document, mut widgets: Vec<ObjRef>) -> Result<(), OrganizeError> {
-    let unlink = |list: Option<&Object>, w: ObjRef| -> Option<Vec<Object>> {
+fn drop_widgets(doc: &mut Document, widgets: Vec<ObjRef>) -> Result<(), OrganizeError> {
+    use std::collections::{HashMap, HashSet};
+    // An entry is the widget when its reference chain ends there (§7.3.10): the queued widget is
+    // where the page's /Annots entry ended, and /Fields or /Kids can list it through the chain.
+    // Each list is resolved once and filtered in one pass, however many widgets leave it; None
+    // when no entry is one of `gone`.
+    let unlink = |doc: &Document, list: Option<&Object>, gone: &HashSet<ObjRef>| -> Option<Vec<Object>> {
         let list = list.and_then(Object::as_array)?;
-        list.iter().any(|o| o.as_ref() == Some(w)).then(|| list.iter().filter(|o| o.as_ref() != Some(w)).cloned().collect())
+        let drop: Vec<bool> = list.iter().map(|o| o.as_ref().is_some_and(|r| gone.contains(&final_ref(doc, r)))).collect();
+        drop.contains(&true).then(|| list.iter().zip(&drop).filter(|(_, d)| !**d).map(|(o, _)| o.clone()).collect())
     };
-    while let Some(w) = widgets.pop() {
-        if let Some(parent) = doc.get(w).as_dict().and_then(|d| d.reference(b"Parent")) {
-            let kids = doc.get(parent).as_dict().and_then(|d| unlink(d.get(b"Kids").map(|k| doc.resolve(k)).as_deref(), w));
-            if let Some(kids) = kids {
-                if kids.is_empty() {
-                    widgets.push(parent);
-                }
-                doc.update_dict(parent, |d| d.set(b"Kids".to_vec(), Object::Array(kids)))?;
-            }
-            continue;
+    let mut round = widgets;
+    while !round.is_empty() {
+        // The widgets to remove, grouped by the list that holds them: a parent's /Kids, or (None)
+        // the form's /Fields.
+        let mut holders: Vec<Option<ObjRef>> = Vec::new();
+        let mut groups: HashMap<Option<ObjRef>, HashSet<ObjRef>> = HashMap::new();
+        for w in round.drain(..) {
+            let parent = doc.get(w).as_dict().and_then(|d| d.reference(b"Parent"));
+            groups
+                .entry(parent)
+                .or_insert_with(|| {
+                    holders.push(parent);
+                    HashSet::new()
+                })
+                .insert(w);
         }
-        let Some(root) = doc.root() else { continue };
-        match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) {
-            Some(Object::Ref(form)) => {
-                if let Some(fields) = doc.get(form).as_dict().and_then(|f| unlink(f.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), w)) {
-                    doc.update_dict(form, |f| f.set(b"Fields".to_vec(), Object::Array(fields)))?;
+        for holder in holders {
+            let Some(gone) = groups.remove(&holder) else { continue };
+            if let Some(parent) = holder {
+                let kids = doc.get(parent).as_dict().and_then(|d| unlink(doc, d.get(b"Kids").map(|k| doc.resolve(k)).as_deref(), &gone));
+                if let Some(kids) = kids {
+                    if kids.is_empty() {
+                        round.push(parent);
+                    }
+                    doc.update_dict(parent, |d| d.set(b"Kids".to_vec(), Object::Array(kids)))?;
                 }
+                continue;
             }
-            Some(Object::Dict(mut form)) => {
-                if let Some(fields) = unlink(form.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), w) {
-                    form.set(b"Fields".to_vec(), Object::Array(fields));
-                    doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form)))?;
+            let Some(root) = doc.root() else { continue };
+            match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) {
+                Some(Object::Ref(form)) => {
+                    if let Some(fields) =
+                        doc.get(form).as_dict().and_then(|f| unlink(doc, f.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), &gone))
+                    {
+                        doc.update_dict(form, |f| f.set(b"Fields".to_vec(), Object::Array(fields)))?;
+                    }
                 }
+                Some(Object::Dict(mut form)) => {
+                    if let Some(fields) = unlink(doc, form.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), &gone) {
+                        form.set(b"Fields".to_vec(), Object::Array(fields));
+                        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form)))?;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     Ok(())
@@ -738,14 +809,15 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
 
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
 /// `src`. As in Acrobat, only what the page shows changes (contents, resources and page boxes);
-/// the original pages' links, comments, form widgets and the bookmarks pointing at them stay.
+/// the original pages' links, comments, form widgets and the bookmarks pointing at them stay, and
+/// no field, value or script of `src`'s form joins the document's.
 pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_pages: &[usize]) -> Result<(), OrganizeError> {
     let n = page_count(doc)?;
     check(targets, n)?;
     if targets.len() != src_pages.len() || targets.is_empty() {
         return Err(OrganizeError::Invalid(format!("{} pages can't replace {}", src_pages.len(), targets.len())));
     }
-    let imported = import_pages(doc, src, src_pages, n)?;
+    let imported = import::import_pages_for_content(doc, src, src_pages, n)?;
     let all = walk(doc)?;
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
     for (t, new) in targets.iter().zip(&imported) {
@@ -838,13 +910,17 @@ pub fn check_custom_key(name: &str) -> Result<(), OrganizeError> {
 /// Read a document-information entry as text: `/Info`, else the XMP packet (Title, Author,
 /// Subject, Keywords, Creator and Producer, see `xmp`).
 pub fn info(doc: &Document, key: &str) -> Option<String> {
-    let in_info = doc
-        .trailer()
+    // Files that state it only in their XMP packet (#2373).
+    info_entry(doc, key).or_else(|| xmp::info_value(doc, key))
+}
+
+/// The document information's own text for `key`: `None` without an entry, or with only blanks.
+fn info_entry(doc: &Document, key: &str) -> Option<String> {
+    doc.trailer()
         .get(b"Info")
         .map(|o| doc.resolve(o))
-        .and_then(|info| info.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())));
-    // Files that state it only in their XMP packet (#2373).
-    in_info.filter(|v| !v.trim_matches('\0').trim().is_empty()).or_else(|| xmp::info_value(doc, key))
+        .and_then(|info| info.as_dict()?.get(key.as_bytes()).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())))
+        .filter(|v| !v.trim_matches('\0').trim().is_empty())
 }
 
 /// Whether the document information has an entry `key`, of any type.
@@ -857,15 +933,17 @@ pub fn has_info(doc: &Document, key: &str) -> bool {
 /// Documents with XMP metadata also carry Title, Author, Subject, Keywords, Creator and Producer
 /// in the XMP packet, and viewers that read XMP first show its value: the packet's property is
 /// changed (or removed) to match, and a custom property is kept there as `pdfx:<key>` as Acrobat
-/// keeps it (see `xmp`).
+/// keeps it (see `xmp`). A packet that can't be edited that way is dropped when Title or Author
+/// changes, so it doesn't go on showing the old value.
 pub fn set_info(doc: &mut Document, key: &str, value: &str) -> Result<(), OrganizeError> {
     if !STANDARD_INFO_KEYS.contains(&key) {
         check_custom_key(key)?;
     }
     let value = value.trim();
+    let stale_xmp = xmp::would_go_stale(doc, key, value);
     let entry = (!value.is_empty()).then(|| Object::String(PdfString::text(value)));
     set_info_entry(doc, key.as_bytes(), entry)?;
-    xmp::sync_info(doc, key, value)
+    if stale_xmp { xmp::drop_packet(doc, key) } else { xmp::sync_info(doc, key, value) }
 }
 
 /// Set (or remove, with `None`) a document-information entry of any type.
