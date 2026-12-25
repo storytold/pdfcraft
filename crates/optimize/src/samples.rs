@@ -5,7 +5,7 @@
 
 use pdfcraft_cos::{Document, ImageBudget, Object, Stream};
 
-use crate::images::{MAX_PIXELS, allowance, components, is_dct, is_identity_decode, jpeg, pixels, ycc_encoded};
+use crate::images::{MAX_PIXELS, allowance, components, is_dct, is_identity_decode, jpeg, pixels, with_direct_size, ycc_encoded};
 
 /// An image's samples, one byte each, row-major.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +112,7 @@ fn packed_len(w: u32, h: u32) -> Option<usize> {
 fn unpack_bits(doc: &Document, s: &Stream, w: u32, h: u32, inverted: bool, budget: &mut ImageBudget) -> Option<Vec<u8>> {
     let stride = usize::try_from(w).ok()?.div_ceil(8);
     let need = packed_len(w, h)?;
-    let bits = budget.decode_filters(doc, s, allowance(need, h)?).ok()?;
+    let bits = budget.decode_filters(doc, &with_direct_size(doc, s), allowance(need, h)?).ok()?;
     let bits = bits.get(..need)?;
     let (w, h) = (usize::try_from(w).ok()?, usize::try_from(h).ok()?);
     let mut out = Vec::with_capacity(w.checked_mul(h)?);

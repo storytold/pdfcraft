@@ -152,6 +152,15 @@ fn card_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
+/// Click the calculation notice's Undo button even when the main toolbar also offers Undo.
+fn undo_calculation_card(h: &Harness<'static, PdfCraftApp>) {
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    let mut buttons = h.query_all_by_role_and_label(Role::Button, "Undo").filter(|button| !toolbar.contains_rect(button.rect()));
+    let button = buttons.next().expect("the calculation notice offers Undo");
+    assert!(buttons.next().is_none(), "only one calculation notice offers Undo");
+    button.click();
+}
+
 fn text_center_near(h: &Harness<'static, PdfCraftApp>, label: &str, expected: Pos2) -> Option<Pos2> {
     h.output()
         .shapes
@@ -571,6 +580,35 @@ fn a_script_past_256_kib_shows_its_start_and_is_kept() {
     assert!(script_boxes(&h) == [start], "and can't be typed in");
     press(&mut h, "OK");
     assert!(city_calculation(&h) == (Calculate::None, Some(long)));
+}
+
+/// Pasting a long custom calculation script keeps the script box, OK and Cancel on screen, and
+/// saves the whole script (#7294).
+#[test]
+fn calculate_tab_long_paste_keeps_script_box_and_ok_on_screen() {
+    use pdfcraft_engine::form_scripts::Calculate;
+    let script = (0..200).map(|i| format!("var line{i} = {i};")).collect::<Vec<_>>().join("\n");
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_calculate(&mut h, "city");
+    choose(&mut h, CUSTOM);
+    h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).click();
+    h.run_steps(1);
+    h.event(egui::Event::Paste(script.clone()));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    for _ in 0..3 {
+        h.run_steps(1);
+        let script_box = h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).rect();
+        assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+        assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+        for label in ["OK", "Cancel"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+        }
+    }
+    press(&mut h, "OK");
+    assert_eq!(city_calculation(&h), (Calculate::None, Some(script)));
 }
 
 /// Renaming a field in Field Properties renames it in the formulas that read it, in the same undo
@@ -1323,6 +1361,78 @@ fn actions_tab_edits_the_script_of_an_existing_action() {
     );
 }
 
+/// A long script scrolls inside its box: pasting into an empty Actions box keeps the box, Add,
+/// OK and Cancel on screen across frames and saves the whole paste, and editing a stored script
+/// stops at ten lines with Update, OK and Cancel on screen (#7294).
+#[test]
+fn actions_tab_scrolls_a_long_script_and_keeps_ok_on_screen() {
+    use pdfcraft_engine::{FieldAction, FieldTrigger};
+    let lines: Vec<String> = (0..200).map(|i| format!("var line{i} = {i};")).collect();
+    // A push button "go" whose On Blur script is 200 lines long.
+    let fixture = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        &format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 300 100 320] /P 3 0 R /AA << /Bl << /S /JavaScript /JS ({}) >> >> >>",
+            lines.join("\\n")
+        ),
+    ]);
+    let script = lines.join("\n");
+    let mut h = harness_with("long.pdf", fixture);
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "go");
+    tab(&mut h, "Actions");
+    // The menu bar's Edit menu and the Edit tab come first; the On Blur row's follows.
+    h.get_all_by_label("Edit").last().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(boxes(&h, ACTION_SCRIPT), [script.as_str()]);
+    // The box stops growing at ten lines; 200 lines would be over 3000 points tall.
+    let script_box = h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).rect();
+    assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+    // The window `harness` builds.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+    for label in ["Update", "OK", "Cancel"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+    }
+    h.get_by_label("Update").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().field_actions("go"), [(FieldTrigger::OnBlur, FieldAction::JavaScript(script.clone()))]);
+
+    // Pasting the 200-line script into an empty Actions box keeps the box, Add, OK and Cancel
+    // on screen across the following frames while the caret stays at the end, and Add saves it.
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "city");
+    tab(&mut h, "Actions");
+    h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).click();
+    h.run_steps(1);
+    h.event(egui::Event::Paste(script.clone()));
+    for _ in 0..3 {
+        h.run_steps(1);
+        let script_box = h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).rect();
+        assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+        assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+        for label in ["Add", "OK", "Cancel"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+        }
+    }
+    h.get_by_label("Add").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().field_actions("city"), [(FieldTrigger::MouseUp, FieldAction::JavaScript(script))]);
+}
+
 /// One page with a push button "go": Mouse Up runs a script with a link chained after it, On Blur
 /// runs another script.
 fn chained_action_fixture() -> Vec<u8> {
@@ -1783,7 +1893,7 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_some());
     assert!(h.query_by_label("Fix order").is_none());
     // Its Undo takes Fix order back.
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     assert_eq!(order(&h), ["other", "total", "sub"]);
     // A row selects its field.
@@ -2040,7 +2150,7 @@ fn a_formula_reading_a_missing_field_has_its_own_card() {
     h.state_mut().apply_edit(&ctx_h, Edit::SetCalculationOrder { names: vec!["rows".into(), "sub".into()] });
     h.run_steps(3);
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_none(), "still no all-clear");
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     let order: Vec<String> = {
         let s = h.state();
@@ -2165,4 +2275,341 @@ fn with_prepare_open_a_double_click_on_a_field_leaves_the_polygon_unfinished() {
     let polygons = s.session.get(s.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Polygon").count();
     assert_eq!(polygons, 0, "the polygon is not finished");
     assert!(!s.views[0].session.comments.tool.drawing().is_empty(), "it is still being clicked out");
+}
+
+/// The form fixture with a check box `consent` (checked) and a drop-down `shade` (green) added,
+/// preparing the form, on a clipboard the test reads.
+fn copy_paste_harness() -> (Harness<'static, PdfCraftApp>, crate::support::RecordingClipboard, Vec<String>) {
+    copy_paste_harness_turned(0)
+}
+
+/// [`copy_paste_harness`] with page 1 turned by `degrees`.
+fn copy_paste_harness_turned(degrees: i64) -> (Harness<'static, PdfCraftApp>, crate::support::RecordingClipboard, Vec<String>) {
+    use pdfcraft_engine::{Edit, FieldValue, NewField, Session};
+    let mut session = Session::new();
+    let id = session.open("form.pdf", None, std::sync::Arc::new(include_bytes!("../data/form.pdf").to_vec()), None).unwrap();
+    let shade = NewField::Combo { options: vec!["red".to_string(), "green".to_string()], editable: false };
+    for edit in [
+        Edit::AddField { page: 0, rect: [20.0, 280.0, 50.0, 310.0], kind: NewField::CheckBox, name: Some("consent".into()) },
+        Edit::SetFieldValue { name: "consent".into(), value: FieldValue::Check(true) },
+        Edit::AddField { page: 0, rect: [80.0, 290.0, 200.0, 310.0], kind: shade, name: Some("shade".into()) },
+        Edit::SetFieldValue { name: "shade".into(), value: FieldValue::Choice(vec!["green".into()]) },
+    ] {
+        session.apply(id, edit).unwrap();
+    }
+    if degrees != 0 {
+        session.apply(id, Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+    }
+    let bytes = session.save_bytes(id).unwrap().as_ref().clone();
+    let clipboard = crate::support::RecordingClipboard::default();
+    let mut h = harness_on(crate::support::app_with_clipboard(clipboard.clone()), "form.pdf", bytes);
+    assert!(h.execute("form.prepare"));
+    h.run_steps(2);
+    let before = names(&h);
+    (h, clipboard, before)
+}
+
+/// Selects `consent` and `shade` and copies them with the Copy key.
+fn copy_two_fields(h: &mut Harness<'static, PdfCraftApp>) {
+    {
+        let p = &mut h.state_mut().views[0].session.prepare;
+        p.selected = Some(("consent".into(), 0));
+        p.also = vec![("shade".into(), 0)];
+    }
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+}
+
+#[test]
+fn copying_and_pasting_the_selected_fields() {
+    use pdfcraft_engine::{Edit, FieldValue};
+    let (mut h, clipboard, before) = copy_paste_harness();
+    copy_two_fields(&mut h);
+    assert_eq!(clipboard.copied().as_deref(), Some("consent\nshade"), "Copy puts the field names on the clipboard");
+    h.event(egui::Event::Paste("consent\nshade".into()));
+    h.run_steps(3);
+    let form = h.state().session.get(h.state().views[0].id).unwrap().form.as_ref().clone();
+    let added: Vec<_> = form.iter().filter(|f| !before.contains(&f.name)).collect();
+    assert_eq!(added.len(), 2, "one copy of each selected field, nothing else: {:?}", names(&h));
+    for (source, copy) in [("consent", added[0]), ("shade", added[1])] {
+        let s = form.iter().find(|f| f.name == source).unwrap();
+        assert_eq!((copy.kind, &copy.value, &copy.options), (s.kind, &s.value, &s.options), "{source} → {}", copy.name);
+        let (a, b) = (s.widgets[0].rect, copy.widgets[0].rect);
+        assert_eq!((copy.widgets.len(), copy.widgets[0].page), (1, Some(0)));
+        let moved = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
+        assert!(moved.iter().zip([18.0, -18.0, 18.0, -18.0]).all(|(m, e)| (m - e).abs() < 0.01), "{source}: same size, moved {moved:?}");
+    }
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Paste fields"));
+    let pasted: Vec<_> = added.iter().map(|f| (f.name.clone(), 0)).collect();
+    let prep = &h.state().views[0].session.prepare;
+    assert_eq!(prep.selected.iter().chain(&prep.also).cloned().collect::<Vec<_>>(), pasted, "the copies are selected");
+    // The copies are fields of their own: changing one leaves its original alone.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, Edit::SetFieldValue { name: added[0].name.clone(), value: FieldValue::Check(false) }));
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let value = |name: &str| doc.form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(value("consent"), form.iter().find(|f| f.name == "consent").unwrap().value);
+    assert_ne!(value(&added[0].name), value("consent"));
+    // A second paste lands one step further.
+    let again = names(&h);
+    h.event(egui::Event::Paste("consent\nshade".into()));
+    h.run_steps(3);
+    let s = h.state();
+    let form = &s.session.get(s.views[0].id).unwrap().form;
+    let second: Vec<_> = form.iter().filter(|f| !again.contains(&f.name)).collect();
+    let consent = form.iter().find(|f| f.name == "consent").unwrap().widgets[0].rect;
+    assert_eq!(second.len(), 2, "{:?}", names(&h));
+    assert!((second[0].widgets[0].rect[0] - consent[0] - 36.0).abs() < 0.01, "{:?}", second[0].widgets[0].rect);
+}
+
+#[test]
+fn pasting_other_text_does_not_paste_the_copied_fields() {
+    let (mut h, _clipboard, before) = copy_paste_harness();
+    copy_two_fields(&mut h);
+    // Text copied in another app since: Paste brings that text, not the fields.
+    h.event(egui::Event::Paste("hello from another app".into()));
+    h.run_steps(3);
+    assert_eq!(names(&h), before, "stale copied fields were pasted");
+}
+
+#[test]
+fn pasting_under_a_dialog_does_nothing() {
+    let (mut h, _clipboard, before) = copy_paste_harness();
+    copy_two_fields(&mut h);
+    h.execute("help.about");
+    h.run_steps(2);
+    assert!(crate::support::dialog_open(&h), "the About dialog is open");
+    h.event(egui::Event::Paste("consent\nshade".into()));
+    h.run_steps(3);
+    assert_eq!(names(&h), before, "Paste under a dialog pasted fields behind it");
+}
+
+/// Review of #8604: with only the view turned (View ▸ Rotate View, the page's `/Rotate` left
+/// alone), a paste still lands right and down on screen.
+#[test]
+fn a_paste_in_a_turned_view_moves_right_and_down_as_shown() {
+    let (mut h, _clipboard, before) = copy_paste_harness();
+    h.state_mut().views[0].view.rotation = 180;
+    copy_two_fields(&mut h);
+    h.event(egui::Event::Paste("consent\nshade".into()));
+    h.run_steps(3);
+    let s = h.state();
+    let form = &s.session.get(s.views[0].id).unwrap().form;
+    let copy = form.iter().find(|f| !before.contains(&f.name)).unwrap();
+    let source = form.iter().find(|f| f.name == "consent").unwrap();
+    let (a, b) = (source.widgets[0].rect, copy.widgets[0].rect);
+    let moved = [b[0] - a[0], b[1] - a[1]];
+    assert!((moved[0] + 18.0).abs() < 0.01 && (moved[1] - 18.0).abs() < 0.01, "{moved:?}");
+}
+
+/// Review of #8604: a copied radio button deleted from its group's front still pastes as
+/// itself, not as the button that took its place in the list.
+#[test]
+fn a_paste_after_a_widget_is_deleted_copies_the_same_button() {
+    use pdfcraft_engine::{Edit, NewField};
+    let (mut h, _clipboard, _) = copy_paste_harness();
+    let ctx = h.ctx.clone();
+    for (x, export) in [(220.0, "a"), (260.0, "b"), (300.0, "c")] {
+        let kind = NewField::Radio { group: Some("cup".into()), export: export.into() };
+        assert!(h.state_mut().apply_edit(&ctx, Edit::AddField { page: 0, rect: [x, 280.0, x + 20.0, 300.0], kind, name: Some("cup".into()) }));
+    }
+    let exports = |h: &Harness<'static, PdfCraftApp>, name: &str| -> Vec<String> {
+        let s = h.state();
+        let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).cloned().unwrap();
+        f.widgets.iter().filter_map(|w| w.on_state.clone()).collect()
+    };
+    assert_eq!(exports(&h, "cup"), ["a", "b", "c"]);
+    h.state_mut().views[0].session.prepare.selected = Some(("cup".into(), 1));
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteWidget { name: "cup".into(), widget: 0 }));
+    let before = names(&h);
+    h.event(egui::Event::Paste("cup".into()));
+    h.run_steps(3);
+    let copy = names(&h).into_iter().find(|n| !before.contains(n)).expect("a copy was pasted");
+    assert_eq!(exports(&h, &copy), ["b"], "the copy is of the button that was copied");
+}
+
+#[test]
+fn a_paste_on_a_turned_page_moves_right_and_down_as_shown() {
+    let (mut h, _clipboard, before) = copy_paste_harness_turned(180);
+    copy_two_fields(&mut h);
+    h.event(egui::Event::Paste("consent\nshade".into()));
+    h.run_steps(3);
+    let s = h.state();
+    let form = &s.session.get(s.views[0].id).unwrap().form;
+    let copy = form.iter().find(|f| !before.contains(&f.name)).unwrap();
+    let source = form.iter().find(|f| f.name == "consent").unwrap();
+    let (a, b) = (source.widgets[0].rect, copy.widgets[0].rect);
+    // Upside down, right and down on screen is left and up in the page's own space.
+    let moved = [b[0] - a[0], b[1] - a[1]];
+    assert!((moved[0] + 18.0).abs() < 0.01 && (moved[1] - 18.0).abs() < 0.01, "{moved:?}");
+}
+
+/// A blank page with check boxes `first` and `second` and the text field `text`, preparing a form,
+/// with `first` and then `second` (Shift-click) selected.
+fn two_selected() -> Harness<'static, PdfCraftApp> {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, rect, kind) in [
+        ("first", [40.0, 290.0, 54.0, 304.0], NewField::CheckBox),
+        ("second", [90.0, 290.0, 104.0, 304.0], NewField::CheckBox),
+        ("text", [40.0, 230.0, 230.0, 254.0], NewField::Text { multiline: false }),
+    ] {
+        session.apply(id, Edit::AddField { name: Some(name.into()), page: 0, rect, kind }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    for (x, modifiers) in [(47.0, Modifiers::NONE), (97.0, Modifiers::SHIFT)] {
+        let pos = at(&h, x, 103.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "two fields selected");
+    h
+}
+
+fn x_of(h: &Harness<'static, PdfCraftApp>, name: &str) -> f64 {
+    rect_of(h, name)[0]
+}
+
+/// #10690: dragging one of several selected fields moves them all by the same offset, as one undo
+/// step, and keeps them selected; an unselected field stays put.
+#[test]
+fn dragging_one_of_several_selected_fields_moves_them_all() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    // Drag the second (not the anchor) 20 pt right.
+    let c = at(&h, 97.0, 103.0);
+    let d = c + egui::vec2(at(&h, 20.0, 0.0).x - at(&h, 0.0, 0.0).x, 0.0);
+    drag(&mut h, c, d);
+    assert!((x_of(&h, "first") - first - 20.0).abs() < 1.5, "the anchor moved with it: {first} → {}", x_of(&h, "first"));
+    assert!((x_of(&h, "second") - second - 20.0).abs() < 1.5, "the dragged field moved: {second} → {}", x_of(&h, "second"));
+    assert_eq!(x_of(&h, "text"), text, "an unselected field stays put");
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both stay selected");
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"), "one undo step");
+    // Undo puts both back.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first).abs() < 1e-6 && (x_of(&h, "second") - second).abs() < 1e-6);
+}
+
+/// #10690: an arrow nudges every selected field, one point (Shift: ten), as one undo step.
+#[test]
+fn an_arrow_nudges_every_selected_field() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01 && (x_of(&h, "second") - second - 1.0).abs() < 0.01);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 11.0).abs() < 0.01 && (x_of(&h, "second") - second - 11.0).abs() < 0.01);
+    assert_eq!(x_of(&h, "text"), text);
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"));
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2);
+}
+
+/// #10690: an arrow nudges the selection even when the field selected first is on a page scrolled out
+/// of view; the fields on both pages move by one point.
+#[test]
+fn an_arrow_nudges_the_selection_when_the_first_fields_page_is_out_of_view() {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 2).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, page) in [("first", 0), ("second", 1)] {
+        let rect = [40.0, 290.0, 54.0, 304.0];
+        session.apply(id, Edit::AddField { name: Some(name.into()), page, rect, kind: NewField::CheckBox }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    let click = |h: &mut Harness<'static, PdfCraftApp>, page: usize, modifiers: Modifiers| {
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        let pos = r.min + egui::vec2(47.0, 103.0) * (r.width() / 300.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+    };
+    click(&mut h, 0, Modifiers::NONE);
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    click(&mut h, 1, Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both fields selected");
+    let (first, second) = (x_of(&h, "first"), x_of(&h, "second"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01, "the field out of view moved");
+    assert!((x_of(&h, "second") - second - 1.0).abs() < 0.01, "the field in view moved");
+}
+
+/// A click (no drag) on one of several selected fields still selects only that one.
+#[test]
+fn a_click_on_one_of_several_selected_fields_selects_it_alone() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 47.0, 103.0);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names(), ["first"]);
+}
+
+#[test]
+fn releasing_shift_before_the_mouse_button_keeps_the_added_fields_selected() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 130.0, 158.0); // the unselected text field
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "Shift-down adds the third field");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "releasing Shift before the pointer must not erase the selection intent");
 }
