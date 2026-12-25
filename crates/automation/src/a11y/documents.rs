@@ -278,6 +278,57 @@ impl Automation {
         }))
     }
 
+    /// Compare ▸ Overlay: page `other_page` of the older document drawn over page `page` of the
+    /// newer, the old red and the new teal (or the colours given), so what both draw is black.
+    pub(crate) fn doc_compare_overlay(&self, a: &Args) -> Result<Vec<crate::Content>> {
+        use pdfcraft_engine::overlay::{OverlayStyle, PageOverlay, Placement};
+        let (old, new) = self.compare_ids(a)?;
+        let pages = |id| self.session.get(id).map_or(0, |d| d.info.pages.len());
+        let page_arg = |key: &str, default: i64, n: usize| -> Result<usize> {
+            let p = a.opt_int(key)?.unwrap_or(default);
+            usize::try_from(p)
+                .ok()
+                .filter(|p| (1..=n).contains(p))
+                .map(|p| p - 1)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("{key} {p} is out of range: the document has {n} pages")))
+        };
+        let new_page = page_arg("page", 1, pages(new))?;
+        let old_page = page_arg("other_page", new_page as i64 + 1, pages(old))?;
+        let dpi = a.opt_num("dpi")?.unwrap_or(96.0);
+        if !(18.0..=300.0).contains(&dpi) {
+            return Err(ToolError::InvalidArgs("dpi must be between 18 and 300".into()));
+        }
+        let colour = |key: &str, default: [u8; 3]| -> Result<[u8; 3]> {
+            let Some(v) = a.get(key) else { return Ok(default) };
+            let parts: Option<Vec<u8>> = v.as_array().map(|c| c.iter().filter_map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok())).collect());
+            match parts.as_deref() {
+                Some(&[r, g, b]) if v.as_array().is_some_and(|c| c.len() == 3) => Ok([r, g, b]),
+                _ => Err(ToolError::InvalidArgs(format!("{key} must be [red, green, blue], each 0 to 255"))),
+            }
+        };
+        let defaults = OverlayStyle::default();
+        let solid_lines = a.opt_bool("solid_lines")?.unwrap_or(true);
+        let style = OverlayStyle { old: colour("old_colour", defaults.old)?, new: colour("new_colour", defaults.new)?, solid_lines, ..defaults };
+        let page = PageOverlay { old_page, new_page, dpi: dpi as f32, placement: Placement::default(), style };
+        let image = self.session.overlay_page(old, new, page).map_err(failed)?;
+        let data = crate::pages::encode_png(image.width, image.height, &image.rgba)?;
+        // What couldn't be drawn, then what the renderer met drawing each revision's page.
+        let mut warnings = image.errors.clone();
+        warnings.extend(image.warnings.iter().map(|w| {
+            let file = if w.old { "old file" } else { "new file" };
+            format!("{file}, page {}: {}", w.page.saturating_add(1), crate::pages::render_warning_text(w.warning))
+        }));
+        Ok(vec![
+            crate::Content::Png { data, width: image.width, height: image.height },
+            crate::Content::Json(json!({
+                "page": new_page + 1,
+                "other_page": old_page + 1,
+                "new_page_at": image.request.origin.map(|v| 0.0 - v),
+                "warnings": warnings,
+            })),
+        ])
+    }
+
     pub(crate) fn doc_compare_report(&self, a: &Args) -> Result<Value> {
         let (old, new) = self.compare_ids(a)?;
         let pages = self.compare_pages_arg(a)?;

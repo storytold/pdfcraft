@@ -540,3 +540,57 @@ fn the_crop_start_stays_on_its_page_point_while_the_wheel_scrolls() {
     assert!((p.crop[0] - 75.0).abs() < 2.0 && (p.crop[2] - 225.0).abs() < 2.0, "{p:?}");
     assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Crop page"));
 }
+
+/// A one-page document of 300 x 400 points whose crop box is `crop` and trim box `trim`.
+fn boxed_fixture(crop: &str, trim: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox {crop} /TrimBox {trim} >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    )
+    .into_bytes()
+}
+
+/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
+fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
+    let bytes = boxed_fixture(crop, trim);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = crate::control::new_app();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "doc.pdf", None, bytes).unwrap();
+        app.set_option(&ctx, "left", "closed").unwrap();
+        app.boxes_draft.which = PageBox::Media;
+        app
+    });
+    h.run_steps(6);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    for side in ["Top", "Bottom", "Left", "Right"] {
+        type_margin(&mut h, side, "1");
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().page_boxes()[0][0], [72.0, 72.0, 228.0, 328.0], "the media box was set");
+    crate::support::shown_notice(&h)
+}
+
+#[test]
+fn a_media_box_that_leaves_boxes_outside_says_which() {
+    let notice = shrink_media_box("[0 0 300 400]", "[10 10 290 390]").unwrap_or_default();
+    assert!(
+        notice.contains("CropBox") && notice.contains("TrimBox") && notice.contains("1 page"),
+        "the notice names the crop and trim boxes the new media box does not contain, and the one page: {notice}"
+    );
+}
+
+#[test]
+fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
+    let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");
+    assert_eq!(notice, None, "no box is outside, so there is nothing to say");
+}

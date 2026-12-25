@@ -4342,6 +4342,33 @@ fn doc_info_reports_the_five_page_boxes() {
     }
 }
 
+/// ISO 32000-2 §14.11.2.1: a smaller media box leaves the crop and bleed boxes as stored, and the
+/// tool lists each one it no longer contains.
+#[test]
+fn shrinking_the_media_box_lists_the_boxes_left_outside() {
+    let dir = workdir("boxes-outside");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "crop", "margins": [10, 20, 30, 40] }));
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1, 2], "box": "bleed", "margins": [0, 0, 0, 0] }));
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 40, 50] }));
+    let outside = r["boxes_outside"].as_array().unwrap();
+    let named: Vec<(u64, &str)> = outside.iter().map(|b| (b["page"].as_u64().unwrap(), b["box"].as_str().unwrap())).collect();
+    assert_eq!(named, [(1, "crop"), (1, "bleed")], "page 2 was not resized; trim and art follow the crop box");
+    let media = [0.0, 0.0, 160.0, 250.0];
+    for b in outside {
+        let r: Vec<f64> = b["rect_user_space"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(r[2] > media[2] || r[3] > media[3], "{b} reaches past the new media box");
+    }
+    // The boxes stay as they were, so the same request lists them again.
+    let again = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 0, 0] }));
+    assert_eq!(again["boxes_outside"], r["boxes_outside"]);
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [3], "box": "media", "margins": [0, 0, 40, 50] }));
+    assert_eq!(r["boxes_outside"], json!([]), "a page with no other boxes has nothing outside");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "margins": [5, 5, 5, 5] }));
+    assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
+}
+
 #[test]
 fn header_footer_update_changes_the_one_named() {
     let dir = workdir("marks-update");
@@ -11438,7 +11465,8 @@ fn doc_compare_mark_rejects_an_empty_pages_array() {
     let dir = workdir("compare-mark-empty-pages");
     let mut a = auto(&dir);
     let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
-    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 950 per month." }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_replace", json!({ "doc": v2, "find": "900", "replace": "950" }));
     let refused = a.call("doc_compare_mark", &json!({ "doc": v2, "other": v1, "pages": [] }));
     assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "{refused:?}");
 }
@@ -18015,4 +18043,25 @@ fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     let undone = ok(&mut a, "page_scale_shared_measures", size);
     assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
+}
+
+/// Compare ▸ Overlay through the tool: the two pages as one PNG, the shared ink black and each
+/// revision's own in its colour; the newer revision's change is an unsaved edit, which shows.
+#[test]
+fn overlaying_two_revisions_through_tools() {
+    let dir = workdir("overlay");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_replace", json!({ "doc": v2, "find": "900", "replace": "950" }));
+    let out = a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "dpi": 200 })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected an image") };
+    let (_, _, rgba) = decode_rgba(data);
+    let colours: std::collections::HashSet<[u8; 3]> = rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
+    assert!(colours.iter().any(|c| c.iter().all(|&v| v < 60)), "shared text is black");
+    let red = colours.iter().any(|&[r, g, b]| r > 200 && g < 100 && b < 100);
+    let teal = colours.iter().any(|&[r, g, b]| r < 60 && (100..170).contains(&g) && g.abs_diff(b) < 8);
+    assert!(red && teal, "the changed figure keeps each revision's colour");
+    assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
+    assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
 }

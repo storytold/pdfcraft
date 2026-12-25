@@ -1287,7 +1287,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "page_set_box",
             "Set page boxes / crop",
-            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable.",
+            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable. With box media, the result also lists boxes_outside: each crop, bleed, trim or art box on the changed pages that the new media box does not contain ({page, box, rect_user_space}). They are left as stored; viewers cut them to the media box, or show the crop box when none of one is left inside it. If the new media box could not be checked, boxes_outside_error says why instead (the box is set).",
         )
         .cmd("page.boxes")
         .with(schema(
@@ -1625,6 +1625,15 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
+        t("doc_compare_overlay", "Overlay two revisions", "Draw page other_page of the older document (other) over page page of the newer (doc) as a PNG: the old in old_colour (default red), the new in new_colour (default teal), so what both draw is black and what changed keeps a colour. For drawings, whose text order says little. Pages line up by their top-left corners. The image is the new page and as much around it as the old page reaches, so what only the old page draws past the new one's edges shows too. A JSON part gives the pages drawn, where the new page's top-left corner is in the image (new_page_at, in pixels) and any warnings, such as content the renderer left out, which would read as a change.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." },
+                "page": { "type": "integer", "minimum": 1, "description": "Page of the newer document (default 1)." },
+                "other_page": { "type": "integer", "minimum": 1, "description": "Page of the older document (default: page)." },
+                "dpi": { "type": "number", "minimum": 18, "maximum": 300, "description": "Default 96. A page of more than about 33 million pixels, or more than 16384 on a side, at this dpi is refused (an A0 sheet above about 145 dpi)." },
+                "old_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "new_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "solid_lines": { "type": "boolean", "description": "Count any visible line as full ink, so a detail drawn grey in one revision and black in the other shows black (default true); false compares shades." } }), &["doc", "other"])),
         t("doc_compare", "Compare files", "Compare the text of two open documents: other is the older version, doc the newer. Returns counts and each change (replaced, inserted, deleted) with the old and new text, pages (1-based) and rectangles (points, origin bottom-left).")
             .ro()
             .cmd("doc.compare")
