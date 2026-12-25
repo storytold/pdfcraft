@@ -223,7 +223,7 @@ fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
     h.state_mut().undo();
     h.run_steps(2);
     let toast = h.state().toast.clone().unwrap().0;
-    assert!(toast.contains("Redo") && toast.contains("Scan & OCR ▸ Recognize text"), "{toast}");
+    assert!(toast.contains("Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again."), "{toast}");
 }
 
 /// #6655: undoing any other step says only what it undid. This needs no OCR models.
@@ -235,7 +235,7 @@ fn undoing_a_plain_step_says_only_what_it_undid() {
     h.state_mut().undo();
     h.run_steps(2);
     let toast = h.state().toast.clone().unwrap().0;
-    assert!(toast.starts_with("Undid ") && !toast.contains("Recognize text"), "{toast}");
+    assert_eq!(toast, "Undid Insert blank page");
 }
 
 /// The Edit tab (its tool panel) turns Edit on without picking Edit text & images, and Acrobat's
