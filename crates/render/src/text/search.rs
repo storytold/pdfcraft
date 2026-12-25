@@ -121,6 +121,24 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
         .collect()
 }
 
+/// [`super::query_of_lines`]: `text`'s lines on one line, each break read as [`find`] reads it.
+pub(super) fn query_of_lines(text: &str) -> String {
+    let mut query = String::new();
+    for line in text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()) {
+        if !query.is_empty() {
+            let last = query.chars().rev().find(|&c| c == '\u{AD}' || !is_invisible(c));
+            let first = line.chars().find(|&c| !is_invisible(c));
+            // A soft hyphen is where a word may divide, so its line runs on; and a line of Chinese
+            // or Japanese runs on to the next with no word break between them.
+            if last != Some('\u{AD}') && !(last.is_some_and(unspaced) && first.is_some_and(unspaced)) {
+                query.push(' ');
+            }
+        }
+        query.push_str(&line);
+    }
+    query
+}
+
 /// KMP reuses a matched prefix instead of comparing a long query again at every position. The
 /// table is bounded by the page's already materialized character count.
 fn prefix_table(needle: &[char]) -> Vec<usize> {
