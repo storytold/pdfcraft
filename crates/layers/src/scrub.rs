@@ -44,14 +44,21 @@ const PAINT: [&[u8]; 6] = [b"f", b"F", b"f*", b"B", b"B*", b"S"];
 /// The ones that close the path first.
 const CLOSE_PAINT: [&[u8]; 3] = [b"s", b"b", b"b*"];
 
-struct State<'a> {
-    names: &'a Names,
-    remove: bool,
-    open: Vec<bool>,
+/// What one content stream leaves for the next stream of the same page, which a reader takes as
+/// one stream (ISO 32000-2 §7.8.2).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Carry {
     render_modes: Vec<i64>,
     render_mode: i64,
     /// Text was removed since the last operator that sets the text position.
     moved: bool,
+}
+
+struct State<'a> {
+    names: &'a Names,
+    remove: bool,
+    open: Vec<bool>,
+    carry: Carry,
     edits: Vec<(std::ops::Range<usize>, Vec<u8>)>,
     done: Scrubbed,
 }
@@ -82,10 +89,11 @@ impl State<'_> {
 
     fn text_state(&mut self, op: &Op) {
         match op.op.as_slice() {
-            b"q" => self.render_modes.push(self.render_mode),
-            b"Q" => self.render_mode = self.render_modes.pop().unwrap_or(self.render_mode),
-            b"Tr" => self.render_mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
-            b"BT" | b"ET" | b"Td" | b"TD" | b"Tm" | b"T*" => self.moved = false,
+            b"q" => self.carry.render_modes.push(self.carry.render_mode),
+            b"Q" => self.carry.render_mode = self.carry.render_modes.pop().unwrap_or(self.carry.render_mode),
+            b"Tr" => self.carry.render_mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
+            // A shown string that starts a new line sets the text position too.
+            b"BT" | b"ET" | b"Td" | b"TD" | b"Tm" | b"T*" | b"'" | b"\"" => self.carry.moved = false,
             _ => {}
         }
     }
@@ -100,7 +108,7 @@ impl State<'_> {
             return Ok(());
         }
         if !inside {
-            if matches!(keyword, b"Tj" | b"TJ") && self.moved {
+            if matches!(keyword, b"Tj" | b"TJ") && self.carry.moved {
                 return Err("text that stays follows text that was removed, so it would move");
             }
             return Ok(());
@@ -121,11 +129,14 @@ impl State<'_> {
     }
 
     fn remove_text(&mut self, op: &Op) -> Result<(), Refusal> {
-        if (4..=7).contains(&self.render_mode) {
+        if (4..=7).contains(&self.carry.render_mode) {
             return Err("text on the layer adds to the clipping path");
         }
         match op.op.as_slice() {
-            b"'" => self.cut(op, b" T*"),
+            b"'" => {
+                self.cut(op, b" T*");
+                self.carry.moved = true;
+            }
             b"\"" => {
                 let (Some(aw), Some(ac)) = (op.operands.first(), op.operands.get(1)) else { return Err("a text operator is missing its operands") };
                 if op.operands.len() != 3 {
@@ -135,10 +146,11 @@ impl State<'_> {
                 let mut with = vec![b' '];
                 with.extend(serialize_ops(&set));
                 self.cut(op, &with);
+                self.carry.moved = true;
             }
             _ => {
                 self.cut(op, b" ");
-                self.moved = true;
+                self.carry.moved = true;
             }
         }
         Ok(())
@@ -149,22 +161,14 @@ impl State<'_> {
 /// With `remove`, what the sections draw goes too, and so do the calls of objects on a layer.
 /// Refused when a section isn't closed in the same stream, when (with `remove`) text that
 /// stays would move without the text before it, when removed text adds to the clipping path, or
-/// when the end of an inline image is unclear.
-pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool) -> Result<Option<(Vec<u8>, Scrubbed)>, Refusal> {
+/// when the end of an inline image is unclear. `carry` is what the page's earlier streams left,
+/// and what this one leaves for the next.
+pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry) -> Result<Option<(Vec<u8>, Scrubbed)>, Refusal> {
     let parsed = parse(data);
     if remove && parsed.ambiguous_images > 0 {
         return Err("the end of an inline image is unclear");
     }
-    let mut st = State {
-        names,
-        remove,
-        open: Vec::new(),
-        render_modes: Vec::new(),
-        render_mode: 0,
-        moved: false,
-        edits: Vec::new(),
-        done: Scrubbed::default(),
-    };
+    let mut st = State { names, remove, open: Vec::new(), carry: std::mem::take(carry), edits: Vec::new(), done: Scrubbed::default() };
     for op in &parsed.ops {
         match op.op.as_slice() {
             b"BDC" => st.section_start(op),
@@ -178,6 +182,7 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool) -> Result<Option<(
             }
         }
     }
+    *carry = std::mem::take(&mut st.carry);
     if st.open.iter().any(|x| *x) {
         return Err("a layer's marked content isn't closed in the same stream");
     }

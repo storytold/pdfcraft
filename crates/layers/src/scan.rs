@@ -34,6 +34,8 @@ pub(crate) struct Plan {
     pub(crate) annots: Vec<(ObjRef, ObjRef)>,
     /// The visibility rules found on the way that name a layer.
     pub(crate) rules: BTreeSet<ObjRef>,
+    /// Each page's content streams in the order they are read, which a reader takes as one stream.
+    pub(crate) sequences: Vec<Vec<ObjRef>>,
 }
 
 /// Whether a value in the pages names one of the layers.
@@ -44,37 +46,65 @@ pub(crate) enum Hit {
     Rule(ObjRef),
 }
 
-/// Whether `value` (a reference to a layer or a visibility rule) names one of `layers`.
-pub(crate) fn hit(doc: &Document, layers: &BTreeSet<ObjRef>, value: Option<&Object>) -> Hit {
-    let Some(Object::Ref(r)) = value else { return Hit::No };
-    if layers.contains(r) {
-        return Hit::Layer;
-    }
-    let object = doc.get(*r);
-    let Some(rule) = object.as_dict() else { return Hit::No };
-    if rule.name(b"Type") != Some(b"OCMD") {
-        return Hit::No;
-    }
+/// Whether `value` (a reference to a layer or a visibility rule) names one of `layers`. Refused
+/// when the answer can't be had: a rule written directly in the page's own dictionaries, which
+/// the edits can't rewrite, or one too big or nested too deep to read whole.
+pub(crate) fn hit(doc: &Document, layers: &BTreeSet<ObjRef>, value: Option<&Object>) -> Result<Hit, LayerError> {
     let mut budget = MAX_ENTRIES;
-    let mut names = |key: &[u8]| rule.get(key).is_some_and(|v| mentions(doc, layers, v, 0, &mut budget));
-    if names(b"OCGs") || names(b"VE") { Hit::Rule(*r) } else { Hit::No }
+    match value {
+        Some(Object::Ref(r)) => {
+            if layers.contains(r) {
+                return Ok(Hit::Layer);
+            }
+            let object = doc.get(*r);
+            let Some(rule) = object.as_dict() else { return Ok(Hit::No) };
+            Ok(if names_layers(doc, layers, rule, &mut budget)? { Hit::Rule(*r) } else { Hit::No })
+        }
+        Some(Object::Dict(rule)) if names_layers(doc, layers, rule, &mut budget)? => Err(LayerError::DirectRule),
+        _ => Ok(Hit::No),
+    }
+}
+
+/// Whether `rule` is a visibility rule that names one of `layers`.
+fn names_layers(doc: &Document, layers: &BTreeSet<ObjRef>, rule: &Dict, budget: &mut usize) -> Result<bool, LayerError> {
+    if rule.name(b"Type") != Some(b"OCMD") {
+        return Ok(false);
+    }
+    for key in [&b"OCGs"[..], b"VE"] {
+        if let Some(v) = rule.get(key)
+            && mentions(doc, layers, v, 0, budget)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `value`, a reference or an array of them nested as deep as an expression, names one
 /// of `layers`.
-fn mentions(doc: &Document, layers: &BTreeSet<ObjRef>, value: &Object, depth: usize, budget: &mut usize) -> bool {
+fn mentions(doc: &Document, layers: &BTreeSet<ObjRef>, value: &Object, depth: usize, budget: &mut usize) -> Result<bool, LayerError> {
+    let too_deep = || LayerError::Damaged("a visibility rule is nested too deeply to read".into());
     match value {
-        Object::Ref(r) if layers.contains(r) => true,
+        Object::Ref(r) if layers.contains(r) => Ok(true),
         Object::Ref(_) => match &*doc.resolve(value) {
             nested @ Object::Array(_) if depth < MAX_DEPTH => mentions(doc, layers, nested, depth.saturating_add(1), budget),
-            _ => false,
+            Object::Array(_) => Err(too_deep()),
+            _ => Ok(false),
         },
-        Object::Array(items) if depth < MAX_DEPTH => items.iter().any(|item| {
-            let Some(rest) = budget.checked_sub(1) else { return false };
-            *budget = rest;
-            mentions(doc, layers, item, depth.saturating_add(1), budget)
-        }),
-        _ => false,
+        Object::Array(_) if depth >= MAX_DEPTH => Err(too_deep()),
+        Object::Array(items) => {
+            for item in items {
+                let Some(rest) = budget.checked_sub(1) else {
+                    return Err(LayerError::Damaged("a visibility rule is too big to read".into()));
+                };
+                *budget = rest;
+                if mentions(doc, layers, item, depth.saturating_add(1), budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -87,6 +117,14 @@ pub(crate) fn scan(doc: &Document, layers: &BTreeSet<ObjRef>) -> Result<Plan, La
     Ok(walk.plan)
 }
 
+/// Refuses a list longer than [`MAX_ENTRIES`] rather than reading part of it.
+fn too_many(len: usize) -> Result<(), LayerError> {
+    if len > MAX_ENTRIES {
+        return Err(LayerError::Damaged("a list in the pages is too long to scan".into()));
+    }
+    Ok(())
+}
+
 struct Walk<'a> {
     doc: &'a Document,
     layers: &'a BTreeSet<ObjRef>,
@@ -97,12 +135,16 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn page(&mut self, page: ObjRef, dict: &Dict) -> Result<(), LayerError> {
         let resources = dict.get(b"Resources").and_then(|r| self.dict_of(r));
-        let names = match (self.resources_owner(page), resources) {
+        let names = match (self.resources_owner(page)?, resources) {
             (Some(owner), Some(res)) => self.resources(owner, &res, 0)?,
             _ => Names::default(),
         };
-        for stream in self.refs_of(dict.get(b"Contents")) {
-            self.register(stream, &names)?;
+        let streams = self.refs_of(dict.get(b"Contents"))?;
+        for stream in &streams {
+            self.register(*stream, &names)?;
+        }
+        if !streams.is_empty() {
+            self.plan.sequences.push(streams);
         }
         self.annotations(page, dict)
     }
@@ -111,27 +153,33 @@ impl Walk<'_> {
         self.doc.resolve(value).as_dict().cloned()
     }
 
-    fn refs_of(&self, value: Option<&Object>) -> Vec<ObjRef> {
-        let Some(value) = value else { return Vec::new() };
-        match &*self.doc.resolve(value) {
-            Object::Array(items) => items.iter().take(MAX_ENTRIES).filter_map(Object::as_ref).collect(),
+    fn refs_of(&self, value: Option<&Object>) -> Result<Vec<ObjRef>, LayerError> {
+        let Some(value) = value else { return Ok(Vec::new()) };
+        Ok(match &*self.doc.resolve(value) {
+            Object::Array(items) => {
+                too_many(items.len())?;
+                items.iter().filter_map(Object::as_ref).collect()
+            }
             Object::Stream(_) => value.as_ref().into_iter().collect(),
             _ => Vec::new(),
-        }
+        })
     }
 
     /// The object up the page tree that holds the page's `/Resources` entry.
-    fn resources_owner(&self, page: ObjRef) -> Option<ObjRef> {
+    fn resources_owner(&self, page: ObjRef) -> Result<Option<ObjRef>, LayerError> {
         let mut at = page;
         for _ in 0..MAX_PARENTS {
             let object = self.doc.get(at);
-            let dict = object.as_dict()?;
+            let Some(dict) = object.as_dict() else { return Ok(None) };
             if dict.contains(b"Resources") {
-                return Some(at);
+                return Ok(Some(at));
             }
-            at = dict.get(b"Parent")?.as_ref()?;
+            match dict.get(b"Parent").and_then(Object::as_ref) {
+                Some(parent) => at = parent,
+                None => return Ok(None),
+            }
         }
-        None
+        Err(LayerError::Damaged("a page's resources are more than 64 levels up the page tree".into()))
     }
 
     fn register(&mut self, stream: ObjRef, names: &Names) -> Result<(), LayerError> {
@@ -161,7 +209,7 @@ impl Walk<'_> {
         let mut names = Names::default();
         let props = resources.get(b"Properties").and_then(|p| self.dict_of(p));
         for (name, value) in props.iter().flat_map(Dict::iter) {
-            let found = hit(self.doc, self.layers, Some(value));
+            let found = hit(self.doc, self.layers, Some(value))?;
             self.keep_rule(found);
             if found != Hit::No {
                 names.props.insert(name.clone());
@@ -169,27 +217,30 @@ impl Walk<'_> {
         }
         let xobjects = resources.get(b"XObject").and_then(|x| self.dict_of(x));
         for (name, value) in xobjects.iter().flat_map(Dict::iter) {
-            if value.as_ref().is_some_and(|r| self.oc_hit(r)) {
+            if let Some(r) = value.as_ref()
+                && self.oc_hit(r)?
+            {
                 names.xobjects.insert(name.clone());
             }
         }
         self.plan.owners.insert(owner, names.clone());
-        if depth < MAX_DEPTH {
-            self.children(resources, &names, depth)?;
+        if depth >= MAX_DEPTH {
+            return Err(LayerError::Damaged("forms are nested too deeply to scan".into()));
         }
+        self.children(resources, &names, depth)?;
         Ok(names)
     }
 
     /// Whether the object at `r` has an `/OC` entry that names a layer; notes it when it does.
-    fn oc_hit(&mut self, r: ObjRef) -> bool {
+    fn oc_hit(&mut self, r: ObjRef) -> Result<bool, LayerError> {
         let object = self.doc.get(r);
-        let Some(dict) = object.as_dict() else { return false };
-        let found = hit(self.doc, self.layers, dict.get(b"OC"));
+        let Some(dict) = object.as_dict() else { return Ok(false) };
+        let found = hit(self.doc, self.layers, dict.get(b"OC"))?;
         self.keep_rule(found);
         if found != Hit::No {
             self.plan.oc_objects.insert(r);
         }
-        found != Hit::No
+        Ok(found != Hit::No)
     }
 
     fn keep_rule(&mut self, found: Hit) {
@@ -201,7 +252,8 @@ impl Walk<'_> {
     fn children(&mut self, resources: &Dict, names: &Names, depth: usize) -> Result<(), LayerError> {
         for key in [&b"XObject"[..], b"Pattern"] {
             let Some(group) = resources.get(key).and_then(|g| self.dict_of(g)) else { continue };
-            for (_, value) in group.iter().take(MAX_ENTRIES) {
+            too_many(group.iter().count())?;
+            for (_, value) in group.iter() {
                 if let Some(form) = value.as_ref() {
                     self.form(form, names, depth.saturating_add(1))?;
                 }
@@ -226,31 +278,38 @@ impl Walk<'_> {
     }
 
     fn annotations(&mut self, page: ObjRef, dict: &Dict) -> Result<(), LayerError> {
-        for annot in self.refs_of(dict.get(b"Annots")) {
+        for annot in self.refs_of(dict.get(b"Annots"))? {
             let object = self.doc.get(annot);
             let Some(a) = object.as_dict() else { continue };
-            let found = hit(self.doc, self.layers, a.get(b"OC"));
+            let found = hit(self.doc, self.layers, a.get(b"OC"))?;
             self.keep_rule(found);
-            if found != Hit::No {
-                self.plan.annots.push((page, annot));
-            }
-            let Some(ap) = a.get(b"AP").and_then(|x| self.dict_of(x)) else { continue };
-            for key in [&b"N"[..], b"R", b"D"] {
-                for form in self.appearance_streams(ap.get(key)) {
-                    self.form(form, &Names::default(), 1)?;
+            let mut on_layer = found != Hit::No;
+            if let Some(ap) = a.get(b"AP").and_then(|x| self.dict_of(x)) {
+                for key in [&b"N"[..], b"R", b"D"] {
+                    for form in self.appearance_streams(ap.get(key))? {
+                        // An appearance on a layer hides the annotation with it.
+                        on_layer |= self.oc_hit(form)?;
+                        self.form(form, &Names::default(), 1)?;
+                    }
                 }
+            }
+            if on_layer {
+                self.plan.annots.push((page, annot));
             }
         }
         Ok(())
     }
 
     /// The streams an appearance entry names: itself, or one for each state.
-    fn appearance_streams(&self, entry: Option<&Object>) -> Vec<ObjRef> {
-        let Some(entry) = entry else { return Vec::new() };
-        match &*self.doc.resolve(entry) {
+    fn appearance_streams(&self, entry: Option<&Object>) -> Result<Vec<ObjRef>, LayerError> {
+        let Some(entry) = entry else { return Ok(Vec::new()) };
+        Ok(match &*self.doc.resolve(entry) {
             Object::Stream(_) => entry.as_ref().into_iter().collect(),
-            Object::Dict(states) => states.iter().take(MAX_ENTRIES).filter_map(|(_, v)| v.as_ref()).collect(),
+            Object::Dict(states) => {
+                too_many(states.iter().count())?;
+                states.iter().filter_map(|(_, v)| v.as_ref()).collect()
+            }
             _ => Vec::new(),
-        }
+        })
     }
 }

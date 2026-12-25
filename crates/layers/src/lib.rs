@@ -107,6 +107,10 @@ pub enum LayerError {
     ContentNotRewritable(u32, u16, &'static str),
     #[error("name at least one layer other than the one that stays")]
     NothingToMerge,
+    #[error(
+        "a visibility rule written inside a page's own dictionaries names the layer, and only rules kept as objects of their own can be rewritten"
+    )]
+    DirectRule,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }

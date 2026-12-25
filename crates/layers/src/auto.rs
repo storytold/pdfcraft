@@ -16,14 +16,18 @@ pub(crate) struct Caps {
     items: usize,
     spend_categories: bool,
     single_name: bool,
+    /// A reference in `/Category` is followed to the name it holds.
+    follow_refs: bool,
 }
 
 /// The View event as the renderer's layer inspector reads it.
-pub(crate) const VIEW: Caps = Caps { applications: 256, categories: 16, items: 4096, spend_categories: false, single_name: false };
+pub(crate) const VIEW: Caps =
+    Caps { applications: 256, categories: 16, items: 4096, spend_categories: false, single_name: false, follow_refs: false };
 
 /// The Print and Export events as the engine reads them when printing: groups and category names
 /// share one budget, and a lone category name stands for an array of one.
-pub(crate) const OUTPUT: Caps = Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true };
+pub(crate) const OUTPUT: Caps =
+    Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true, follow_refs: true };
 
 /// The category names of `application`, within `caps` and the `left` items of its budget.
 pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: &mut usize) -> Vec<Vec<u8>> {
@@ -35,7 +39,11 @@ pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: 
                 count = count.min(*left);
                 *left -= count;
             }
-            names.iter().take(count).filter_map(|n| doc.resolve(n).as_name().map(<[u8]>::to_vec)).collect()
+            names
+                .iter()
+                .take(count)
+                .filter_map(|n| if caps.follow_refs { doc.resolve(n).as_name().map(<[u8]>::to_vec) } else { n.as_name().map(<[u8]>::to_vec) })
+                .collect()
         }
         Object::Name(n) if caps.single_name => vec![n.to_vec()],
         _ => Vec::new(),
@@ -115,6 +123,18 @@ mod tests {
         d.set("Category", Object::Array(vec![Object::name("Print")]));
         d.set("OCGs", Object::Array(groups.iter().map(|g| Object::Ref(*g)).collect()));
         Object::Dict(d)
+    }
+
+    /// The View reader takes only the names written in `/Category`; the output readers follow references.
+    #[test]
+    fn the_view_reader_ignores_a_category_held_by_reference() {
+        let mut doc = Document::new_empty();
+        let name = doc.add(Object::name("View"));
+        let mut d = Dict::new();
+        d.set("Category", Object::Array(vec![Object::Ref(name), Object::name("Zoom")]));
+        let found = |caps: &Caps| categories(&doc, &d, caps, &mut 100);
+        assert_eq!(found(&VIEW), vec![b"Zoom".to_vec()]);
+        assert_eq!(found(&OUTPUT), vec![b"View".to_vec(), b"Zoom".to_vec()]);
     }
 
     #[test]

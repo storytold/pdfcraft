@@ -217,12 +217,14 @@ fn delete_replaces_a_quoted_show_with_a_move_to_the_next_line() {
 
 #[test]
 fn delete_refuses_an_ambiguous_inline_image() {
-    let mut doc = open(&Variant { content: "/OC /L1 BDC BI /W 1 /H 1 /BPC 8 /CS /G ID EI EMC", ..PLAIN });
+    // The image's parameters can't be read, so where it ends is a guess.
+    let content = "/OC /L1 BDC BI /W 1 /H ] ID x EI EMC";
+    assert!(pdfcraft_content::parse(content.as_bytes()).ambiguous_images > 0, "the fixture is ambiguous");
+    let mut doc = open(&Variant { content, ..PLAIN });
     let before = bytes(&doc);
     let result = delete_layer(&mut doc, ONE, ContentPolicy::RemoveContent);
-    if result.is_err() {
-        assert_eq!(bytes(&doc), before);
-    }
+    assert!(matches!(result, Err(LayerError::ContentNotRewritable(4, 0, _))), "{result:?}");
+    assert_eq!(bytes(&doc), before);
 }
 
 #[test]
@@ -247,5 +249,79 @@ fn delete_refuses_a_configuration_too_big_or_too_deep_to_edit() {
     let mut doc = open_with(&PLAIN, &deep, PLAIN_FORM);
     let before = bytes(&doc);
     assert!(matches!(delete_layer(&mut doc, ONE, ContentPolicy::KeepUnlayered), Err(LayerError::Damaged(_))));
+    assert_eq!(bytes(&doc), before);
+}
+
+/// A page that draws form 9, which draws a form of its own, and so on `forms` deep; layer 5 is bound on the page.
+/// `annots` is the page's `/Annots` array body.
+fn nested(forms: usize, annots: &str) -> Document {
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /Order [5 0 R 6 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Properties << /L1 5 0 R >> /XObject << /F1 9 0 R >> >> /Annots [{annots}] >>"))
+        .stream("", "/OC /L1 BDC 0 0 5 5 re f EMC /F1 Do")
+        .obj("<< /Type /OCG /Name (One) >>")
+        .obj("<< /Type /OCG /Name (Two) >>")
+        .obj("<< /Type /OCMD /OCGs 5 0 R >>")
+        .obj("null");
+    for at in 0..forms {
+        let next = 10 + at;
+        pdf = pdf.stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F {next} 0 R >> >>"), "/F Do");
+    }
+    pdf = pdf.stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 1 1 re f");
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+
+#[test]
+fn a_scan_that_cannot_finish_refuses_and_leaves_the_file_alone() {
+    let ok = nested(5, "");
+    let mut fine = ok.clone();
+    delete_layer(&mut fine, ONE, ContentPolicy::KeepUnlayered).unwrap();
+    for (what, mut doc) in [("forms nested too deeply", nested(40, "")), ("too many annotations", nested(1, &"3 0 R ".repeat(70_000)))] {
+        let before = bytes(&doc);
+        assert!(matches!(delete_layer(&mut doc, ONE, ContentPolicy::KeepUnlayered), Err(LayerError::Damaged(_))), "delete: {what}");
+        assert!(matches!(merge_layers(&mut doc, ONE, &[TWO]), Err(LayerError::Damaged(_))), "merge: {what}");
+        assert_eq!(bytes(&doc), before, "{what}");
+    }
+}
+
+#[test]
+fn delete_and_merge_clean_every_configuration_and_nested_order() {
+    let default = "<< /Order [[(Group) 5 0 R 6 0 R]] /ON [5 0 R 6 0 R] /OFF [5 0 R] >>";
+    let build = || {
+        let mut doc = open_with(&PLAIN, default, PLAIN_FORM);
+        let mut ocp = doc.resolve(dict_of(&doc, 1).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
+        let alt = "<< /Name (Alt) /ON [5 0 R] /OFF [6 0 R 5 0 R] /Locked [5 0 R] /Order [5 0 R [6 0 R]] /RBGroups [[5 0 R 6 0 R]] >>";
+        let alt = Document::open(Arc::new(Pdf::new().obj(alt).build())).unwrap().get(ObjRef { num: 1, generation: 0 }).as_dict().cloned().unwrap();
+        ocp.set("Configs", Object::Array(vec![Object::Dict(alt)]));
+        let mut catalog = dict_of(&doc, 1);
+        catalog.set("OCProperties", Object::Dict(ocp));
+        doc.set_existing(ObjRef { num: 1, generation: 0 }, Object::Dict(catalog)).unwrap();
+        doc
+    };
+    let lists = |doc: &Document| {
+        let ocp = doc.resolve(dict_of(doc, 1).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
+        format!("{ocp:?}")
+    };
+    let mut doc = build();
+    delete_layer(&mut doc, ONE, ContentPolicy::KeepUnlayered).unwrap();
+    assert!(!lists(&doc).contains("num: 5") && lists(&doc).contains("num: 6"), "{}", lists(&doc));
+    let mut doc = build();
+    merge_layers(&mut doc, ONE, &[TWO]).unwrap();
+    assert!(!lists(&doc).contains("num: 6") && lists(&doc).contains("num: 5"), "{}", lists(&doc));
+}
+
+#[test]
+fn merge_retargets_an_expression_and_a_refused_merge_changes_nothing() {
+    let mut doc = open(&Variant { both_rule: true, ..PLAIN });
+    let expr = Document::open(Arc::new(Pdf::new().obj("<< /Type /OCMD /VE [/Or 5 0 R [/Not 6 0 R]] >>").build())).unwrap();
+    let expr = expr.get(ObjRef { num: 1, generation: 0 }).as_dict().cloned().unwrap();
+    doc.set_existing(ObjRef { num: 8, generation: 0 }, Object::Dict(expr)).unwrap();
+    merge_layers(&mut doc, ONE, &[TWO]).unwrap();
+    let rule = format!("{:?}", dict_of(&doc, 8).get(b"VE"));
+    assert!(!rule.contains("num: 6") && rule.contains("num: 5"), "{rule}");
+    let mut doc = open(&PLAIN);
+    let before = bytes(&doc);
+    assert!(merge_layers(&mut doc, ONE, &[ONE]).is_err() && merge_layers(&mut doc, ONE, &[ObjRef { num: 3, generation: 0 }]).is_err());
     assert_eq!(bytes(&doc), before);
 }

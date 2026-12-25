@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::LayerError;
-use crate::config::{Change, change_array, edit_dict_entry, edit_entry, edit_object, forget_in_catalog};
+use crate::config::{Change, change_array, edit_dict_entry, edit_entry_in, edit_object, forget_in_catalog};
 use crate::require_layer;
 use crate::scan::{Plan, scan};
+use crate::slot::Shared;
 
 /// What a merge changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,7 +109,10 @@ fn retarget_rule(doc: &mut Document, rule: &mut Dict, target: ObjRef, merged: &B
     let change = Change::Retarget(merged, target);
     for key in ["OCGs", "VE"] {
         let mut budget = 65_536usize;
-        edit_entry(doc, rule, key, |doc, v| change_array(doc, v, change, 0, &mut budget).map(|()| true))?;
+        // The rule's arrays are its own: one the configuration names too is copied, not rewritten.
+        edit_entry_in(doc, rule, key, &Shared::everything(), |doc, v| {
+            change_array(doc, v, change, &Shared::everything(), 0, &mut budget).map(|()| true)
+        })?;
     }
     Ok(())
 }

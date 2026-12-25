@@ -116,6 +116,12 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ScalePages { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Deleting or merging layers takes comments off a layer, retargets them, or removes them
+        // from the pages, which changes comments as well as content.
+        Edit::DeleteLayer { .. } | Edit::MergeLayers { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
+        Edit::DeleteLayer { .. } | Edit::MergeLayers { .. } => Ok(()),
         // Spots in the appearances of comments and form fields are converted too.
         Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
@@ -197,8 +203,6 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::FlattenFillSign
         | Edit::SetLayerProperties { .. }
         | Edit::AddLayer { .. }
-        | Edit::DeleteLayer { .. }
-        | Edit::MergeLayers { .. }
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
         | Edit::ScalePages { .. } => {
             if p.modify() {

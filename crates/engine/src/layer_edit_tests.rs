@@ -108,3 +108,21 @@ fn deleting_and_merging_layers_change_the_session_layer_list_and_undo() {
     assert_eq!(s.get(id).unwrap().info.layers.len(), 1);
     assert!(s.apply(id, Edit::MergeLayers { target: (4, 0), merged: vec![(4, 0)] }).is_err(), "nothing to merge is refused");
 }
+
+/// Deleting or merging layers takes comments off a layer or out of the pages, so it needs the
+/// comments permission as well as the content one (Table 22, bits 4 and 6).
+#[test]
+fn deleting_or_merging_layers_needs_the_comments_permission() {
+    use crate::{EditError, edit::check_permission};
+    let delete = Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false };
+    let merge = Edit::MergeLayers { target: (4, 0), merged: vec![(5, 0)] };
+    let batch = Edit::Batch { edits: vec![delete.clone()], label: String::new() };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    let neither = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    for edit in [&delete, &merge, &batch] {
+        assert_eq!(check_permission(edit, &modify_only), Err(EditError::NotPermitted("comments")));
+        assert_eq!(check_permission(edit, &neither), Err(EditError::NotPermitted("changes to the document")));
+        assert_eq!(check_permission(edit, &both), Ok(()));
+    }
+}

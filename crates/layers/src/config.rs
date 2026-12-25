@@ -41,9 +41,17 @@ impl Change<'_> {
 }
 
 /// Apply `change` to `value` if it is an array, and to every array nested in it, directly or
-/// through references, down to [`MAX_DEPTH`] and `budget` entries. A file that goes past those
+/// through references (an indirect one that `shared` holds is detached, not written in place),
+/// down to [`MAX_DEPTH`] and `budget` entries. A file that goes past those
 /// limits is refused, so nothing naming the layer is left behind unseen.
-pub(crate) fn change_array(doc: &mut Document, value: &mut Object, change: Change<'_>, depth: usize, budget: &mut usize) -> Result<(), LayerError> {
+pub(crate) fn change_array(
+    doc: &mut Document,
+    value: &mut Object,
+    change: Change<'_>,
+    shared: &Shared,
+    depth: usize,
+    budget: &mut usize,
+) -> Result<(), LayerError> {
     let Object::Array(items) = value else { return Ok(()) };
     match change {
         Change::Forget(_) => items.retain(|x| !change.names(x)),
@@ -65,8 +73,8 @@ pub(crate) fn change_array(doc: &mut Document, value: &mut Object, change: Chang
             if depth >= MAX_DEPTH {
                 return Err(too_big());
             }
-            let mut slot = Slot::open(doc, Some(item), &Shared::nothing());
-            change_array(doc, &mut slot.value, change, depth.saturating_add(1), budget)?;
+            let mut slot = Slot::open(doc, Some(item), shared);
+            change_array(doc, &mut slot.value, change, shared, depth.saturating_add(1), budget)?;
             *item = slot.close(doc)?;
         }
     }
@@ -86,8 +94,19 @@ pub(crate) fn edit_entry(
     key: &str,
     edit: impl FnOnce(&mut Document, &mut Object) -> Result<bool, LayerError>,
 ) -> Result<(), LayerError> {
+    edit_entry_in(doc, parent, key, &Shared::nothing(), edit)
+}
+
+/// [`edit_entry`] where the objects `shared` holds are not written in place.
+pub(crate) fn edit_entry_in(
+    doc: &mut Document,
+    parent: &mut Dict,
+    key: &str,
+    shared: &Shared,
+    edit: impl FnOnce(&mut Document, &mut Object) -> Result<bool, LayerError>,
+) -> Result<(), LayerError> {
     let Some(entry) = parent.get(key.as_bytes()).cloned() else { return Ok(()) };
-    let mut slot = Slot::open(doc, Some(&entry), &Shared::nothing());
+    let mut slot = Slot::open(doc, Some(&entry), shared);
     if matches!(slot.value, Object::Null) {
         return Ok(());
     }
@@ -143,7 +162,7 @@ pub(crate) fn edit_object(
 fn change_lists(doc: &mut Document, config: &mut Dict, change: Change<'_>) -> Result<(), LayerError> {
     for key in ["ON", "OFF", "Locked", "Order"] {
         let mut budget = MAX_ENTRIES;
-        edit_entry(doc, config, key, |doc, v| change_array(doc, v, change, 0, &mut budget).map(|()| true))?;
+        edit_entry(doc, config, key, |doc, v| change_array(doc, v, change, &Shared::nothing(), 0, &mut budget).map(|()| true))?;
     }
     Ok(())
 }
@@ -155,7 +174,7 @@ pub(crate) fn forget_in_config(doc: &mut Document, config: &mut Dict, gone: &BTr
     change_lists(doc, config, change)?;
     let mut budget = MAX_ENTRIES;
     edit_entry(doc, config, "RBGroups", |doc, v| {
-        change_array(doc, v, change, 0, &mut budget)?;
+        change_array(doc, v, change, &Shared::nothing(), 0, &mut budget)?;
         drop_empty(doc, v)?;
         Ok(true)
     })?;
@@ -185,7 +204,9 @@ fn forget_in_applications(doc: &mut Document, value: &mut Object, gone: &BTreeSe
             kept.push(entry.clone());
             continue;
         }
-        edit_entry(doc, &mut slot.dict, "OCGs", |doc, v| change_array(doc, v, Change::Forget(gone), 0, &mut budget).map(|()| true))?;
+        edit_entry(doc, &mut slot.dict, "OCGs", |doc, v| {
+            change_array(doc, v, Change::Forget(gone), &Shared::nothing(), 0, &mut budget).map(|()| true)
+        })?;
         let empty = slot.dict.get(b"OCGs").is_some_and(|o| doc.resolve(o).as_array().is_some_and(Vec::is_empty));
         let now = slot.close(doc)?;
         if !empty {
@@ -200,7 +221,7 @@ fn forget_in_applications(doc: &mut Document, value: &mut Object, gone: &BTreeSe
 pub(crate) fn forget_in_catalog(doc: &mut Document, gone: &BTreeSet<ObjRef>) -> Result<(), LayerError> {
     edit_properties(doc, |doc, ocp| {
         let mut budget = MAX_ENTRIES;
-        edit_entry(doc, ocp, "OCGs", |doc, v| change_array(doc, v, Change::Forget(gone), 0, &mut budget).map(|()| true))?;
+        edit_entry(doc, ocp, "OCGs", |doc, v| change_array(doc, v, Change::Forget(gone), &Shared::nothing(), 0, &mut budget).map(|()| true))?;
         edit_dict_entry(doc, ocp, "D", |doc, d| forget_in_config(doc, d, gone))?;
         edit_entry(doc, ocp, "Configs", |doc, v| {
             let Object::Array(configs) = v else { return Ok(true) };
