@@ -238,6 +238,8 @@ pub(crate) fn delete(
         let candidates: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| key.matches(b)).map(|(i, _)| i).collect();
         let all_selected = !candidates.is_empty() && candidates.iter().all(|i| seen.contains(&ObjectTarget { kind: ObjectKind::Text, index: *i }));
         let unique = candidates.len() == 1 || all_selected;
+        // Identical paragraphs drawn over one another, every one of them selected.
+        let twins = all_selected && candidates.len() > 1;
         let mut rows: Vec<(String, [f64; 4], Option<pdfcraft_edit::TextLine>)> = block
             .rows
             .iter()
@@ -247,7 +249,7 @@ pub(crate) fn delete(
         if rows.is_empty() {
             rows.push((block.text.trim().to_owned(), block.rect, None));
         }
-        keys.insert(t.index, (key, unique, block.text.trim().to_owned(), rows, block.invisible, block.rotation, block.size));
+        keys.insert(t.index, (key, unique, twins, block.text.trim().to_owned(), rows, block.invisible, block.rotation, block.size));
     }
     // All graphics together in one rewrite, resolved against the original content before any
     // removal: deleting them one at a time lets regrouping move the next index.
@@ -260,7 +262,7 @@ pub(crate) fn delete(
     for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
-                let (key, unique, _text, rows, invisible, rotation, size) = keys.remove(&t.index).ok_or_else(|| {
+                let (key, unique, twins, _text, rows, invisible, rotation, size) = keys.remove(&t.index).ok_or_else(|| {
                     EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
                 })?;
                 let blocks = pdfcraft_edit::text_blocks(doc, page)?;
@@ -270,6 +272,10 @@ pub(crate) fn delete(
                     Some(t.index)
                 } else if matches.len() == 1 && unique {
                     Some(matches[0])
+                } else if twins && matches.len() > 1 {
+                    // Every twin the key named is selected: any left is one still to go, whichever
+                    // number the earlier deletions shifted it to.
+                    matches.last().copied()
                 } else {
                     None
                 };
