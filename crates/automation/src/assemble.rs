@@ -344,8 +344,32 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, name) = (doc.id, format!("{} (extract)", doc.name));
         let stem = Path::new(&doc.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "page".into());
-        let pages = self.pages(a, "pages")?;
-        let mut out = if a.opt_bool("separate")?.unwrap_or(false) {
+        use pdfcraft_engine::print::{Subset, select_listed, select_pages};
+
+        let count = doc.info.pages.len();
+        let range = a.opt_str("range")?;
+        let explicit = a.get("pages").is_some();
+        let subset = a.opt_str("subset")?;
+        let filter = match subset {
+            None | Some("all") => Subset::All,
+            Some("odd") => Subset::Odd,
+            Some("even") => Subset::Even,
+            Some(_) => return Err(ToolError::InvalidArgs("subset must be all, odd or even".into())),
+        };
+        let pages = match (explicit, range, subset) {
+            (true, Some(_), _) => return Err(ToolError::InvalidArgs("choose either pages or range".into())),
+            (true, None, _) => select_listed(count, &self.pages(a, "pages")?, filter, false),
+            (false, Some(range), _) => pdfcraft_engine::extract_page_range(count, range, filter),
+            (false, None, Some(_)) => select_pages(count, None, &[], filter, false),
+            (false, None, None) => return Err(ToolError::InvalidArgs("choose pages, range or subset".into())),
+        }
+        .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
+        let separate = a.opt_bool("separate")?.unwrap_or(false);
+        let delete = a.opt_bool("delete")?.unwrap_or(false);
+        if delete && !separate && a.opt_bool("open")? == Some(false) && a.opt_str("out")?.is_none() {
+            return Err(ToolError::InvalidArgs("delete needs an output file or an open extracted document".into()));
+        }
+        let mut out = if separate {
             // Each page as its own file.
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
             json!({ "files": self.extract_separate(id, &pages, out_dir, &stem)? })
@@ -353,7 +377,7 @@ impl Automation {
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
             self.deliver(a, &name, bytes)?
         };
-        if a.opt_bool("delete")?.unwrap_or(false) {
+        if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
             out["original"] = deleted;
         }
