@@ -115,12 +115,16 @@ fn linked_pages(count: usize, password: Option<&str>) -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    harness_with(fixture())
+}
+
+fn harness_with(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "links.pdf", None, fixture()).unwrap();
+            app.open_bytes(&egui::Context::default(), "links.pdf", None, pdf).unwrap();
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app.set_option(&egui::Context::default(), "panel", "none").unwrap();
             app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
@@ -148,6 +152,14 @@ fn click_link_at(h: &mut Harness<'static, PdfCraftApp>, y: f32) {
 
 fn click_remote_link(h: &mut Harness<'static, PdfCraftApp>) {
     click_link(h);
+}
+
+/// Relative targets ask first too; this answers Allow so the open itself can be tested.
+fn click_and_allow_remote_link(h: &mut Harness<'static, PdfCraftApp>) {
+    click_remote_link(h);
+    assert!(h.state().pending_remote_link.is_some(), "the link asks before opening");
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
 }
 
 fn click_link(h: &mut Harness<'static, PdfCraftApp>) {
@@ -271,6 +283,9 @@ fn a_bookmark_to_another_pdf_opens_it_instead_of_moving_here() {
     std::fs::write(dir.join("target.pdf"), linked_pages(2, None)).unwrap();
     let mut h = bookmark_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()));
     click_bookmark(&mut h, "Chapter in target");
+    assert!(h.state().pending_remote_link.is_some(), "the bookmark asks before opening");
+    h.get_by_label("Allow").click();
+    h.run_steps(2);
     support::wait_until(&mut h, "remote document", |app| app.views.len() == 2);
     assert_eq!(h.state().views[0].current(), 0, "the source stays on its page");
     assert_eq!(h.state().active, Some(1));
@@ -331,6 +346,59 @@ fn a_link_asks_first_and_opens_when_allowed() {
     assert_eq!(h.state().pending_link, None);
 }
 
+/// A link is a Tab stop on the page, and Enter on it asks to open its address as a click does.
+#[test]
+fn tab_reaches_a_link_and_enter_follows_it() {
+    let _gpu = gpu();
+    let mut h = harness();
+    // Put the keyboard on the page, above the link, where nothing else takes the click.
+    click_link_at(&mut h, 390.0);
+    assert_eq!(h.state().pending_link, None, "the click missed the link");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().pending_link, pending(LINK_URL, LinkOrigin::Link));
+}
+
+/// A link click puts the key focus on the link, and the arrows still scroll the page and turn its pages.
+#[test]
+fn the_arrows_still_move_the_page_after_a_link_click() {
+    let _gpu = gpu();
+    let mut h = harness_with(linked_pages(3, None));
+    click_link(&mut h);
+    assert_eq!(h.state().pending_link, pending(LINK_URL, LinkOrigin::Link));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pending_link, None);
+    let before = h.state().views[0].view.offset;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].view.offset.1 > before.1, "Down scrolls the page: {before:?} to {:?}", h.state().views[0].view.offset);
+    let page = h.state().views[0].current();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > page, "Right turns to the next page");
+}
+
+/// A link that Tab put the focus on leaves the arrows to the page view too.
+#[test]
+fn the_arrows_still_move_the_page_from_a_tabbed_link() {
+    let _gpu = gpu();
+    let mut h = harness_with(linked_pages(3, None));
+    click_link_at(&mut h, 390.0);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let before = h.state().views[0].view.offset;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].view.offset.1 > before.1, "Down scrolls the page");
+    let page = h.state().views[0].current();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > page, "Right turns to the next page");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {
@@ -339,7 +407,7 @@ fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("target.pdf"), linked_pages(2, None)).unwrap();
     let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "[1 /FitH 200]");
-    click_remote_link(&mut h);
+    click_and_allow_remote_link(&mut h);
     support::wait_until(&mut h, "remote document", |app| app.views.len() == 2);
     assert_eq!(h.state().views.len(), 2);
     assert_eq!(h.state().active, Some(1));
@@ -380,14 +448,14 @@ fn a_gotor_link_to_a_named_destination_opens_at_its_page() {
     std::fs::write(dir.join("target.pdf"), named_pages()).unwrap();
     for (destination, page) in [("/there", 2), ("(here)", 1)] {
         let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", destination);
-        click_remote_link(&mut h);
+        click_and_allow_remote_link(&mut h);
         // The name is looked up off the UI thread, so the tab may open before it moves there.
         support::wait_until(&mut h, "remote document at its destination", |app| app.views.len() == 2 && app.views[1].current() == page);
         assert!(support::shown_notice(&h).is_none(), "{destination}: applied, so nothing to warn about");
     }
     // A name the target doesn't define opens it at its first page, with the warning.
     let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "/elsewhere");
-    click_remote_link(&mut h);
+    click_and_allow_remote_link(&mut h);
     assert!(support::step_until(&mut h, |h| h.state().views.len() == 2 && support::shown_notice(h).is_some()), "remote document and the warning");
     assert_eq!(h.state().views[1].current(), 0);
     let notice = support::shown_notice(&h);
@@ -403,7 +471,7 @@ fn a_remote_destination_survives_password_retries_and_cancel_opens_no_tab() {
     std::fs::write(dir.join("target.pdf"), linked_pages(2, Some("test-password"))).unwrap();
 
     let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "[1 /Fit]");
-    click_remote_link(&mut h);
+    click_and_allow_remote_link(&mut h);
     support::wait_until(&mut h, "remote password prompt", |app| app.password_prompt.as_ref().is_some_and(|p| p.name == "target.pdf"));
     assert!(h.state().password_prompt.is_some());
     assert_eq!(h.state().views.len(), 1);
@@ -418,7 +486,7 @@ fn a_remote_destination_survives_password_retries_and_cancel_opens_no_tab() {
     assert_eq!(h.state().views[1].current(), 1, "the destination survives a wrong-password retry");
 
     let mut cancelled = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "[1 /Fit]");
-    click_remote_link(&mut cancelled);
+    click_and_allow_remote_link(&mut cancelled);
     support::wait_until(&mut cancelled, "cancelled target password prompt", |app| {
         app.password_prompt.as_ref().is_some_and(|p| p.name == "target.pdf")
     });
@@ -444,7 +512,7 @@ fn a_gotor_link_to_a_directory_or_device_is_refused_without_reading_it() {
     }
     for target in targets {
         let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), target, "[0 /Fit]");
-        click_remote_link(&mut h);
+        click_and_allow_remote_link(&mut h);
         assert!(support::step_until(&mut h, |h| support::shown_notice(h).is_some()), "relative invalid target refusal");
         assert_eq!(h.state().views.len(), 1, "{target} opens no tab");
         let toast = support::shown_notice(&h).unwrap().to_string();
@@ -462,6 +530,37 @@ fn an_in_memory_source_does_not_resolve_a_relative_gotor_against_cwd() {
     assert_eq!(h.state().views.len(), 1);
     let toast = support::shown_notice(&h).unwrap().to_string();
     assert!(toast.contains("relative link needs a source document path"), "{toast}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_relative_gotor_waits_for_consent_and_opens_the_resolved_path() {
+    let _gpu = gpu();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-relative-consent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("target.pdf");
+    let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "sub/../target.pdf", "[1 /Fit]");
+    let source = h.state().views[0].id;
+    click_remote_link(&mut h);
+    let pending = h.state().pending_remote_link.as_ref().expect("a relative target asks first");
+    assert_eq!(pending.source, source);
+    assert_eq!(pending.path, target, "the prompt shows the resolved path");
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 1);
+    assert!(support::shown_notice(&h).is_none(), "the nonexistent target is not accessed before consent");
+    let target_bytes = linked_pages(2, None);
+    std::fs::write(&target, &target_bytes).unwrap();
+    h.get_by_label("Allow").click();
+    support::wait_until(&mut h, "approved relative target", |app| app.views.len() == 2);
+    // Opens run one at a time in order, so a read made at click time has reported by now.
+    assert!(support::shown_notice(&h).is_none(), "the target was not read before Allow");
+    assert!(h.state().pending_remote_link.is_none());
+    assert_eq!(h.state().views[1].current(), 1);
+    let target_doc = h.state().session.get(h.state().views[1].id).unwrap();
+    assert_eq!(target_doc.path.as_deref(), target.to_str());
+    assert_eq!(target_doc.bytes.as_slice(), target_bytes.as_slice());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

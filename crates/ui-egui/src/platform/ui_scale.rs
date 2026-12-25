@@ -13,7 +13,7 @@ pub const MIN: f32 = 0.5;
 pub const MAX: f32 = 3.0;
 
 /// The sizes the Preferences menu offers, in percent.
-pub const PRESETS: [u16; 12] = [75, 80, 85, 90, 95, 100, 125, 150, 175, 200, 250, 300];
+pub const PRESETS: [u16; 14] = [75, 80, 85, 90, 95, 100, 110, 115, 125, 150, 175, 200, 250, 300];
 
 /// A factor from settings, the control channel or the system: finite and within [`MIN`]..=[`MAX`],
 /// or `None`.

@@ -27,6 +27,7 @@ impl DocView {
             zoom: self.view.zoom,
         });
         self.session.text.selection = None;
+        self.session.all_text = false;
         self.session.presenter = Default::default();
         if self.full_screen_fill {
             self.view.continuous = false;

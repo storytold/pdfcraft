@@ -88,9 +88,13 @@ pub enum OutlineError {
 
 type Result<T> = std::result::Result<T, OutlineError>;
 
+/// The outline root the catalog's `/Outlines` points at. One that is not a plain dictionary (a
+/// `null`, an array, a stream, or an object the file does not define) counts as no outline, so
+/// adding a bookmark starts a new root instead of failing on it (#8009).
 fn outline_root(doc: &Document) -> Option<ObjRef> {
     let root = doc.root()?;
-    doc.get(root).as_dict()?.reference(b"Outlines")
+    let r = doc.get(root).as_dict()?.reference(b"Outlines")?;
+    matches!(*doc.get(r), Object::Dict(_)).then_some(r)
 }
 
 /// The children of `parent` (an item or the outline root), in order. Cycle-safe.
@@ -105,6 +109,21 @@ fn children_of(doc: &Document, parent: ObjRef, seen: &mut HashSet<ObjRef>) -> Ve
         let Some(d) = item.as_dict() else { break };
         out.push(r);
         next = d.reference(b"Next");
+    }
+    out
+}
+
+/// The outline as one walk: the root first, then every item, each with its children. One `seen`
+/// set is shared by the whole walk, so an item is listed under one parent only, the first in
+/// listing order, and the total size is linear in the outline even where several items' `/First`
+/// lead into the same chain.
+pub(crate) fn tree(doc: &Document) -> Vec<(ObjRef, Vec<ObjRef>)> {
+    let Some(root) = outline_root(doc) else { return Vec::new() };
+    let (mut seen, mut out, mut stack) = (HashSet::from([root]), Vec::new(), vec![root]);
+    while let Some(parent) = stack.pop() {
+        let kids = children_of(doc, parent, &mut seen);
+        stack.extend(kids.iter().rev().copied());
+        out.push((parent, kids));
     }
     out
 }
@@ -300,10 +319,34 @@ fn view_of_explicit(doc: &Document, dest: &[Object]) -> Option<(Vec<u8>, Vec<Opt
     Some((kind, numbers))
 }
 
+/// The longest file specification text a reader takes (as the viewer's remote go-to does).
+const MAX_FILE_SPEC_BYTES: usize = 4096;
+
+/// Whether an action names a file its `/F` gives a usable name to: a non-empty string or file
+/// specification, not on a URL file system (`/FS /URL`). The viewer reads an action without a type
+/// as a remote go-to under the same test, and the page scaler follows it.
+pub(crate) fn names_file(doc: &Document, action: &Dict) -> bool {
+    let url = |d: &Dict| d.get(b"FS").is_some_and(|f| doc.resolve(f).as_name() == Some(b"URL"));
+    let text = |o: &Object| match &*doc.resolve(o) {
+        Object::String(s) => Some(s.to_text()).filter(|t| s.bytes.len() <= MAX_FILE_SPEC_BYTES && t.len() <= MAX_FILE_SPEC_BYTES),
+        _ => None,
+    };
+    if url(action) {
+        return false;
+    }
+    let Some(file) = action.get(b"F") else { return false };
+    let named = match &*doc.resolve(file) {
+        Object::String(_) => text(file),
+        Object::Dict(spec) if !url(spec) => spec.get(b"UF").and_then(text).or_else(|| spec.get(b"F").and_then(text)),
+        _ => None,
+    };
+    named.is_some_and(|t| !t.is_empty())
+}
+
 /// The explicit destination an item goes to: its `/Dest` when that names a page here, else the
-/// destination of its GoTo action `/A` (or of an action without a type). Another action's `/D` is
-/// not a place here: a remote go-to's names a page or destination of the other file (ISO 32000-2
-/// §12.6.4.3).
+/// destination of its GoTo action `/A` (or of an action without a type that names no usable file, `/F`).
+/// Another action's `/D` is not a place here: a remote go-to's names a page or destination of the
+/// other file (ISO 32000-2 §12.6.4.3).
 fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Object>> {
     if let Some(dest) = d.get(b"Dest").and_then(|dest| explicit_dest(doc, targets, dest, 0))
         && page_of_explicit(targets, &dest).is_some()
@@ -311,7 +354,12 @@ fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Obje
         return Some(dest);
     }
     let action = doc.resolve(d.get(b"A")?);
-    let action = action.as_dict().filter(|a| a.get(b"S").is_none_or(|s| doc.resolve(s).as_name() == Some(b"GoTo")))?;
+    // An untyped action naming a file (`/F`) is a remote go-to, as the viewer and the page scaler read it.
+    let local = |a: &&Dict| match a.get(b"S") {
+        Some(s) => doc.resolve(s).as_name() == Some(b"GoTo"),
+        None => !names_file(doc, a),
+    };
+    let action = action.as_dict().filter(local)?;
     explicit_dest(doc, targets, action.get(b"D")?, 0)
 }
 
@@ -439,6 +487,25 @@ fn put(doc: &mut Document, r: ObjRef, key: &[u8], value: Option<Object>) -> Resu
 /// The children of `parent` (an item or the outline root), in order. Cycle-safe.
 pub(crate) fn children(doc: &Document, parent: ObjRef) -> Vec<ObjRef> {
     children_of(doc, parent, &mut HashSet::from([parent]))
+}
+
+/// Take the `gone` items out of the outline: each parent's remaining children (as [`tree`] lists
+/// them) are relinked around them, then every `/Count` is recomputed. A parent whose `/First` or
+/// `/Last` leads to a gone item it does not own in the walk is relinked too, so no other link
+/// still reaches it. Items not in the outline are ignored.
+pub(crate) fn unlink_items(doc: &mut Document, gone: &[ObjRef]) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let gone: HashSet<ObjRef> = gone.iter().copied().collect();
+    for (p, kids) in tree(doc) {
+        let ends = doc.get(p).as_dict().map(|d| [d.reference(b"First"), d.reference(b"Last")]).unwrap_or_default();
+        if kids.iter().chain(ends.iter().flatten()).any(|k| gone.contains(k)) {
+            let kept: Vec<ObjRef> = kids.into_iter().filter(|k| !gone.contains(k)).collect();
+            relink(doc, p, &kept)?;
+        }
+    }
+    recount(doc)
 }
 
 /// [`relink`] `kids` under `parent`, then recompute every `/Count`.

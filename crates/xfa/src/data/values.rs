@@ -1,5 +1,6 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
 use super::path::{data_path, parse_datasets, som_to_path};
+use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
@@ -150,6 +151,26 @@ fn date_pattern_of(doc: &Document, f: &FieldDatum) -> Option<String> {
     named(b"K", "AFDate_KeystrokeEx(").or_else(|| named(b"F", "AFDate_FormatEx("))
 }
 
+/// The time patterns of a time field PdfCraft laid out (#8411): its `AFTime_KeystrokeEx`, which
+/// it holds the time in, then its `AFTime_FormatEx`, which a time may also be typed in.
+fn time_patterns_of(doc: &Document, f: &FieldDatum) -> Option<Vec<String>> {
+    let d = doc.get(f.obj);
+    let d = d.as_dict()?;
+    // Only the fields PdfCraft generated: another form's time script says nothing of its data.
+    d.get(crate::DATE_KEY)?;
+    let aa = doc.resolve(d.get(b"AA")?);
+    let aa = aa.as_dict()?;
+    let named = |key: &[u8], call: &str| -> Option<String> {
+        let action = doc.resolve(aa.get(key)?);
+        let js = text_of(doc, action.as_dict()?, b"JS")?;
+        let rest = js.get(js.find(call)? + call.len()..)?;
+        let body = rest.get(rest.find('"')? + 1..)?;
+        Some(body.get(..body.find('"')?)?.to_string())
+    };
+    let patterns: Vec<String> = [named(b"K", "AFTime_KeystrokeEx("), named(b"F", "AFTime_FormatEx(")].into_iter().flatten().collect();
+    (!patterns.is_empty()).then_some(patterns)
+}
+
 /// A value to write: where (the field's SOM path, and the data path it binds to) and what.
 pub(super) struct Want {
     pub(super) som: String,
@@ -182,6 +203,9 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
+    // The datasets as they are, read once and only for a time field.
+    let data = std::cell::OnceCell::new();
+    let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
@@ -189,6 +213,12 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             continue;
         }
         let text = match &f.data {
+            // A time goes into the data canonically (`HH:MM:SS`); text that isn't one, as typed. A
+            // field still showing the time its data holds keeps that data as it is.
+            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.value_at(&path)) {
+                Some(old) if shows_data_time(&old, t, &ps[0]) => old,
+                _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
+            },
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
@@ -233,6 +263,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
+            FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
