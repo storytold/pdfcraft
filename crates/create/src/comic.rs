@@ -27,8 +27,8 @@ pub(crate) struct Limits {
     /// One page image, unpacked.
     page_bytes: u64,
     /// All page images, unpacked, and as much again for what is made of them, which the PDF holds
-    /// twice while it is written. Also the pixels of one image, or of all pages of one TIFF, as they
-    /// are in memory together.
+    /// twice while it is written. And once more for the pixels of one image, or of all pages of one
+    /// TIFF, which are in memory together: not what the PDF has left, as most take far less in it.
     pub(crate) total_bytes: u64,
     /// The pixels that are compressed again: of all pages but JPEG and JPEG 2000 ones that are
     /// embedded as they are.

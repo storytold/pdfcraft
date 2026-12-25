@@ -258,7 +258,8 @@ fn add_image(doc: &mut Document, img: Embedded, added: &mut Added) -> ObjRef {
                 let mut pd = Dict::new();
                 pd.set(b"N".to_vec(), Object::Int(n as i64));
                 pd.set(b"Alternate".to_vec(), Object::Name(device));
-                let r = doc.add(Object::Stream(Stream::flate(pd, &icc)));
+                pd.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+                let r = add_stream(doc, pd, pdfcraft_filters::encode_flate(&icc), added);
                 added.bytes = added.bytes.saturating_add(icc.len() as u64);
                 added.profiles.insert(icc, r);
                 r
@@ -266,15 +267,25 @@ fn add_image(doc: &mut Document, img: Embedded, added: &mut Added) -> ObjRef {
         };
         d.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)]));
     }
-    if let Some((m, alpha)) = img.smask {
-        let mask = Stream::flate(m, &alpha);
-        added.bytes = added.bytes.saturating_add(mask.raw.len() as u64);
-        let mr = doc.add(Object::Stream(mask));
+    if let Some((mut m, alpha)) = img.smask {
+        m.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        let mr = add_stream(doc, m, pdfcraft_filters::encode_flate(&alpha), added);
         d.set(b"SMask".to_vec(), Object::Ref(mr));
     }
-    let stream = if filtered { Stream::from_raw(d, data) } else { Stream::flate(d, &data) };
-    added.bytes = added.bytes.saturating_add(stream.raw.len() as u64);
-    doc.add(Object::Stream(stream))
+    if !filtered {
+        d.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        data = pdfcraft_filters::encode_flate(&data);
+    }
+    add_stream(doc, d, data, added)
+}
+
+/// Adds a stream of `raw`, filtered as `dict` says, and counts the memory it takes. The encoders set
+/// aside up to half the size of what they compress: what is left of that is given back, or the plain
+/// pages of a comic would keep gigabytes.
+fn add_stream(doc: &mut Document, dict: Dict, mut raw: Vec<u8>, added: &mut Added) -> ObjRef {
+    raw.shrink_to_fit();
+    added.bytes = added.bytes.saturating_add(raw.capacity() as u64);
+    doc.add(Object::Stream(Stream::from_raw(dict, raw)))
 }
 
 /// A JPEG 2000 image (JP2 file or raw codestream), embedded as is (`/JPXDecode`; the colour
@@ -778,6 +789,12 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
 /// large, before it is decoded.
 fn embed(name: &str, bytes: &[u8], wanted: usize, comic: Option<comic::Limits>) -> Result<Vec<Embedded>, CreateError> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
+        if let Some(left) = comic
+            && upright_image::is_to_be_turned(bytes)
+            && probe_jpeg(bytes).is_ok_and(|p| u64::from(p.width) * u64::from(p.height) > left.pixels)
+        {
+            return Err(CreateError::Image(name.into(), TOO_LARGE.into()));
+        }
         Ok(vec![jpeg(name, &upright_image::upright(bytes))?])
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Ok(vec![png_image(name, bytes, comic)?])
@@ -936,7 +953,7 @@ fn image_pages<N: AsRef<str>, B: AsRef<[u8]>>(
             if let Some(most) = comic {
                 // A JPEG or JPEG 2000 costs little when it is embedded as it is; a sideways photo is
                 // turned and compressed again. A profile is unpacked with the pixels.
-                let as_it_is = img.filtered && img.data == bytes && !matches!(upright_image::jpeg_exif_orientation(bytes), 2..=8);
+                let as_it_is = img.filtered && img.data == bytes && !upright_image::is_to_be_turned(bytes);
                 if !as_it_is {
                     let profile = img.icc.as_ref().map_or(0, |icc| icc.len() as u64);
                     pixels = pixels.saturating_add(u64::from(img.px.0) * u64::from(img.px.1)).saturating_add(profile);

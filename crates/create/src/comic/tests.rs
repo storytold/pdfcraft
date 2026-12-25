@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SourceKind, from_images, from_images_with, source_kind, tests::pcx_header, tests::phone_jpeg, tests::png_crc32};
+use crate::{SourceKind, from_images, from_images_with, source_kind, tests::pcx_header, tests::phone_jpeg, tests::png_crc32, upright_image::DECODES};
 use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, encode};
 use craft_zip::{Compression, Writer};
 use rars::{ArchiveVersion, Builder};
@@ -448,6 +448,9 @@ fn a_comic_that_takes_too_much_is_refused() {
     let rows = [("1.png", rows)];
     assert!(refused(&rows, Limits { total_bytes: 1_000_000, ..LIMITS }));
     assert!(read(&rows, Limits { total_bytes: 2_000_000, ..LIMITS }).is_ok());
+    let plain = encode(&Image::from_u8(800, 800, ChannelLayout::Rgb, vec![200; 1_920_000]).unwrap(), Format::Png, &EncodeOptions::default()).unwrap();
+    let then_plain = [rows[0].clone(), ("2.png", plain)];
+    assert!(read(&then_plain, Limits { total_bytes: 2_000_000, ..LIMITS }).is_ok(), "1.92 MB of pixels take next to nothing in the PDF");
 
     let listed = [("1.png", b"no picture".repeat(400)), ("2.png", b"no picture".repeat(400))];
     assert!(refused(&listed, Limits { total_bytes: 7_999, ..LIMITS }), "before the first page is read");
@@ -475,8 +478,8 @@ fn a_comic_that_takes_too_much_is_refused() {
     assert!(refused(&[("1.png", tagged(1))], Limits { pixels: 50_000, ..LIMITS }), "unpacking a profile is work too");
 }
 
-/// What a page unpacks to is told by its header, so nothing is unpacked that will not fit. These
-/// pages are damaged: a refusal for their size shows that they were not decoded first.
+/// What a page unpacks to is told by its header, so nothing is unpacked that will not fit. Most of
+/// these pages are damaged: a refusal for their size shows that they were not decoded first.
 #[test]
 fn a_page_that_would_not_fit_is_refused_before_it_is_decoded() {
     let refused = |page: (&str, &[u8]), most| {
@@ -499,7 +502,7 @@ fn a_page_that_would_not_fit_is_refused_before_it_is_decoded() {
         assert!(!refused(half, LIMITS), "{name}");
     }
 
-    // Three pages of 1.28 million gray pixels, packed 64 to 1. The last one lies past the end of the file.
+    // Three pages of 1.28 million gray pixels, packed 64 to 1.
     use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value, tags};
     let mut ifd = IfdBuilder::new()
         .with(tags::IMAGE_WIDTH, Value::Long(vec![1280]))
@@ -509,15 +512,29 @@ fn a_page_that_would_not_fit_is_refused_before_it_is_decoded() {
         .with(tags::PHOTOMETRIC, Value::Short(vec![1]))
         .with(tags::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
     ifd.set_image(ImageData::Strips { rows_per_strip: 1000, strips: vec![[0x81, 9].repeat(10_000)] });
-    let mut tiff = TiffWriter::new(ByteOrder::Little, false).write(&[ifd.clone(), ifd.clone(), ifd]).unwrap();
+    let tiff = TiffWriter::new(ByteOrder::Little, false).write(&[ifd.clone(), ifd.clone(), ifd]).unwrap();
     assert_eq!(open("a.cbz", &cbz(&[("1.tif", tiff.clone())])).unwrap().len(), 3);
-    let last_strip = tiff.windows(4).rposition(|w| w == [0x11, 1, 4, 0]).unwrap() + 8;
-    tiff[last_strip..last_strip + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
-    let tiff = ("1.tif", &tiff[..]);
-    assert!(refused(tiff, Limits { total_bytes: 2_559_999, ..LIMITS }), "two pages at once");
-    assert!(refused(tiff, Limits { total_bytes: 1_279_999, ..LIMITS }), "one page");
-    assert!(refused(tiff, Limits { pixels: 3_839_999, ..LIMITS }), "all pages, from the directories");
-    assert!(!refused(tiff, LIMITS));
+    // With the pixels of one page past the end of the file.
+    let strips: Vec<_> = tiff.windows(4).enumerate().filter(|(_, w)| *w == [0x11, 1, 4, 0]).map(|(at, _)| at + 8).collect();
+    let without = |page: usize| {
+        let mut tiff = tiff.clone();
+        tiff[strips[page]..strips[page] + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        tiff
+    };
+    let (first, last) = (without(0), without(2));
+    assert!(refused(("1.tif", &first), Limits { total_bytes: 1_279_999, ..LIMITS }), "one page, by its directory");
+    assert!(refused(("1.tif", &first), Limits { pixels: 3_839_999, ..LIMITS }), "all pages, by their directories");
+    assert!(!refused(("1.tif", &first), LIMITS));
+    assert!(refused(("1.tif", &last), Limits { total_bytes: 2_559_999, ..LIMITS }), "two decoded pages, before the third");
+    assert!(!refused(("1.tif", &last), LIMITS));
+
+    // A damaged photo is embedded as it is, so this one is whole and the decoder's calls are counted.
+    let sideways = phone_jpeg(6, 72);
+    DECODES.set(0);
+    assert!(refused(("1.jpg", &sideways), Limits { pixels: 1199, ..LIMITS }), "20×60 pixels");
+    assert_eq!(DECODES.get(), 0);
+    assert_eq!(open("a.cbz", &cbz(&[("1.jpg", sideways)])).unwrap(), [20.0]);
+    assert_eq!(DECODES.get(), 1);
 }
 
 /// Only the pages count towards the limits, except in a solid RAR, where each needs the files before.
