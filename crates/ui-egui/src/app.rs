@@ -865,6 +865,11 @@ impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
+        if ctx.input(|input| input.focused) && matches!(self.panes.focused, panes::Place::Detached(_)) {
+            self.panes.focus = panes::Place::Main;
+            self.panes.focused = panes::Place::Main;
+            self.active = self.pane_front(panes::Place::Main);
+        }
         // Files the operating system asked to open reach the intake before this frame opens it.
         if let Some(poll) = &self.os_events {
             poll();
@@ -917,9 +922,10 @@ impl PdfCraftApp {
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
-        let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
+        let blocked = self.modal_open() || self.palette_open || !self.panes.any_focused;
+        let active_view = self.pane_front(self.panes.focus);
         for (index, view) in self.views.iter_mut().enumerate() {
-            let shut = blocked || self.active != Some(index);
+            let shut = blocked || active_view != Some(index);
             view.session.objects.set_input_blocked(shut);
             if shut {
                 view.left_screen();
@@ -971,6 +977,19 @@ impl PdfCraftApp {
                 view.session.pending_pick = None;
             }
         }
+        self.panes.any_focused = ctx.input(|input| input.focused);
+        if self.panes.any_focused {
+            if matches!(self.panes.focused, panes::Place::Detached(_)) {
+                self.panes.focus = panes::Place::Main;
+                self.active = self.pane_front(panes::Place::Main);
+            }
+            self.panes.focused = panes::Place::Main;
+            if let Some(index) = self.pane_front(self.panes.focus)
+                && let Some(view) = self.views.get_mut(index)
+            {
+                view.session.objects.set_input_blocked(false);
+            }
+        }
         // Forms' scripts read Highlight fields as `app.runtimeHighlight`.
         let highlight = self.active.and_then(|i| self.views.get(i)).map_or(self.highlight_fields, |v| v.session.highlight_fields);
         self.session.set_field_highlight(highlight);
@@ -982,7 +1001,9 @@ impl PdfCraftApp {
         // PLAN: assumed chrome::shell(&mut PdfCraftApp, &mut egui::Ui), the AppShell pass: menu bar, tab strip, mode bar, window edges and captions (pdf-chrome-w10).
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
-        chrome::shell(self, ui);
+        chrome::shell(self, ui, panes::Place::Main);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_detached_windows(&ctx);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
         self.shortcuts(&ctx);
@@ -993,8 +1014,10 @@ impl PdfCraftApp {
             self.process_pending_edits(&ctx);
         }
         // Dialogs and notices show in full screen too: a refused field value or a failed save must be seen.
-        dialogs::show(self, ui);
-        crate::notices::show(self, ui);
+        if self.panes.focused == panes::Place::Main {
+            dialogs::show(self, ui);
+            crate::notices::show(self, ui);
+        }
         // A notice or progress change made after the notices' turn (a finished job's result) is posted next pass: ask for it.
         if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() {
             ctx.request_repaint();
@@ -1012,6 +1035,110 @@ impl PdfCraftApp {
         // Addresses `open_url` queued: the runtime opens them in the browser.
         for url in self.pending_urls.drain(..) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_detached_windows(&mut self, ctx: &egui::Context) {
+        let windows = self.panes.detached.clone();
+        for window in windows {
+            let place = panes::Place::Detached(window.id);
+            let viewport = egui::ViewportId::from_hash_of(("pdfcraft-detached-document", window.id));
+            let Some(index) = self.pane_front(place) else {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
+                continue;
+            };
+            let document_name = crate::canvas::tab_label(self, index)
+                .or_else(|| self.views.get(index).and_then(|view| self.session.get(view.id)).map(|doc| doc.name.clone()))
+                .unwrap_or_else(|| "PdfCraft".to_owned());
+            let dirty_mark = if self.has_unsaved_work(index) { " •" } else { "" };
+            let title = format!("{document_name}{dirty_mark} — PdfCraft");
+            let mut builder = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size(egui::vec2(1040.0, 760.0));
+            if let Some(position) = window.position {
+                builder = builder.with_position(position - egui::vec2(460.0, 24.0));
+            }
+            ctx.show_viewport_immediate(viewport, builder, |child_ui, _| {
+                let child_ctx = child_ui.ctx().clone();
+                let close_requested = child_ctx.input(|input| input.viewport().close_requested());
+                if close_requested {
+                    child_ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    if !window.closing && self.close_guard.is_none() {
+                        let mut documents = Vec::new();
+                        for index in self.tabs_in(place) {
+                            if let Some(id) = self.views.get(index).map(|view| view.id)
+                                && !documents.contains(&id)
+                            {
+                                documents.push(id);
+                            }
+                        }
+                        if !documents.is_empty() {
+                            if let Some(open) = self.panes.detached.iter_mut().find(|open| open.id == window.id) {
+                                open.closing = true;
+                            }
+                            self.begin_close(&child_ctx, craft::quit::CloseScope::Close, documents);
+                        }
+                    }
+                }
+
+                let focused = child_ctx.input(|input| input.focused);
+                self.panes.any_focused |= focused;
+                if focused {
+                    self.panes.focus = place;
+                    self.panes.focused = place;
+                }
+                let previous_active = self.active;
+                let previous_drawing = self.panes.drawing;
+                self.active = self.pane_front(place);
+                self.panes.drawing = place;
+                if let Some(index) = self.active {
+                    if let Some(view) = self.views.get_mut(index) {
+                        view.session.objects.set_input_blocked(false);
+                    }
+                    let document_name = crate::canvas::tab_label(self, index)
+                        .or_else(|| self.views.get(index).and_then(|view| self.session.get(view.id)).map(|doc| doc.name.clone()))
+                        .unwrap_or_else(|| "PdfCraft".to_owned());
+                    let dirty_mark = if self.has_unsaved_work(index) { " •" } else { "" };
+                    let title = format!("{document_name}{dirty_mark} — PdfCraft");
+                    child_ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+                    child_ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| root.set_label(title.as_str()));
+                }
+                egui::CentralPanel::default().show(child_ui, |ui| {
+                    chrome::shell(self, ui, place);
+                    self.shortcuts(&child_ctx);
+                    self.follow_screen_mode();
+                    if self.panes.focused == place {
+                        dialogs::show(self, ui);
+                        crate::notices::show(self, ui);
+                    }
+                });
+                let keep_active = self.panes.focused == place
+                    || (self.close_guard.is_some() && self.panes.detached.iter().any(|open| open.id == window.id && open.closing));
+                self.panes.drawing = previous_drawing;
+                if !keep_active {
+                    self.active = previous_active;
+                }
+            });
+            if window.position.is_some()
+                && let Some(open) = self.panes.detached.iter_mut().find(|open| open.id == window.id)
+            {
+                open.position = None;
+            }
+
+            let has_tabs = !self.tabs_in(place).is_empty();
+            if window.closing
+                && self.close_guard.is_none()
+                && has_tabs
+                && let Some(open) = self.panes.detached.iter_mut().find(|open| open.id == window.id)
+            {
+                open.closing = false;
+            }
+            if !has_tabs {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
+            }
+        }
+        for id in self.remove_empty_detached_windows() {
+            let viewport = egui::ViewportId::from_hash_of(("pdfcraft-detached-document", id));
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Close);
         }
     }
 

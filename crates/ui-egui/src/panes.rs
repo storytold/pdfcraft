@@ -34,6 +34,15 @@ pub enum Place {
     Main,
     /// The second pane of split view (right or bottom).
     Second,
+    /// A detached document window, identified for the lifetime of the app.
+    Detached(u64),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DetachedWindow {
+    pub(crate) id: u64,
+    pub(crate) position: Option<egui::Pos2>,
+    pub(crate) closing: bool,
 }
 
 /// A tab's place among the panes (`DocView::pane`).
@@ -77,10 +86,17 @@ impl Split {
 pub struct Panes {
     /// Split view, while it is on.
     pub split: Option<Split>,
+    /// Document windows opened by tearing a tab out of a strip.
+    pub(crate) detached: Vec<DetachedWindow>,
+    next_detached_id: u64,
     /// The latest [`ViewPane::shown_seq`] handed out.
     top_seq: u64,
     /// The pane of the tab active last: a new tab opens there.
-    focus: Place,
+    pub(crate) focus: Place,
+    /// The window that received input most recently.
+    pub(crate) focused: Place,
+    /// Whether any application window had focus in the preceding UI pass.
+    pub(crate) any_focused: bool,
     /// The tab (by view key) whose context menu is open, and the strip it was opened on.
     pub(crate) tab_menu: Option<(Place, u64)>,
     /// Each open document's edit generation as last seen.
@@ -148,8 +164,69 @@ impl PdfCraftApp {
         }
         if let Some(i) = self.latest_in(place) {
             self.active = Some(i);
+            self.panes.focus = place;
+            self.panes.focused = if place == Place::Second { Place::Main } else { place };
             self.combine_tab.focused = false;
         }
+    }
+
+    pub(crate) fn activate_tab_key(&mut self, key: u64) {
+        let Some(index) = self.tab_with_key(key) else { return };
+        self.active = Some(index);
+        self.panes.focus = self.views[index].pane.place;
+        self.panes.focused = if self.panes.focus == Place::Second { Place::Main } else { self.panes.focus };
+        self.panes.top_seq = self.panes.top_seq.saturating_add(1);
+        self.views[index].pane.shown_seq = self.panes.top_seq;
+        self.combine_tab.focused = false;
+    }
+
+    pub(crate) fn detach_tabs(&mut self, keys: &[u64], grabbed: u64, pointer: egui::Pos2) -> Option<u64> {
+        let keys: Vec<u64> = keys.iter().copied().filter(|key| self.tab_with_key(*key).is_some()).collect();
+        if keys.is_empty() {
+            return None;
+        }
+        let id = self.panes.next_detached_id;
+        self.panes.next_detached_id = self.panes.next_detached_id.saturating_add(1);
+        self.panes.detached.push(DetachedWindow { id, position: Some(pointer), closing: false });
+        let place = Place::Detached(id);
+        for key in keys {
+            if let Some(index) = self.tab_with_key(key)
+                && let Some(view) = self.views.get_mut(index)
+            {
+                view.pane.place = place;
+                view.pane.placed = true;
+            }
+        }
+        self.panes.focus = place;
+        self.panes.focused = place;
+        self.activate_tab_key(grabbed);
+        Some(id)
+    }
+
+    pub(crate) fn remove_empty_detached_windows(&mut self) -> Vec<u64> {
+        let open: HashSet<u64> = self
+            .views
+            .iter()
+            .filter_map(|view| match view.pane.place {
+                Place::Detached(id) => Some(id),
+                Place::Main | Place::Second => None,
+            })
+            .collect();
+        let mut closed = Vec::new();
+        self.panes.detached.retain(|window| {
+            let keep = open.contains(&window.id);
+            if !keep {
+                closed.push(window.id);
+            }
+            keep
+        });
+        if matches!(self.panes.focus, Place::Detached(id) if closed.contains(&id)) {
+            self.panes.focus = Place::Main;
+        }
+        if matches!(self.panes.focused, Place::Detached(id) if closed.contains(&id)) {
+            self.panes.focused = Place::Main;
+        }
+        closed
     }
 
     /// Keep the panes consistent, once a frame before anything is drawn and before every change
@@ -176,8 +253,10 @@ impl PdfCraftApp {
         }
         self.sync_views(ctx);
         if let Some(v) = self.active.and_then(|i| self.views.get_mut(i)) {
-            self.panes.focus = v.pane.place;
-            if v.pane.shown_seq != self.panes.top_seq || self.panes.top_seq == 0 {
+            if !matches!(self.panes.focused, Place::Detached(_)) {
+                self.panes.focus = v.pane.place;
+            }
+            if v.pane.place == self.panes.focus && (v.pane.shown_seq != self.panes.top_seq || self.panes.top_seq == 0) {
                 self.panes.top_seq = self.panes.top_seq.saturating_add(1);
                 v.pane.shown_seq = self.panes.top_seq;
             }
@@ -317,6 +396,7 @@ impl PdfCraftApp {
                     self.move_tab_to(index, Place::Second);
                 }
             }
+            Place::Detached(_) => {}
         }
     }
 
@@ -340,6 +420,9 @@ impl PdfCraftApp {
     /// View ▸ Split (⌘\): split the current document into two panes, or end split view.
     pub fn toggle_split(&mut self, ctx: &egui::Context) {
         self.settle_panes(ctx);
+        if self.active.and_then(|index| self.place_of(index)).is_some_and(|place| matches!(place, Place::Detached(_))) {
+            return;
+        }
         if self.panes.split.is_some() {
             self.unsplit();
         } else if let Some(i) = self.active {
@@ -422,6 +505,7 @@ impl PdfCraftApp {
             Place::Main if self.panes.split.is_some() => self.latest_in(Place::Second),
             Place::Main => None,
             Place::Second => self.latest_in(Place::Main),
+            Place::Detached(_) => None,
         })
     }
 
@@ -440,6 +524,10 @@ impl PdfCraftApp {
         add(main.and_then(|i| crate::compare_ui::side_by_side(self, i)).map(|(old, _)| old));
         if !self.full_screen() && self.panes.split.is_some() {
             add(self.pane_front(Place::Second));
+        }
+        let detached_ids: Vec<u64> = self.panes.detached.iter().map(|window| window.id).collect();
+        for id in detached_ids {
+            add(self.pane_front(Place::Detached(id)));
         }
         shown
     }
@@ -465,6 +553,12 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
 /// The page area: the main pane's tab (Home or Combine files while it has none, a comparison's
 /// two halves), or split view's two panes.
 pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    if let Place::Detached(id) = app.panes.drawing {
+        if let Some(index) = app.pane_front(Place::Detached(id)) {
+            main_pane(app, Some(index), ui);
+        }
+        return;
+    }
     app.panes.drawing = Place::Main;
     let main = app.pane_front(Place::Main);
     let split = app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?)));
@@ -499,6 +593,7 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 (Place::Main, _) => main_pane(app, front, &mut body_ui),
                 (Place::Second, Some(index)) => crate::canvas::document_area(app, index, &mut body_ui),
                 (Place::Second, None) => {}
+                (Place::Detached(_), _) => {}
             }
             app.panes.drawing = Place::Main;
         });
@@ -550,5 +645,33 @@ fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
             Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
             None => crate::canvas::document_area(app, index, ui),
         },
+    }
+}
+
+#[cfg(test)]
+mod detached_tests {
+    use super::*;
+
+    #[test]
+    fn detaching_tabs_keeps_their_views_together_and_leaves_other_tabs_in_place() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        for name in ["one.pdf", "two.pdf", "three.pdf"] {
+            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
+        }
+        let original: Vec<(u64, DocId)> = app.views.iter().map(|view| (view.pane.key, view.id)).collect();
+        let keys = [original[0].0, original[1].0];
+        let window = app.detach_tabs(&keys, keys[1], egui::pos2(1200.0, 200.0)).unwrap();
+        let place = Place::Detached(window);
+
+        assert_eq!(app.tabs_in(place).len(), keys.len());
+        assert_eq!(app.tabs_in(Place::Main).len(), 1);
+        for (key, id) in original.iter().take(2) {
+            let index = app.tab_with_key(*key).unwrap();
+            assert_eq!(app.views[index].id, *id);
+            assert_eq!(app.views[index].place(), place);
+        }
+        assert_eq!(app.views[app.pane_front(place).unwrap()].pane.key, keys[1]);
     }
 }
