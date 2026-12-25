@@ -7,8 +7,7 @@
 use craft::host::{PickRequest, Picked};
 use craft::theme::Srgba;
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
-use craft::ui::dialog::DialogResult;
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows,
 };
@@ -153,7 +152,8 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     let whole = percent("opacity").unwrap_or(original.opacity);
     match original.text_opacity {
-        Some(_) if parts_shown(original).1 => {
+        // Which parts show is the dialog's own, as its rows' state is: a border or fill set here counts.
+        Some(_) if parts_shown(&e).1 => {
             e.text_opacity = percent("text_opacity").or(original.text_opacity);
             e.opacity = whole;
         }
@@ -265,12 +265,14 @@ fn comment_props_dialog<'b>(
             Param::number("font_size", tl!("Font size"), 12.0, 0.5, 1).bounds(Some(1.0), Some(400.0)).unit(UnitKind::Points),
         ));
     }
-    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled.
-    let (fill, text) = parts_shown(o);
+    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled. What is drawn is
+    // the dialog's, so a fill chosen here takes its opacity here too, before OK (#9480).
+    let shown = edited(o, fields);
+    let (fill, text) = parts_shown(&shown);
     match (o.text_opacity.is_some(), o.fill_opacity.is_some()) {
         (true, _) => {
             rows.push(PropertyRow::field(opacity_row("text_opacity", tl!("Text opacity"), true)));
-            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(o))));
+            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(&shown))));
         }
         (false, true) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Line opacity"), true))),
         (false, false) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Opacity"), true))),
@@ -438,14 +440,49 @@ impl PdfCraftApp {
     /// Give the selected comments that `only` picks `color`, as one undo step: those whose look can
     /// change and that aren't locked (a locked one would refuse the whole step).
     pub(crate) fn colour_selection(&mut self, ctx: &egui::Context, color: pdfcraft_engine::Rgb, only: impl Fn(&pdfcraft_render::Annotation) -> bool) {
+        self.restyle_selection(
+            ctx,
+            only,
+            |_| true,
+            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None },
+        );
+    }
+
+    /// Give the selected comments that `only` picks `fill` (`None`: no fill), as one undo step:
+    /// those that have a fill, whose look can change and that aren't locked. One that has `fill`
+    /// already takes no step: a click on a swatch can report its pick twice (#8207).
+    pub(crate) fn fill_selection(
+        &mut self,
+        ctx: &egui::Context,
+        fill: Option<pdfcraft_engine::Rgb>,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+    ) {
+        let has = |c: &CommentProps| match (c.fill, fill) {
+            (Some(a), Some(b)) => crate::comments::colours::same_colour(&a, &b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.restyle_selection(ctx, only, |c| c.fillable && !has(c), |page, index| Edit::FillAnnotation { page, index, fill });
+    }
+
+    /// `edit` for each selected comment that `only` picks and whose properties `takes` allows, as
+    /// one undo step. Replies, comments whose look can't change and locked ones are left alone: a
+    /// locked one would refuse the whole step.
+    fn restyle_selection(
+        &mut self,
+        ctx: &egui::Context,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+        takes: impl Fn(&CommentProps) -> bool,
+        edit: impl Fn(usize, usize) -> Edit,
+    ) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let keys = self.views.get(i).map(|v| v.session.comments.selection()).unwrap_or_default();
         let mut edits: Vec<Edit> = keys
             .into_iter()
             .filter(|(p, ix)| doc.info.annotations.iter().any(|a| a.page == *p && a.index == *ix && !a.is_reply() && only(a)))
-            .filter(|(p, ix)| doc.comment_props(*p, *ix).is_some_and(|c| c.restylable && !c.locked))
-            .map(|(page, index)| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None })
+            .filter(|(p, ix)| doc.comment_props(*p, *ix).is_some_and(|c| c.restylable && !c.locked && takes(&c)))
+            .map(|(page, index)| edit(page, index))
             .collect();
         match edits.len() {
             0 => {}
@@ -498,7 +535,7 @@ impl PdfCraftApp {
     /// colour picker, and on OK applies the edits (one undo step) and Make Properties Default.
     pub fn comment_props_pass(&mut self, ctx: &egui::Context) {
         let Some(id) = self.comment_props.as_ref().map(|d| d.id) else { return };
-        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::pick_color);
+        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.take_color_request());
         if let Some(request) = requested {
             let key = request.key.clone();
             self.open_colour_picker(PickerHost::App, request, move |app, _: &egui::Context, color: Srgba| {

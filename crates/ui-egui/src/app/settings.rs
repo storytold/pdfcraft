@@ -5,6 +5,7 @@
 //! clamps and refusals a value needs live in `PdfCraftApp::apply_settings`, so a hostile
 //! `config.toml` and a hostile legacy file reach the same code.
 
+use craft::settings::migrate::LegacyInput;
 use craft::settings::{LegacyFile, SectionError, Settings};
 use craft::theme::{ModeChoice, MotionChoice};
 use craft::ui::contract::ColumnLayout;
@@ -23,8 +24,11 @@ pub struct Layout {
     pub system_title_bar: Option<bool>,
     pub reload_changed_files: Option<bool>,
     pub update_check_at_start: Option<bool>,
+    pub last_update_prompt_day: Option<(i64, u32, u32)>,
     pub show_secured_notice: Option<bool>,
+    pub show_signature_badges: Option<bool>,
     pub text_links: Option<bool>,
+    pub selection_footer_percent: Option<u8>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
     /// JSON text: which pinned folders are collapsed.
@@ -66,6 +70,7 @@ pub struct Print {
     pub comments_forms: Option<String>,
     pub binding: Option<String>,
     pub as_image: Option<bool>,
+    pub black_only: Option<bool>,
     pub dpi: Option<f64>,
 }
 
@@ -81,15 +86,19 @@ pub struct Behavior {
     pub default_page_gaps: Option<bool>,
     /// Full screen fills the screen with one page at a time (off keeps the page display).
     pub full_screen_fill: Option<bool>,
-    /// Esc leaves full screen (off leaves it to ⌘L / Ctrl+L only).
+    /// Esc leaves full screen (off leaves it to âŒ˜L / Ctrl+L only).
     pub full_screen_escape_exits: Option<bool>,
     pub units: Option<crate::units::Unit>,
+    pub show_page_boxes: Option<bool>,
     pub always_default_view: Option<bool>,
+    pub show_form_field_reminder: Option<bool>,
     pub highlight_fields: Option<bool>,
     pub comments_panel_closed: Option<bool>,
     pub right_panel_closed: Option<bool>,
     /// JSON text: the Scan & OCR choices.
     pub ocr: Option<String>,
+    /// The last confirmed Reduce File Size quality.
+    pub reduce_quality: Option<String>,
     pub default_zoom: Option<String>,
     pub language: Option<String>,
     pub flatten_fill_sign: Option<bool>,
@@ -97,6 +106,7 @@ pub struct Behavior {
     pub fill_text_size: Option<f64>,
     pub fill_text_color: Option<[f64; 3]>,
     pub show_page_edge_shadows: Option<bool>,
+    pub show_rulers: Option<bool>,
     pub fill_text_border: Option<f64>,
     pub fill_text_border_shape: Option<String>,
     /// Absent is "the text's colour": TOML has no null.
@@ -115,6 +125,8 @@ impl Behavior {
 #[serde(default)]
 pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
+    /// The last custom reading colours, kept while a preset is chosen so Custom brings them back.
+    pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
@@ -148,6 +160,8 @@ impl Comment {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Signature {
+    /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
+    pub pad_coordinates: Option<bool>,
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
@@ -161,6 +175,22 @@ pub struct Signature {
 }
 
 impl Signature {
+    pub(crate) fn restored_slots(&self) -> Option<craft::review::ui::signature::SignatureSettings> {
+        let slots = self.signatures.clone()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pad_coordinates != Some(true)
+            && !is_nightly()
+            && [&slots.signature, &slots.initials].into_iter().any(|s| matches!(s, Some(craft::review::SavedSignature::Drawn(_))))
+            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files(), &mut Vec::new())
+            && let Some(source) = previous.signature.signatures
+        {
+            let mut repaired = slots;
+            crate::fill_sign::recover_imported_strokes(&mut repaired, &source);
+            return Some(repaired);
+        }
+        Some(slots)
+    }
+
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "signature";
 }
@@ -172,6 +202,9 @@ pub struct Dock {
     /// JSON text: the dock workspace.
     pub dock: Option<String>,
     pub rail_side: Option<String>,
+    /// Whether the rail's view controls (page number, page stepping, zoom, page display) sit in a bar above the
+    /// document instead of in the rail.
+    pub rail_controls_top: Option<bool>,
 }
 
 impl Dock {
@@ -247,6 +280,33 @@ impl Settings for PdfCraftSettings {
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 
+#[cfg(not(target_arch = "wasm32"))]
+static NIGHTLY_PROFILE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Pin settings, recovery, dictionary and digital IDs to the validated Nightly profile root.
+/// Must be called once at startup before [`resolution`] or [`open`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_nightly_profile_root(root: PathBuf) -> Result<(), String> {
+    NIGHTLY_PROFILE_ROOT.set(root).map_err(|_| "the nightly profile root was already installed".into())
+}
+
+/// The validated Nightly profile root, when running in isolated `nightly-v1` mode.
+pub fn nightly_profile_root() -> Option<&'static std::path::Path> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        NIGHTLY_PROFILE_ROOT.get().map(PathBuf::as_path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
+/// Whether this process runs in the isolated Nightly channel.
+pub fn is_nightly() -> bool {
+    nightly_profile_root().is_some()
+}
+
 /// How the data folder was chosen (portable marker, environment, platform folder). Resolved once:
 /// it is a fact of how the app was installed, and the settings store opens at the same folder.
 /// Native only: the web has no folder rules.
@@ -256,15 +316,22 @@ pub fn resolution() -> &'static craft::settings::Resolved {
     static RESOLVED: std::sync::OnceLock<craft::settings::Resolved> = std::sync::OnceLock::new();
     RESOLVED.get_or_init(|| {
         let portable = Portable { markers: PdfCraftSettings::PORTABLE_MARKERS, dir: PdfCraftSettings::PORTABLE_DIR };
-        paths::resolve_named(PdfCraftSettings::APP_ID, PdfCraftSettings::FOLDER_NAME, &portable, &craft::settings::Location::Auto, &Probe::default())
+        let location = match nightly_profile_root() {
+            Some(root) => craft::settings::Location::Dir(root.to_path_buf()),
+            None => craft::settings::Location::Auto,
+        };
+        paths::resolve_named(PdfCraftSettings::APP_ID, PdfCraftSettings::FOLDER_NAME, &portable, &location, &Probe::default())
     })
 }
 
 /// The data folder beside the executable, when a portable marker sits there and the folder can be
-/// written; `None` otherwise, and always on the web.
+/// written; `None` otherwise, and always on the web or in isolated Nightly mode.
 pub fn portable_dir() -> Option<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if is_nightly() {
+            return None;
+        }
         let resolved = resolution();
         if resolved.rule == craft::settings::Rule::Portable { resolved.dir.clone() } else { None }
     }
@@ -275,7 +342,8 @@ pub fn portable_dir() -> Option<PathBuf> {
 }
 
 /// Opens the settings store at the folder [`resolution`] chose (in memory when it chose none),
-/// importing the last release's `app.ron` on first run; on the web, over the browser's storage.
+/// importing the last release's `app.ron` on first run (never in isolated Nightly mode); on the web,
+/// over the browser's storage.
 pub fn open() -> Store {
     #[cfg(not(target_arch = "wasm32"))]
     let options = {
@@ -283,7 +351,7 @@ pub fn open() -> Store {
             Some(dir) => craft::settings::Location::Dir(dir.clone()),
             None => craft::settings::Location::Memory,
         };
-        craft::settings::OpenOptions::new(location).legacy(legacy_files())
+        if is_nightly() { craft::settings::OpenOptions::new(location) } else { craft::settings::OpenOptions::new(location).legacy(legacy_files()) }
     };
     #[cfg(target_arch = "wasm32")]
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))
@@ -298,21 +366,33 @@ pub fn dictionary_dir() -> Option<PathBuf> {
 }
 
 /// The folders the last releases kept `app.ron` in, nearest first.
-fn legacy_folders() -> Vec<PathBuf> {
+#[cfg(not(target_arch = "wasm32"))]
+fn legacy_folders(resolved: &craft::settings::Resolved) -> Vec<PathBuf> {
+    // A portable 0.22 installation kept app.ron alongside its own data. Importing
+    // a desktop profile here would both lose that installation's preferences and
+    // expose unrelated recent documents in a portable copy.
+    if !matches!(resolved.rule, craft::settings::Rule::Platform | craft::settings::Rule::Fallback) {
+        return resolved.dir.iter().cloned().collect();
+    }
+    let mut folders: Vec<_> = resolved.dir.iter().cloned().collect();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        folders.extend(config.map(|c| c.join("pdfcraft")));
+    }
+    folders.extend(eframe::storage_dir("PdfCraft"));
+    folders.extend(eframe::storage_dir("PrintCraft"));
+    folders
+}
+
+/// The old files to import on first run; none on the web, which has no `app.ron`.
+pub fn legacy_files() -> Vec<LegacyFile<PdfCraftSettings>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut folders = Vec::new();
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let config = std::env::var_os("XDG_CONFIG_HOME")
-                .filter(|d| !d.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-            folders.extend(config.map(|c| c.join("pdfcraft")));
-        }
-        folders.extend(eframe::storage_dir("PdfCraft"));
-        folders.extend(eframe::storage_dir("PrintCraft"));
-        folders
+        legacy_files_in(&legacy_folders(resolution()))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -320,9 +400,17 @@ fn legacy_folders() -> Vec<PathBuf> {
     }
 }
 
-/// The old files to import on first run; none on the web, which has no `app.ron`.
-pub fn legacy_files() -> Vec<LegacyFile<PdfCraftSettings>> {
-    legacy_files_in(&legacy_folders())
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn legacy_search_respects_the_selected_profile() {
+    use craft::settings::{Resolved, Rule};
+    let profile = PathBuf::from("PdfCraftData");
+    let resolve = |rule, dir| legacy_folders(&Resolved { dir, rule, warning: None });
+    for rule in [Rule::Portable, Rule::Override, Rule::EnvVar("PDFCRAFT_CONFIG_DIR".into())] {
+        assert_eq!(resolve(rule, Some(profile.clone())), vec![profile.clone()]);
+    }
+    assert!(resolve(Rule::Isolated("PDFCRAFT_CONFIG_DIR".into()), None).is_empty());
+    assert_eq!(resolve(Rule::Platform, Some(profile.clone())).first(), Some(&profile));
 }
 
 /// The `app.ron` of each folder, a PdfCraft entry then a PrintCraft entry, in folder order.
@@ -331,7 +419,10 @@ pub fn legacy_files_in(folders: &[PathBuf]) -> Vec<LegacyFile<PdfCraftSettings>>
         .iter()
         .flat_map(|folder| {
             let path = folder.join("app.ron");
-            [LegacyFile { path: path.clone(), parse: parse_app_ron_pdfcraft }, LegacyFile { path, parse: parse_app_ron_printcraft }]
+            [
+                LegacyFile { paths: vec![path.clone()], parse: parse_app_ron_pdfcraft },
+                LegacyFile { paths: vec![path], parse: parse_app_ron_printcraft },
+            ]
         })
         .collect()
 }
@@ -339,20 +430,35 @@ pub fn legacy_files_in(folders: &[PathBuf]) -> Vec<LegacyFile<PdfCraftSettings>>
 type Parsed = Result<(PdfCraftSettings, Vec<SectionError>), String>;
 
 /// An `app.ron` written by PdfCraft: the JSON string under `pdfcraft`.
-fn parse_app_ron_pdfcraft(bytes: &[u8]) -> Parsed {
-    parse_app_ron(bytes, "pdfcraft")
+fn parse_app_ron_pdfcraft(inputs: &[LegacyInput<'_>]) -> Parsed {
+    parse_app_ron(the_file(inputs)?, "pdfcraft")
 }
 
 /// An `app.ron` written by PrintCraft, PdfCraft's former name: the JSON string under `printcraft`.
-fn parse_app_ron_printcraft(bytes: &[u8]) -> Parsed {
-    parse_app_ron(bytes, "printcraft")
+fn parse_app_ron_printcraft(inputs: &[LegacyInput<'_>]) -> Parsed {
+    parse_app_ron(the_file(inputs)?, "printcraft")
+}
+
+/// The bytes of the one `app.ron` a legacy entry names; a file that could not be read is unusable.
+fn the_file<'a>(inputs: &[LegacyInput<'a>]) -> Result<&'a [u8], String> {
+    match inputs.first() {
+        Some(Ok(Some(bytes))) => Ok(bytes),
+        Some(Err(error)) => Err(error.to_string()),
+        Some(Ok(None)) | None => Err("no app.ron".to_owned()),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_app_ron(bytes: &[u8], key: &str) -> Parsed {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let json = craft::window::restore::legacy::eframe_app_ron_entry(text, key).ok_or_else(|| format!("no `{key}` entry"))?;
-    Ok(import_json(&json))
+    // An eframe file may contain an empty, damaged or older app entry. Returning a
+    // successful all-default profile would suppress the next usable migration source.
+    let parsed = import_json(&json);
+    if let Some(error) = parsed.1.iter().find(|error| error.section.is_empty()) {
+        return Err(error.message.clone());
+    }
+    Ok(parsed)
 }
 
 /// The web has no `app.ron` (its [`legacy_folders`] are none), and the framework's reader of one is native.
@@ -384,7 +490,7 @@ pub fn theme_from_name(name: &str) -> Option<ModeChoice> {
     }
 }
 
-/// A restored colour: an `[r, g, b]` array of finite numbers, each clamped to 0–1 (a hostile file
+/// A restored colour: an `[r, g, b]` array of finite numbers, each clamped to 0â€“1 (a hostile file
 /// must not hand the painter NaN or a huge value).
 pub(crate) fn rgb_triple(v: &Value) -> Option<[f64; 3]> {
     let a = v.as_array()?;
@@ -531,8 +637,11 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             system_title_bar: r.bool("system_title_bar"),
             reload_changed_files: r.bool("reload_changed_files"),
             update_check_at_start: r.bool("update_check_at_start"),
+            last_update_prompt_day: None, // Older releases did not record when the prompt appeared.
             show_secured_notice: r.bool("show_secured_notice"),
+            show_signature_badges: r.bool("show_signature_badges"),
             text_links: r.bool("text_links"),
+            selection_footer_percent: r.typed("selection_footer_percent"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
@@ -570,6 +679,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             comments_forms: r.string("comments_forms"),
             binding: r.string("binding"),
             as_image: r.bool("as_image"),
+            black_only: r.bool("black_only"),
             dpi: r.f64("dpi"),
         }
     };
@@ -581,11 +691,14 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             full_screen_fill: r.bool("full_screen_fill"),
             full_screen_escape_exits: r.bool("full_screen_escape_exits"),
             units: r.typed("units"),
+            show_page_boxes: r.bool("show_page_boxes"),
             always_default_view: r.bool("always_default_view"),
+            show_form_field_reminder: r.bool("show_form_field_reminder"),
             highlight_fields: r.bool("highlight_fields"),
             comments_panel_closed: r.bool("comments_panel_closed"),
             right_panel_closed: r.bool("right_panel_closed"),
             ocr: r.text("ocr"),
+            reduce_quality: r.string("reduce_quality"),
             default_zoom: r.string("default_zoom"),
             language: r.string("language"),
             flatten_fill_sign: r.bool("flatten_fill_sign"),
@@ -593,6 +706,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             fill_text_size: r.f64("fill_text_size"),
             fill_text_color: r.typed("fill_text_color"),
             show_page_edge_shadows: r.bool("show_page_edge_shadows"),
+            show_rulers: r.bool("show_rulers"),
             fill_text_border: r.f64("fill_text_border"),
             fill_text_border_shape: r.string("fill_text_border_shape"),
             fill_text_border_color: r.typed("fill_text_border_color"),
@@ -604,6 +718,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let mut r = Reader::new(&root, View::KEY, &mut errors);
         View {
             reading_colors: r.typed("reading_colors"),
+            custom_reading_colors: r.typed("custom_reading_colors"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),
@@ -625,6 +740,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let signatures = has_slots.then(|| crate::fill_sign::legacy_signatures(&Value::Object(root.clone())));
         let sign_graphic = r.value("sign_graphic").and_then(legacy_sign_graphic);
         Signature {
+            pad_coordinates: Some(true),
             signatures,
             sign_graphic,
             digital_ids: r.list("digital_ids"),
@@ -645,17 +761,19 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let hotbar = Hotbar { tools: hotbar_tools };
 
     let dock = {
-        let r = Reader::new(&root, Dock::KEY, &mut errors);
+        let mut r = Reader::new(&root, Dock::KEY, &mut errors);
         let saved_side = r.text("rail_side").and_then(|t| serde_json::from_str::<String>(&t).ok());
+        let controls_top = r.bool("rail_controls_top");
         match r.text("dock") {
-            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side },
+            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side, rail_controls_top: controls_top },
             // Settings from before the dock keep their panels in `side_panels` or `docking`.
             None => match crate::side_panels::migrate(&Value::Object(root.clone())) {
                 Some(m) => Dock {
                     dock: serde_json::to_string(&m.workspace).ok(),
                     rail_side: serde_json::to_value(m.rail_side).ok().and_then(|v| v.as_str().map(str::to_string)),
+                    rail_controls_top: controls_top,
                 },
-                None => Dock { dock: None, rail_side: saved_side },
+                None => Dock { dock: None, rail_side: saved_side, rail_controls_top: controls_top },
             },
         }
     };

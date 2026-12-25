@@ -1761,7 +1761,7 @@ fn figure_bounds_read_the_marked_content_state_in_constant_steps() {
     let page = deeply_nested_page(&mut doc, 5_000, 5_000);
     // No mark encloses figure 7, so a scan of the stack per operator reads all of it.
     let reads = mark_reads(|| {
-        crate::alt::content_bboxes(&doc, &page, &std::collections::HashSet::from([7]));
+        crate::alt::content_bboxes(&doc, &page, &std::collections::HashSet::from([(None, 7)]));
     });
     assert!(reads <= 4 * 15_000, "{reads} stack reads");
 }
@@ -2417,7 +2417,8 @@ fn a_namespaced_figure_is_listed_and_takes_alternate_text() {
 #[test]
 fn a_figure_in_a_form_xobject_takes_no_page_bounds_from_an_equal_id() {
     // ISO 32000-2 Table 357: a marked-content reference with /Stm names a sequence in that
-    // stream's content. MCID 0 in the form is not MCID 0 on the page, a shape the figure doesn't hold.
+    // stream's content. MCID 0 in the form is not MCID 0 on the page, a shape the figure doesn't
+    // hold: the figure is located where the form draws it.
     let doc = pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".into(),
@@ -2434,13 +2435,14 @@ fn a_figure_in_a_form_xobject_takes_no_page_bounds_from_an_equal_id() {
         "",
     );
     let f = figures(&doc);
-    assert_eq!((f.len(), f.first().and_then(|f| f.bbox)), (1, None));
+    assert_eq!((f.len(), f.first().and_then(|f| f.bbox)), (1, Some([100.0, 100.0, 150.0, 130.0])));
 }
 
 #[test]
 fn a_figure_whose_content_is_on_another_page_takes_no_bounds_from_an_equal_id() {
     // ISO 32000-2 Table 357: a marked-content reference's /Pg names the page its MCID is on. The
-    // figure's page holds an MCID 0 too, a shape the figure doesn't hold.
+    // figure's page holds an MCID 0 too, a shape the figure doesn't hold: the figure is on the
+    // second page, where its content is.
     let doc = pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".into(),
@@ -2457,13 +2459,14 @@ fn a_figure_whose_content_is_on_another_page_takes_no_bounds_from_an_equal_id() 
         "",
     );
     let f = figures(&doc);
-    assert_eq!((f.len(), f.first().and_then(|f| f.bbox)), (1, None));
+    assert_eq!((f.len(), f.first().map(|f| (f.page, f.bbox))), (1, Some((Some(1), Some([100.0, 100.0, 150.0, 130.0])))));
 }
 
 #[test]
 fn a_figure_whose_content_is_in_a_form_xobject_is_not_marked_decorative_on_the_page() {
     // ISO 32000-2 Table 357: the figure's MCID 0 is in the form's content, not the page's. The
-    // page's own MCID 0 is a paragraph, which must stay tagged, and so must the figure.
+    // page's own MCID 0 is a paragraph, which must stay tagged; the figure, an `img` role mapped
+    // through its namespace, becomes an artifact in the form.
     let mut doc = pdf(
         &[
             "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".into(),
@@ -2482,13 +2485,18 @@ fn a_figure_whose_content_is_in_a_form_xobject_is_not_marked_decorative_on_the_p
         "",
     );
     let figure = pdfcraft_cos::ObjRef::new(7, 0);
-    let page = doc.get(pdfcraft_cos::ObjRef::new(3, 0)).as_dict().cloned();
-    let document = doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().cloned();
-    assert_eq!(mark_decorative(&mut doc, figure), Err(AltError::UnsupportedContent));
-    assert_eq!(doc.get(pdfcraft_cos::ObjRef::new(3, 0)).as_dict().cloned(), page, "the page content is unchanged");
-    assert_eq!(doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().cloned(), document, "the figure stays in the tree");
-    // Alternate text, which touches no content, still works.
-    set_alt(&mut doc, figure, Some("A chart")).unwrap();
+    let content = |doc: &Document, num: u32| match &*doc.get(pdfcraft_cos::ObjRef::new(num, 0)) {
+        pdfcraft_cos::Object::Stream(s) => String::from_utf8(s.decoded().unwrap()).unwrap(),
+        _ => panic!("object {num} is a stream"),
+    };
+    let page = content(&doc, 4);
+    mark_decorative(&mut doc, figure).unwrap();
+    assert_eq!(content(&doc, 4), page, "the page content is unchanged");
+    let form = content(&doc, 9);
+    assert!(form.contains("/Artifact BMC") && !form.contains("/MCID 0"), "{form}");
+    let kids = doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().and_then(|d| d.get(b"K").cloned());
+    assert_eq!(kids, Some(pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Ref(pdfcraft_cos::ObjRef::new(10, 0))])), "the paragraph stays");
+    assert!(figures(&doc).is_empty());
 }
 
 #[test]
@@ -2536,16 +2544,25 @@ fn kids_in_an_indirect_array_are_read_like_an_inline_array() {
     let mut doc = build_with("11 0 R", "[10 0 R 7 0 R]");
     mark_tag_artifact(&mut doc, pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
     assert!(figures(&doc).is_empty());
-    // An indirect array holding a form XObject's marked content is refused before anything changes,
-    // by either edit: the page's own MCID 0, the paragraph's, is another sequence.
-    for document_kids in ["[10 0 R 7 0 R]", "9 0 R"] {
+    // An indirect array holding a form XObject's marked content is read too, by either edit: the
+    // form's MCID 0 changes, and the page's own MCID 0, the paragraph's, is another sequence.
+    let page_text = |doc: &Document| match &*doc.get(pdfcraft_cos::ObjRef::new(4, 0)) {
+        pdfcraft_cos::Object::Stream(s) => String::from_utf8(s.decoded().unwrap()).unwrap(),
+        _ => panic!("one content stream"),
+    };
+    for (document_kids, decorative) in [("[10 0 R 7 0 R]", true), ("[10 0 R 7 0 R]", false), ("9 0 R", true)] {
         let mut doc = build_with("12 0 R", document_kids);
-        let page = doc.get(pdfcraft_cos::ObjRef::new(3, 0)).as_dict().cloned();
-        let document = doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().cloned();
-        assert_eq!(mark_decorative(&mut doc, pdfcraft_cos::ObjRef::new(7, 0)), Err(AltError::UnsupportedContent));
-        assert_eq!(mark_tag_artifact(&mut doc, pdfcraft_cos::ObjRef::new(7, 0)), Err(ArtifactError::UnsupportedContent));
-        assert_eq!(doc.get(pdfcraft_cos::ObjRef::new(3, 0)).as_dict().cloned(), page, "the page content is unchanged");
-        assert_eq!(doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().cloned(), document, "the figure stays in the tree");
+        let page = page_text(&doc);
+        if decorative {
+            mark_decorative(&mut doc, pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
+        } else {
+            mark_tag_artifact(&mut doc, pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
+        }
+        assert_eq!(page_text(&doc), page, "the page content is unchanged");
+        let pdfcraft_cos::Object::Stream(form) = &*doc.get(pdfcraft_cos::ObjRef::new(13, 0)) else { panic!("the form") };
+        let form = String::from_utf8(form.decoded().unwrap()).unwrap();
+        assert!(form.contains("/Artifact BMC") && !form.contains("/MCID 0"), "{form}");
+        assert!(figures(&doc).is_empty());
     }
 }
 
@@ -2654,3 +2671,5 @@ fn namespace_role_maps_that_loop_or_lead_nowhere_end_on_a_non_standard_type() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.iter().all(|m| m.contains("not in an LI")), "{found:?}");
 }
+
+mod untagged;

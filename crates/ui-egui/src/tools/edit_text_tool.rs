@@ -76,7 +76,8 @@ impl CanvasTool for EditTextTool<'_> {
         {
             return ToolAction::Done;
         }
-        object_ui::begin_marquee(self.session, pointer.mods);
+        let edit = object_ui::begin_marquee(self.session, pointer.mods);
+        self.queue(edit);
         ToolAction::Claimed
     }
 
