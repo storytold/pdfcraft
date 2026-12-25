@@ -174,7 +174,8 @@ graphics and added items with generation-scoped kind/index references.
 `object_move {doc, page, objects | all, offset, generation?}` moves 1–1000 references atomically in
 displayed points (right/down), preserving source glyph bytes, fonts and vector artwork; `all: true`
 takes every object on the page instead (like ⌘A, it is refused when `object_list` reports
-`graphicsOmitted`, since the omitted graphics would be left out; pass `objects` then).
+`graphicsOmitted`, since the omitted graphics would be left out; pass `objects` then, and on a page with
+inline vector graphics it needs `generation` from `object_list`, else it is refused).
 `object_copy {doc, page, objects | all, cut?, generation?}` copies them with every resource they use and
 `object_paste {doc, page}` pastes them as page content that draws the same, into the same or another
 open document, stepped as the app steps a paste. Explicit `graphic` references require `generation`

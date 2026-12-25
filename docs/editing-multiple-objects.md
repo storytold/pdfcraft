@@ -187,7 +187,10 @@ using the same generation guard:
 `object_list` adds `"graphicsOmitted": true` when the page's vector graphics could not be listed (they
 could not be read, or there are more than the inventory takes); its text and images are still listed.
 `all: true` in `object_move` and `object_copy` is refused for such a page, since the omitted graphics
-would be left out: pass the `objects` from `object_list` instead. `object_paste` of copied graphics
+would be left out: pass the `objects` from `object_list` instead. On a page that has inline vector
+graphics, `all: true` includes them only with the `generation` from `object_list` and is refused
+without it, so an existing script cannot start moving or deleting artwork; list the objects to leave
+the artwork in place. `object_paste` of copied graphics
 onto such a page is refused, as it would add artwork that could not be selected. When `object_paste`
 commits pasted graphics outside the destination page crop that cannot be listed there, it reports
 `placementLost` (the count), separately from `graphicsOmitted`, and sets `selectionLost` when pasted

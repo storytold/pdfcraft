@@ -18071,6 +18071,46 @@ fn selecting_all_objects_is_refused_when_graphics_are_omitted() {
     ok(&mut a, "object_move", json!({"doc":doc,"page":1,"objects":[{"kind":"text","index":text["index"]}],"offset":[5,5]}));
 }
 
+/// An existing `all: true` script must not start moving or deleting inline artwork: on a page that
+/// has graphics it needs the generation from object_list, while a page without graphics is unchanged.
+#[test]
+fn selecting_all_objects_includes_graphics_only_with_the_generation() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-select-all-generation");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 0 0 0 rg 20 200 10 20 re f Q BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("graphics.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"graphics.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert!(before["objects"].as_array().unwrap().iter().any(|o| o["kind"] == "graphic"), "{before}");
+    assert!(matches!(a.call("object_move", &json!({"doc":doc,"page":1,"all":true,"offset":[5,5]})), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true})), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true,"cut":true})), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+
+    let generation = before["generation"].clone();
+    let count = before["count"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "object_copy", json!({"doc":doc,"page":1,"all":true,"generation":generation}))["copied"], count);
+    ok(&mut a, "object_move", json!({"doc":doc,"page":1,"all":true,"generation":generation,"offset":[5,5]}));
+    let moved = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_ne!(moved["objects"], before["objects"], "the graphic moved with the rest");
+    let cut = ok(&mut a, "object_copy", json!({"doc":doc,"page":1,"all":true,"cut":true,"generation":moved["generation"]}));
+    assert_eq!(cut["copied"], count);
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["count"], 0);
+
+    // A page with only text and images keeps accepting all: true without a generation.
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "object_list", json!({"doc":plain,"page":1}));
+    assert!(listed["objects"].as_array().unwrap().iter().all(|o| o["kind"] != "graphic"), "{listed}");
+    ok(&mut a, "object_move", json!({"doc":plain,"page":1,"all":true,"offset":[5,5]}));
+    assert_eq!(ok(&mut a, "object_copy", json!({"doc":plain,"page":1,"all":true}))["copied"], listed["count"]);
+}
+
 #[test]
 fn a_vector_graphic_moves_and_resizes_through_tools() {
     use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};

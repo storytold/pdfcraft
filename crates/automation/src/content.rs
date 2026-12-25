@@ -393,7 +393,9 @@ impl Automation {
     /// The references `objects` names (from object_list), or with `all` every object on `page`,
     /// as ⌘A selects them in Edit a PDF; refused when `generation` is not the document's, and
     /// an explicit graphic reference requires it because a shifted graphic index selects another
-    /// icon.
+    /// icon. `all` includes inline vector graphics only with `generation`: on a page that has
+    /// them it is refused without it, so an existing `all: true` script can't start moving or
+    /// deleting artwork.
     fn object_targets(&self, a: &Args, page: usize) -> Result<Vec<pdfcraft_engine::ObjectTarget>> {
         use pdfcraft_engine::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
         let doc = self.doc(a)?;
@@ -409,6 +411,12 @@ impl Automation {
             if inventory.graphics_omitted {
                 return Err(failed(format!(
                     "page {} has graphics object_list can't list, so all would leave them out; pass objects from object_list instead",
+                    page + 1
+                )));
+            }
+            if !generation_present && inventory.objects.iter().any(|o| o.target.kind == ObjectKind::Graphic) {
+                return Err(bad(format!(
+                    "page {} has inline vector graphics: pass the generation from object_list to include them with all, or list the objects to move instead",
                     page + 1
                 )));
             }
