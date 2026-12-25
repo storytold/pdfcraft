@@ -155,7 +155,11 @@ impl Kept {
             let mut annots =
                 object.as_dict().and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
             for widget in widgets {
-                doc.update_dict(widget, |d| d.set(b"P".to_vec(), Object::Ref(page)))?;
+                doc.update_dict(widget, |d| {
+                    d.set(b"P".to_vec(), Object::Ref(page));
+                    // This widget's old parent belonged to the replaced page tree.
+                    d.remove(b"StructParent");
+                })?;
                 annots.push(Object::Ref(widget));
             }
             doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(annots)))?;
