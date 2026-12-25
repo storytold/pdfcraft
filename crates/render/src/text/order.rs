@@ -40,6 +40,8 @@ pub(super) struct Seg {
 
 #[derive(Default)]
 struct SegExtra {
+    /// The first glyph of any of the segment's runs and the one past the last, for [`Seg::drawn`].
+    drawn: (usize, usize),
     more: Vec<Run>,
     /// The runs of `more` that were attached as superscripts or subscripts, with the scripts attached to them.
     scripts: Vec<Run>,
@@ -119,6 +121,17 @@ impl Seg {
         (self.bbox[1] + self.bbox[3]) / 2.0
     }
 
+    /// The stretch of the content stream the segment was drawn in: its earliest glyph and one past its latest.
+    fn drawn(&self) -> (usize, usize) {
+        self.extra.as_deref().map_or((self.first.start, self.first.end), |e| e.drawn)
+    }
+
+    /// Whether one of `self` and `other` is drawn right after the other, with no glyph between them.
+    fn drawn_next_to(&self, other: &Seg) -> bool {
+        let ((a, b), (c, d)) = (self.drawn(), other.drawn());
+        b == c || d == a
+    }
+
     fn run_count(&self) -> usize {
         1 + self.extra.as_deref().map_or(0, |e| e.more.len())
     }
@@ -179,7 +192,9 @@ impl Seg {
     fn join(&mut self, other: Seg, script: bool) {
         self.extend_box(&other.bbox, other.h);
         self.ink = self.ink.max(other.ink);
+        let ((a, b), (c, d)) = (self.drawn(), other.drawn());
         let extra = self.extra.get_or_insert_with(Default::default);
+        extra.drawn = (a.min(c), b.max(d));
         let first = other.first;
         let (more, scripts) = other.extra.map_or_else(Default::default, |o| (o.more, o.scripts));
         if script {
@@ -1066,23 +1081,28 @@ fn spend(work: &mut usize, units: usize) -> bool {
 }
 
 /// Whether `segs[s]` is the rest of the line of `segs[p]` after a word gap wider than the runs of one line allow
-/// (a justified line, or a `TJ` adjustment or new text matrix drawn out as far): [`same_line`] holds, a line next to
-/// them (no further above or below than a block's line gap) reaches past both ends of the gap and has text over most of
-/// its middle half, and no line next to them shows the gap as a column gutter. A gutter between columns is empty on
-/// every line, and a table's cells leave it empty too, so they keep the reading order of their blocks. So does a column
-/// whose line above ends in the gap, and a wide label that has a gap of its own between the cells.
+/// (a justified line, or a `TJ` adjustment or new text matrix drawn out as far): [`same_line`] holds, one piece is
+/// drawn right after the other, a line next to them (no further above or below than a block's line gap) reaches past
+/// both ends of the gap and has text over most of its middle half, and no line next to them shows the gap as a column
+/// gutter. A gutter between columns is empty on every line, and a table's cells leave it empty too, so they keep the
+/// reading order of their blocks. So does a column whose line above ends in the gap, and a wide label that has a gap of
+/// its own between the cells.
+///
+/// A justified line is usually written in one go. Columns that share a baseline are usually written one after the other,
+/// with the rest of a column drawn between their pieces; that keeps apart the short lines of ragged columns, whose wide
+/// gaps the full rows next to them can cross. Columns written row by row are not told apart this way.
 ///
 /// A full-width line (a centred heading, the last line of an abstract) next to the first or last row of two columns
 /// reaches across their gutter too, so that alone is not evidence of a justified line. What tells them apart is the
 /// other side: the row of the columns on the other side of the pair has text under each piece and nothing in the gap
 /// (see [`gutter_is_shown_empty`]). The justified line's neighbours cross the gap, or end before it with no text
 /// after it that overlaps the line's right piece. A single row of columns under a heading has no such neighbour, and
-/// is joined.
+/// is joined if its pieces are drawn one after the other.
 /// `glyphs` is the list the segments' runs index into; `work` is what is left of the page's [`CROSSING_WORK`].
 pub(super) fn gap_is_crossed(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: usize, work: &mut usize) -> bool {
     let (Some(sp), Some(ss)) = (segs.get(p), segs.get(s)) else { return false };
     let (left, right) = (sp.bbox[2], ss.bbox[0]);
-    if right <= left || !same_line(sp, ss) || *work < segs.len() {
+    if right <= left || !same_line(sp, ss) || !sp.drawn_next_to(ss) || *work < segs.len() {
         return false;
     }
     *work -= segs.len();

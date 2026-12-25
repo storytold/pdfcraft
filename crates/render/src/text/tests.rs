@@ -1980,6 +1980,42 @@ fn a_gutter_on_one_neighbouring_line_still_keeps_the_pieces_apart() {
     assert!(text.lines().all(|l| !(l.contains('a') && l.contains('b'))), "the gutter is joined:\n{text}");
 }
 
+/// Two columns of 6 pt letters at 10 pt, drawn one after the other, with a gutter of 8 pt: narrow enough that two full
+/// rows already read as one line, so those rows cross the gap of any other row. Rows 2 and 5 of the left column are
+/// short, which leaves a gap of 58 pt to the line beside them: they keep their columns apart, as the pieces are not
+/// drawn one after the other (review on #10443).
+#[test]
+fn a_short_row_is_not_joined_to_the_column_beside_it() {
+    let mut v = Vec::new();
+    for (column, x) in [("abcdefgh", 0.0), ("ABCDEFGH", 206.0)] {
+        for (r, c) in column.chars().enumerate() {
+            let top = 10.0 + 14.0 * r as f32;
+            for i in 0..if c == 'c' || c == 'f' { 25 } else { 33 } {
+                let x0 = x + i as f32 * 6.0;
+                v.push(em_box(&c.to_string(), x0, top, x0 + 6.0, top + 10.0));
+            }
+        }
+    }
+    let text = layout(v).plain_text();
+    for (l, r) in [('c', 'C'), ('f', 'F')] {
+        assert!(text.lines().all(|line| !(line.contains(l) && line.contains(r))), "row {l} is joined:\n{text}");
+    }
+}
+
+/// A justified line with its right piece drawn first, as right-to-left text can be, still reads as one line.
+#[test]
+fn a_justified_line_drawn_right_piece_first_keeps_the_line_whole() {
+    let mut v = Vec::new();
+    piece(&mut v, "a", 0.0, 86.0);
+    piece(&mut v, "a", 90.0, 86.0);
+    piece(&mut v, "c", 130.0, 100.0);
+    piece(&mut v, "b", 0.0, 100.0);
+    piece(&mut v, "d", 0.0, 114.0);
+    piece(&mut v, "d", 90.0, 114.0);
+    let text = layout(v).plain_text();
+    assert!(text.lines().any(|l| l.contains('b') && l.contains('c')), "the justified line is split:\n{text}");
+}
+
 #[test]
 fn middle_ink_on_a_neighbouring_row_does_not_veto_a_crossing() {
     use super::order::{CROSSING_WORK, Run, Seg, gap_is_crossed};
