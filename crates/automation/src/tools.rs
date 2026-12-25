@@ -1287,7 +1287,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "page_set_box",
             "Set page boxes / crop",
-            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable.",
+            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable. With box media, the result also lists boxes_outside: each crop, bleed, trim or art box on the changed pages that the new media box does not contain ({page, box, rect_user_space}). They are left as stored; viewers cut them to the media box, or show the crop box when none of one is left inside it. If the new media box could not be checked, boxes_outside_error says why instead (the box is set).",
         )
         .cmd("page.boxes")
         .with(schema(
