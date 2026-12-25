@@ -175,6 +175,7 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
     match (step, picked) {
         (SignStep::Choose, Some(OK)) => {
             d.step = SignStep::SignAs;
+            d.visible_name = None;
             d.error = None;
         }
         (SignStep::Choose, Some(n)) if n == FIRST_EXTRA => {
@@ -454,6 +455,25 @@ fn preview(ui: &mut egui::Ui, name: &str, a: &Appearance, lines: &[String], grap
     });
 }
 
+/// The certificate name remains available in the signature data. Only the printed name is shortened.
+fn visible_name<'a>(ui: &mut egui::Ui, draft: &'a mut Option<String>, full: &'a str) -> &'a str {
+    let mut shorten = draft.is_some();
+    Checkbox::new(Bind::bound(&mut shorten)).label(tl!("Show only part of the certificate name")).show(ui);
+    if !shorten {
+        *draft = None;
+        return full;
+    }
+    let part = draft.get_or_insert_with(|| full.to_owned());
+    Field::new(tl!("Visible name")).show(ui, |ui, _| {
+        TextField::new(tl!("Visible name"), Bind::bound(&mut *part)).show(ui);
+    });
+    caption(tl!("The full name remains in the certificate and signature data.")).show(ui);
+    if part.trim().is_empty() || !full.contains(part.trim()) {
+        caption(tl!("Use a nonempty part of the certificate name.")).show(ui);
+    }
+    part.trim()
+}
+
 /// Sign as: appearance, graphic, permissions, reason, location and the ID's password.
 fn sign_as(
     ui: &mut egui::Ui,
@@ -470,9 +490,12 @@ fn sign_as(
     };
     // The name the saved signature shows, not the picker's label (which may carry the store's
     // Friendly Name beside the subject): the preview must show what signing will stamp.
-    let sign_name = entry.signed_name();
     let in_os_key_store = entry.path.starts_with("keychain:") || entry.path.starts_with("windows:");
     if d.rect.is_some() || d.field.is_some() {
+        let mut sign_name = entry.signed_name();
+        if d.appearance.name {
+            sign_name = visible_name(ui, &mut d.visible_name, sign_name);
+        }
         let graphic = graphic_of(saved, &d.graphic);
         let (labels, in_english) = appearance_labels(crate::i18n::current());
         let lines = detail_lines(&d.appearance, &labels, sign_name, &d.reason, &d.location, date);

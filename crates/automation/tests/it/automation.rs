@@ -10073,6 +10073,8 @@ fn signing_with_translated_labels_through_tools() {
         (json!({ "labels": { "date": "x".repeat(201) } }), "too long", "longer than 200"),
         (json!({ "appearance": { "reason": "yes" } }), "not true or false", "appearance.reason must be true or false"),
         (json!({ "appearance": { "logo": true } }), "an unknown item", "unknown appearance item"),
+        (json!({ "visible_name": "Someone else" }), "a different name", "part of the certificate name"),
+        (json!({ "visible_name": "Ada", "appearance": { "name": false } }), "a hidden name", "Name enabled"),
         (json!({ "rect": null, "labels": { "date": "Datum: " } }), "labels for an invisible signature", "needs a visible signature"),
         (json!({ "rect": null, "appearance": { "reason": true } }), "an appearance for an invisible one", "needs a visible signature"),
     ] {
@@ -10103,8 +10105,9 @@ fn signing_with_translated_labels_through_tools() {
     let stamped = signature_appearances(&dir.join("mixed.pdf"));
     assert!(stamped.contains("(Reason:") && stamped.contains("(Datum:") && !stamped.contains("Berlin"), "{stamped}");
     let doc = open(&mut a);
-    ok(&mut a, "sign_document", args(doc, json!({ "appearance": { "reason": true, "labels": false } }), "bare.pdf"));
+    ok(&mut a, "sign_document", args(doc, json!({ "visible_name": "Ada", "appearance": { "reason": true, "labels": false } }), "bare.pdf"));
     let stamped = signature_appearances(&dir.join("bare.pdf"));
+    assert!(stamped.contains("(Ada)") && !stamped.contains("Lovelace"), "{stamped}");
     assert!(stamped.contains("(Genehmigt)") && !stamped.contains("Reason") && !stamped.contains("Date"), "{stamped}");
 }
 
