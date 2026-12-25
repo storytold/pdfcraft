@@ -56,6 +56,11 @@ fn texts(s: &Session, id: DocId, page: usize) -> Vec<String> {
     s.get(id).unwrap().text_blocks(page).into_iter().map(|b| b.text).collect()
 }
 
+/// The find bar's matches of `q` on page 0, each where it is drawn.
+fn found(text: &pdfcraft_render::PageText, q: &Replace) -> Found {
+    BTreeMap::from([(0, text.find_opts(&q.find, q.case_sensitive, q.whole_words).iter().map(|m| match_ends(text, m)).collect())])
+}
+
 /// The page text as the find bar reads it (the text layer's glyphs).
 fn page_text(s: &Session, id: DocId, page: usize) -> pdfcraft_render::PageText {
     let doc = s.get(id).unwrap();
@@ -246,13 +251,13 @@ fn case_insensitive_replace_all_takes_a_match_across_a_hyphenated_row_end() {
     assert_eq!(texts(&s, id, 0), ["An EXAMPLE and an Example to end"]);
     let text = page_text(&s, id, 0);
     let whole = query("example", "sample");
-    let found = BTreeMap::from([(0, text.find_opts(&whole.find, false, false).len())]);
-    assert_eq!(found[&0], 2);
+    let found = found(&text, &whole);
+    assert_eq!(found[&0].len(), 2);
     let none = s.get(id).unwrap().plan_replace(&[0], &whole, Which::All, Some(&found)).unwrap();
     assert_eq!((none.replaced, none.skipped_total(), none.edit.is_none()), (0, 2, true));
     let q = query("exam- ple", "sample");
-    let found = BTreeMap::from([(0, text.find_opts(&q.find, false, false).len())]);
-    assert_eq!(found[&0], 2);
+    let found = super::tests::found(&text, &q);
+    assert_eq!(found[&0].len(), 2);
     let plan = s.get(id).unwrap().plan_replace(&[0], &q, Which::All, Some(&found)).unwrap();
     assert_eq!((plan.replaced, plan.skipped_total()), (2, 0));
     s.apply(id, plan.edit.unwrap()).unwrap();
@@ -272,7 +277,7 @@ fn invisible_text_over_a_scan_is_skipped() {
 #[test]
 fn matches_the_paragraphs_dont_hold_are_counted_as_not_editable() {
     let (s, id) = open(pdf("BT /F1 12 Tf 72 700 Td (one cat) Tj ET"));
-    let found = BTreeMap::from([(0, 3)]);
+    let found = BTreeMap::from([(0, vec![None; 3])]);
     let plan = s.get(id).unwrap().plan_replace(&[0], &query("cat", "dog"), Which::All, Some(&found)).unwrap();
     assert_eq!(plan.replaced, 1);
     assert_eq!(plan.skipped, BTreeMap::from([(Skip::NotEditable, 2)]));
@@ -338,4 +343,36 @@ fn first_does_not_skip_a_match_no_paragraph_holds_for_a_later_one() {
 fn nothing_to_find_is_refused() {
     let (s, id) = open(crate::tests::fixture(1));
     assert!(matches!(s.get(id).unwrap().plan_replace(&[0], &query("  ", "x"), Which::All, None), Err(EditError::Invalid(_))));
+}
+
+/// A table's header cell above the cell under it: the find bar reads down the column ("Indice" then "A") while the
+/// paragraphs run along the rows, so their own order never joins the two. The match is still counted as spanning two
+/// paragraphs, not as text outside any editable paragraph, and the header line's match is replaced (#9508).
+#[test]
+fn a_match_from_a_table_header_into_the_cell_below_counts_as_spanning_paragraphs() {
+    let cell = |x: u32, y: u32, t: &str| format!("BT /F1 10 Tf {x} {y} Td ({t}) Tj ET ");
+    let mut content = cell(72, 780, "PAQ-26-0457 Indice A");
+    for (x, y, t) in [(72, 700, "Rev"), (172, 700, "Indice"), (272, 700, "Date"), (72, 680, "1"), (172, 680, "A"), (272, 680, "2026")] {
+        content.push_str(&cell(x, y, t));
+    }
+    let (s, id) = open(pdf(&content));
+    assert_eq!(texts(&s, id, 0), ["PAQ-26-0457 Indice A", "Rev", "Indice", "Date", "1", "A", "2026"], "the paragraphs, row by row");
+    let q = query("Indice A", "Indice B");
+    let found = found(&page_text(&s, id, 0), &q);
+    assert_eq!(found[&0].len(), 2, "the find bar joins the header cell and the cell below it");
+    let plan = s.get(id).unwrap().plan_replace(&[0], &q, Which::All, Some(&found)).unwrap();
+    assert_eq!(plan.replaced, 1);
+    assert_eq!(plan.skipped, BTreeMap::from([(Skip::SpansParagraphs, 1)]));
+}
+
+/// A match the find bar has where no paragraph is (its glyphs drawn outside every paragraph's box) is still not
+/// editable text, and so is one whose place isn't known.
+#[test]
+fn a_match_outside_every_paragraph_is_still_not_editable() {
+    let (s, id) = open(pdf("BT /F1 12 Tf 72 700 Td (one cat) Tj ET"));
+    let elsewhere = Some([[400.0, 50.0], [420.0, 50.0]]);
+    let found = BTreeMap::from([(0, vec![None, elsewhere, None])]);
+    let plan = s.get(id).unwrap().plan_replace(&[0], &query("cat", "dog"), Which::All, Some(&found)).unwrap();
+    assert_eq!(plan.replaced, 1);
+    assert_eq!(plan.skipped, BTreeMap::from([(Skip::NotEditable, 2)]));
 }

@@ -249,6 +249,16 @@ if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine fil
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
 Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
+# No custom action runs PowerShell: Defender blocks hidden PowerShell that P/Invokes shell32 as
+# malicious (it did for #1080's SHChangeNotify action), and the user sees a security alert.
+$actionView = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')
+try {
+  [void] $actionView.Execute()
+  while ($record = $actionView.Fetch()) {
+    if ($record.StringData(2) -like '*powershell*') { throw "custom action runs PowerShell: $($record.StringData(1))" }
+  }
+} finally { [void] $actionView.Close() }
+
 # "Combine files in PdfCraft" (#585): in the PDF menu's component, so the one switch covers both
 # verbs. Each selected file starts `pdfcraft --combine "<file>"` (Document), and the running
 # PdfCraft collects them into its Combine files tab.
@@ -322,6 +332,28 @@ foreach ($model in @('text-detection.onnx', 'text-recognition.onnx')) {
 }
 $rm = Read-Row 'SELECT `Dialog` FROM `Dialog` WHERE `Dialog` = ''MsiRMFilesInUse''' 1
 Assert-Equal $rm[0] 'MsiRMFilesInUse' 'Files-in-use dialog'
+# "Combine files in PdfCraft" (#585) on PDFs and on the image menu's pictures. Each verb sits in
+# its menu's own component, so it follows INSTALLPDFCONTEXTMENU / INSTALLIMAGECONTEXTMENU, is kept or
+# left out with that menu on update and is removed on uninstall. One process per selected file
+# (Document), each handing its file to the first: --combine "%1". The order in which those processes
+# reach the first instance is not defined, so Explorer's selection order is not guaranteed in the list.
+$combineVerbs = @(,@('pdf', 'PdfcraftPdfContextMenu'))
+foreach ($ext in @('png', 'jpg', 'jpeg', 'tif', 'tiff', 'gif', 'bmp', 'jp2', 'j2k', 'jpx')) { $combineVerbs += ,@($ext, 'PdfcraftImageContextMenu') }
+foreach ($pair in $combineVerbs) {
+  $ext = $pair[0]
+  $component = $pair[1]
+  $key = 'Software\Classes\SystemFileAssociations\.' + $ext + '\shell\PdfCraft.Combine'
+  $menu = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` IS NULL') 3
+  Assert-Equal $menu[0] 'Combine files in PdfCraft' "$ext Combine label"
+  Assert-Equal $menu[1] $component "$ext Combine component"
+  Assert-Equal $menu[2] '-1' "$ext Combine context-sensitive root"
+  $selection = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + ''' AND `Name` = ''MultiSelectModel''') 2
+  Assert-Equal $selection[0] 'Document' "$ext Combine selection"
+  Assert-Equal $selection[1] $component "$ext Combine selection component"
+  $command = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $key + '\command''') 2
+  Assert-Equal $command[0] '"[#PdfcraftExe]" --combine "%1"' "$ext Combine command"
+  Assert-Equal $command[1] $component "$ext Combine command component"
+}
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Database)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($Installer)
-Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF (Edit, Combine files) and image context menus (on for a first install, kept on update only while present; checkboxes for the first two), install folder (welcome row and browse dialog), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'
+Write-Output 'ok MSI: dual-scope guards, publisher, persistent progress text, Start Menu shortcut, optional desktop shortcut and PDF (Edit, Combine files) and image context menus with Combine files (on for a first install, kept on update only while present; checkboxes for the first two), install folder (welcome row and browse dialog), icon/key path, full-UI success/cancel/error and Finish controls, files-in-use dialog, OCR models'
