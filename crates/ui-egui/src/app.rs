@@ -550,6 +550,7 @@ impl PdfCraftApp {
             page_scale_doc: None,
             page_scale_shared: None,
             export_draft: Default::default(),
+            pending_export: None,
             export_folders: Default::default(),
             export_status: None,
             signature: None,

@@ -12,7 +12,7 @@ use craft::host::{PickRequest, WriteIntent};
 use craft::pages::PageRange;
 use craft::pages::ui::range::{PageRangeChoices, PageRangeOptions};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
@@ -126,8 +126,73 @@ fn fields_of(d: &ExportDraft) -> DialogFields {
     fields
 }
 
-/// Opens the Export dialog for `kind` over the active document.
+enum ExportRequest {
+    Pages(ExportKind),
+    Office(pdfcraft_engine::compare::OfficeFormat),
+}
+
+pub(crate) struct PendingExport {
+    prompt: DialogId,
+    doc: crate::DocId,
+    generation: u64,
+    request: ExportRequest,
+}
+
+impl PdfCraftApp {
+    pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
+        self.request_export(ctx, ExportRequest::Office(format));
+    }
+
+    fn request_export(&mut self, ctx: &egui::Context, request: ExportRequest) {
+        let Some((_, id)) = self.active_ids() else { return };
+        let Some(doc) = self.session.get(id) else { return };
+        let count = doc.info.pages.len();
+        if count <= 100 {
+            self.open_export(ctx, request);
+            return;
+        }
+        let generation = doc.edit_generation();
+        let message = crate::i18n::fmt(tl!("This document has {n} pages. Exporting it may take a long time."), &[("n", &count.to_string())]);
+        let prompt = StandardPrompt::custom(message)
+            .title(tl!("Export a large document?"))
+            .button(PromptChoice::Proceed, tl!("Continue"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .default_choice(PromptChoice::Cancel)
+            .tag(id)
+            .instance("large-export");
+        let prompt = self.dialogs.open(prompt);
+        self.pending_export = Some(PendingExport { prompt, doc: id, generation, request });
+    }
+
+    fn open_export(&mut self, ctx: &egui::Context, request: ExportRequest) {
+        match request {
+            ExportRequest::Pages(kind) => open_pages(self, ctx, kind),
+            ExportRequest::Office(format) => self.pick_office_export(ctx, format),
+        }
+    }
+
+    fn confirm_export(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.pending_export else { return };
+        let Some(answer) = self.dialogs.take_by_id::<StandardPrompt>(pending.prompt) else { return };
+        let Some(pending) = self.pending_export.take() else { return };
+        if !matches!(answer, DialogResult::Ok(a) if a.choice == PromptChoice::Proceed) {
+            return;
+        }
+        let current = self.active_ids().and_then(|(_, id)| self.session.get(id));
+        if current.is_some_and(|doc| doc.id == pending.doc && doc.edit_generation() == pending.generation) {
+            self.open_export(ctx, pending.request);
+        } else {
+            self.notify_tr("The document changed. Start the export again.");
+        }
+    }
+}
+
 pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind) {
+    app.request_export(ctx, ExportRequest::Pages(kind));
+}
+
+/// Opens the Export dialog for `kind` over the active document.
+fn open_pages(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind) {
     let (count, current) = match app.active_ids() {
         Some((i, id)) => (app.session.get(id).map_or(0, |d| d.info.pages.len()), app.views[i].current()),
         None => (0, 0),
@@ -168,6 +233,7 @@ pub(crate) fn open_kind(app: &PdfCraftApp) -> Option<ExportKind> {
 
 /// Takes what the Export dialogs answered this pass: OK stores the values and starts the export.
 pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
+    app.confirm_export(ctx);
     for kind in ExportKind::ALL {
         let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(kind.key())) else { continue };
         let f = &result.fields;

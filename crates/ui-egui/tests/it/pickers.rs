@@ -447,6 +447,31 @@ fn type_text_box(r: &mut Rig, page: usize) {
     r.state_mut().views[0].session.content.draft = Some(draft);
 }
 
+#[test]
+fn large_exports_ask_before_opening_a_picker_or_starting_work() {
+    let mut h = harness(&[101]);
+    for command in ["export.image", "export.all_images", "export.text", "export.html", "export.rtf", "export.pptx", "export.docx"] {
+        assert!(h.execute(command));
+        h.steps(2);
+        h.get_by_label_contains("101 pages");
+        assert!(h.files.requests().is_empty(), "{command}");
+        press(&mut h, "Cancel");
+        assert!(h.files.requests().is_empty(), "{command}");
+    }
+    assert!(h.execute("export.text"));
+    h.steps(2);
+    press(&mut h, "Continue");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Export to Text");
+    press(&mut h, "Export");
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    assert!(h.files.file(std::path::Path::new("/out/doc0.txt")).is_some());
+
+    let mut small = harness(&[100]);
+    assert!(small.execute("export.text"));
+    small.steps(2);
+    small.get_by_role_and_label(egui::accesskit::Role::Dialog, "Export to Text");
+}
+
 /// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
 /// can delete the pages it took, so there the text would be gone from both documents.
 #[test]
