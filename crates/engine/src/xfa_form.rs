@@ -149,12 +149,12 @@ impl XfaDataLosses {
     }
 
     /// The losses when the fields of `before` were flattened, which left `after` and drew the
-    /// widgets `drawn`: a field that went without being drawn (it was on no page or of no size, or
+    /// widgets `drawn` ([`pdfcraft_edit::Flattened::widgets`]): a field that went without being drawn (it was on no page or of no size, or
     /// its appearance drew nothing) holds its value no more, and neither does one drawn without it.
     pub(crate) fn of_flattened(
         before: &pdfcraft_cos::Document,
         after: &pdfcraft_cos::Document,
-        drawn: &std::collections::HashSet<pdfcraft_cos::ObjRef>,
+        drawn: &std::collections::HashMap<pdfcraft_cos::ObjRef, bool>,
     ) -> Self {
         let stay: std::collections::HashSet<pdfcraft_cos::ObjRef> = pdfcraft_forms::fields(after).into_iter().map(|f| f.obj).collect();
         let shown = |f: &pdfcraft_forms::Field| {
@@ -163,18 +163,16 @@ impl XfaDataLosses {
                 // Empty or off, its place on the page looks as it did, drawn or not; an image
                 // field's picture is on the page itself. That takes a place.
                 None => w.page.is_some() && w.rect[2] - w.rect[0] > 1e-9 && w.rect[3] - w.rect[1] > 1e-9,
-                Some(on) => {
-                    drawn.contains(&w.obj)
-                        && match f.kind {
-                            // Of its widgets, one drawn on. Buttons of a group can share the name
-                            // of their on state, so it is the state drawn that tells.
-                            K::CheckBox => w.state.as_deref() != Some("Off"),
-                            K::Radio => w.state.as_ref().or(w.on_state.as_ref()).is_none_or(|s| s == on),
-                            // Drawn as asterisks.
-                            K::Text => !f.has(pdfcraft_forms::flags::PASSWORD),
-                            _ => true,
-                        }
-                }
+                Some(on) => drawn.get(&w.obj).is_some_and(|by_state| match f.kind {
+                    // Of its widgets, one drawn on, or one that looks the same on and off.
+                    K::CheckBox => !by_state || w.state.as_deref() != Some("Off"),
+                    // The button that is on. Others of the group can share the name of its on
+                    // state, so it is their own state that tells.
+                    K::Radio => w.state.as_ref().or(w.on_state.as_ref()).is_none_or(|s| s == on),
+                    // Drawn as asterisks.
+                    K::Text => !f.has(pdfcraft_forms::flags::PASSWORD),
+                    _ => true,
+                }),
             })
         };
         let kept = pdfcraft_forms::fields(before).into_iter().filter(|f| stay.contains(&f.obj) || shown(f)).collect();

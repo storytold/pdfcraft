@@ -43,14 +43,20 @@ fn nums(doc: &Document, o: Option<&Object>) -> Option<Vec<f64>> {
 
 /// The appearance stream to draw for an annotation, if it has one.
 fn appearance(doc: &Document, d: &Dict) -> Option<ObjRef> {
+    chosen_appearance(doc, d).map(|(stream, _)| stream)
+}
+
+/// [`appearance`], and whether the annotation's state (`/AS`) chose it. A check box can also have
+/// one stream for on and off alike.
+fn chosen_appearance(doc: &Document, d: &Dict) -> Option<(ObjRef, bool)> {
     let ap = doc.resolve(d.get(b"AP")?);
     let n = ap.as_dict()?.get(b"N")?.clone();
     match &n {
-        Object::Ref(r) if matches!(&*doc.get(*r), Object::Stream(_)) => Some(*r),
+        Object::Ref(r) if matches!(&*doc.get(*r), Object::Stream(_)) => Some((*r, false)),
         _ => {
             let states = doc.resolve(&n);
             let state = d.name(b"AS")?;
-            states.as_dict()?.get(state)?.as_ref().filter(|r| matches!(&*doc.get(*r), Object::Stream(_)))
+            states.as_dict()?.get(state)?.as_ref().filter(|r| matches!(&*doc.get(*r), Object::Stream(_))).map(|r| (r, true))
         }
     }
 }
@@ -324,8 +330,9 @@ pub fn flatten_drawn(doc: &mut Document, pages: &[usize], comments: bool, fields
 pub struct Flattened {
     /// How many annotations, widgets included.
     pub drawn: usize,
-    /// The form fields' widgets among them, but for those of no size: they don't show.
-    pub widgets: HashSet<ObjRef>,
+    /// The form fields' widgets among them, but for those of no size: they don't show. Each with
+    /// whether its state (`/AS`) chose what was drawn; else it looks the same in every state.
+    pub widgets: HashMap<ObjRef, bool>,
 }
 
 /// Bake Fill & Sign text, marks and signatures into `pages` and remove those annotations.
@@ -517,7 +524,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<Flatt
             }
             let rect = nums(doc, d.get(b"Rect")).filter(|r| r.len() == 4).map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
             let mut drew = false;
-            if let (Some(ap), Some(rect)) = (appearance(doc, d), rect) {
+            if let (Some((ap, by_state)), Some(rect)) = (chosen_appearance(doc, d), rect) {
                 let form = doc.get(ap).as_dict().cloned().unwrap_or_default();
                 if let Some(m) = placement(doc, &form, rect) {
                     let m = if flags & NO_ROTATE != 0 { upright(m, rotation, rect) } else { m };
@@ -543,7 +550,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<Flatt
                         && shows
                         && let Some(r) = entry.as_ref()
                     {
-                        out.widgets.insert(r);
+                        out.widgets.insert(r, by_state);
                     }
                     drew = true;
                 }

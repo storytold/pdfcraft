@@ -508,6 +508,16 @@ fn field_value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Option<Vec<Stri
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone())
 }
 
+/// How many pages the front document has, and each field with its value and where its widgets are.
+type PagesAndFields = (usize, Vec<(String, Vec<String>, Vec<(Option<usize>, [f64; 4])>)>);
+
+fn pages_and_fields(h: &Harness<'static, PdfCraftApp>) -> PagesAndFields {
+    let s = h.state();
+    let d = s.session.get(s.views[0].id).unwrap();
+    let fields = d.form.iter().map(|f| (f.name.clone(), f.value.clone(), f.widgets.iter().map(|w| (w.page, w.rect)).collect()));
+    (d.info.pages.len(), fields.collect())
+}
+
 /// Prepare a form ▸ Convert to a static form (#10983) keeps the pages and the fields with their
 /// values and takes the XFA out, as one undo step; it is offered for static XFA forms and laid-out
 /// dynamic ones only.
@@ -516,9 +526,12 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
     let name = "form1[0].page1[0].name[0]";
     let mut h = open(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"));
     assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static));
+    let before = pages_and_fields(&h);
+    assert_eq!((before.0, before.1.len()), (1, 2));
     assert!(h.execute("form.xfa_to_static"));
     h.run_steps(2);
     assert_eq!(xfa(&h), None, "the XFA is gone");
+    assert_eq!(pages_and_fields(&h), before, "the page and the fields on it stay");
     assert_eq!(field_value(&h, name), Some(vec!["Ada".to_string()]), "the field and its value stay");
     {
         let s = h.state();
@@ -548,12 +561,12 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
     // A laid-out dynamic form keeps the pages and fields its layout made.
     let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(2)));
     assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
-    let fields = h.state().session.get(h.state().views[0].id).unwrap().form.len();
-    assert!(fields > 0);
+    let before = pages_and_fields(&h);
+    assert!(before.0 > 1 && !before.1.is_empty(), "{before:?}");
     assert!(h.execute("form.xfa_to_static"));
     h.run_steps(2);
     assert_eq!(xfa(&h), None);
-    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().form.len(), fields);
+    assert_eq!(pages_and_fields(&h), before);
     assert!(!said(&h).contains("Converted to a static form."), "its layout binds every value: nothing to say: {:?}", shown_notices(&h));
 
     // An ordinary form, a dynamic form with nothing laid out and an XFA form without fields don't

@@ -11106,6 +11106,30 @@ fn flattening_an_xfa_form_reports_a_selection_drawn_off() {
     }
 }
 
+/// A check box with one appearance for on and off alike shows its mark whatever its state says, so
+/// flattening keeps its value.
+#[test]
+fn flattening_an_xfa_form_keeps_a_check_box_of_one_look() {
+    let look = "/V /Off /AS /Off /MK << /BC [0 0 0] >> /AP << /N << /1 10 0 R /Off 10 0 R >> >>";
+    for (what, to, notes) in [
+        ("one look", "/V /1 /AS /Off /PCItems [(1) (0)] /AP << /N 10 0 R >>", 0),
+        ("a look for each state", "/V /1 /AS /Off /PCItems [(1) (0)] /AP << /N << /1 10 0 R /Off 10 0 R >> >>", 1),
+    ] {
+        let file = pdfcraft_xfa::fixtures::static_shell("<form1><page1><agree>1</agree></page1></form1>");
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(look));
+        let file = Arc::new(file.replacen(look, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>());
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("static.pdf", None, file, None).expect("opens");
+        let agree = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("agree[0]")).unwrap();
+        assert_eq!((&agree.value[..], agree.widgets[0].state.as_deref()), (&["1".to_string()][..], Some("Off")), "{what}");
+        s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!((d.info.xfa, d.form.len()), (None, 0), "{what}");
+        assert_eq!(d.xfa_lost.iter().filter(|n| n.contains("XFA data")).count(), notes, "{what}: {:?}", d.xfa_lost);
+    }
+}
+
 /// A form with fields can ask to be laid out in its configuration alone. When that fails it has
 /// only the pages it was saved with: opening calls it dynamic, and converting it is refused.
 #[test]
