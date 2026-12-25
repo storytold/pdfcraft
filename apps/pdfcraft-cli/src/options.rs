@@ -77,12 +77,11 @@ pub(crate) fn validate_options(command: &str, args: &[String], specs: &[OptionSp
             let Some(spec) = specs.iter().find(|spec| spec.name == arg) else {
                 return Err(format!("{command}: unknown option --{name}").into());
             };
-            // A file's name is not another option, which also closes the gap the walk left for
-            // those: an unknown option in that value position was skipped along with it. Other
-            // values, missing or malformed, are left to the command, which reports them in its
-            // own terms (`text` and `extract` explain what a page value must be).
             i += if spec.takes_value {
                 let value = args.get(i + 1).map(String::as_str);
+                if value.is_none() {
+                    return Err(needs_value(command, spec.name, value).into());
+                }
                 if !can_be_path_value(spec.name, value) {
                     return Err(needs_value(command, spec.name, value).into());
                 }
@@ -150,8 +149,12 @@ pub(crate) const UI_OPTIONS: &[OptionSpec] = &[
 ];
 
 #[cfg(feature = "mcp")]
-pub(crate) const MCP_OPTIONS: &[OptionSpec] =
-    &[OptionSpec { name: "--root", takes_value: true }, OptionSpec { name: "--compact", takes_value: false }];
+pub(crate) const MCP_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--root", takes_value: true },
+    OptionSpec { name: "--compact", takes_value: false },
+    OptionSpec { name: "--headless", takes_value: false },
+    OptionSpec { name: "--when-closed", takes_value: true },
+];
 
 /// The arguments that are not options or their values. Which tokens are values is the spec's
 /// answer: skipping the one after every option made `check-one --edit file.pdf` report "missing

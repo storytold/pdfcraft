@@ -3,7 +3,7 @@ use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use craft::behavior::geometry::{BoxAllow, BoxPart, BoxRules, BoxState, CropBox, CropGuide, ScaleRule, TransformMode};
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2};
 use craft::behavior::{CanvasView, CursorIcon, EditEvent, HitShape, IconId, PointerButton};
-use craft::draw::ui::transform::{RotateZone, TransformBox};
+use craft::draw::ui::transform::{BoxLook, RotateZone, TransformBox};
 use craft::imaging::ui::transform_preview::{PreviewMap, PreviewPixels, PreviewTextures, TransformPreview};
 use craft::pages::ui::{PageBody, PageRevision, PlacedPage};
 use craft::ui::buttons::Button;
@@ -298,7 +298,7 @@ fn box_controls(
         .rules(rules)
         .reference_point(false)
         .rotate_zone(RotateZone::Knob)
-        .round_handles(true)
+        .look(BoxLook::Document)
         // The arrow keys nudge through the tool (`EditTextTool::key`).
         .session_arrows(false)
         .show_at(ui, body.rect);
@@ -610,14 +610,18 @@ fn picture_change(
 }
 
 /// The parts of the pictures of `page`, in paint order so the topmost wins a press: a picture's
-/// visible shape, and for the selected one its whole frame, a hole in it included. None while
-/// the picture is cropped, whose crop overlay holds the page.
+/// visible shape where it shows, and for the selected one its whole frame, a hole in it included.
+/// None while the picture is cropped, whose crop overlay holds the page.
+///
+/// A picture with transparency is picked only where it shows: with the pointer at `pointer` over
+/// one of its see-through parts, it has no part this pass, so the press goes to what lies below.
 pub(crate) fn picture_parts(
     session: &PageSession,
     doc: &pdfcraft_engine::Document,
     page: usize,
     placed: &PlacedPage,
     geo: PageGeometry<'_>,
+    pointer: Option<Pos2>,
 ) -> Vec<PagePart> {
     let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     let selection = session.image_selection.as_ref().filter(|s| s.page == page);
@@ -628,7 +632,7 @@ pub(crate) fn picture_parts(
     doc.page_images(page)
         .iter()
         .enumerate()
-        .map(|(index, image)| {
+        .filter_map(|(index, image)| {
             let quad = picture_quad(&xf, &doc.info, page, image);
             let visible = image.visible_rect.map(|r| xf.user_rect(&doc.info, page, r.map(|v| v as f32)).intersect(placed.rect));
             let (shape, icon) = if selected == Some(index) {
@@ -636,7 +640,13 @@ pub(crate) fn picture_parts(
             } else {
                 (visible.map_or_else(|| HitShape::Polygon(quad.to_vec()), HitShape::Rect), CursorIcon::PointingHand)
             };
-            PagePart::new(Owner::Picture { index }, page, shape, PageLayer::Picture).cursor(icon)
+            // Through a picture's transparent parts, the one below is picked (the selected one keeps its frame).
+            let see_through = selected != Some(index)
+                && pointer.is_some_and(|at| {
+                    let (x, y) = screen_to_user(&xf, &doc.info, page, at);
+                    shape.hit(at) && !doc.image_shows_at(image, [x, y])
+                });
+            (!see_through).then(|| PagePart::new(Owner::Picture { index }, page, shape, PageLayer::Picture).cursor(icon))
         })
         .collect()
 }
@@ -696,6 +706,8 @@ pub enum ImageAction {
     Paste(usize, Option<[f64; 2]>),
     DrawFreehand,
     AddComment(usize, usize),
+    /// Open the Properties panel.
+    Properties,
 }
 
 /// A right-click on `page` that went to its picture `index` (on it or a grip of it) selects it for
@@ -798,6 +810,13 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
             }
         }
     });
+    let _ = Menu::submenu_row(ui, tl!("Opacity"), |ui, _| {
+        for (alpha, label) in [(1.0, tl!("100% (opaque)")), (0.75, tl!("75%")), (0.5, tl!("50%")), (0.25, tl!("25%"))] {
+            if item(ui, true, label) {
+                session.pending_edit = edit(E::Opacity(alpha));
+            }
+        }
+    });
     // Grouped Form artwork: draw its content in place, so its text and pictures edit one by
     // one (#2964, #3005).
     if img.is_form && item(ui, true, tl!("Ungroup")) {
@@ -829,10 +848,14 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         session.image_selection = None;
         session.pending_edit = edit(E::Delete);
     }
+    let _ = Divider::horizontal().show(ui);
+    if item(ui, true, tl!("Properties…")) {
+        action = Some(ImageAction::Properties);
+    }
     action
 }
 
-fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
+pub(crate) fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
     horizontal ^ (rotation % 180 == 90)
 }
 

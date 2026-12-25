@@ -10,12 +10,169 @@ const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 /// The quality applies only to images the caller left on JPEG; zip and retain keep their encoding.
 const TARGET_LADDER: [(f64, u8); 5] = [(110.0, 45), (96.0, 35), (72.0, 28), (54.0, 20), (36.0, 12)];
 
+/// What `doc_optimize`'s `target_bytes` attempts kept: the copy, its report, how many
+/// optimizations ran, and the [`TARGET_LADDER`] step the copy came from (0: the caller's settings).
+pub(crate) struct Climbed<R> {
+    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) report: R,
+    pub(crate) attempts: usize,
+    pub(crate) step: usize,
+}
+
+/// Stronger image settings than `settings`, one [`TARGET_LADDER`] step per attempt, until the copy
+/// fits `target`. `first` is the copy made with `settings`, already checked; `run` optimizes the
+/// open document with a step's settings, so a failed attempt changes nothing, and the number of
+/// attempts is fixed. The smallest copy is kept if none fits. A smaller copy replaces the best one
+/// only if `reopens` accepts it; one that does not ends the attempts and the best copy so far,
+/// which did reopen, is kept.
+pub(crate) fn climb<R>(
+    target: usize,
+    settings: &pdfcraft_engine::optimize::Settings,
+    first: (Arc<Vec<u8>>, R),
+    mut run: impl FnMut(&pdfcraft_engine::optimize::Settings) -> Result<(Arc<Vec<u8>>, R)>,
+    mut reopens: impl FnMut(&Arc<Vec<u8>>) -> bool,
+) -> Result<Climbed<R>> {
+    use pdfcraft_engine::optimize::Compression;
+    let (bytes, report) = first;
+    let mut best = Climbed { bytes, report, attempts: 1, step: 0 };
+    // Settings already optimized with; a rung that changes nothing is not run again.
+    let mut tried = vec![settings.clone()];
+    for (k, &(ppi, quality)) in TARGET_LADDER.iter().enumerate() {
+        if best.bytes.len() <= target {
+            break;
+        }
+        let mut s = settings.clone();
+        for img in [&mut s.color, &mut s.gray] {
+            img.downsample = true;
+            img.target_ppi = img.target_ppi.min(ppi);
+            img.above_ppi = img.above_ppi.min(ppi * 1.5).max(img.target_ppi);
+            // Only a caller who chose JPEG gets a lower quality; zip and retain stay as asked.
+            if let Compression::Jpeg(q) = img.compression {
+                img.compression = Compression::Jpeg(q.min(quality));
+            }
+        }
+        if tried.contains(&s) {
+            continue;
+        }
+        let (bytes, report) = run(&s)?;
+        tried.push(s);
+        best.attempts += 1;
+        if bytes.len() < best.bytes.len() {
+            if !reopens(&bytes) {
+                break;
+            }
+            (best.bytes, best.report, best.step) = (bytes, report, k + 1);
+        }
+    }
+    Ok(best)
+}
+
 /// Bookmarks in one page of the bookmark list, by default and at most.
 const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// The ids `doc_header_footers` gives one document's headers and footers, for
+/// `doc_header_footer`'s `update` (#5785).
+///
+/// A mark is known by its recorded settings (marks with equal ones count as one, and Update finds
+/// the one to change by them), so the id names the mark with those settings wherever it moves and
+/// however the list around it changes. But equal settings alone don't make the same mark: one
+/// removed and then added again with the same settings is a new one. So each mark gets a serial
+/// when it is first seen, never given before, which it keeps only while it stays: every tool call
+/// ends by forgetting the serials of the marks it removed or changed
+/// ([`Automation::forget_removed_header_footers`]). An id taken before then names no mark, and
+/// a stale selection is refused rather than applied to another mark.
+pub(crate) struct HeaderFooterIds {
+    /// The working file the serials were last checked against: a call that leaves it as it was
+    /// removed no mark.
+    seen: Arc<Vec<u8>>,
+    /// The serial of each mark the document has, by [`settings_digest`].
+    serials: std::collections::HashMap<u64, u64>,
+}
+
+/// The key ids are hashed with: afresh each run, like doc handles, so an id tells nothing about
+/// text a document doesn't allow copying.
+fn id_hasher() -> std::hash::DefaultHasher {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    KEY.get_or_init(Default::default).build_hasher()
+}
+
+/// The `id` of the mark with settings digest `digest` and serial `serial` ([`HeaderFooterIds`]).
+fn header_footer_id(digest: u64, serial: u64) -> String {
+    use std::hash::Hasher;
+    let mut h = id_hasher();
+    h.write_u64(digest);
+    h.write_u64(serial);
+    format!("{:016x}", h.finish())
+}
+
+/// Settings equal as compared, and only those, digest alike.
+fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // Every field, so a new one can't be left out.
+    let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink } = settings;
+    let mut h = id_hasher();
+    text.hash(&mut h);
+    h.write_u8(match font {
+        pdfcraft_engine::FontFamily::Helvetica => 0,
+        pdfcraft_engine::FontFamily::Times => 1,
+        pdfcraft_engine::FontFamily::Courier => 2,
+    });
+    // -0.0 equals 0.0 as a setting, so both hash as 0.0. (Listed settings are finite.)
+    for v in std::iter::once(font_size).chain(color).chain(margins) {
+        h.write_u64(if *v == 0.0 { 0 } else { v.to_bits() });
+    }
+    underline.hash(&mut h);
+    start_number.hash(&mut h);
+    shrink.hash(&mut h);
+    h.finish()
+}
+
 impl Automation {
+    /// The headers and footers of `id` (as `Document::header_footers` lists them) with their ids,
+    /// giving a new serial to each one not seen before and forgetting those of the ones gone.
+    fn header_footers_with_ids(&mut self, id: DocId) -> Result<Vec<(pdfcraft_engine::HeaderFooterMark, String)>> {
+        let doc = self.session.get(id).ok_or_else(|| failed("no such document"))?;
+        let marks = doc.header_footers();
+        let ids = self.header_footer_ids.entry(id).or_insert_with(|| HeaderFooterIds { seen: doc.bytes.clone(), serials: Default::default() });
+        ids.seen = doc.bytes.clone();
+        let digests: Vec<u64> = marks.iter().map(|m| settings_digest(&m.settings)).collect();
+        ids.serials.retain(|d, _| digests.contains(d));
+        let last = &mut self.last_header_footer;
+        Ok(marks
+            .into_iter()
+            .zip(digests)
+            .map(|(m, d)| {
+                let serial = *ids.serials.entry(d).or_insert_with(|| {
+                    *last += 1;
+                    *last
+                });
+                (m, header_footer_id(d, serial))
+            })
+            .collect())
+    }
+
+    /// After every tool call: forget the ids of the headers and footers the call removed or
+    /// changed, in each document ids were given for, so none passes to one added later
+    /// ([`HeaderFooterIds`]). A document whose working file the call left as it was is skipped.
+    pub(crate) fn forget_removed_header_footers(&mut self) {
+        let docs: Vec<DocId> = self.header_footer_ids.keys().copied().collect();
+        for id in docs {
+            let changed = match self.session.get(id) {
+                None => {
+                    self.header_footer_ids.remove(&id);
+                    continue;
+                }
+                Some(doc) => !Arc::ptr_eq(&doc.bytes, &self.header_footer_ids[&id].seen),
+            };
+            if changed {
+                let _ = self.header_footers_with_ids(id);
+            }
+        }
+    }
+
     // ---- documents ---------------------------------------------------------------------------
 
     /// One page of a document's bookmarks: `offset` (from 0) and `limit` (1 to `MAX_BOOKMARK_PAGE`).
@@ -118,7 +275,7 @@ impl Automation {
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
         let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
-        let mut value = summary(doc);
+        let mut value = self.with_save_in_place(doc, summary(doc));
         if let Some(destination) = destination {
             let (applied, destination, warning) = crate::links::destination_report(doc, destination);
             value["destination_applied"] = json!(applied);
@@ -130,6 +287,19 @@ impl Automation {
             value["warnings"] = json!(errors);
         }
         Ok(value)
+    }
+
+    /// Add to a document's summary whether `doc_save` without a path may write it back where it
+    /// came from (#8286). That save is held to --root and the automation write root, so a file
+    /// opened from the read root alone is editable but can only be saved as a copy.
+    pub(crate) fn with_save_in_place(&self, doc: &Document, mut value: Value) -> Value {
+        let refused = match &doc.path {
+            None => Some("the document has never been saved: pass a path".to_owned()),
+            Some(own) => self.resolve(own, true).err().map(|e| e.to_string()),
+        };
+        value["save_in_place"] = json!(refused.is_none());
+        value["save_in_place_refused"] = json!(refused);
+        value
     }
 
     pub(crate) fn doc_close(&mut self, a: &Args) -> Result<Value> {
@@ -178,7 +348,10 @@ impl Automation {
         let bytes = if full { self.session.save_full_bytes(id) } else { self.session.save_bytes(id) }.map_err(failed)?;
         // A save that adds or removes encryption, or must not keep the old revision (Sanitize,
         // redaction), is rewritten in full even when an incremental save was asked for.
-        let incremental = !full && bytes.starts_with(&self.doc(a)?.saved_bytes());
+        // Incremental means the bytes written start with the document's file as it was opened
+        // or last saved (#1329): not the copy opening rebuilt in memory, which a repaired file's
+        // first save writes in full. The destination is not read again to compare.
+        let incremental = !full && bytes.starts_with(&self.doc(a)?.file_bytes());
         // A file that can't be replaced in place (read-only, extended attributes it can't keep, a
         // folder that refuses the new file) stays as it was, and so does the unsaved edit: say how
         // to keep the work, as 0.22.0 did before the writer moved into the framework.
@@ -346,7 +519,7 @@ impl Automation {
     }
 
     pub(crate) fn doc_optimize(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::optimize::{Compatibility, Compression, ImageSettings, MonoCompression, Preset};
+        use pdfcraft_engine::optimize::{Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, Preset};
         const MONO_KEYS: [&str; 4] = ["downsample", "ppi", "above_ppi", "compression"];
         let id = self.doc(a)?.id;
         let before = self.doc(a)?.bytes.len();
@@ -417,6 +590,10 @@ impl Automation {
                 };
             }
         }
+        if let Some(p) = a.opt_str("flate_predictor")? {
+            settings.flate_predictor =
+                FlatePredictor::from_name(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown flate_predictor {p:?} (off, png, auto)")))?;
+        }
         for (key, flag) in [
             ("merge_fragments", &mut settings.merge_fragments),
             ("discard_thumbnails", &mut settings.discard_thumbnails),
@@ -449,45 +626,32 @@ impl Automation {
                 })
                 .collect::<Result<_>>()?,
         };
+        // Discarding is Remove Hidden Information on the copy: the same permission as the edit.
+        // Only the permission is tested here; signed and read-only documents are left to the
+        // optimizer, which names their own causes.
+        if !discard.is_empty() && self.doc(a)?.permissions().is_some_and(|p| !p.modify()) {
+            return Err(failed(pdfcraft_engine::EditError::NotPermitted("changes to the document")));
+        }
         let target = match a.opt_int("target_bytes")? {
             None => None,
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
             Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
         };
-        let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
-        let mut attempts = 1;
-        let mut step_used = 0;
-        // Settings already optimized with; a rung that changes nothing is not run again.
-        let mut tried = vec![settings.clone()];
-        if let Some(t) = target {
-            // Stronger image settings, one rung per attempt, until the copy fits. Every attempt
-            // starts from the open document, so a failed one changes nothing; the number of
-            // attempts is fixed. The smallest copy is kept if none fits.
-            for (k, &(ppi, quality)) in TARGET_LADDER.iter().enumerate() {
-                if bytes.len() <= t {
-                    break;
-                }
-                let mut s = settings.clone();
-                for img in [&mut s.color, &mut s.gray] {
-                    img.downsample = true;
-                    img.target_ppi = img.target_ppi.min(ppi);
-                    img.above_ppi = img.above_ppi.min(ppi * 1.5).max(img.target_ppi);
-                    // Only a caller who chose JPEG gets a lower quality; zip and retain stay as asked.
-                    if let Compression::Jpeg(q) = img.compression {
-                        img.compression = Compression::Jpeg(q.min(quality));
-                    }
-                }
-                if tried.contains(&s) {
-                    continue;
-                }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
-                tried.push(s);
-                attempts += 1;
-                if b2.len() < bytes.len() {
-                    (bytes, r, step_used) = (b2, r2, k + 1);
-                }
-            }
-        }
+        // The copy made with the caller's settings is written unless a smaller one replaces it,
+        // so it is checked now: one that does not reopen ends the request, nothing written.
+        let (first, first_report, check) = self.session.optimized_candidate(id, &settings, &discard).map_err(failed)?;
+        check.check(&first, pdfcraft_engine::CopyOf::Optimize).map_err(failed)?;
+        let Climbed { bytes, report: r, attempts, step: step_used } = match target {
+            None => Climbed { bytes: first, report: first_report, attempts: 1, step: 0 },
+            Some(t) => climb(
+                t,
+                &settings,
+                (first, first_report),
+                |s| self.session.optimized_candidate(id, s, &discard).map(|(b, r, _)| (b, r)).map_err(failed),
+                // Every attempt optimizes the same document, so one check fits them all.
+                |b| check.check(b, pdfcraft_engine::CopyOf::Optimize).is_ok(),
+            )?,
+        };
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
@@ -533,6 +697,7 @@ impl Automation {
             "images_refused": o.images_refused,
             "image_bytes_before": o.image_bytes_before,
             "image_bytes_after": o.image_bytes_after,
+            "images_predicted": o.images_predicted,
             "thumbnails": o.thumbnails,
             "alternate_images": o.alternate_images,
             "search_indexes": o.search_indexes,
@@ -603,6 +768,33 @@ impl Automation {
         Ok(out)
     }
 
+    /// The headers and footers with recorded settings, each with the `id` `doc_header_footer`'s
+    /// `update` names it by. Their text is copied out only where the document allows copying, as
+    /// with `doc_to_copy`.
+    pub(crate) fn header_footers(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let marks = self.header_footers_with_ids(id)?;
+        let copying = self.doc(a)?.check_copying().is_ok();
+        let found: Vec<Value> = marks
+            .iter()
+            .map(|(m, id)| {
+                let mut out = json!({ "id": id, "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
+                if copying {
+                    let boxes = ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
+                    let text: serde_json::Map<String, Value> =
+                        boxes.iter().zip(&m.settings.text).filter(|(_, t)| !t.is_empty()).map(|(k, t)| ((*k).to_string(), json!(t))).collect();
+                    out["text"] = Value::Object(text);
+                }
+                out
+            })
+            .collect();
+        let mut out = json!({ "header_footers": found });
+        if !copying {
+            out["text_withheld"] = json!("the document does not allow copying its text");
+        }
+        Ok(out)
+    }
+
     /// Pages whose own backdrop hides a background (see `pdfcraft_edit::backdrop`).
     pub(crate) fn backdrops(&mut self, a: &Args) -> Result<Value> {
         let n = self.doc(a)?.info.pages.len();
@@ -628,9 +820,28 @@ impl Automation {
     pub(crate) fn marks(&mut self, tool: &str, a: &Args) -> Result<Value> {
         use pdfcraft_engine::{Background, HeaderFooter, MarkKind, Watermark};
         let n = self.doc(a)?.info.pages.len();
-        let pages = match a.opt_ints("pages")? {
-            Some(_) => self.pages(a, "pages")?,
-            None => (0..n).collect(),
+        // The header and footer `update` names, as `doc_header_footers` lists it.
+        let updating = match a.opt_str("update")? {
+            Some(_) if tool != "doc_header_footer" => return Err(ToolError::InvalidArgs("update is only for doc_header_footer".into())),
+            Some(_) if a.opt_bool("replace")?.is_some() => return Err(ToolError::InvalidArgs("give update or replace, not both".into())),
+            Some(id) => {
+                // By id, never by place in the list: a selection made before the list changed
+                // still reaches its own header and footer, or none (#5785).
+                let doc = self.doc(a)?.id;
+                let mark = self.header_footers_with_ids(doc)?.into_iter().find(|(_, i)| i == id).map(|(m, _)| m);
+                Some(mark.ok_or_else(|| {
+                    ToolError::InvalidArgs(format!(
+                        "no header and footer has the id {id:?}: it was changed or removed since doc_header_footers listed it, so list them again"
+                    ))
+                })?)
+            }
+            None => None,
+        };
+        let updated = updating.is_some();
+        let pages = match (a.opt_ints("pages")?, &updating) {
+            (Some(_), _) => self.pages(a, "pages")?,
+            (None, Some(mark)) => mark.pages.clone(),
+            (None, None) => (0..n).collect(),
         };
         let color =
             |key: &str, default: [f64; 3]| -> Result<[f64; 3]> { Ok(a.opt_str(key)?.map(comments::parse_color).transpose()?.unwrap_or(default)) };
@@ -661,7 +872,10 @@ impl Automation {
                     hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
                 }
                 hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
-                Edit::AddHeaderFooter { pages, settings: hf, replace }
+                match updating {
+                    Some(mark) => Edit::UpdateHeaderFooter { old: mark.settings, pages, settings: hf },
+                    None => Edit::AddHeaderFooter { pages, settings: hf, replace },
+                }
             }
             "doc_watermark" => {
                 let d = Watermark::default();
@@ -733,6 +947,7 @@ impl Automation {
             }
             _ => {
                 let kind = match a.str("kind")? {
+                    "bates" => return self.apply(a, Edit::RemoveBates),
                     "header_footer" => MarkKind::HeaderFooter,
                     "watermark" => MarkKind::Watermark,
                     "background" => MarkKind::Background,
@@ -742,9 +957,17 @@ impl Automation {
                 Edit::RemoveMarks { kind }
             }
         };
-        self.apply(a, edit)
+        let mut out = self.apply(a, edit)?;
+        // An update gives the header and footer it changed a new id (its settings changed): hand
+        // back the list as it now is.
+        if updated {
+            out["header_footers"] = self.header_footers(a)?["header_footers"].take();
+        }
+        Ok(out)
     }
 
+    /// The export tools (`doc_export_text`, `doc_export_all_images`, `doc_export_images`): write
+    /// the document's text, its images, or page renders under the root.
     pub(crate) fn export(&mut self, tool: &str, a: &Args) -> Result<Value> {
         let doc = self.doc_to_copy(a)?;
         let pages = match a.opt_ints("pages")? {
@@ -766,7 +989,7 @@ impl Automation {
             let out = pdfcraft_engine::export::extract_images(&doc.export_source(), &pages, min).map_err(failed)?;
             let mut files = Vec::new();
             for (k, img) in out.images.iter().enumerate() {
-                let path = child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len()));
+                let path = child(&folder, &pdfcraft_engine::export::image_file_name(&stem, img, k + 1, doc.info.pages.len(), out.images.len()));
                 write_atomic(&path, &img.data)?;
                 files.push(json!({ "path": path.to_string_lossy(), "page": img.page + 1, "width": img.width, "height": img.height }));
             }

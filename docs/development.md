@@ -3,6 +3,52 @@
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page
 collects what the desktop app reads from its environment and where it writes its diagnostics.
 
+## Development profile
+
+Ordinary `cargo build`, `cargo run` and `cargo test` compile PdfCraft's own crates at
+`opt-level = 0`, so they build faster, and dependencies at `opt-level = 2`. The release profile is
+separate and unaffected.
+
+The cost is run time: page rendering, layout and text editing are in PdfCraft's own crates, so a
+debug build of the desktop app and the tests run slower than at `opt-level = 1`. To use the app, or
+to judge its speed, run `cargo run --release -p pdfcraft`. To build all of PdfCraft's crates at
+`opt-level = 1` without editing `Cargo.toml`, set `CARGO_PROFILE_DEV_OPT_LEVEL=1`.
+
+Four crates stay at `opt-level = 1`, each through its own `[profile.dev.package.<crate>]` entry:
+
+| Crate | Why |
+|---|---|
+| `pdfcraft-js` | Scripts run on threads with a fixed stack, which unoptimised code overflows |
+| `pdfcraft-organize` | Its deep-recursion import tests run on a 512 KiB stack, which unoptimised code overflows |
+| `pdfcraft-fonts` | Two hostile-input tests of `pdfcraft-edit` exceed their 30 s limit without it |
+| `pdfcraft-edit` | One of those two tests can still exceed the limit with `pdfcraft-fonts` alone; a borderline case |
+
+The last two were measured in December 2026 on a shared Linux machine (Xeon Gold 6152, 11 build jobs,
+11 test threads, Rust 1.100) with `cargo test -p pdfcraft-fonts -p pdfcraft-edit`. Each of three rounds
+built every arm with dependencies already compiled and PdfCraft's crates cleaned. Times are medians:
+
+| Crates at `opt-level = 1` | Test build, wall | Test build, CPU | Test run, wall | Rounds that passed |
+|---|---|---|---|---|
+| Neither | 46 s | 124 s | 47 s | 0 of 3 |
+| `pdfcraft-fonts` | 43 s | 191 s | 35 s | 2 of 3 |
+| Both | 88 s | 421 s | 40 s | 3 of 3 |
+
+The tests that failed are `form_xobjects_that_fan_out_stop_at_the_visit_budget` and
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so`. The machine was busy with other work, which
+moves the wall times, so the two tests were also run with all the arms started together, six times:
+without the `pdfcraft-fonts` entry the first took 3.9 to 4.9 times the CPU time, and without the
+`pdfcraft-edit` entry 1.2 to 1.35 times. The second test is close to its limit even with both
+entries: under that load it failed five of the six runs.
+
+To repeat the comparison, override an entry on the command line; `0` is the level without it:
+
+```sh
+cargo clean --workspace
+cargo test -p pdfcraft-fonts -p pdfcraft-edit --no-fail-fast \
+  --config 'profile.dev.package.pdfcraft-fonts.opt-level=0' \
+  --config 'profile.dev.package.pdfcraft-edit.opt-level=0'
+```
+
 ## Low-disk Cargo profile
 
 When local build storage is constrained, select the opt-in `low-disk` profile explicitly:
@@ -144,6 +190,19 @@ the app logs the failure and continues using the original preferences folder.
 The existing PrintCraft-to-PdfCraft migration runs first. macOS, Windows and portable
 copies retain their current preferences locations.
 
+Preferences ▸ Documents and view ▸ **Show form field reminder** controls the ordinary
+"This document contains … interactive form fields" notice. Closing that notice turns the
+preference off for all open and future documents, including after a restart. Turn the checkbox
+back on to restore it immediately. Older settings default to showing the reminder; malformed
+values are ignored. This does not change field highlighting or hide security, repair, signature
+or XFA notices, and it does not modify the PDF.
+Secured forms retain their combined form/security notice and field-highlighting controls with
+either reminder preference. Closing that security notice dismisses it only for the current view.
+
+The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|off`; the same
+option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
+reports the persistent choice even with no document open.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -159,6 +218,8 @@ copies retain their current preferences locations.
 | `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
 | `PDFCRAFT_TITLEBAR` | Linux: `app` draws PdfCraft's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, PdfCraft draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where PdfCraft draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
 | `PDFCRAFT_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
+| `PDFCRAFT_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `PdfCraftBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |
+| `PDFCRAFT_BUILD_DATE` | Build time: the UTC build date (`YYYY-MM-DD`), read by the app crates (`option_env!`) and shown as `built <date>` in About ▸ Copy version info. It also goes into the Linux and FreeBSD package metadata (`@DATE@` in `packaging/linux/package.sh` and `packaging/freebsd/package.sh`), and nightlies require it to match the version (`packaging/nightly-common.sh`, `packaging/windows/nightly.ps1`). Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows). The release Flatpak (`packaging/linux/flatpak-bundle.sh`, `flatpak-oci.sh`) repackages the `package.sh` tarball, so it carries both values. The from-source manifest (`packaging/linux/flatpak/ai.storyteller.pdfcraft.yml`) is an exception: it sets neither variable (its metainfo date comes from its own `date -u`), so a Flatpak built from it shows no commit or date in About |
 | `CRAFT_FONTS_DIR` | Build time: a [craft-fonts](https://github.com/storytold/craft-fonts) checkout to embed (Japanese fonts) |
 | `CRAFT_I18N_DIR` | Build time: a [craft-i18n](https://github.com/storytold/craft-i18n) checkout, at the commit in `craft-i18n.rev`, whose catalogs the build embeds. Unset, the build is English only; `CRAFT_I18N_REQUIRED=1` makes that an error (see [localization](localization.md)) |
 | `PDFCRAFT_SYSTEM_FONTS` | `0` disables installed-font fallback for both interface text and non-embedded CJK page text in the desktop viewer, Combine thumbnails and accessibility figure previews (`cargo xtask screenshots` sets it). Document fallback is display-only: exports, printing, OCR and automation retain the bundled-font path. |
