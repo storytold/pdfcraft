@@ -1154,6 +1154,9 @@ impl PdfCraftApp {
     /// A view marked `settle_quietly` (the user chose a field tool this frame) applies the same way, but a refusal is
     /// said once and dropped: no draft, hold or scrolling.
     fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, bool, bool) {
+        if let Some(why) = self.views.get_mut(i).and_then(|v| v.session.content.notice.take()) {
+            self.notify(why);
+        }
         let reopen = !self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.session.forms.settle_quietly));
         // The commit's field scripts can add or delete pages and comments, so an edit addressed by index or position
         // (a deleted comment, a page edit) was built against the document as it stood: it goes first and the scroll
