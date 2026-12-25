@@ -546,7 +546,32 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
+    // Limit expansion per span, so even many short declarations cannot produce
+    // an arbitrarily large paragraph. A count is local to the span, never inherited.
+    const MAX_TABS: usize = 64;
+    fn tab_count(span: XmlNode, clipped: &mut bool) -> usize {
+        if span.tag_name().name() != "span" {
+            return 0;
+        }
+        let count = span
+            .attribute("style")
+            .unwrap_or("")
+            .split(';')
+            .filter_map(|decl| {
+                let (key, value) = decl.split_once(':')?;
+                let value = value.trim();
+                if !key.trim().eq_ignore_ascii_case("xfa-tab-count") || value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                Some(value.parse::<usize>().unwrap_or(usize::MAX))
+            })
+            .next_back()
+            .unwrap_or(0);
+        *clipped |= count > MAX_TABS;
+        count.min(MAX_TABS)
+    }
+
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -580,7 +605,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, clipped: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -617,7 +642,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, clipped, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -642,25 +667,26 @@ fn parse_rich(body: XmlNode) -> RichText {
                         _ => {}
                     }
                     let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
+                    let tabs = if embed.is_none() { tab_count(c, clipped) } else { 0 };
+                    if embed.is_some() || tabs > 0 {
                         push_run(
                             out,
                             explicit,
                             Run {
-                                text: String::new(),
+                                text: "\t".repeat(tabs),
                                 bold: st.bold,
                                 italic: st.italic,
                                 underline: st.underline,
                                 size: st.size,
                                 h_scale: st.h_scale,
-                                embed: Some(e),
+                                embed,
                                 link: st.link.clone(),
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, clipped, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, clipped, depth + 1),
             }
         }
     }
@@ -675,7 +701,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut clipped = false;
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut clipped, 0);
+    if clipped {
+        warnings.push(format!("a rich-text span requested more than {MAX_TABS} tabs, so only the first {MAX_TABS} were kept"));
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
@@ -701,7 +731,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, warnings));
                 }
                 return Value::Text(text_of(c));
             }
