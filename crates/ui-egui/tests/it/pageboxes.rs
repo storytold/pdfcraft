@@ -542,6 +542,6 @@ fn a_media_box_that_leaves_boxes_outside_says_which() {
 
 #[test]
 fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
-    let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]").unwrap_or_default();
-    assert!(!notice.contains("CropBox") && !notice.contains("TrimBox"), "no box is outside, so there is nothing to say");
+    let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");
+    assert_eq!(notice, None, "no box is outside, so there is nothing to say");
 }

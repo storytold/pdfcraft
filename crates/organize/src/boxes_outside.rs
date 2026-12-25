@@ -1,6 +1,8 @@
 //! Page boxes that reach past their page's media box (ISO 32000-2 §14.11.2.1). They are reported,
 //! never repaired: a reader cuts each one to the media box (a box with no area left in it gives way
 //! to the crop box), and a changed media box leaves the other boxes exactly as stored.
+//!
+//! Adapted from pdfcer (MIT, same author) at commit e9f12989.
 
 use pdfcraft_cos::{Document, Object};
 
