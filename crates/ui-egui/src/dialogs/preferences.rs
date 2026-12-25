@@ -8,7 +8,7 @@ use craft::theme::selection::MotionChoice;
 use craft::theme::variant::Tone;
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
-use craft::ui::contract::{Bind, Entry, SaveKey, Show as _};
+use craft::ui::contract::{Bind, Entry, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::{
@@ -51,14 +51,14 @@ struct AgentsPart {
     /// The settings as the page edits them, under [`crate::agents::PAGE`].
     draft: craft::ui::patterns::preferences::SettingsDraft,
     /// The settings last saved.
-    saved: craft::automation::agents::AgentSettings,
+    saved: crate::agents::AgentPrefs,
     status: craft::automation::agents::AgentLinkStatus,
     mcp_flag: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AgentsPart {
-    fn new((saved, status, mcp_flag): (craft::automation::agents::AgentSettings, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
+    fn new((saved, status, mcp_flag): (crate::agents::AgentPrefs, craft::automation::agents::AgentLinkStatus, bool)) -> Self {
         let mut part = Self { draft: Default::default(), saved, status, mcp_flag };
         part.reset();
         part
@@ -66,12 +66,20 @@ impl AgentsPart {
 
     /// The draft back to the settings last saved.
     fn reset(&mut self) {
-        self.draft.set(crate::agents::PAGE, &self.saved);
+        self.draft.set(crate::agents::PAGE, &crate::agents::prefs_json(&self.saved));
+    }
+
+    /// The draft key of PdfCraft's own consent.
+    fn connect_key() -> String {
+        format!("{}.{}", crate::agents::PAGE, crate::agents::CONNECT_AGENTS)
     }
 
     /// The settings the draft holds.
-    fn edited(&self) -> craft::automation::agents::AgentSettings {
-        self.draft.get(crate::agents::PAGE).unwrap_or_else(|| self.saved.clone())
+    fn edited(&self) -> crate::agents::AgentPrefs {
+        match self.draft.get::<serde_json::Value>(crate::agents::PAGE) {
+            Some(serde_json::Value::Object(saved)) => crate::agents::AgentPrefs::from_json(&saved),
+            _ => self.saved.clone(),
+        }
     }
 
     /// Follows the settings and the link as the window has them now.
@@ -85,19 +93,116 @@ impl AgentsPart {
         self.mcp_flag = mcp_flag;
     }
 
-    /// The page: with the suite's `AI-MCP` flag, the framework's Agents page over the draft (the
-    /// ArtCraft Launcher's switch decides; the page has none of its own); without it, a line that
-    /// says so, as PdfCraft had no agent settings before the switch. Returns whether the draft changed.
+    /// The page: the framework's Agents page over the draft. With the suite's `AI-MCP` flag the
+    /// ArtCraft Launcher's switch decides and the page has none of its own; without it, *Let AI
+    /// agents use this window* is PdfCraft's own consent
+    /// ([`crate::agents::AgentPrefs::connect_agents`], off by default, as in PhotoCraft) above
+    /// Allow Agent Control and Control Port, then the agent folders and the closed-app choice
+    /// ([`Self::folder_rows`]). A tick an agent's input or a `--control` run sends is
+    /// ignored: only the person grants agents consent. Returns whether the draft changed.
     fn show(&mut self, ui: &mut Ui) -> bool {
+        use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _};
+        let mut changed = false;
         if !self.mcp_flag {
-            craft::ui::display::Text::new(tl!(
-                "Agents use PdfCraft without a window. The ArtCraft Launcher's Settings › AI agents switch lets them into the open window once the suite's AI-MCP flag is on."
-            ))
-            .shade(craft::ui::display::Shade::Muted)
-            .show(ui);
-            return false;
+            let key = Self::connect_key();
+            let on = self.edited().connect_agents;
+            let mut next = None;
+            let label = tl!("Let AI agents use this window");
+            craft::ui::form::Field::new(label).id_salt("connect-agents").layout(FieldLayout::After).show(ui, |ui, _| {
+                next = craft::ui::choice::Checkbox::new(Bind::given(on)).show(ui).events.landed().cloned();
+            });
+            let remote = crate::agent_scope::confined() || self.status.launch_flags;
+            if let Some(next) = next.filter(|next| *next != on && !remote) {
+                self.draft.set(&key, &next);
+                changed = true;
+            }
+            let hint = tl!("Agents reach the open window through pdfcraft-cli mcp, on the Control Port (0: any free port).");
+            craft::ui::display::Text::new(hint).shade(craft::ui::display::Shade::Muted).show(ui);
         }
-        craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status).mcp_flag(true).show(ui).changed
+        let page = craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status);
+        changed |= page.mcp_flag(self.mcp_flag).show(ui).changed;
+        if !self.mcp_flag {
+            changed |= self.folder_rows(ui);
+        }
+        changed
+    }
+
+    /// The agent folders and the closed-app choice, which the framework's page shows only with the
+    /// suite's `AI-MCP` flag: without it PdfCraft's own consent lets agents into the window, and
+    /// they use the same folders. Returns whether the draft changed.
+    fn folder_rows(&mut self, ui: &mut Ui) -> bool {
+        use craft::control::agents::WhenAppClosed;
+        use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let words = env.words::<craft::automation::ui::agents::AgentsWords>();
+        let app = env.view().host().map_or("", |host| host.app().name);
+        let key = |name: &str| format!("{}.{name}", crate::agents::PAGE);
+        let mut changed = false;
+        for (name, label) in [("readRoot", &words.read_root), ("writeRoot", &words.write_root)] {
+            let folder_key = key(name);
+            let request = craft::host::PickRequest::folder("agents");
+            let out = craft::ui::patterns::preferences::PathSetting::new(label.clone(), &folder_key, &mut self.draft, request)
+                .placeholder(words.none.clone())
+                .show(ui);
+            changed |= out.changed;
+        }
+        let closed_key = key("whenAppClosed");
+        let current =
+            self.draft.get::<String>(&closed_key).and_then(|name| WhenAppClosed::parse(&name)).unwrap_or(self.saved.settings.when_app_closed);
+        let choices: Vec<Entry<WhenAppClosed>> = WhenAppClosed::ALL
+            .into_iter()
+            .map(|choice| {
+                let label: Label = match choice {
+                    WhenAppClosed::Launch => words.launch.fill(&[("app", app)]).into(),
+                    WhenAppClosed::Headless => words.headless.clone(),
+                    WhenAppClosed::Error => words.ask.fill(&[("app", app)]).into(),
+                };
+                Entry::new(choice, label)
+            })
+            .collect();
+        let label: Label = words.when_closed.fill(&[("app", app)]).into();
+        let mut picked = None;
+        craft::ui::form::Field::new(label.clone()).id_salt("closed").show(ui, |ui, _| {
+            picked =
+                craft::ui::pickers::Select::new(label.clone(), Bind::given(current), &choices).id_salt("closed").show(ui).events.landed().copied();
+        });
+        if let Some(picked) = picked.filter(|picked| *picked != current) {
+            self.draft.set(&closed_key, &picked.name());
+            changed = true;
+        }
+        changed
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod agents_tests {
+    use egui_kittest::kittest::Queryable as _;
+
+    use super::*;
+
+    /// Clicks *Let AI agents use this window* on a fresh page, with an agent's folders in force
+    /// (its request or input) or not, and returns whether the draft took the tick.
+    fn ticked(by_agent: bool) -> bool {
+        let part = AgentsPart::new((crate::agents::AgentPrefs::default(), craft::automation::agents::AgentLinkStatus::default(), false));
+        let mut h = egui_kittest::Harness::new_ui_state(
+            move |ui, part: &mut AgentsPart| {
+                let guard = by_agent.then(crate::agent_scope::deny_all);
+                crate::agent_scope::confine(guard.as_ref(), || part.show(ui));
+            },
+            part,
+        );
+        PdfCraftApp::install_runtime(&h.ctx);
+        h.run();
+        h.get_by_label("Let AI agents use this window").click();
+        h.run();
+        h.state().edited().connect_agents
+    }
+
+    // Only the person ticks the consent: the same click sent by an agent leaves it off.
+    #[test]
+    fn an_agents_click_does_not_tick_connect_agents() {
+        assert!(ticked(false), "the person's click ticks it");
+        assert!(!ticked(true), "an agent's click is ignored");
     }
 }
 
@@ -133,12 +238,15 @@ struct PrefsDraft {
     reload_changed_files: bool,
     update_check_at_start: bool,
     show_secured_notice: bool,
+    show_signature_badges: bool,
     recent_limit: usize,
     system_title_bar: bool,
     show_page_edge_shadows: bool,
     reading_colors: pdfcraft_render::ReadingColors,
     // The picker stays editable even when the custom palette currently equals a preset.
     custom_reading_colors: bool,
+    /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
+    custom_reading_params: Option<pdfcraft_render::ReadingParams>,
     default_mode: Mode,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
@@ -147,6 +255,7 @@ struct PrefsDraft {
     highlight_fields: bool,
     always_default_view: bool,
     text_links: bool,
+    selection_footer_percent: u8,
     units: Unit,
     show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
@@ -174,11 +283,13 @@ impl PrefsDraft {
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
             show_secured_notice: app.show_secured_notice,
+            show_signature_badges: app.show_signature_badges,
             recent_limit: app.recent_limit,
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
             show_page_edge_shadows: app.show_page_edge_shadows,
             reading_colors: app.reading_colors,
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
+            custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
@@ -187,6 +298,7 @@ impl PrefsDraft {
             highlight_fields: app.highlight_fields,
             always_default_view: app.always_default_view,
             text_links: app.text_links,
+            selection_footer_percent: app.selection_footer_percent,
             units: app.units,
             show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
@@ -219,11 +331,13 @@ impl PrefsDraft {
             reload_changed_files: true,
             update_check_at_start: true,
             show_secured_notice: true,
+            show_signature_badges: true,
             recent_limit: crate::RECENT_FILES_DEFAULT,
             system_title_bar: false,
             show_page_edge_shadows: true,
             reading_colors: Default::default(),
             custom_reading_colors: false,
+            custom_reading_params: None,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
@@ -232,6 +346,7 @@ impl PrefsDraft {
             highlight_fields: true,
             always_default_view: false,
             text_links: true,
+            selection_footer_percent: 0,
             units: Unit::default(),
             show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
@@ -318,7 +433,7 @@ impl PdfCraftApp {
                 .layout(PreferencesLayout::Cards)
                 // Production applies each row as it changes, and Escape closes the window with the typing kept.
                 .escape_keeps_typing()
-                .remember(SaveKey::new("pdfcraft.preferences"))
+                .embedded()
                 .show(ui, &mut prefs)
         };
         if let Some(request) = output.pick_color {
@@ -567,6 +682,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
+            ("general.signature_badges", PrefValue::Bool(v)) => d.show_signature_badges = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
@@ -574,11 +690,21 @@ impl PreferencesModel for Prefs<'_> {
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
                 if id == "custom" {
+                    // The custom colours chosen before come back; without any, Custom starts
+                    // from the preset shown, or black on white from Off.
+                    if !d.custom_reading_colors
+                        && let Some(params) = d.custom_reading_params
+                    {
+                        d.reading_colors = pdfcraft_render::ReadingColors { params: Some(params) };
+                    }
                     d.custom_reading_colors = true;
                     if d.reading_colors.params.is_none() {
                         d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
                     }
                 } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
+                    if d.custom_reading_colors {
+                        d.custom_reading_params = d.reading_colors.params;
+                    }
                     d.custom_reading_colors = false;
                     d.reading_colors = colors;
                 }
@@ -616,6 +742,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("view.always", PrefValue::Bool(v)) => d.always_default_view = v,
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
+            ("view.selection_footer_percent", PrefValue::Int(v)) => d.selection_footer_percent = v.clamp(0, 100) as u8,
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
@@ -687,7 +814,7 @@ impl PreferencesModel for Prefs<'_> {
         if page == crate::agents::PAGE
             && let Some(agents) = self.agents.as_deref_mut()
         {
-            agents.draft.set(crate::agents::PAGE, &craft::automation::agents::AgentSettings::default());
+            agents.draft.set(crate::agents::PAGE, &crate::agents::prefs_json(&crate::agents::AgentPrefs::default()));
             return;
         }
         let fresh = PrefsDraft::defaults();
@@ -706,6 +833,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
                 d.show_secured_notice = fresh.show_secured_notice;
+                d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
                 d.system_title_bar = fresh.system_title_bar;
             }
@@ -714,6 +842,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.show_page_edge_shadows = fresh.show_page_edge_shadows;
                 d.reading_colors = fresh.reading_colors;
                 d.custom_reading_colors = fresh.custom_reading_colors;
+                d.custom_reading_params = fresh.custom_reading_params;
                 d.highlight_fields = fresh.highlight_fields;
             }
             "documents" => {
@@ -724,6 +853,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.always_default_view = fresh.always_default_view;
                 d.show_form_field_reminder = fresh.show_form_field_reminder;
                 d.text_links = fresh.text_links;
+                d.selection_footer_percent = fresh.selection_footer_percent;
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
@@ -762,6 +892,11 @@ impl PreferencesDraft for Prefs<'_> {
         let mut saved = PrefsDraft::from_app(self.app);
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
+        // While Custom is chosen the palette being edited is `reading_colors`; the remembered one follows it when it
+        // is applied, so it is no change of its own.
+        if self.draft.custom_reading_colors {
+            saved.custom_reading_params = self.draft.custom_reading_params;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents.as_deref().is_some_and(|agents| agents.edited() != agents.saved) {
             return true;
@@ -808,6 +943,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
         self.app.show_secured_notice = d.show_secured_notice;
+        self.app.show_signature_badges = d.show_signature_badges;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
         let title_bar = if d.system_title_bar { TitleBarPref::System } else { TitleBarPref::Integrated };
@@ -818,6 +954,7 @@ impl PreferencesDraft for Prefs<'_> {
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.set_reading_colors(d.reading_colors);
+        self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
@@ -826,11 +963,13 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.highlight_fields = d.highlight_fields;
         self.app.always_default_view = d.always_default_view;
         self.app.text_links = d.text_links;
+        self.app.set_selection_footer_percent(d.selection_footer_percent);
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
-        self.app.comment_prefs.author = d.author;
+        // A name of only spaces is no name, as it is when the settings are read back.
+        self.app.comment_prefs.author = d.author.trim().to_string();
         self.app.comment_prefs.hide_empty_highlight_hover = d.hide_empty_highlight_hover;
         self.app.flatten_fill_sign_on_save = d.flatten_fill_sign_on_save;
         self.app.ask_to_lock_signatures = d.ask_to_lock_signatures;
@@ -905,6 +1044,12 @@ impl Prefs<'_> {
             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
+        // Viewer chrome only: validation and the Signatures panel are the same either way (#4221).
+        rows.push(RowSpec::new(
+            "general.signature_badges",
+            tl!("Show validation marks over signed signatures"),
+            RowKind::Bool(d.show_signature_badges),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         rows.push(
             RowSpec::new("general.recent", tl!("Recent files to keep"), RowKind::int(d.recent_limit as i64, 0..=crate::RECENT_FILES_MAX as i64))
@@ -912,9 +1057,13 @@ impl Prefs<'_> {
         );
         rows.push(
             RowSpec::new("general.title_bar", tl!("Use system title bar"), RowKind::Bool(d.system_title_bar))
-                .help(tl!(
-                    "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
-                ))
+                .help(if cfg!(target_os = "linux") {
+                    tl!(
+                        "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
+                    )
+                } else {
+                    tl!("Show a basic title bar for the window buttons instead of the tab strip.")
+                })
                 .visible(self.app.system_title_bar_available(self.ctx)),
         );
         PageSpec::new("general", tl!("General & Interface"), rows)
@@ -969,6 +1118,12 @@ impl Prefs<'_> {
             RowSpec::new("view.always", tl!("Always use my default zoom and page layout"), RowKind::Bool(d.always_default_view)),
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
+            RowSpec::new(
+                "view.selection_footer_percent",
+                tl!("Footer excluded from text selection (% of page height)"),
+                RowKind::int(i64::from(d.selection_footer_percent), 0..=100),
+            )
+            .help(tl!("Skip text in the bottom part of each page when selecting and copying. Set to 0 to include the whole page.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
