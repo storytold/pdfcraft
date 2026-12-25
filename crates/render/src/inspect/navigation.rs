@@ -140,7 +140,7 @@ impl<'a> Inspector<'a> {
             for pair in pairs.chunks(2) {
                 if let [k, v] = pair {
                     let key = match self.resolve(k) {
-                        Object::String(bytes, _) => match spend(bytes, text_budget, text_string) {
+                        Object::String(bytes, _) => match spend(bytes, text_budget, name_tree_key_text) {
                             Some(key) => key,
                             None => continue,
                         },
@@ -179,7 +179,7 @@ impl<'a> Inspector<'a> {
                         continue;
                     }
                     let found = match self.resolve(k) {
-                        Object::String(bytes, _) => text_string(bytes) == key,
+                        Object::String(bytes, _) => name_tree_key_text(bytes) == key,
                         _ => key.is_empty(),
                     };
                     if found {
@@ -420,6 +420,16 @@ impl<'a> Inspector<'a> {
 /// ([`pdfcraft_cos::PdfString::to_text`]) so the panels and outline editing agree.
 pub(super) fn text_string(bytes: &[u8]) -> String {
     pdfcraft_cos::PdfString::literal(bytes).to_text()
+}
+
+fn name_tree_key_text(bytes: &[u8]) -> String {
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => {
+            let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => text_string(bytes),
+    }
 }
 
 /// What [`Inspector::name_tree_find`] has visited: node dictionaries, and the key and `/Names`

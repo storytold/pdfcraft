@@ -9,11 +9,11 @@ use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 pub use pdfcraft_model::mime_for_name;
 
 use crate::OrganizeError;
-use crate::import::{name_tree_entries, set_attachments, set_attachments_exact};
+use crate::import::{key_text, name_tree_entries, set_attachments, set_attachments_exact};
 
 /// The keys of the document-level attachments, in name-tree order.
 pub fn attachment_keys(doc: &Document) -> Vec<String> {
-    entries(doc).into_iter().map(|(k, _)| PdfString::literal(k).to_text()).collect()
+    entries(doc).into_iter().map(|(k, _)| key_text(&k)).collect()
 }
 
 /// Attach `bytes` to the document under `name` (a file name; any folder part is dropped). The
@@ -33,7 +33,7 @@ pub fn add_attachment(
         return Err(OrganizeError::Invalid("the attachment needs a file name".into()));
     }
     let mut all = entries(doc);
-    let taken: Vec<String> = all.iter().map(|(k, _)| PdfString::literal(k.clone()).to_text()).collect();
+    let taken: Vec<String> = all.iter().map(|(k, _)| key_text(k)).collect();
     let mut key = name.clone();
     let mut n = 2;
     while taken.contains(&key) {
@@ -77,7 +77,7 @@ pub fn add_attachment(
 pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeError> {
     let mut all = entries(doc);
     let before = all.len();
-    all.retain(|(k, _)| PdfString::literal(k.clone()).to_text() != key);
+    all.retain(|(k, _)| key_text(k) != key);
     if all.len() == before {
         return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
     }
@@ -88,7 +88,7 @@ pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeEr
 /// specification or embedded stream.
 pub fn set_attachment_description(doc: &mut Document, key: &str, description: Option<&str>) -> Result<(), OrganizeError> {
     let mut all = entries(doc);
-    let Some((_, value)) = all.iter_mut().find(|(name, _)| PdfString::literal(name.clone()).to_text() == key) else {
+    let Some((_, value)) = all.iter_mut().find(|(name, _)| key_text(name) == key) else {
         return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
     };
     let description = description.map(str::trim).filter(|s| !s.is_empty()).map(PdfString::text).map(Object::String);
