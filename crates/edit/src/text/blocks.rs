@@ -34,6 +34,10 @@ pub struct TextBlock {
     /// pixels show the words. A rewrite draws the new text visibly, on top of the page when
     /// the scan is drawn after it (see [`BlockStyle::cover`]).
     pub invisible: bool,
+    /// Some of its text draws in a clipping mode (`4 Tr` to `7 Tr`): its glyphs mask artwork
+    /// behind them, so it can't be rewritten, cleared or moved (#3447) and the editor doesn't
+    /// offer it (#4786).
+    pub clips: bool,
 }
 
 impl TextBlock {
@@ -417,8 +421,30 @@ pub struct ReadingBlocks {
 /// whose `/Contents` alone runs past its decode budget is an [`EditError::Invalid`], not a
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
-    let (lines, truncated) = reading_lines(doc, page)?;
+    let (mut lines, truncated) = reading_lines(doc, page)?;
+    // A reader sees italic in a face whose name or italic angle says so, and in letters the matrix
+    // leans: that is how word processors draw italic in a face that has none. The descriptor's
+    // Italic flag alone doesn't count, since exporters set it on upright faces. Editing reads the
+    // face it draws with.
+    for line in &mut lines {
+        line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
+    }
     Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+}
+
+/// How far (degrees) text whose letters lean right through its matrix is from upright, at least
+/// and at most, to read as italic: LibreOffice leans them 15 degrees.
+const ITALIC_LEAN: std::ops::RangeInclusive<f64> = 5.0..=45.0;
+
+/// Whether the text matrix `tm` and the CTM `ctm` lean letters to the right by [`ITALIC_LEAN`]:
+/// the angle between text space's y axis and the upright of its baseline on the page, whatever
+/// way the baseline turns. Text leaning left, mirrored text and a degenerate matrix are upright.
+pub(super) fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
+    // Text space's x and y axes on the page.
+    let x = (tm[0] * ctm[0] + tm[1] * ctm[2], tm[0] * ctm[1] + tm[1] * ctm[3]);
+    let y = (tm[2] * ctm[0] + tm[3] * ctm[2], tm[2] * ctm[1] + tm[3] * ctm[3]);
+    let (along, across) = (x.0 * y.0 + x.1 * y.1, x.0 * y.1 - x.1 * y.0);
+    across > 0.0 && ITALIC_LEAN.contains(&along.atan2(across).to_degrees())
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.
@@ -517,6 +543,14 @@ pub struct BlockStyle {
     pub underline: Option<bool>,
     /// Line spacing as a multiple of the font size (1.2 is ordinary).
     pub line_spacing: Option<f64>,
+    /// Space between paragraphs, in points, beyond the line spacing; `Some(0.0)` is none. Unset, a
+    /// paragraph the page did not have (a line break the edit inserted) gets half the size and a
+    /// row the page had keeps the space it had above it, on both paths. Where the text keeps the
+    /// page's rows in place (styled), a line break starts a paragraph only on a new row or on a
+    /// row the page had already set apart, and a set spacing replaces the space it had. Where the
+    /// text is laid out afresh (a chosen family or weight), a set spacing goes before every line
+    /// break, replacing what was there.
+    pub paragraph_spacing: Option<f64>,
     /// Character spacing (points) and horizontal scaling (percent).
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
@@ -545,11 +579,22 @@ pub struct BlockStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeStyle {
     pub range: std::ops::Range<usize>,
+    /// A standard font family, bold, italic.
     pub family: Option<(crate::added::Family, bool, bool)>,
+    /// Without `family`: override the weight or slant and keep the family (`None` keeps the
+    /// paragraph's or the source's). The source's family is kept only when its font is a standard
+    /// one or an alias of it; a range that would have to be set in another family is refused.
+    /// So is a weight or slant the range's or paragraph's `resource` lacks, or one the fallback
+    /// glyphs of a character can't draw.
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
     pub resource: Option<String>,
     pub size: Option<f64>,
     pub color: Option<[f64; 3]>,
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// Text rise (`Ts`, §9.3.7) in points, positive up: the range draws on a raised or lowered
+    /// baseline, as superscript or subscript, with its characters and font unchanged.
+    pub rise: Option<f64>,
 }
