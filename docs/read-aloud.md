@@ -84,7 +84,8 @@ obeys the same permission as the existing export/copy tools.
 Start and control requests are asynchronous. Check status for eventual success or failure. Stop
 is accepted as a request, not a completion receipt; wait for `idle` rather than `stopping` to
 confirm cleanup. If the worker exits with a cleanup error, repeated Stop requests preserve
-that error. A new native playback request can start a fresh worker.
+that error. Pause, Resume and voice discovery cannot clear a retired playback failure.
+A new native playback request can start a fresh worker.
 The player stops when its session exits, so a CLI script must end with `read_aloud_wait` to allow
 audio to finish. For example, with `sample.pdf` inside the chosen root:
 
@@ -95,6 +96,11 @@ audio to finish. For example, with `sample.pdf` inside the chosen root:
   {"tool":"read_aloud_wait","args":{"seconds":60}}
 ]
 ```
+
+This example waits up to 60 seconds. If the wait returns `timed_out: true`, session teardown
+stops unfinished speech. CLI scripts run a fixed sequence without conditional repetition.
+Include enough wait steps for the expected duration and inspect the last `timed_out` value
+with `--report`. A persistent MCP client can wait again after a timeout.
 
 In a fresh CLI session the first opened document has id 1; otherwise use the returned document id.
 The same tools are discoverable and callable in compact MCP mode. Speech never starts an MCP

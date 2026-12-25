@@ -115,6 +115,8 @@ type BackendFactory = fn() -> Result<Box<dyn Backend>, String>;
 struct SharedStatus {
     value: Status,
     pending_start: bool,
+    // A replacement worker can discover voices, but cannot acknowledge the old playback.
+    retired_playback: bool,
 }
 
 /// Serializes a backend operation that can start sound/synthesis with adoption of revocations.
@@ -256,6 +258,10 @@ impl Player {
                         };
                         if let Ok(mut snapshot) = status.lock() {
                             drop(rx);
+                            if snapshot.retired_playback {
+                                return;
+                            }
+                            snapshot.retired_playback = snapshot.value.total_chunks != 0 || snapshot.value.state == State::Stopping;
                             snapshot.pending_start = false;
                             snapshot.value.state = State::Error;
                             snapshot.value.error = Some(error);
@@ -272,6 +278,9 @@ impl Player {
                         return Err("the injected speech backend has stopped; supply a new backend".into());
                     }
                     self.sender = None;
+                    if matches!(returned, Request::Pause | Request::Resume) {
+                        return Ok(());
+                    }
                     request = returned;
                 }
             }
@@ -305,6 +314,7 @@ impl Player {
         // admitted/in flight, it is cleaned up before the replacement progresses.
         // The worker takes this status lock before consuming the new command.
         self.gate.request(next);
+        status.retired_playback = false;
         status.pending_start = true;
         status.value.state = State::Preparing;
         status.value.page = None;
@@ -352,6 +362,9 @@ impl Player {
             }
             return Err("speech worker state is unavailable".into());
         };
+        if status.retired_playback {
+            return Ok(());
+        }
         if let Some(sender) = &self.sender {
             match sender.try_send(Request::Stop(next)) {
                 Ok(()) | Err(mpsc::TrySendError::Full(_)) => {
@@ -534,11 +547,13 @@ fn run(
         {
             if let Some(installed) = voices {
                 s.value.voices = installed;
-                s.value.error = None;
+                if !s.retired_playback {
+                    s.value.error = None;
+                }
             }
             // Old completions or control events cannot replace Preparing for
             // a newer, accepted request before that request has been consumed.
-            if !s.pending_start || started {
+            if !s.retired_playback && (!s.pending_start || started) {
                 s.pending_start = false;
                 s.value.state = state;
                 s.value.page = chunks.get(index).map(|c| c.page);
@@ -696,6 +711,18 @@ mod tests {
         assert_eq!(player.status().error.as_deref(), Some("the speech worker stopped unexpectedly"));
         assert!(matches!(player.sender.as_ref().unwrap().try_send(Request::Voices), Err(mpsc::TrySendError::Disconnected(_))));
         player.backend = BackendSource::Native(restored_native_backend);
+        player.pause().unwrap();
+        player.resume().unwrap();
+        player.refresh_voices().unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while player.status().voices.is_empty() {
+            assert!(Instant::now() < until, "the fresh worker must answer discovery");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(player.status().state, State::Error);
+        player.stop().unwrap();
+        assert_eq!(player.status().state, State::Error);
+        assert_eq!(player.status().error.as_deref(), Some("the speech worker stopped unexpectedly"));
         player.start(vec![chunk(1, "retry")], Options::default()).unwrap();
         wait(&player, State::Speaking);
         assert!(player.status().error.is_none());
