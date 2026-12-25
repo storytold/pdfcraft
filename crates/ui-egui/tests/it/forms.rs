@@ -2922,7 +2922,7 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
 fn dhivehi_preview_keeps_the_right_edge_and_digit_order() {
     let mut h = auto_size_harness();
     let text = "ދިވެހި 123";
-    if !pdfcraft_fonts::faruma_available() {
+    if !pdfcraft_fonts::thaana_available() {
         // A machine without the face must reject the edit without replacing the field's value.
         let before = value(&h, "short");
         let id = h.state().views[0].id;

@@ -345,6 +345,12 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
 
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
 fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+    // Keep the existing artwork intact when this host cannot reproduce its Dhivehi.
+    if matches!(f.kind, FieldKind::Text | FieldKind::Combo)
+        && let Some(why) = appearance::thaana_refusal(f, &appearance::display_value(f, &f.value))
+    {
+        return Err(FormError::Invalid(why));
+    }
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
         if only.is_some_and(|only| only != index) {

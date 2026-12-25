@@ -100,18 +100,19 @@ damaged exporter maps; callers must record repairs and apply them to page-owned 
 
 ## Dhivehi text on desktop
 
-Install a trusted copy of Faruma and restart PdfCraft. Type with a Dhivehi keyboard in an
+Install Faruma or another trusted Unicode Thaana font and restart PdfCraft. Type with a Dhivehi keyboard in an
 ordinary text field, use Fill & Sign → Text at the right edge of a blank on a scanned page,
 or use Add Text with right alignment. The first strong letter determines reading direction.
 Numbers keep their order. A field with a separate cell for each character cannot keep a
 letter and its vowel mark together. Use Fill & Sign on that part of the page.
 
-PdfCraft looks for Faruma.otf or Faruma.ttf in the user and system font folders on Windows
-and macOS, and in locations including `~/.local/share/fonts` on Linux. For a different
-location, set `PDFCRAFT_FARUMA` to the absolute file path before starting PdfCraft.
-`PDFCRAFT_SYSTEM_FONTS=0` disables both discovery and the override. PdfCraft reads the
-file once per process and checks the family and Thaana coverage. A document cannot
-supply a font path. No font download is involved.
+PdfCraft prefers Faruma, then Noto Sans Thaana, MV Boli or another installed font with
+Thaana letters and vowel marks. To choose a specific local TTF or OTF, set
+`PDFCRAFT_THAANA_FONT` to its absolute path before starting PdfCraft. The older
+`PDFCRAFT_FARUMA` override still requires a Faruma file. An invalid explicit selection
+stops automatic discovery. `PDFCRAFT_SYSTEM_FONTS=0` disables both discovery and overrides.
+PdfCraft checks coverage and outline permissions before use. A PDF cannot supply a font
+path. No font is downloaded.
 
 The saved appearance draws the shaped letters as page paths. The font file stays on the
 computer. The field value or annotation contents retain the original Unicode string.

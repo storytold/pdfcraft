@@ -6057,13 +6057,19 @@ fn dhivehi_fill_sign_and_text_box_edits_survive_saving() {
     let old = ap_content(&doc, &list(&doc, 0)[existing]);
     let added = add_annotation(&mut doc, &typed, &meta("t"));
     let changed = set_contents(&mut doc, 0, existing, value, &meta(""));
-    if !pdfcraft_fonts::faruma_available() {
+    if !pdfcraft_fonts::thaana_available() {
         assert!(matches!(added, Err(AnnotError::Undrawable(m)) if m.contains("Faruma")));
         assert!(matches!(changed, Err(AnnotError::Undrawable(_))));
         let boxes = list(&doc, 0);
         assert_eq!(boxes.len(), existing + 1);
         assert_eq!(text(&boxes[existing], b"Contents"), "hello");
         assert_eq!(ap_content(&doc, &boxes[existing]), old);
+        let page = page_refs(&doc).unwrap()[0];
+        let mut entries = annots(&doc, page);
+        entries[existing] = Object::Dict(boxes[existing].clone());
+        set_annots(&mut doc, page, entries.clone()).unwrap();
+        assert!(matches!(set_contents(&mut doc, 0, existing, value, &meta("")), Err(AnnotError::Undrawable(_))));
+        assert_eq!(annots(&doc, page), entries, "refusal must not promote the inline dictionary");
         return;
     }
     changed.unwrap();
@@ -6074,7 +6080,7 @@ fn dhivehi_fill_sign_and_text_box_edits_survive_saving() {
         assert_eq!(pdfcraft_fonts::undrawn_mark(d), None);
         assert_eq!(d.int(b"Q"), Some(2));
         let rich = text(d, b"RC");
-        assert!(rich.contains("dir=\"rtl\"") && rich.contains("Faruma"), "{rich}");
+        assert!(rich.contains("dir=\"rtl\"") && pdfcraft_fonts::thaana_family().is_none_or(|name| rich.contains(name)), "{rich}");
         let content = ap_content(&saved, d);
         assert!(content.contains("/ActualText") && !content.contains('?'), "{content}");
         assert!(rect(d)[3] - rect(d)[1] >= appearance::text_lines_height(&[value.to_owned()], 18.0));

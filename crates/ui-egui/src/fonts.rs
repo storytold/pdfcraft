@@ -79,8 +79,8 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         .ui_language(lang.code())
         .cjk_rows(CjkRows::Grow);
     // Use the same local face for the typing preview and the saved appearance.
-    let fonts = if let Some(bytes) = pdfcraft_fonts::faruma_bytes() {
-        fonts.app_face("Faruma", on_interface_baseline(FontData::from_static(bytes)), &[proportional, monospace, medium, semibold])
+    let fonts = if let Some(bytes) = pdfcraft_fonts::thaana_bytes() {
+        fonts.app_face("PdfCraft-Thaana", on_interface_baseline(FontData::from_static(bytes)), &[proportional, monospace, medium, semibold])
     } else {
         fonts
     };

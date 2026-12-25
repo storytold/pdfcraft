@@ -893,6 +893,28 @@ fn field_alignment(quadding: i64, shown: &str) -> i64 {
     if quadding != 1 && pdfcraft_fonts::thaana_rtl(shown) { 2 } else { quadding }
 }
 
+/// Place each row at the same edge as the editor. Right-aligned rows extend left of the galley origin.
+fn preview_galley(
+    painter: &egui::Painter,
+    display_text: String,
+    font_size: f32,
+    wrap: f32,
+    align: egui::Align2,
+    pos: Pos2,
+) -> (Pos2, std::sync::Arc<egui::Galley>) {
+    let mut job = egui::text::LayoutJob::simple(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
+    // Align each row, including shorter continuations, to the field's right edge.
+    if align == egui::Align2::RIGHT_TOP && wrap.is_finite() {
+        job.halign = egui::Align::Max;
+    }
+    let galley = painter.layout_job(job);
+    let mut origin = align.anchor_size(pos, galley.size()).min - galley.rect.min.to_vec2();
+    if align == egui::Align2::RIGHT_TOP && pdfcraft_fonts::thaana_rtl(galley.text()) {
+        origin.x = origin.x.min(pos.x - galley.mesh_bounds.right());
+    }
+    (origin, galley)
+}
+
 fn paint_unbaked_widget(
     draw: &Draw<'_>,
     painter: &egui::Painter,
@@ -922,11 +944,7 @@ fn paint_unbaked_widget(
                 // Multiline fields wrap at the box, as their page appearance does.
                 // At the width the size was fitted to: the box less 3 pt each side, scaled.
                 let wrap = if f.has(field_flags::MULTILINE) { (b.width() - 6.0 * zoom).max(1.0) } else { f32::INFINITY };
-                let galley = p.layout(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
-                let mut origin = align.anchor_size(pos, galley.size()).min;
-                if align == egui::Align2::RIGHT_TOP && pdfcraft_fonts::thaana_rtl(galley.text()) {
-                    origin.x = origin.x.min(pos.x - galley.mesh_bounds.right());
-                }
+                let (origin, galley) = preview_galley(&p, display_text, font_size, wrap, align, pos);
                 frame.paint_galley(&p, origin, galley, Color32::BLACK);
             }
         }
@@ -1187,6 +1205,39 @@ mod tests {
         assert_eq!(largest.get(), MAX_SCREEN_FONT, "laid out at the bound");
         assert_eq!(bounded_line_width(10.0, measure), 30.0, "below it, at the size itself");
         assert_eq!(largest.get(), MAX_SCREEN_FONT);
+    }
+
+    #[test]
+    fn dhivehi_preview_aligns_each_row_without_shifting_single_or_centered_values() {
+        let ctx = egui::Context::default();
+        if let Some(bytes) = pdfcraft_fonts::thaana_bytes() {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert("Thaana".into(), egui::FontData::from_static(bytes).into());
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Thaana".into());
+            ctx.set_fonts(fonts);
+        }
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let anchor = pos2(300.0, 5.0);
+            let text = "ދިވެހި 1234567\nABC";
+            assert_eq!(field_alignment(0, text), 2);
+            let (origin, galley) = preview_galley(ui.painter(), text.into(), 14.0, 280.0, egui::Align2::RIGHT_TOP, anchor);
+            assert_eq!(galley.rows.len(), 2);
+            // The first letter can overhang its advance. Its ink must fit and both rows
+            // must end at the same logical edge, allowing for pixel rounding.
+            assert!(origin.x + galley.mesh_bounds.right() <= anchor.x);
+            let edge = anchor.x - (galley.mesh_bounds.right() - galley.rect.right()).max(0.0);
+            for row in &galley.rows {
+                let right = origin.x + row.pos.x + row.size.x;
+                assert!((right - edge).abs() < 1.0, "{right} vs {edge}");
+            }
+            assert_eq!(field_alignment(1, text), 1);
+            for align in [egui::Align2::RIGHT_TOP, egui::Align2::CENTER_TOP] {
+                let (origin, galley) = preview_galley(ui.painter(), "ABC".into(), 14.0, f32::INFINITY, align, anchor);
+                assert!(near(origin, align.anchor_size(anchor, galley.size()).min));
+            }
+        })
+        .textures_delta
+        .clear();
     }
 
     fn near(a: egui::Pos2, b: egui::Pos2) -> bool {

@@ -63,9 +63,9 @@ let cells: Vec<table::Cell> = grid.cells_for(names)?;      // "Table1_1", "Table
   can't hold is drawn from the craft-fonts Thai face with Add text's writer
   (`pdfcraft_fonts::shaped_text`), beside the field's font, keeping `/DA`; a build without a Thai
   face refuses it. Dhivehi text in ordinary single-line and multiline fields and editable
-  combo boxes uses the local Faruma face. The value stays in logical order, and the appearance
+  combo boxes uses Faruma or another installed Thaana face. The value stays in logical order, and the appearance
   paints the glyph outlines with each line's Unicode text in `/ActualText`. Right-to-left
-  entries start at the right unless the field centers its text. Without Faruma, or in a comb
+  entries start at the right unless the field centers its text. Without a compatible face, or in a comb
   field that would separate a letter and its fili, typing Dhivehi gives an error before the
   value changes. Password fields still show only asterisks.
   Any other value or button caption the font can't hold

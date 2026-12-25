@@ -60,8 +60,8 @@ pub(crate) type UndrawableMemo = std::cell::RefCell<Option<(AddedText, Option<ch
 
 /// The warning shown for text with `c` in it.
 pub(crate) fn undrawable_message(c: char) -> String {
-    if pdfcraft_fonts::is_thaana(c) && !pdfcraft_fonts::faruma_available() {
-        return tl!("Dhivehi text needs Faruma. Install Faruma.otf or Faruma.ttf and restart PdfCraft.").to_string();
+    if pdfcraft_fonts::is_thaana(c) && !pdfcraft_fonts::thaana_available() {
+        return tl!("Install Faruma or another Unicode Dhivehi font and restart PdfCraft.").to_string();
     }
     crate::i18n::fmt(
         tl!("The PDF text fonts can't draw “{c}” ({code}). Choose supported text."),
@@ -120,7 +120,7 @@ impl TextDraft {
     /// A box on `page` for the item `index` (`None`: new text) over `rect` in display space, with
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
-        let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
+        let history = TypingHistory::new(Typed { base_align: Some(style.align), ..Typed::of(text.clone(), None, style.aligns.clone()) });
         TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
     }
 
@@ -130,8 +130,8 @@ impl TextDraft {
     }
 
     /// The box as the history records it.
-    fn typed(&self) -> Typed {
-        Typed::of(self.text.clone(), self.selection, self.style.aligns.clone())
+    pub(crate) fn typed(&self) -> Typed {
+        Typed { base_align: Some(self.style.align), ..Typed::of(self.text.clone(), self.selection, self.style.aligns.clone()) }
     }
 }
 

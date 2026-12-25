@@ -6665,6 +6665,7 @@ dependencies = [
 name = "pdfcraft-fonts"
 version = "0.23.1"
 dependencies = [
+ "craft-font-catalog",
  "craft-fonts-build",
  "craft-pdf",
  "harfrust 0.12.0",

@@ -11,12 +11,12 @@
 //! The note icons are PdfCraft's own drawings (clean-room.md and licences.md). Text boxes use a standard text
 //! font with WinAnsi encoding: Helvetica, or the face their `/DA` or `/DS` asks for
 //! ([`crate::text_style`]). Thai and Thaana use shaped outlines from the craft-fonts Thai
-//! face and local Faruma respectively (`pdfcraft_fonts::shaped_text`, as in Add text).
+//! face and the local Thaana face respectively (`pdfcraft_fonts::shaped_text`, as in Add text).
 //! Lines break at the standard-14 widths and the shaped advances.
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text;
-use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
+use pdfcraft_fonts::{first_undrawable, literal, win_ansi};
 
 /// The width of `text` at `size` as appearances draw it: Helvetica with Thai and Thaana shaped.
 pub fn text_width(text: &str, size: f64) -> f64 {
@@ -30,7 +30,11 @@ pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai or Thaana mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
-    wrap_with(text, size, width, text_width)
+    wrap_in(pdfcraft_fonts::Std14::Helvetica, text, size, width).0
+}
+
+pub(crate) fn wrap_in(face: pdfcraft_fonts::Std14, text: &str, size: f64, width: f64) -> (Vec<String>, shaped_text::ThaanaRows) {
+    shaped_text::wrap_appearance(text, size, width, |s, z, dhivehi| shaped_text::row_width(s, z, true, false, dhivehi, |s, z| face.text_width(s, z)))
 }
 
 /// How far a text box's `lines` reach, in em: above the first baseline (0.9 of the 1.2 em line)
@@ -1617,14 +1621,14 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         rg(text_color)
     ));
     let mut out = c.into_bytes();
-    let lines = pdfcraft_fonts::wrap_with(&text, size, width, |s, size| text_width_in(face, s, size));
+    let (lines, rows) = wrap_in(face, &text, size, width);
     let mut y = rect[3] - pad - size * reach(&lines)[0];
     if round {
         y -= ((rect[3] - rect[1] - 2.0 * pad - text_lines_height(&lines, size)) / 2.0).max(0.0);
     }
     // Thai and Thaana use the same shaped outlines as Add text. The box's standard face draws the rest.
     let mut fonts = font_resources(face);
-    let (pieces, shaped) = shaped_text::appearance_lines(&lines, &mut fonts);
+    let (pieces, shaped) = shaped_text::wrapped_appearance_lines(&lines, &rows, true, false, &mut fonts);
     let mut current = None;
     for (line, pieces) in lines.iter().zip(&pieces) {
         if y < rect[1] - size {

@@ -9,7 +9,7 @@
 //! displayed text (using its own encoding and Differences), or as a composite font with a
 //! predefined Unicode CMap such as `UniJIS-UTF16-H`, as Japanese forms use. Otherwise (unsupported
 //! characters, other composite fonts, missing resources) Helvetica is used. Thaana is shaped
-//! with the user's Faruma face, preserving the logical value in the field. Text neither the
+//! with the user's Thaana face, preserving the logical value in the field. Text neither the
 //! chosen font nor a fallback can hold is drawn as `?`, as
 //! Acrobat keeps a value its field font can't show: the value itself is stored as typed,
 //! [`field_appearance_drawn`] returns the first such character, and the caller marks the widget
@@ -830,13 +830,26 @@ fn thaana_ink(text: &str) -> Option<[f64; 2]> {
     if !has_thaana(text) {
         return None;
     }
-    text.split(['\r', '\n']).filter_map(shaped_text::thaana_reach).reduce(|[lo, hi], [l, h]| [lo.min(l), hi.max(h)])
+    // A Thai-only row can reach beyond the Thaana rows in the same field.
+    text.split(['\r', '\n'])
+        .flat_map(|line| [shaped_text::thaana_reach(line), shaped_text::thai_reach(line)])
+        .flatten()
+        .reduce(|[lo, hi], [l, h]| [lo.min(l), hi.max(h)])
 }
 
 fn multiline_metrics(ink: Option<[f64; 2]>) -> [f64; 3] {
     let [lo, hi] = ink.unwrap_or([0.0, 0.0]);
     let (ascent, descent) = (hi.max(0.85), (-lo).max(0.207));
     [ascent, descent, (ascent + descent + 0.05).max(1.15)]
+}
+
+/// The text printed in a text field or combo, including an option's display label.
+pub(crate) fn display_value(f: &Field, values: &[String]) -> String {
+    if f.kind == FieldKind::Combo {
+        values.iter().map(|v| f.options.iter().find(|(e, _)| e == v).map_or(v.clone(), |(_, d)| d.clone())).collect::<Vec<_>>().join(", ")
+    } else {
+        values.first().cloned().unwrap_or_default()
+    }
 }
 
 /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
@@ -864,11 +877,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
     let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
-    let text: String = if f.kind == FieldKind::Combo {
-        values.iter().map(|v| f.options.iter().find(|(e, _)| e == v).map_or(v.clone(), |(_, d)| d.clone())).collect::<Vec<_>>().join(", ")
-    } else {
-        values.first().cloned().unwrap_or_default()
-    };
+    let text = display_value(f, values);
     let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { text };
     // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
     let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
@@ -901,7 +910,9 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         Some((o, enc)) => (da.font.clone(), o, enc),
         None => ("Helv".to_string(), helvetica(), FontText::WinAnsi),
     };
-    let width_of = |text: &str, size: f64| shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size));
+    let row_width = |text: &str, size: f64, dhivehi: bool| shaped_text::row_width(text, size, thai, latin, dhivehi, |s, size| enc.width(s, size));
+    let width_of = |text: &str, size: f64| row_width(text, size, false);
+    let mut thaana_rows = shaped_text::ThaanaRows::default();
     let thaana = thaana_ink(&text);
     // The shaped face may extend beyond the standard font's ascent or descent.
     let line_ink =
@@ -917,8 +928,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         // A line break in a single-line value is a space, as in viewers (multiline text is split).
         shown.push((x, y, text.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect()));
     };
-    let x_for = |text: &str, size: f64| -> f64 {
-        let tw = width_of(text, size);
+    let x_for = |tw: f64| -> f64 {
         match q {
             1 => pad + (inner_w - tw) / 2.0,
             2 => width - pad - tw,
@@ -958,11 +968,13 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                 if size == 0.0 {
                     size = auto_text_size(&text, inner_w, (height - 2.0 * pad) * (1.15 / leading), true, width_of);
                 }
-                let lines = wrap_with(&text, size, inner_w, width_of);
+                let (lines, rows) = shaped_text::wrap_appearance(&text, size, inner_w, row_width);
+                thaana_rows = rows;
+                let width_at = |(i, line): (usize, &String)| row_width(line, size, thaana_rows.uses_thaana(i));
                 let mut y = height - pad - size * lines.first().and_then(|l| line_ink(l)).map_or(0.85, |[_, hi]| hi.max(0.85));
                 // The lines whose descent stays inside the border; the rest are cut off.
                 let mut room = 0;
-                for line in &lines {
+                for (i, line) in lines.iter().enumerate() {
                     if y < -size {
                         break;
                     }
@@ -970,12 +982,12 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                     if y - descent * size >= bw - 0.01 {
                         room += 1;
                     }
-                    show(x_for(line, size), y, line);
+                    show(x_for(width_at((i, line))), y, line);
                     y -= size * leading;
                 }
                 if room < lines.len() {
                     overflow = Some(Overflow::Tall { lines: lines.len(), room, size });
-                } else if let Some(tw) = lines.iter().map(|l| width_of(l, size)).filter(|tw| *tw > inner_w + 0.01).reduce(f64::max) {
+                } else if let Some(tw) = lines.iter().enumerate().map(width_at).filter(|tw| *tw > inner_w + 0.01).reduce(f64::max) {
                     // A character wider than the box is a line of its own, still cut at the sides.
                     overflow = Some(Overflow::Wide { width: tw, room: inner_w, size });
                 }
@@ -1018,12 +1030,12 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                     if overflow.is_none() && tw > inner_w + 0.01 {
                         overflow = Some(Overflow::Wide { width: tw, room: inner_w, size });
                     }
-                    show(x_for(&text, size), y, &text);
+                    show(x_for(width_of(&text, size)), y, &text);
                 }
             }
         }
     }
-    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, thai, latin);
+    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, (thai, latin), &thaana_rows);
     // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
     // changes), discarding what came before it (issues #1613, #633). The background and border
     // therefore go inside the marked-content block too, so a redraw keeps them with the text.
@@ -1063,14 +1075,14 @@ fn draw_lines(
     font_name: &str,
     font: Object,
     enc: &FontText,
-    thai: bool,
-    latin: bool,
+    (thai, latin): (bool, bool),
+    rows: &shaped_text::ThaanaRows,
 ) -> (Vec<u8>, Dict, Option<char>) {
     let mut fonts = Dict::new();
     fonts.set(font_name.as_bytes().to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
     let (pieces, shaped) = if thai || latin || lines.iter().any(|line| has_thaana(line)) {
-        shaped_text::fallback_appearance_lines(&lines, thai, latin, &mut fonts)
+        shaped_text::wrapped_appearance_lines(&lines, rows, thai, latin, &mut fonts)
     } else {
         (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
     };

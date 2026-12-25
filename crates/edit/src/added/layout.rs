@@ -30,8 +30,8 @@ thread_local! {
 }
 
 /// [`lines`], each with whether its paragraph runs right to left (its first strong character
-/// does) and which paragraph it is in.
-pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
+/// does), which paragraph it is in and whether that paragraph uses the Thaana face for punctuation.
+pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize, bool)> {
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let width = (t.rect[2] - t.rect[0]).max(t.size);
@@ -44,7 +44,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
             && !rtl_script
             && let Ok(lines) = thai_lines(t, para, width)
         {
-            out.extend(lines.into_iter().map(|line| (line, false, index)));
+            out.extend(lines.into_iter().map(|line| (line, false, index, false)));
             continue;
         }
         let rtl = rtl_script && unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl;
@@ -52,7 +52,8 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
         // sum of its words' and shaping stays linear in the paragraph's length. The space is the
         // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
         // of an em apart.
-        let measure = |s: &str| if rtl_script || thai { shaped_width(t, s, rtl) } else { latin_width(t, s) };
+        let dhivehi = has_thaana(para);
+        let measure = |s: &str| if rtl_script || thai { shaped_width_in(t, s, rtl, dhivehi) } else { latin_width(t, s) };
         let space = measure(" ");
         let (mut line, mut line_w) = (String::new(), 0.0);
         // Widths add up (the standard-14 widths have no kerning), so each word is measured once
@@ -62,7 +63,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
             let word_w = measure(word);
             let candidate_w = if line.is_empty() { word_w } else { line_w + space + word_w };
             if !line.is_empty() && candidate_w > width {
-                out.push((std::mem::take(&mut line), rtl, index));
+                out.push((std::mem::take(&mut line), rtl, index, dhivehi));
                 line.push_str(word);
                 line_w = word_w;
             } else {
@@ -73,7 +74,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
                 line_w = candidate_w;
             }
         }
-        out.push((line, rtl, index));
+        out.push((line, rtl, index, dhivehi));
     }
     out
 }
@@ -84,7 +85,7 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
 /// broken inside, at shaped cluster boundaries, which never detach a tone or vowel mark from its
 /// base.
 fn thai_lines(t: &AddedText, para: &str, width: f64) -> Result<Vec<String>, EditError> {
-    let (pieces, _) = shaped_layout(t, para, false)?;
+    let (pieces, _) = shaped_layout(t, para, false, false)?;
     let mut atoms = Vec::new();
     for piece in pieces {
         match piece {
@@ -191,8 +192,8 @@ pub(super) fn is_hebrew(c: char) -> bool {
 }
 
 /// Dhivehi uses the Arabic comma, semicolon and question mark. On a Thaana line these can
-/// come from Faruma without requiring a second font. A plain Arabic line keeps its own face.
-pub(super) fn uses_faruma(c: char, dhivehi: bool) -> bool {
+/// come from the Thaana face without requiring a second font. A plain Arabic line keeps its own face.
+pub(super) fn uses_thaana(c: char, dhivehi: bool) -> bool {
     is_thaana(c) || (dhivehi && matches!(c, '،' | '؛' | '؟') && thaana_has(c))
 }
 
@@ -208,7 +209,7 @@ fn undrawable_char(c: char) -> bool {
 }
 
 /// The first character of `t` that the standard font, bundled Inter, craft-fonts faces or
-/// local Faruma cannot draw. Page-content tools refuse such text; the Add-text editor keeps it open.
+/// the local Thaana face cannot draw. Page-content tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if t.font_resource.is_some() {
         return None;
@@ -224,7 +225,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
     if let Some(c) = t.text.split('\n').find_map(|line| {
         let dhivehi = has_thaana(line);
         line.chars().find(|&c| {
-            if uses_faruma(c, dhivehi) {
+            if uses_thaana(c, dhivehi) {
                 !thaana_has(c)
             } else {
                 (shaped_arabic(c) && !pdfcraft_fonts::arabic_has(c)) || (is_hebrew(c) && !pdfcraft_fonts::hebrew_has(c))
@@ -241,8 +242,8 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
     }
     // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
     // `draw_shaped` splits it.
-    wrapped(t).into_iter().find_map(|(line, rtl, _)| {
-        let (pieces, _) = shaped_layout(t, &line, rtl).ok()?;
+    wrapped(t).into_iter().find_map(|(line, rtl, _, dhivehi)| {
+        let (pieces, _) = shaped_layout(t, &line, rtl, dhivehi).ok()?;
         pieces.iter().find_map(|p| match p {
             Piece::Latin(s) => s.chars().find(|c| undrawable_char(*c)),
             Piece::Shaped(_) => None,
@@ -252,7 +253,7 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
 
 /// Whether a right-to-left script has a face for the shaped drawing path.
 fn shaped_by_a_face(t: &AddedText) -> bool {
-    (has_thaana(&t.text) && pdfcraft_fonts::faruma_available())
+    (has_thaana(&t.text) && pdfcraft_fonts::thaana_available())
         || (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))
 }
@@ -285,7 +286,7 @@ fn mirrored(c: char) -> char {
 
 /// A line of a shaped-text item in drawing order (the Unicode bidirectional algorithm, UAX #9), and
 /// its width at the item's size. `rtl` is its paragraph's direction.
-pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec<Piece>, f64), EditError> {
+pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool, dhivehi: bool) -> Result<(Vec<Piece>, f64), EditError> {
     // unicode-bidi indexes the first level of a line, so an empty one would panic.
     if line.is_empty() {
         return Ok((Vec::new(), 0.0));
@@ -293,7 +294,6 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
     let base = if rtl { Level::rtl() } else { Level::ltr() };
     let info = ParagraphBidiInfo::new(line, Some(base));
     let (levels, runs) = info.visual_runs(0..line.len());
-    let dhivehi = has_thaana(line);
     let mut pieces = Vec::new();
     for run in runs {
         let run_rtl = levels.get(run.start).is_some_and(Level::is_rtl);
@@ -305,7 +305,7 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
         for c in text.chars().filter(|c| !is_bidi_control(*c)) {
             let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
-            let script = if uses_faruma(c, dhivehi) {
+            let script = if uses_thaana(c, dhivehi) {
                 Some(ShapedScript::Thaana)
             } else if is_thai(c) {
                 Some(ShapedScript::Thai)
@@ -351,7 +351,11 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
 /// The width of `s` in a shaped-text item; the item's font's estimate if it can't be shaped (drawing
 /// then reports why).
 pub(crate) fn shaped_width(t: &AddedText, s: &str, rtl: bool) -> f64 {
-    shaped_layout(t, s, rtl).map(|(_, w)| w).unwrap_or_else(|_| latin_width(t, s))
+    shaped_width_in(t, s, rtl, has_thaana(s))
+}
+
+fn shaped_width_in(t: &AddedText, s: &str, rtl: bool, dhivehi: bool) -> f64 {
+    shaped_layout(t, s, rtl, dhivehi).map(|(_, w)| w).unwrap_or_else(|_| latin_width(t, s))
 }
 
 pub(super) fn arabic_error(e: GlyphError, text: &str) -> EditError {
@@ -451,10 +455,12 @@ pub fn text_width(t: &AddedText) -> f64 {
 
 #[test]
 fn wrapped_digits_keep_their_dhivehi_paragraph_direction() {
-    let t = AddedText { text: "ދިވެހި 123\nABC ބަސް".into(), rect: [0.0, 0.0, 12.0, 120.0], ..AddedText::default() };
+    let t = AddedText { text: "ދިވެހި 123 ،\nABC ބަސް\n،".into(), rect: [0.0, 0.0, 12.0, 120.0], ..AddedText::default() };
     let rows = wrapped(&t);
-    assert!(rows.iter().any(|(text, rtl, _)| text == "123" && *rtl), "{rows:?}");
-    assert!(rows.iter().any(|(text, rtl, _)| text == "ބަސް" && !*rtl), "{rows:?}");
+    assert!(rows.iter().any(|(text, _, para, dhivehi)| text == "،" && *para == 0 && *dhivehi), "{rows:?}");
+    assert!(rows.iter().any(|(text, _, para, dhivehi)| text == "،" && *para == 2 && !*dhivehi), "{rows:?}");
+    assert!(rows.iter().any(|(text, rtl, ..)| text == "123" && *rtl), "{rows:?}");
+    assert!(rows.iter().any(|(text, rtl, ..)| text == "ބަސް" && !*rtl), "{rows:?}");
 }
 
 #[cfg(test)]

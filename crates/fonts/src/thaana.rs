@@ -1,4 +1,4 @@
-//! Local Faruma for Dhivehi. Use a fixed list of trusted font locations, never a name or
+//! Prefer Faruma, then another installed Unicode Thaana face. Never use a name or
 //! path from a PDF. The UI and the PDF writer use exactly the same bytes for this session.
 use std::sync::OnceLock;
 
@@ -14,79 +14,113 @@ pub fn thaana_rtl(text: &str) -> bool {
     has_thaana(text) && unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
 }
 
-pub fn faruma_available() -> bool {
-    faruma_bytes().is_some()
+struct Face {
+    bytes: Vec<u8>,
+    family: String,
 }
 
-/// No font is bundled or fetched. A bad explicit selection does not fall back silently.
-pub fn faruma_bytes() -> Option<&'static [u8]> {
-    static FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    FONT.get_or_init(load).as_deref()
+fn selected() -> Option<&'static Face> {
+    static FONT: OnceLock<Option<Face>> = OnceLock::new();
+    FONT.get_or_init(load).as_ref()
+}
+
+pub fn thaana_available() -> bool {
+    selected().is_some()
+}
+
+/// Shared by the UI, the shaper and the outline writer for the whole session.
+pub fn thaana_bytes() -> Option<&'static [u8]> {
+    Some(&selected()?.bytes)
+}
+
+/// Only a plain family name may enter a rich-text style. Do not copy arbitrary font metadata into XML or CSS.
+pub fn thaana_family() -> Option<&'static str> {
+    let family = selected()?.family.as_str();
+    (!family.is_empty() && family.len() <= 128 && family.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))).then_some(family)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn load() -> Option<Vec<u8>> {
+fn load() -> Option<Face> {
     None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load() -> Option<Vec<u8>> {
+fn load() -> Option<Face> {
+    use craft_font_catalog::{Catalog, Source};
     use std::{env, path::PathBuf};
     if env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
         return None;
     }
+    // An explicit selection is authoritative. Preserve the older Faruma-only override.
+    if let Some(path) = env::var_os("PDFCRAFT_THAANA_FONT") {
+        return read(&PathBuf::from(path));
+    }
     if let Some(path) = env::var_os("PDFCRAFT_FARUMA") {
-        let path = PathBuf::from(path);
-        return path.is_absolute().then(|| read(&path)).flatten();
+        return read(&PathBuf::from(path)).filter(|f| f.family.eq_ignore_ascii_case("Faruma"));
     }
-    let mut dirs = Vec::new();
-    let mut under = |var: &str, suffix: &str| {
-        if let Some(root) = env::var_os(var).map(PathBuf::from).filter(|d| d.is_absolute()) {
-            dirs.push(root.join(suffix));
+    let faces = Catalog::global().faces();
+    let mut candidates: Vec<_> =
+        faces.iter().filter(|f| f.source == Source::System && f.index == 0 && f.fs_type & 0x202 == 0 && f.path.is_some()).collect();
+    // Try common faces first, then check coverage regardless of the family or file name.
+    candidates.sort_by_key(|f| (priority(&f.family), f.italic, f.weight_class.unwrap_or(400).abs_diff(400)));
+    let mut remaining = 256u64 << 20;
+    for path in candidates.iter().filter_map(|f| f.path.as_deref()).take(4096) {
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if !meta.is_file() || meta.len() > remaining || meta.len() > LIMIT {
+            continue;
         }
-    };
-    if cfg!(windows) {
-        under("LOCALAPPDATA", "Microsoft/Windows/Fonts");
-        under("WINDIR", "Fonts");
-    } else if cfg!(target_os = "macos") {
-        under("HOME", "Library/Fonts");
-        dirs.push(PathBuf::from("/Library/Fonts"));
-    } else {
-        under("XDG_DATA_HOME", "fonts");
-        under("HOME", ".local/share/fonts");
-        under("HOME", ".fonts");
-        dirs.extend(["/usr/local/share/fonts", "/usr/share/fonts/truetype/faruma", "/usr/share/fonts/opentype/faruma"].map(PathBuf::from));
+        remaining -= meta.len();
+        if let Some(face) = read(path) {
+            return Some(face);
+        }
     }
-    dirs.iter().find_map(|dir| {
-        ["Faruma.otf", "Faruma.ttf", "faruma.otf", "faruma.ttf", "Faruma-Regular.ttf", "Faruma-Regular.otf"]
-            .iter()
-            .find_map(|name| read(&dir.join(name)))
-    })
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read(path: &std::path::Path) -> Option<Vec<u8>> {
+fn priority(family: &str) -> usize {
+    ["Faruma", "Noto Sans Thaana", "MV Boli"].iter().position(|name| family.eq_ignore_ascii_case(name)).unwrap_or(3)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const LIMIT: u64 = 16 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read(path: &std::path::Path) -> Option<Face> {
     use std::io::Read;
-    const LIMIT: u64 = 16 << 20;
-    let meta = path.metadata().ok()?;
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > LIMIT {
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).ok()?.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= LIMIT && is_faruma(&bytes)).then_some(bytes)
+    std::fs::File::open(path).ok()?.take(meta.len() + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != meta.len() {
+        return None;
+    }
+    let family = compatible_family(&bytes)?;
+    Some(Face { bytes, family })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn is_faruma(bytes: &[u8]) -> bool {
+fn compatible_family(bytes: &[u8]) -> Option<String> {
     use skrifa::{FontRef, MetadataProvider, raw::TableProvider, string::StringId};
-    let Ok(font) = FontRef::new(bytes) else { return false };
-    // We paint page artwork, never embed a font. Avoid restricted and bitmap-only faces.
-    if !font.os2().is_ok_and(|os| os.fs_type() & 0x202 == 0) || font.fvar().is_ok() {
-        return false;
+    let font = FontRef::new(bytes).ok()?;
+    // Only draw scalable outlines. Reject restricted and bitmap-only faces.
+    if font.os2().ok()?.fs_type() & 0x202 != 0 {
+        return None;
     }
-    let family = font.localized_strings(StringId::FAMILY_NAME).take(16).any(|name| name.to_string().eq_ignore_ascii_case("Faruma"));
-    family && crate::embedding::covers(bytes, "ދިވެހިބަސްމު")
+    let map = font.charmap();
+    let outlines = font.outline_glyphs();
+    for c in "ދިވެހިބަސްމު".chars() {
+        let glyph = map.map(c).filter(|id| id.to_u32() != 0)?;
+        outlines.get(glyph)?;
+    }
+    let mut names = font.localized_strings(StringId::FAMILY_NAME);
+    let first = names.next()?.to_string();
+    Some(if names.take(15).any(|s| s.to_string().eq_ignore_ascii_case("Faruma")) { "Faruma".into() } else { first })
 }
 
 #[cfg(test)]
@@ -102,8 +136,11 @@ mod tests {
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
-    fn a_renamed_or_truncated_font_is_not_faruma() {
-        assert!(!is_faruma(crate::INTER_REGULAR));
-        assert!(!is_faruma(b"OTTO"));
+    fn dhivehi_selection_prefers_faruma_and_rejects_unusable_faces() {
+        assert!(priority("Faruma") < priority("Noto Sans Thaana"));
+        assert!(priority("Faruma") < priority("Other"));
+        assert!(compatible_family(crate::INTER_REGULAR).is_none());
+        assert!(compatible_family(b"OTTO").is_none());
+        assert!(read(std::path::Path::new("relative.ttf")).is_none());
     }
 }

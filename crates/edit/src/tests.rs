@@ -2521,7 +2521,7 @@ fn added_dhivehi_preserves_marks_and_number_order_on_reopen() {
     let mut doc = fixture();
     let value = "ދިވެހި 123";
     let item = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: value.into(), align: Align::Right, ..AddedText::default() };
-    if !pdfcraft_fonts::faruma_available() {
+    if !pdfcraft_fonts::thaana_available() {
         assert_eq!(first_undrawable(&item), Some('ދ'));
         let err = add_content(&mut doc, 0, &Content::Text(item)).unwrap_err();
         assert!(matches!(&err, EditError::Invalid(m) if m.contains("Faruma")), "{err:?}");
@@ -2556,7 +2556,7 @@ fn added_dhivehi_preserves_marks_and_number_order_on_reopen() {
             assert!(!in_text, "the line's ActualText must surround whole text objects");
         }
     }
-    assert!(seen_paths, "Faruma outlines must be painted even when a viewer lacks the font");
+    assert!(seen_paths, "Thaana outlines must be painted even when a viewer lacks the font");
 }
 
 #[test]

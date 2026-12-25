@@ -3,7 +3,7 @@
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
 //! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]). Local Faruma is drawn directly as page artwork.
+//! draws the rest ([`thai_pieces`]). The local Thaana face is drawn directly as page artwork.
 
 use std::collections::{HashMap, HashSet};
 
@@ -62,7 +62,7 @@ fn control(c: char) -> bool {
     matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn faruma_char(c: char) -> bool {
+fn thaana_char(c: char) -> bool {
     crate::is_thaana(c) || matches!(c, '،' | '؛' | '؟')
 }
 
@@ -74,17 +74,17 @@ fn directional_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>,
         let rtl = levels[run.start].is_rtl();
         let mut segments: Vec<(bool, String)> = Vec::new();
         for c in line[run].chars().filter(|c| !control(*c)) {
-            let use_faruma = faruma_char(c);
+            let use_thaana = thaana_char(c);
             match segments.last_mut() {
-                Some((k, s)) if *k == use_faruma => s.push(c),
-                _ => segments.push((use_faruma, c.to_string())),
+                Some((k, s)) if *k == use_thaana => s.push(c),
+                _ => segments.push((use_thaana, c.to_string())),
             }
         }
         if rtl {
             segments.reverse();
         }
-        for (faruma, s) in segments {
-            if faruma {
+        for (thaana, s) in segments {
+            if thaana {
                 pieces.push(Piece::Shaped(crate::shape_thaana(&s, rtl)?));
             } else if rtl {
                 let visual: String = s
@@ -115,8 +115,8 @@ fn directional_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>,
 
 pub fn thaana_message(e: GlyphError, _text: &str) -> String {
     match e {
-        GlyphError::NoFont => "Dhivehi text needs Faruma. Install Faruma.otf or Faruma.ttf and restart PdfCraft.",
-        GlyphError::Missing => "Faruma cannot draw a character in this Dhivehi text.",
+        GlyphError::NoFont => "Install Faruma or another Unicode Dhivehi font and restart PdfCraft.",
+        GlyphError::Missing => "The selected Dhivehi font cannot draw a character in this text.",
         GlyphError::TooComplex => "The Dhivehi text is too complex. Try a shorter entry.",
     }
     .into()
@@ -143,7 +143,11 @@ pub fn thaana_refusal(text: &str) -> Option<String> {
 /// the bundled Inter face; and the text between them, left to the standard font. An error when a
 /// run can't be shaped (no Thai face, a missing character).
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
-    if crate::has_thaana(line) {
+    row_pieces(line, thai, latin, false)
+}
+
+fn row_pieces(line: &str, thai: bool, latin: bool, dhivehi: bool) -> Result<Vec<Piece>, GlyphError> {
+    if crate::has_thaana(line) || (dhivehi && line.chars().any(thaana_char)) {
         return directional_pieces(line, thai, latin);
     }
     plain_pieces(line, thai, latin)
@@ -208,13 +212,46 @@ fn is_mark(c: char) -> bool {
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
 pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
-    if !text.chars().any(|c| crate::is_thaana(c) || (thai && is_thai(c)) || (latin && latin_fallback(c))) {
+    row_width(text, size, thai, latin, false, standard)
+}
+
+/// Measure a wrapped row or word with its paragraph's font choice.
+pub fn row_width(text: &str, size: f64, thai: bool, latin: bool, dhivehi: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    if !text.chars().any(|c| crate::is_thaana(c) || (dhivehi && thaana_char(c)) || (thai && is_thai(c)) || (latin && latin_fallback(c))) {
         return standard(text, size);
     }
-    match fallback_pieces(text, thai, latin) {
+    match row_pieces(text, thai, latin, dhivehi) {
         Ok(pieces) => pieces_width(&pieces, size, 0.0, standard),
         Err(_) => standard(text, size),
     }
+}
+
+/// Soft wraps can separate a shared punctuation mark from the Thaana that chose its font.
+/// Keep the choice per row so it never leaks across a hard paragraph break.
+#[derive(Default)]
+pub struct ThaanaRows(Vec<bool>);
+
+impl ThaanaRows {
+    /// Whether this row needs the Thaana face for punctuation even though it has no Thaana letters.
+    pub fn uses_thaana(&self, row: usize) -> bool {
+        self.0.get(row).copied().unwrap_or(false)
+    }
+}
+
+/// Wrap and measure with the same paragraph font choice used for drawing.
+pub fn wrap_appearance(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64, bool) -> f64) -> (Vec<String>, ThaanaRows) {
+    if !text.contains(['،', '؛', '؟']) || !crate::has_thaana(text) {
+        return (crate::wrap_with(text, size, width, |s, z| measure(s, z, false)), ThaanaRows::default());
+    }
+    let mut lines = Vec::new();
+    let mut rows = ThaanaRows::default();
+    for para in text.replace("\r\n", "\n").split(['\r', '\n']) {
+        let dhivehi = crate::has_thaana(para);
+        let wrapped = crate::wrap_with(para, size, width, |s, z| measure(s, z, dhivehi));
+        rows.0.extend(wrapped.iter().map(|s| dhivehi && !crate::has_thaana(s) && s.chars().any(thaana_char)));
+        lines.extend(wrapped);
+    }
+    (lines, rows)
 }
 
 /// A piece of a line of shaped text, in drawing order.
@@ -382,7 +419,7 @@ impl ShapedFonts {
     }
 
     /// The local face is for display and print. Paint the positioned artwork directly:
-    /// no font program, glyph dictionary or reusable Type 3 font is written for Faruma.
+    /// no font program, glyph dictionary or reusable Type 3 font is written for the Thaana face.
     fn paint(&self, out: &mut Vec<u8>, c: &ShapedCluster, at: [f64; 2], size: f64) {
         for (id, [dx, dy]) in &c.glyphs {
             let Some(g) = self.artwork.glyphs.get(id) else { continue };
@@ -501,10 +538,21 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+    wrapped_appearance_lines(lines, &ThaanaRows::default(), thai, latin, fonts)
+}
+
+/// Draw the rows returned by [`wrap_appearance`] with their paragraph's choice of face.
+pub fn wrapped_appearance_lines(lines: &[String], rows: &ThaanaRows, thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
     let needs = |c: char| crate::is_thaana(c) || (thai && is_thai(c)) || (latin && latin_fallback(c));
-    let pieces: Vec<Vec<Piece>> =
-        lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
+    let pieces: Vec<Vec<Piece>> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let dhivehi = rows.uses_thaana(i);
+            if dhivehi || l.chars().any(needs) { row_pieces(l, thai, latin, dhivehi).unwrap_or_else(|_| plain(l)) } else { plain(l) }
+        })
+        .collect();
     let prefix = if thai { "PCTh" } else { "PCLa" };
     match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), shaped_glyph, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
         Ok(shaped) => (pieces, shaped),
@@ -543,9 +591,8 @@ fn reach(pieces: &[Piece]) -> Option<[f64; 2]> {
     reach
 }
 
-/// The first character of `s` a generated appearance would draw as `?`: one the standard fonts
-/// (WinAnsiEncoding) can't draw and that isn't Thai, or Thai on a line the Thai face can't draw
-/// (this build has none, or it lacks a character). Line breaks don't count.
+/// The first character a FreeText appearance cannot draw with its standard face,
+/// Thai shaping and Thaana. Line breaks do not count.
 pub fn first_undrawable(s: &str) -> Option<char> {
     s.split(['\n', '\r']).find_map(first_undrawable_in_line)
 }
@@ -553,7 +600,8 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     if crate::has_thaana(line) {
-        return match thaana_pieces(line) {
+        // FreeText enables Thai and Thaana, but does not embed the Inter fallback.
+        return match fallback_pieces(line, true, false) {
             Ok(pieces) => pieces.iter().find_map(|p| match p {
                 Piece::Latin(s) => s.chars().find(|c| !crate::win_ansi_encodable(*c)),
                 Piece::Shaped(_) => None,
@@ -561,6 +609,11 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
             Err(_) => line.chars().find(|c| crate::is_thaana(*c)),
         };
     }
+    first_undrawable_in_mark(line)
+}
+
+/// Headers and watermarks only add Thai shaping to their standard font.
+pub fn first_undrawable_in_mark(line: &str) -> Option<char> {
     let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
@@ -730,6 +783,27 @@ mod tests {
     }
 
     #[test]
+    fn dhivehi_checks_only_the_faces_each_writer_uses() {
+        assert_eq!(first_undrawable_in_mark("ދި"), Some('ދ'));
+        if crate::thaana_available() {
+            assert_eq!(first_undrawable("ދި Ω"), Some('Ω'));
+        }
+    }
+
+    #[test]
+    fn dhivehi_punctuation_follows_soft_wraps_only() {
+        let (lines, rows) = wrap_appearance("ދި ،\r\n،", 10.0, 1.0, |_, _, _| 1.0);
+        assert_eq!(lines, ["ދި", "،", "،"]);
+        assert!(rows.uses_thaana(1));
+        assert!(!rows.uses_thaana(2));
+        if crate::thaana_has('،') {
+            let (drawn, _) = wrapped_appearance_lines(&lines, &rows, true, false, &mut Dict::new());
+            assert!(matches!(drawn[1].as_slice(), [Piece::Shaped(_)]));
+            assert!(matches!(drawn[2].as_slice(), [Piece::Latin(_)]));
+        }
+    }
+
+    #[test]
     fn dhivehi_artwork_uses_no_font_resource_and_counts_repeated_outlines() {
         let c = ShapedCluster { script: ShapedScript::Thaana, ..cluster("ދި", 1) };
         let mut fonts = Dict::new();
@@ -747,7 +821,7 @@ mod tests {
     #[test]
     fn dhivehi_fili_stay_on_their_base_in_mixed_lines() {
         let line = "ދިވެހި 123";
-        if !crate::faruma_available() {
+        if !crate::thaana_available() {
             assert_eq!(thaana_pieces(line), Err(GlyphError::NoFont));
             return;
         }

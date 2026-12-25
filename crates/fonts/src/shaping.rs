@@ -38,7 +38,7 @@ pub enum ShapedScript {
 impl ShapedScript {
     pub fn bytes(self) -> Option<&'static [u8]> {
         match self {
-            Self::Thaana => crate::faruma_bytes(),
+            Self::Thaana => crate::thaana_bytes(),
             _ => Some(self.font()?.bytes),
         }
     }

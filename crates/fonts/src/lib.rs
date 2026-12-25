@@ -18,7 +18,7 @@ mod script;
 pub mod shaped_text;
 mod shaping;
 mod thaana;
-pub use thaana::{faruma_available, faruma_bytes, has_thaana, is_thaana, thaana_rtl};
+pub use thaana::{has_thaana, is_thaana, thaana_available, thaana_bytes, thaana_family, thaana_rtl};
 pub mod source_shaping;
 pub use craft::{
     CRAFT_FONTS, EmbeddedFace, SHIPPORI_MINCHO, document_arabic_font, document_devanagari_font, document_hebrew_font, document_japanese_font,

@@ -118,6 +118,8 @@ pub(crate) struct Typed {
     pub text: String,
     /// The selection, in chars of `text`.
     pub selection: Option<TextSelection>,
+    /// Added text can switch its default alignment during typing.
+    pub base_align: Option<pdfcraft_engine::TextAlign>,
     /// The rows' own alignments, one for each line of `text`.
     pub aligns: Vec<Option<pdfcraft_engine::TextAlign>>,
 }
@@ -125,7 +127,7 @@ pub(crate) struct Typed {
 impl Typed {
     /// `text` with `selection` and the rows' `aligns`: the one way a box builds its value.
     pub(crate) fn of(text: String, selection: Option<TextSelection>, aligns: Vec<Option<pdfcraft_engine::TextAlign>>) -> Self {
-        Typed { text, selection, aligns }
+        Typed { text, selection, aligns, base_align: None }
     }
 }
 

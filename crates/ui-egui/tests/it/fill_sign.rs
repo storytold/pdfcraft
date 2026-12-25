@@ -3115,7 +3115,7 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
 
 #[test]
 fn dhivehi_fill_sign_preserves_editable_digits_and_right_edge() {
-    if !pdfcraft_fonts::faruma_available() {
+    if !pdfcraft_fonts::thaana_available() {
         return;
     }
     let mut h = harness();

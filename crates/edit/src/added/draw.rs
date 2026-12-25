@@ -62,12 +62,12 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
 }
 
 /// Draw an item containing Arabic, Hebrew, Thai or Thaana. Each line is laid out in display order.
-/// Faruma glyphs are painted as paths. Other shaped scripts use Type 3 fonts and ToUnicode maps.
+/// Thaana glyphs are painted as paths. Other shaped scripts use Type 3 fonts and ToUnicode maps.
 /// The original logical text is recorded for each line in ActualText.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
     let laid = wrapped(t)
         .into_iter()
-        .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
+        .map(|(line, rtl, paragraph, dhivehi)| shaped_layout(t, &line, rtl, dhivehi).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
     draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
 }
@@ -467,7 +467,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
             }
             let all = wrapped(t);
-            let paragraphs: Vec<usize> = all.iter().map(|(_, _, p)| *p).collect();
+            let paragraphs: Vec<usize> = all.iter().map(|(_, _, p, _)| *p).collect();
             for (i, (line, ..)) in all.iter().enumerate() {
                 let w = latin_width(t, line);
                 // Baseline: 0.8 em below the line top.

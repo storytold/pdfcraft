@@ -1,7 +1,7 @@
 use pdfcraft_content::Matrix;
 
 use super::draw::{draw, params};
-use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thaana_error, thai_error, uses_faruma};
+use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thaana_error, thai_error, uses_thaana};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
@@ -240,7 +240,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 return Err(EditError::Invalid("the text box is too narrow".into()));
             }
             if t.font_resource.is_none() {
-                if pdfcraft_fonts::has_thaana(&t.text) && !pdfcraft_fonts::faruma_available() {
+                if pdfcraft_fonts::has_thaana(&t.text) && !pdfcraft_fonts::thaana_available() {
                     return Err(thaana_error(GlyphError::NoFont, &t.text));
                 }
                 if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
@@ -251,7 +251,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 // Everything else in it is drawn in the standard font, so it still has to fit.
                 let needs_arabic = t.text.split('\n').any(|line| {
                     let dhivehi = pdfcraft_fonts::has_thaana(line);
-                    line.chars().any(|c| shaped_arabic(c) && !uses_faruma(c, dhivehi))
+                    line.chars().any(|c| shaped_arabic(c) && !uses_thaana(c, dhivehi))
                 });
                 let undrawable = if needs_arabic && pdfcraft_fonts::document_arabic_font().is_none() {
                     t.text.split('\n').find_map(|line| {

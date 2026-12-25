@@ -1497,7 +1497,7 @@ fn dhivehi_fields_keep_logical_values_and_draw_right_to_left_with_vowel_marks() 
     let mut doc = fixture();
     let text = "ދިވެހި 123";
     let value = FieldValue::Text(text.into());
-    if !pdfcraft_fonts::faruma_available() {
+    if !pdfcraft_fonts::thaana_available() {
         let err = set_value(&mut doc, "name", &value).unwrap_err();
         assert!(matches!(err, FormError::Invalid(m) if m.contains("Faruma")));
         assert_eq!(field(&fields(&doc), "name").value, ["Ada"]);
@@ -1867,6 +1867,25 @@ fn errors_are_specific_and_change_nothing() {
     assert!(matches!(set_value(&mut doc, "go", &FieldValue::Text("x".into())), Err(FormError::Invalid(_))));
     assert!(matches!(set_value(&mut doc, "agree", &FieldValue::Text("maybe".into())), Err(FormError::Invalid(_))));
     assert!(!doc.is_modified());
+}
+
+#[test]
+fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
+    let mut doc = fixture();
+    set_value(&mut doc, "name", &FieldValue::Text("Grace".into())).unwrap();
+    let zip = field(&fields(&doc), "zip").obj;
+    // A comb cannot split a letter from its vowel mark, even with Faruma.
+    doc.update_dict(zip, |d| d.set(b"DV".to_vec(), PdfString::text("ދި"))).unwrap();
+    assert!(matches!(reset(&mut doc, None), Err(FormError::Invalid(_))));
+    assert_eq!(field(&fields(&doc), "name").value, ["Grace"]);
+    assert_eq!(reset(&mut doc, Some(&["name".into()])).unwrap(), 1);
+    if !pdfcraft_fonts::thaana_available() {
+        let name = field(&fields(&doc), "name").obj;
+        doc.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+        let before = doc.get(name);
+        assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
+        assert_eq!(doc.get(name), before);
+    }
 }
 
 #[test]

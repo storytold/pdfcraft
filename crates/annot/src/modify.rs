@@ -118,7 +118,11 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
             format!("<p dir=\"{dir}\">{}</p>", esc(line.trim_end_matches('\r')))
         })
         .collect();
-    let fallback = if pdfcraft_fonts::has_thaana(&text) { ", Faruma" } else { "" };
+    let fallback = if pdfcraft_fonts::has_thaana(&text) {
+        pdfcraft_fonts::thaana_family().map(|name| format!(", {name}")).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let style = format!(
         "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family}{fallback};font-stretch:normal",
         n(size)
@@ -328,10 +332,10 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
 /// new text: the wrap width and top edge stay, the height fits the wrapped lines. A circle snug
 /// around its text stays snug around the new text, centred where it was.
 pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, meta: &Meta) -> Result<(), AnnotError> {
-    let (_, r) = annot_ref(doc, page, index)?;
+    let (_, r) =
+        super::lookup::annot_ref_checked(doc, page, index, |d| refuse_undrawable_shaped_text(d.name(b"Subtype") == Some(b"FreeText"), text))?;
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
-    refuse_undrawable_shaped_text(free_text, text)?;
     let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
@@ -405,7 +409,7 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
         let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
+    let (lines, _) = appearance::wrap_in(face, text, size, (w - 2.0 * pad).max(1.0));
     let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
@@ -866,9 +870,12 @@ pub(crate) fn circle_text_style(doc: &Document, d: &Dict, shape: BorderShape) ->
 /// appearance lays the text out `wrap` wide.
 fn text_extent(d: &Dict, wrap: f64, TextStyle { face, size, .. }: TextStyle) -> [f64; 2] {
     let text = d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default();
-    let measure = |s: &str, size| appearance::text_width_in(face, s, size);
-    let lines = pdfcraft_fonts::wrap_with(&text, size, wrap.max(1.0), measure);
-    let widest = lines.iter().map(|line| measure(line, size)).fold(0.0, f64::max);
+    let (lines, rows) = appearance::wrap_in(face, &text, size, wrap.max(1.0));
+    let widest = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| pdfcraft_fonts::shaped_text::row_width(line, size, true, false, rows.uses_thaana(i), |s, z| face.text_width(s, z)))
+        .fold(0.0, f64::max);
     [widest, appearance::text_lines_height(&lines, size)]
 }
 
