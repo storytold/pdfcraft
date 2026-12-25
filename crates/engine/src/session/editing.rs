@@ -243,6 +243,7 @@ impl Session {
         let today = self.today();
         let js_off = self.js_off;
         let highlight = self.field_highlight;
+        let field_date_format = self.field_date_format;
         let xfa_time_scale = self.xfa_time_scale.unwrap_or(1);
         let xfa_answers = self.xfa_answers.take().unwrap_or_default();
         let doc = self.doc_mut(id)?;
@@ -262,6 +263,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.field_date_format = field_date_format;
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }

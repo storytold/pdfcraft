@@ -49,6 +49,8 @@ pub struct Session {
     pub(crate) js_off: bool,
     /// Preferences ▸ Date format, when not the default (see [`dates`]).
     pub(crate) date_format: Option<String>,
+    /// The pattern for newly authored date fields, separate from Fill & Sign dates.
+    pub(crate) field_date_format: Option<&'static str>,
     /// Preferences ▸ Date format ▸ Language, when not following the interface language.
     pub(crate) date_language: Option<String>,
     /// Highlight fields, as the viewer shows it: what forms' scripts read as

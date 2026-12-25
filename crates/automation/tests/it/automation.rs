@@ -6350,6 +6350,31 @@ fn fill_and_sign_through_tools() {
 }
 
 #[test]
+fn new_date_fields_keep_the_format_chosen_when_they_were_added() {
+    let dir = workdir("field-date-format");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let add = |a: &mut Automation, y: i32| {
+        ok(a, "form_add_field", json!({"doc":doc,"type":"date","page":1,"rect":[20,y,180,y+24]}))["field"].as_str().unwrap().to_owned()
+    };
+    let first = add(&mut a, 20);
+    ok(&mut a, "form_date_format", json!({"format":"dd/mm/yyyy"}));
+    let second = add(&mut a, 60);
+    assert!(matches!(a.call("form_date_format", &json!({"format":"unknown"})), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(ok(&mut a, "form_date_format", json!({}))["format"], "dd/mm/yyyy");
+    ok(&mut a, "form_fill", json!({"doc":doc,"values":{(second.clone()):"25/12/2026"}}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"dates.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"dates.pdf"}))["doc"].as_u64().unwrap();
+    let list = ok(&mut a, "form_fields", json!({"doc":reopened}));
+    let fields = list["fields"].as_array().unwrap();
+    let field = |name: &str| fields.iter().find(|f| f["name"] == name).unwrap();
+    assert_eq!(field(&second)["value"], "25/12/2026");
+    assert_eq!(field(&second)["format"]["pattern"], "dd/mm/yyyy");
+    assert_ne!(field(&first)["format"], field(&second)["format"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn fill_sign_text_font_size_is_saved_and_validated() {
     let dir = workdir("fill-sign-text-size");
     let mut a = auto(&dir);

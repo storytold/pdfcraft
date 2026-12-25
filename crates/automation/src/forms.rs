@@ -458,6 +458,13 @@ impl Automation {
         self.apply(a, Edit::ResetForm { names })
     }
 
+    pub(crate) fn form_date_format(&mut self, a: &Args) -> Result<Value> {
+        if let Some(pattern) = a.opt_str("format")? {
+            self.session.set_field_date_format(pattern).map_err(bad)?;
+        }
+        Ok(json!({"format": self.session.field_date_format(), "formats": pdfcraft_engine::dates::FIELD_DATE_FORMATS}))
+    }
+
     pub(crate) fn form_add_field(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
