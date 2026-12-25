@@ -166,18 +166,22 @@ paragraph's own joined text still keeps its `editor_text` rows, so ranges use th
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
 visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
 same contract applies to `text_edit`, except for a whole-paragraph `bold` or `font` change
-without `width`, `ranges` or `font_resource`, and for turned, Hebrew or legacy visual-order Indic
-text: those also select the single-style rewrite path, which does not restore `editor_text` row
+without `width`, `ranges` or `font_resource`, and for Hebrew or legacy visual-order Indic text
+and turned text without `font_resource`: those also select the single-style rewrite path, which does not restore `editor_text` row
 breaks; pass the paragraph's `editor_text` as `text` to preserve its visual rows (including for
 a no-width colour edit of turned, Hebrew or visual-order Indic text). Some formatting of that
 text is refused rather than rewritten: Hebrew text with `ranges` or `font_resource`, turned text
 with `ranges`, and turned visual-order Indic text with `font_resource`; passing `editor_text` as
-`text` does not avoid these refusals. For a single-style
+`text` does not avoid these refusals. Other turned text with `font_resource` takes the styled
+rewrite in the displayed page's axes, which refuses it unless the text is upright on the
+displayed page. For a single-style
 paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `editor_text` unless
 `align` is given (then it selects the joined text), while `text_edit` selects the joined text
 unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
 a valid `font_resource` and no `width`, `align` or `aligns` instead takes the styled rewrite,
-which replaces the selected joined text with `editor_text` rather than rewrapping it. The same
+which replaces the selected joined text with `editor_text` rather than rewrapping it, unless the
+paragraph is visual-order Indic text: that keeps the single-style rewrite, whose joined text can
+rewrap its rows, so pass its `editor_text` as `text` to keep them. The same
 styled rewrite is taken whenever any `/Font` resource of the page is a `PCFull*` font (a full face
 loaded with `text_font_import`), even one the paragraph does not use and even when the request
 omits `font_resource`: an upright single-style paragraph that is not Hebrew or visual-order Indic,
