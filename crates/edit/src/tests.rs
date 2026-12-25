@@ -5927,6 +5927,34 @@ fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
     assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
 }
 
+/// The export inventory follows the same default layer decision for either Form subtype
+/// representation. Only inventory counts are compared; no picture data is read or exported.
+#[test]
+fn reading_images_respects_default_form_visibility() {
+    for subtype in ["/Form", "9 0 R"] {
+        for shown in [true, false] {
+            let config = if shown { "/ON [8 0 R]" } else { "/OFF [8 0 R]" };
+            let doc = build(&[
+                &format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [8 0 R] /D << {config} >> >> >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>",
+                &stream("", "/F Do"),
+                &stream(
+                    &format!("/Type /XObject /Subtype {subtype} /BBox [0 0 50 50] /OC 8 0 R /Resources << /XObject << /Picture 6 0 R >> >>"),
+                    "10 0 0 10 0 0 cm /Picture Do",
+                ),
+                &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "a"),
+                "null",
+                "<< /Type /OCG /Name (Example) >>",
+                "/Form",
+            ]);
+            let inventory = images::reading_images_checked(&doc, 0).unwrap();
+            assert!(!inventory.truncated);
+            assert_eq!(inventory.images.len(), usize::from(shown));
+        }
+    }
+}
+
 /// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
 /// ancestor clip. Both pictures intersect the BBox's bounds, but the first is outside its shape.
 fn pictures_inside_sheared_form(nested: bool, page_clip: &str) -> Document {

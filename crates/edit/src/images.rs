@@ -1218,6 +1218,7 @@ fn reading_images_with_budget(
     struct Forms {
         path: Vec<ObjRef>,
         budget: crate::text::FormBudget,
+        visibility: crate::optional_content::Visibility,
     }
     fn walk(
         doc: &Document,
@@ -1232,9 +1233,17 @@ fn reading_images_with_budget(
         let xo = crate::text::resource_dict(doc, resources, b"XObject", &mut held);
         for (i, op) in ops.iter().enumerate() {
             st.apply(op)?;
+            forms.visibility.apply(doc, resources, op);
+            forms.visibility.check_budget()?;
             let ctm = st.placement.matrix;
             if op.is("Do") {
                 let Some(name) = op.name(0) else { continue };
+                // The independent export inventory follows the same default visibility as text.
+                if !forms.visibility.visible() || !forms.visibility.xobject_visible(doc, xo, name) {
+                    forms.visibility.check_budget()?;
+                    continue;
+                }
+                forms.visibility.check_budget()?;
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
                     if let Some(r) = form.obj {
@@ -1266,7 +1275,11 @@ fn reading_images_with_budget(
                         inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
                     }
                     let drawn_by = page_do(i, op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
+                    let scope = forms.visibility.fresh();
+                    let caller = std::mem::replace(&mut forms.visibility, scope);
+                    let result = walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out);
+                    forms.visibility = caller;
+                    result?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1307,7 +1320,8 @@ fn reading_images_with_budget(
     let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Vec::new());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
-    let mut forms = Forms { path: Vec::new(), budget: budget(decode) };
+    let mut forms = Forms { path: Vec::new(), budget: budget(decode), visibility: crate::optional_content::Visibility::new(doc) };
+    forms.visibility.check_budget()?;
     walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
     Ok(ReadingImages { images: out, truncated: forms.budget.truncated })
 }

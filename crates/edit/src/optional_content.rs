@@ -304,7 +304,7 @@ impl Visibility {
         let Some(inactive) = self.inactive.as_ref() else { return false };
         let mut held = None;
         let Some(dict) = resolve_in_place(doc, value, &mut held).as_dict() else { return true };
-        if dict.name(b"Type") != Some(b"OCMD") {
+        if !name_is(doc, dict, b"Type", b"OCMD") {
             return value.as_ref().is_none_or(|r| !inactive.contains(&r));
         }
         if let Some(expression) = dict.get(b"VE") {
@@ -353,7 +353,7 @@ impl Visibility {
         let inactive = self.inactive.as_ref().as_ref()?;
         let mut held = None;
         let object = resolve_in_place(doc, value, &mut held);
-        if object.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCG")) {
+        if object.as_dict().is_some_and(|d| name_is(doc, d, b"Type", b"OCG")) {
             return Some(!inactive.contains(&value.as_ref()?));
         }
         let array = object.as_array()?;
@@ -456,6 +456,31 @@ mod tests {
         let v = Visibility::new(&doc);
         assert!(v.object_visible(&doc, &Object::Dict(member)));
         assert!(v.check_budget().is_ok());
+    }
+
+    /// Optional-content names resolve identically whether stored directly or by reference.
+    #[test]
+    fn membership_type_name_references_match_direct_names() {
+        let mut doc = Document::new_empty();
+        let group_type = doc.add(Object::name("OCG"));
+        let member_type = doc.add(Object::name("OCMD"));
+        for indirect in [false, true] {
+            let mut group = Dict::new();
+            group.set(b"Type".to_vec(), if indirect { Object::Ref(group_type) } else { Object::name("OCG") });
+            let group = doc.add(Object::Dict(group));
+            let mut member = Dict::new();
+            member.set(b"Type".to_vec(), if indirect { Object::Ref(member_type) } else { Object::name("OCMD") });
+            member.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group)]));
+            member.set(b"P".to_vec(), Object::name("AllOff"));
+            let v = Visibility::new(&doc);
+            // The ordinary group is ON by default. AllOff therefore rejects membership.
+            assert!(name_is(&doc, &member, b"Type", b"OCMD"), "indirect={indirect}");
+            assert!(!v.object_visible(&doc, &Object::Dict(member.clone())), "indirect={indirect}");
+            // A valid OR expression overrides that policy.
+            member.set(b"VE".to_vec(), Object::Array(vec![Object::name("Or"), Object::Ref(group)]));
+            assert!(v.object_visible(&doc, &Object::Dict(member)));
+            assert!(v.check_budget().is_ok());
+        }
     }
 
     /// Named properties can be direct or indirect; repeated references reuse membership
