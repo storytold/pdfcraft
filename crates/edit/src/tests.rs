@@ -11991,6 +11991,31 @@ fn a_range_bold_does_not_drop_the_slant_of_text_its_source_could_draw() {
     text::rewrite_block(&mut page("Helvetica-Oblique"), 0, 0, None, &bold(Some(false))).unwrap();
 }
 
+/// #7275 review: a range that sets no weight or slant (a color, size, underline) over a character
+/// only upright fallback glyphs can draw is drawn as it always was, even when the paragraph's
+/// bold or the source's own slant would otherwise be refused for a range that sets bold.
+#[test]
+fn a_range_without_bold_or_italic_still_draws_fallback_glyphs() {
+    let mut doc = styled_text_page("Helvetica-Oblique");
+    let colored = RangeStyle { color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
+    let paragraph_bold = BlockStyle { bold: Some(true), ranges: vec![colored.clone()], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &paragraph_bold).unwrap();
+    let mut doc = styled_text_page("Helvetica-Oblique");
+    let plain = BlockStyle { ranges: vec![colored], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &plain).unwrap();
+}
+
+/// #7275 review: a subset tag that spells "italic" does not make an upright face italic, so a
+/// range's bold on it keeps the upright family.
+#[test]
+fn a_subset_tag_does_not_make_an_upright_face_italic() {
+    let mut doc = styled_text_page("ITALIC+Helvetica");
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+}
+
 /// #7275 review: a page may already use the name a range's face would take for another font,
 /// which other text on the page may be drawn with: that entry is left as it is.
 #[test]

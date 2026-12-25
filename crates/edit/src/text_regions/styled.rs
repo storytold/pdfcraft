@@ -273,9 +273,19 @@ impl CharacterPreparation<'_> {
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
                 } else if needs_type3(&text) {
-                    // The run's own font, before a range changed it, could draw the character.
-                    let drawn = source.origin.state.font.as_ref().and_then(|(name, _)| resolver.metrics.get(name));
-                    let drawn = drawn.is_some_and(|metrics| source_encodes(metrics, &text));
+                    // The text's own font, before a range changed it, could draw the character: the
+                    // font of any run the line was joined from (a later subset may be the one that
+                    // encodes it), not only the first run's.
+                    let drawn = source
+                        .origin
+                        .state
+                        .font
+                        .as_ref()
+                        .map(|(name, _)| name.as_str())
+                        .into_iter()
+                        .chain(source.runs.iter().map(|run| run.3.as_str()))
+                        .filter_map(|name| resolver.metrics.get(name))
+                        .any(|metrics| source_encodes(metrics, &text));
                     fallback.prepare(source, overrides.get(&index).copied(), drawn, ch, &text, chars.len())?
                 } else {
                     let name = resolver.substitute_font(source);
@@ -345,9 +355,10 @@ impl FallbackBuilder {
         // The generated fonts are upright, and not every face has a bold: what a range that sets
         // bold or italic without a font asks of a visible character and they can't draw is
         // refused, not dropped (#7275). So is the weight or slant the range leaves alone, when the
-        // run's own font showed the character with it (`drawn`). A range that names a font draws as
-        // it always did.
-        if let Some(range) = range.filter(|range| range.family.is_none() && !ch.is_whitespace()) {
+        // run's own font showed the character with it (`drawn`), but only for a range that sets a
+        // weight or slant itself: one that sets only a color, size or the like draws as it always
+        // did. A range that names a font draws as it always did.
+        if let Some(range) = range.filter(|range| range.family.is_none() && (range.bold.is_some() || range.italic.is_some()) && !ch.is_whitespace()) {
             let (bold, italic) = (range.bold.unwrap_or(drawn && source.bold), range.italic.unwrap_or(drawn && source.italic));
             let lost = if italic { Some("italic") } else { (bold && !group.face.style.contains("Bold")).then_some("bold") };
             if let Some(lost) = lost {
@@ -1516,7 +1527,8 @@ impl FontStyle {
             font.get(b"DescendantFonts").and_then(|d| doc.resolve(d).as_array().and_then(|a| a.first()).cloned()).and_then(|d| doc.dict(&d));
         let descriptor = descendant.as_ref().unwrap_or(font).get(b"FontDescriptor").and_then(|d| doc.dict(d));
         let angle = descriptor.as_ref().and_then(|d| d.get(b"ItalicAngle")).and_then(|a| doc.resolve(a).as_f64()).unwrap_or(0.0);
-        let name = metrics.base_font.to_ascii_lowercase();
+        // Less the subset tag: `ITALIC+Helvetica` is an upright face whose tag happens to spell it.
+        let name = metrics.base_font.rsplit('+').next().unwrap_or(&metrics.base_font).to_ascii_lowercase();
         Self { bold: metrics.bold, italic: name.contains("italic") || name.contains("oblique") || (angle.is_finite() && angle.abs() > 0.1) }
     }
 }
