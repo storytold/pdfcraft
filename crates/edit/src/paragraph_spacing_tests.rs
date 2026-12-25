@@ -129,6 +129,18 @@ fn uneven_leading_stays_one_paragraph() {
     }
 }
 
+/// The editor puts half the size (6 pt here) before a line break typed into a paragraph. At the
+/// default 14.4 pt step that is a 20.4 pt gap, and the rows are still one paragraph.
+#[test]
+fn the_editors_own_paragraph_gap_stays_one_paragraph() {
+    for one_object in [false, true] {
+        for steps in [&[14.4, 20.4, 14.4][..], &[14.4, 14.4, 20.4, 14.4, 14.4][..]] {
+            let blocks = text::text_blocks(&rows_with_steps(steps, one_object), 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{steps:?}, one object: {one_object}");
+        }
+    }
+}
+
 /// A word processor can put each body paragraph in a text object, using extra space
 /// between objects or just the short final line of justified text to mark the break.
 #[test]

@@ -395,7 +395,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             }
             // A gap between two evenly set paragraphs can be under the blank-line limit (#8541). It
             // is a break when the steps above and below it match and it is clearly wider than
-            // both. Steps that differ are uneven leading within one paragraph.
+            // both. Steps that differ are uneven leading within one paragraph. The editor itself
+            // puts half the size before a line break typed into a paragraph, and those rows must
+            // stay together, so the extra space has to be more than that.
             let next_step = rows.get(row_at.saturating_add(1)).and_then(|next| {
                 let nfirst = next.first().and_then(|i| lines.get(*i))?;
                 let nframe = frame_row_rect(next, lines)?;
@@ -405,6 +407,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             if let (Some(lead), Some(next_step)) = (own_leading.filter(|lead| *lead > tol * 0.8), next_step)
                 && (next_step - lead).abs() <= lead * 0.02
                 && gap > lead.max(next_step) * 1.4
+                && gap - lead.max(next_step) > tol * 0.52
             {
                 return false;
             }
