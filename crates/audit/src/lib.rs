@@ -393,12 +393,17 @@ fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine, non_bla
         return covers(cover, line);
     }
     let mut prior_ink = Vec::new();
+    let mut any_eligible = false;
     for (i, (_, ink, _, run_pos)) in line.runs_with_paint_pos().enumerate() {
         if run_pos < pos && non_blank.get(i).copied().unwrap_or(true) {
+            any_eligible = true;
             prior_ink.extend_from_slice(ink);
         }
     }
-    let Some(&first) = prior_ink.first() else { return false };
+    if prior_ink.is_empty() {
+        return any_eligible && covers_boxes(cover, &[], &line.rect);
+    }
+    let first = prior_ink[0];
     let rect = prior_ink.iter().fold(first, |acc, b| [acc[0].min(b[0]), acc[1].min(b[1]), acc[2].max(b[2]), acc[3].max(b[3])]);
     covers_boxes(cover, &prior_ink, &rect)
 }
@@ -446,7 +451,9 @@ fn covers_boxes(cover: &[f64; 4], ink: &[[f64; 4]], rect: &[f64; 4]) -> bool {
 fn covered_words(areas: &[[f64; 4]], after: Option<(usize, usize)>, line: &TextLine, out: &mut String) {
     let overlaps = |w: &[f64; 4]| areas.iter().any(|c| area(&[c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])]) > 0.0);
     let mut words = String::new();
+    let mut boxless_words = String::new();
     let mut last = None;
+    let mut last_boxless = None;
     let mut saw_run = false;
     let mut all_before = true;
     for (i, (text, ink, spaced, run_pos)) in line.runs_with_paint_pos().enumerate() {
@@ -455,7 +462,19 @@ fn covered_words(areas: &[[f64; 4]], after: Option<(usize, usize)>, line: &TextL
             all_before = false;
             continue;
         }
-        if text.trim().is_empty() || !ink.iter().any(overlaps) {
+        if text.trim().is_empty() {
+            continue;
+        }
+        if ink.is_empty() {
+            let apart = last_boxless.is_some_and(|l: usize| l.saturating_add(1) != i || spaced);
+            if apart && !boxless_words.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace) {
+                boxless_words.push(' ');
+            }
+            boxless_words.push_str(text);
+            last_boxless = Some(i);
+            continue;
+        }
+        if !ink.iter().any(overlaps) {
             continue;
         }
         let apart = last.is_some_and(|l: usize| l.saturating_add(1) != i || spaced);
@@ -469,6 +488,8 @@ fn covered_words(areas: &[[f64; 4]], after: Option<(usize, usize)>, line: &TextL
         out.push_str(line.text.trim());
     } else if last.is_some() {
         out.push_str(words.trim());
+    } else if last_boxless.is_some() {
+        out.push_str(boxless_words.trim());
     }
 }
 
