@@ -23,7 +23,31 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
 /// year, a month or a day can't hold the date the field shows, so such a field's data keeps
 /// ISO dates.
 pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
-    let letters = f.data_picture.as_deref().and_then(date_letters)?;
+    let picture = f.data_picture.as_deref()?;
+    let alternatives = crate::picture::alternatives(picture);
+    let (first, rest) = alternatives.split_first()?;
+    // The first alternative is the write format. Never promote a later clause
+    // when the first is unsupported. date_letters cannot emit a literal '|'.
+    let mut patterns = whole_date(first)?;
+    for pattern in rest.iter().filter_map(|clause| whole_date(clause)) {
+        patterns.push('|');
+        patterns.push_str(&pattern);
+    }
+    Some(patterns)
+}
+
+fn whole_date(clause: &str) -> Option<String> {
+    let clause = clause.trim();
+    if let Some((head, body)) = clause.split_once('{') {
+        let qualifier = head.trim().strip_prefix("date")?.trim();
+        if !(qualifier.is_empty() || qualifier.starts_with('(') && qualifier.ends_with(')')) {
+            return None;
+        }
+        if !body.split_once('}').is_some_and(|(_, rest)| rest.is_empty()) {
+            return None;
+        }
+    }
+    let letters = date_letters(clause)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
     (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)
@@ -33,13 +57,14 @@ pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
 /// an ISO date. A value that doesn't match, or a field without a data picture, is taken as it
 /// is: the data holds ISO dates by default.
 pub(crate) fn data_to_iso(value: &str, data_pattern: Option<&str>) -> String {
-    data_pattern.and_then(|p| pattern_to_iso(value, p)).unwrap_or_else(|| value.to_string())
+    let trimmed = value.trim();
+    data_pattern.and_then(|patterns| patterns.split('|').find_map(|p| pattern_to_iso(trimmed, p))).unwrap_or_else(|| value.to_string())
 }
 
 /// An ISO date as the data should hold it: in `data_pattern` when the field has one and the
 /// date reads back from it unchanged (a two-digit year holds only 1930 to 2029), else as ISO.
 pub(crate) fn iso_to_data(iso: String, data_pattern: Option<&str>) -> String {
-    match data_pattern {
+    match data_pattern.and_then(|patterns| patterns.split('|').next()) {
         Some(p) => {
             let written = iso_to_pattern(&iso, p);
             if pattern_to_iso(&written, p).as_deref() == Some(iso.as_str()) { written } else { iso }

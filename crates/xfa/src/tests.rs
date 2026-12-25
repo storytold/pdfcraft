@@ -1945,6 +1945,22 @@ fn node_at<'a>(live: &'a crate::script::FormNode, som: &str) -> Option<&'a crate
     live.children.iter().find_map(|c| node_at(c, som))
 }
 
+#[test]
+fn alternate_bind_dates_are_read_in_order_and_written_in_the_first_picture() {
+    use crate::data::{data_date_letters, data_to_iso, iso_to_data, template_field};
+    let xml = bound_date_template("<form><page><due>18.10.2026</due></page></form>")
+        .replace("date{YYYYMMDD}", "date{YYYYMMDD}|text{YYYY/MM/DD}|date{DD.MM.YYYY}|date{MM.DD.YYYY}");
+    let form = layout_xml(&xml).unwrap();
+    let due = form.pages.iter().flat_map(widgets).find(|w| w.name == "due").unwrap();
+    assert_eq!(due.value.as_deref(), Some("10/18/2026"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let field = template_field(&tpl, "form[0].page[0].due[0]").unwrap();
+    let patterns = data_date_letters(field);
+    assert_eq!(data_to_iso("01.02.2026", patterns.as_deref()), "2026-02-01");
+    assert_eq!(data_to_iso("2026/10/18", patterns.as_deref()), "2026/10/18");
+    assert_eq!(iso_to_data("2026-10-19".into(), patterns.as_deref()), "20261019");
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]
