@@ -1092,6 +1092,46 @@ fn two_page_view_steps_a_spread_at_a_time() {
     assert_eq!(pages, [1, 3, 1, 0]);
 }
 
+/// #7087: after End in two-page view, ↑ / ↓ still turn back and forward a spread, with the cover
+/// page off and on.
+#[test]
+fn up_and_down_still_turn_spreads_after_end() {
+    use egui::Key;
+    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    // Without a cover page 4 pages end on spread 3–4; with one, 5 pages end on spread 4–5.
+    for (pages, cover, back) in [(4, false, 0), (5, true, 1)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(pages)).unwrap();
+            app
+        });
+        crate::support::settle(&mut h);
+        {
+            let v = &mut h.state_mut().views[0].view;
+            v.fit = Fit::Page;
+            v.display = PageDisplay::TwoUp;
+            v.cover = cover;
+            // Two-page view a spread at a time, not scrolling.
+            v.continuous = false;
+        }
+        h.run_steps(4);
+        let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+            h.key_press(key);
+            h.run_steps(4);
+            h.state().views[0].current()
+        };
+        assert_eq!(press(&mut h, Key::ArrowDown), if cover { 1 } else { 2 }, "↓ turns a spread from the start (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End: the last page, the right-hand one (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "↑ goes back a spread (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), back + 2, "↓ comes forward again (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End again (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), pages - 1, "↓ at the end stays (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "and ↑ still turns (cover {cover})");
+    }
+}
+
 #[test]
 fn damaged_files_say_they_were_repaired() {
     // No cross-reference table: the file is reconstructed.
@@ -1772,7 +1812,11 @@ fn the_space_audit_never_shows_another_documents_figures() {
     h.state_mut().active = Some(other);
     h.run_steps(2);
     assert!(h.execute("optimize.audit"));
-    assert!(rows(&h).is_empty(), "the first document's figures are gone as soon as the other's measure starts");
+    let id = h.state().views[other].id;
+    let expected = h.state().session.get(id).unwrap().space_audit_job().run();
+    assert_ne!(expected, first, "the fixture distinguishes the two documents");
+    let current = rows(&h);
+    assert!(current.is_empty() || current == expected, "reopening may reuse only the active document's completed measurement");
     h.run_steps(1);
     if rows(&h).is_empty() {
         h.get_by_label("Measuring…");
@@ -2586,11 +2630,7 @@ fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
     let (px, mut h) = picture_harness();
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
@@ -2612,11 +2652,7 @@ fn a_picked_picture_that_is_deleted_in_edit_mode_loses_its_highlight() {
     let i = h.state().active.unwrap();
     let id = h.state().views[i].id;
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
     // Edit text & images: click the picture, delete it with the Delete key.
     assert!(h.execute("edit.edit_text"));
@@ -2641,11 +2677,7 @@ fn an_edit_clears_the_picked_picture_at_once() {
     let (_, mut h) = picture_harness();
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
     let delete = pdfcraft_engine::Edit::EditPageImage { page: 0, index: 0, change: pdfcraft_engine::ImageEdit::Delete };
     let ctx_h = h.ctx.clone();
@@ -2671,8 +2703,33 @@ fn right_click_on_a_picture_copies_it_at_full_size() {
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
 }
 
+/// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
+/// pages.
+#[test]
+fn a_picture_copied_as_a_file_is_newer_than_the_copied_pages() {
+    let (_, mut h) = picture_harness();
+    assert!(h.execute("page.copy"));
+    // The picture is on a document with a name of its own, which names the copied file: no other test writes that file.
+    let (ctx, pdf) = (h.ctx.clone(), h.state().session.docs()[0].bytes.to_vec());
+    h.state_mut().open_bytes(&ctx, "photo.pdf", None, pdf).unwrap();
+    h.run_steps(4);
+    let at = h.state().views[1].page_screen_rect(0).expect("on screen").center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    h.get_by_label("Copy Image in Original Format").click();
+    h.run_steps(2);
+    assert!(h.state().last_copied_file.is_some(), "the picture was copied as a file");
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the older pages didn't open");
+    assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("The clipboard has no image or text"));
+}
+
 /// A picture drawn through grouped Form artwork with a caption over it (as Word, InDesign and
-/// scanners with OCR write them): one click still selects it, and ⌘C copies the picture.
+/// scanners with OCR write them): a deliberate pick still selects it, and ⌘C copies the picture.
 #[test]
 fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     let stream = |dict: &str, data: &[u8]| {
@@ -2718,11 +2775,7 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     let r = h.state().views[i].page_screen_rect(0).expect("on screen");
     // On the caption ("WWWWWWW" at y 130–170 of 300, from x 15).
     let at = egui::pos2(r.left() + 60.0 / 200.0 * r.width(), r.top() + (300.0 - 145.0) / 300.0 * r.height());
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);

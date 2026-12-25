@@ -48,6 +48,7 @@ pub mod ocr;
 mod open;
 pub mod open_parameters;
 pub mod optimizer;
+pub mod overlay;
 mod page_filter;
 mod pictures;
 pub mod print_raster;
@@ -172,7 +173,7 @@ use document::{carry_verdict_marks, display_bytes, info_fields, recovered_render
 pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
 pub use error::{CopyOf, EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
-pub use history::Label;
+pub use history::{HistoryStep, Label};
 pub use layers::{PageLayers, PageLayersError};
 use layers::{apply_layer_state, print_layer_states, print_preview_layers, set_default_layer_state, use_layer_choices};
 pub use open::{OpenContext, PreparedDocument};

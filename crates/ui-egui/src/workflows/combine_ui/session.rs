@@ -310,6 +310,16 @@ impl PdfCraftApp {
 
     /// Add files to the Combine files list, with what can be known about them up front.
     pub(crate) fn stage_combine_with(&mut self, files: Vec<Incoming>) {
+        self.stage_combine_list(files, false);
+    }
+
+    /// Like [`Self::stage_combine_with`], but the list's sort is cleared in the same undo step, so the
+    /// files stay in the order they arrived in.
+    fn stage_combine_with_unsorted(&mut self, files: Vec<Incoming>) {
+        self.stage_combine_list(files, true);
+    }
+
+    fn stage_combine_list(&mut self, files: Vec<Incoming>, clear_sort: bool) {
         let mut added = Vec::new();
         for Incoming { name, bytes, modified, note, open_doc } in files {
             // Images and text files become PDFs as they join the list (#569): from then on they
@@ -371,6 +381,9 @@ impl PdfCraftApp {
         }
         if !added.is_empty() {
             self.combine_edit(tl!("Add files…"), |app| {
+                if clear_sort {
+                    app.combine_tab.sort = None;
+                }
                 for mut f in added {
                     f.id = app.combine_tab.next_id;
                     f.group = f.id;
@@ -459,7 +472,7 @@ impl PdfCraftApp {
     /// launch of its own and the running PdfCraft collects them here. Nothing to add shows the
     /// tab all the same.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn combine_paths(&mut self, ctx: &egui::Context, paths: &[String]) {
+    pub fn combine_paths(&mut self, _ctx: &egui::Context, paths: &[String]) {
         // A file still opening from before (another launch's Open), or waiting for its password,
         // opens in the background, so finishing doesn't hide the tab shown here; a later Open
         // still comes to the front. An open that something waits on keeps its focus: a chosen
@@ -477,8 +490,24 @@ impl PdfCraftApp {
             prompt.activate = false;
         }
         self.open_combine_tab();
-        let paths: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
-        self.use_paths(ctx, crate::files::FilePurpose::Combine, &paths);
+        // A file that can't be read is said and left out; the others still join.
+        let mut incoming = Vec::new();
+        for path in paths.iter().map(std::path::Path::new) {
+            let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                    incoming.push(Incoming { name, bytes: Arc::new(bytes), modified, note: None, open_doc: None });
+                }
+                Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
+            }
+        }
+        if !incoming.is_empty() {
+            // Files handed over by the file manager keep the order they arrived in (the combined
+            // document follows it), not the sort a person last picked in the list. Clearing the
+            // sort is part of the undo step, so undo brings the sort back too.
+            self.stage_combine_with_unsorted(incoming);
+        }
     }
 
     /// Add the PDFs, images and text files in `dir` to the Combine files list, as one undo step.

@@ -357,9 +357,11 @@ pub(crate) fn show(
                         view.session.comments.clear_selection();
                     } else if let Some((et, ei, text)) = edited_before.clone()
                         && et == thread
+                        && ei > index
                     {
-                        // The reply the editor was on moved up one place; an edit of the deleted reply ends.
-                        view.session.comments.panel.editing = (ei > index).then(|| (et, ei - 1, text));
+                        // The reply the editor was on moved up one place. Otherwise the panel's own answer stands: it ended
+                        // an edit of the deleted reply, and an edit of an earlier reply keeps its place and its draft.
+                        view.session.comments.panel.editing = Some((et, ei - 1, text));
                     }
                     applied.push(Edit::DeleteAnnotation { page, index: at });
                 }
