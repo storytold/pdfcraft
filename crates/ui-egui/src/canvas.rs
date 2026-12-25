@@ -36,7 +36,6 @@ pub(crate) mod bars;
 mod cache;
 pub(super) mod crop;
 mod find;
-pub(crate) use find::note_escape;
 pub(super) mod image_pick;
 mod navigation;
 pub(crate) mod organize;
