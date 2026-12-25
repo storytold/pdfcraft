@@ -13,7 +13,7 @@ pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 /// The Acrobat time pattern (`AFTime_FormatEx` letters: `h`/`hh` and `H`/`HH` hours, `M`/`MM`
 /// minutes, `s`/`ss` seconds, `tt` AM or PM) of an XFA time picture clause such as
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
-/// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
+/// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted letters).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
     let first = crate::picture::alternatives(picture).into_iter().next()?;
@@ -21,8 +21,29 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
     let chars: Vec<char> = inner.chars().collect();
     let mut out = String::new();
     let mut i = 0;
+    let mut quoted = false;
     while i < chars.len() {
         let c = chars[i];
+        if c == '\'' {
+            if chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+            } else {
+                quoted = !quoted;
+                i += 1;
+            }
+            continue;
+        }
+        if quoted {
+            // The widget pattern has no literal mode. Keep separators that both
+            // the widget and the saved action reader can consume unchanged.
+            if c != ' ' && (!c.is_ascii_punctuation() || matches!(c, '"' | '\\' | '{' | '}')) {
+                return None;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
         let mut j = i;
         while j < chars.len() && chars[j] == c {
             j += 1;
@@ -38,7 +59,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
         }
         i = j;
     }
-    out.chars().any(|c| matches!(c, 'H' | 'h')).then_some(out)
+    (!quoted && out.chars().any(|c| matches!(c, 'H' | 'h'))).then_some(out)
 }
 
 /// Whether `f` holds a time of day: a date-time widget whose value is a `<time/>` or whose edit
@@ -139,6 +160,20 @@ pub(crate) fn shows_data_time(old: &str, text: &str, pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_time_separators_round_trip_without_becoming_widget_tokens() {
+        for (picture, shown) in
+            [("time{HH' / 'MM':'SS}", "14 / 05:09"), ("time{HH'|'MM':'SS}|time{HHMMSS}", "14|05:09"), ("time{HH':'MM''SS}", "14:05'09")]
+        {
+            let pattern = time_letters(picture).unwrap();
+            assert_eq!(canonical_to_pattern("14:05:09", &pattern), shown);
+            assert_eq!(pattern_to_canonical(shown, &pattern).as_deref(), Some("14:05:09"));
+        }
+        for picture in ["time{HH':'MM'!}", "time{HH'm'MM}", "time{HH'1'MM}", "time{HH'HH'MM}"] {
+            assert_eq!(time_letters(picture), None, "{picture}");
+        }
+    }
 
     #[test]
     fn time_pictures_become_acrobat_time_patterns() {
