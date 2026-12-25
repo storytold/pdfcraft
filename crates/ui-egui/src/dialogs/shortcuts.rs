@@ -23,10 +23,10 @@ pub(crate) struct ShortcutsSession {
 /// language and each command filed under the menu that lists it. The catalog itself keeps the
 /// English labels, and an English label stays an alias, so search finds a command by either.
 fn keymap(ctx: &egui::Context) -> Keymap {
-    let defs = crate::commands::catalog::shared_catalog(crate::commands::mac_shortcuts(ctx))
+    let defs = crate::commands::catalog::shared_catalog(crate::commands::mac_shortcuts(ctx), crate::commands::windows_shortcuts(ctx))
         .map(|c| c.defs().iter().map(localized).collect())
         .unwrap_or_default();
-    Keymap::new(defs, Scopes::new(), Platform::current())
+    Keymap::new(defs, Scopes::new(), Platform::of_egui(ctx.os()))
 }
 
 /// `def` as the window shows it: labelled as the menus label it, under its menu bar path.
