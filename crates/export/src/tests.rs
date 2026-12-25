@@ -1469,6 +1469,31 @@ fn nearby_paragraphs_stay_out_of_table_while_band_joins() {
 /// A ruled table of one row between a title band and a totals band has no row gap to compare the
 /// bands with; the rules boxing each band in with the row keep it a table.
 #[test]
+fn looking_for_bands_leaves_later_tables_their_frames() {
+    // Rows and spanning lines 8 pt apart, never boxed in: each line is checked against both rows
+    // around it, which reads all the vertical rules of the page.
+    let mut blocks = Vec::new();
+    for i in 0..20 {
+        let top = 2000.0 - 40.0 * f64::from(i);
+        blocks.push(line("Pin", 72.0, 100.0, top));
+        blocks.push(line("VCC", 160.0, 210.0, top));
+        blocks.push(line("A line across both columns", 72.0, 340.0, top - 20.0));
+    }
+    // A framed grid at the foot of the page.
+    for top in [100.0, 80.0] {
+        blocks.push(line("Pin", 72.0, 100.0, top));
+        blocks.push(line("VCC", 160.0, 210.0, top));
+    }
+    let mut rules: Vec<[f64; 4]> = [116.0, 96.0, 76.0].map(|y| [68.0, y, 220.0, y]).to_vec();
+    rules.extend([68.0, 156.0, 220.0].map(|x| [x, 76.0, x, 116.0]));
+    rules.extend(vec![[900.0, 0.0, 900.0, 5.0]; layout::RULE_BUDGET / 30]);
+    let (found, _) = tables(&blocks, &rules);
+    let grid = found.last().unwrap();
+    assert_eq!(grid.rows.len(), 2, "{grid:?}");
+    assert_eq!(grid.ruled, Some([true; 4]), "{grid:?}");
+}
+
+#[test]
 fn a_ruled_one_row_table_keeps_its_bands() {
     let mut blocks = Vec::new();
     let mut rules = Vec::new();

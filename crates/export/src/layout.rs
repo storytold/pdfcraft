@@ -290,7 +290,7 @@ const RULE_THICK: f64 = 3.0;
 
 /// Rule comparisons one page may spend deciding whether its tables are ruled; past it a table
 /// counts as unruled, so a hostile page of many rules and cells stays quick.
-const RULE_BUDGET: usize = 4_000_000;
+pub(crate) const RULE_BUDGET: usize = 4_000_000;
 
 /// Whether `rules` separate every pair of neighbouring cells of a table whose rows are `rows`
 /// (block indices, top to bottom) and whose columns start at `edges` and end at `right`: between
@@ -384,6 +384,8 @@ fn ruled(blocks: &[Block], rules: &[[f64; 4]], rows: &[Vec<usize>], edges: &[f64
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
 pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     let mut budget = RULE_BUDGET;
+    // Looking for bands spends its own, so it cannot cost a later table its frame.
+    let mut band_budget = RULE_BUDGET;
     let mut consumed = vec![false; blocks.len()];
     // A list's bullets are not cells: beside their items' text they read as a two-column table.
     let mut bullet = vec![false; blocks.len()];
@@ -597,7 +599,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             }
             let pair: Vec<Vec<usize>> = [upper, lower].iter().map(|row| row.iter().map(|(_, i)| *i).collect()).collect();
             let right = pair.iter().flatten().filter_map(|&i| blocks.get(i)).map(|b| b.rect[2]).fold(f64::MIN, f64::max) + COL_TOL;
-            ruled(blocks, rules, &pair, &edges, right, &mut budget).is_some_and(|f| f[side] && f[1] && f[3])
+            ruled(blocks, rules, &pair, &edges, right, &mut band_budget).is_some_and(|f| f[side] && f[1] && f[3])
         };
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
         // A band between two runs that the run above already emitted stays out of this one's rows,
