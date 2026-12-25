@@ -750,20 +750,29 @@ fn map_moved_graphics(
         }
     }
     let mut mapped = vec![None; n];
+    // A survivor that tied once cannot be told apart from its twin: it stays unclaimable, so a
+    // later candidate does not take it over and select an unrelated graphic.
+    let mut ambiguous = vec![false; m];
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
         let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
         let matched = 1 + best[i + 1][j + 1];
+        let fits = new[j].matches_move_of(&old[i], shift);
         // A match that ties with skipping either side is ambiguous: a similar unmoved graphic
         // must not be selected in place of a moved one that left the page.
-        if new[j].matches_move_of(&old[i], shift) && best[i][j] == matched && matched > best[i + 1][j] && matched > best[i][j + 1] {
+        if fits && !ambiguous[j] && best[i][j] == matched && matched > best[i + 1][j] && matched > best[i][j + 1] {
             mapped[i] = Some(j);
             i += 1;
             j += 1;
-        } else if best[i + 1][j] >= best[i][j + 1] {
-            i += 1;
         } else {
-            j += 1;
+            if fits && best[i][j] == matched {
+                ambiguous[j] = true;
+            }
+            if best[i + 1][j] >= best[i][j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
         }
     }
     moved.into_iter().map(|index| (index, mapped.get(index).copied().flatten())).collect()

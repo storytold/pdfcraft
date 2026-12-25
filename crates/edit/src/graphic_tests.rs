@@ -974,3 +974,20 @@ fn the_paint_probe_requires_every_grouped_member() {
     assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [0.0, 0.0, 40.0, 40.0]).unwrap(), Some(false));
     assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [0.0, 0.0, 100.0, 100.0]).unwrap(), Some(true));
 }
+
+/// Two old graphics that both fit one survivor leave it ambiguous: the moved one must not be
+/// mapped onto the unmoved one that happens to claim the survivor on the next row.
+#[test]
+fn a_survivor_that_tied_once_is_not_claimed_by_a_later_graphic() {
+    let mut doc =
+        text_page("q 0 100 m 100 100 l 100 0 l h W n q 80 80 10 10 re f Q BT ET Q q 0 0 m 100 0 l 0 100 l h W n q 10 10 10 10 re f Q BT ET Q");
+    let before = page_graphics(&doc, 0).unwrap();
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Graphic).collect();
+    assert_eq!(all.len(), before.len(), "{before:?}");
+    assert!(all.len() >= 2, "{before:?}");
+    let last = all.last().unwrap().target;
+    let mapped = move_objects(&mut doc, 0, &[last], [70.0, 70.0]).unwrap();
+    // Whatever the moved graphic maps to, it is never the index of another, unmoved graphic.
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(mapped[0].1, None, "{before:?} {mapped:?}");
+}
