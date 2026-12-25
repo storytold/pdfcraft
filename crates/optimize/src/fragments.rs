@@ -8,7 +8,7 @@
 //! - consecutive `q … cm /Name Do Q` groups in a page's content stream, with nothing else
 //!   between them, each drawing an image upright (no rotation, skew or flip);
 //! - the images are 8-bit grey or RGB in the same colour space, without masks or a decode array
-//!   that changes anything, in a codec PdfCraft decodes;
+//!   that changes anything, on no layer of their own (`/OC`), in a codec PdfCraft decodes;
 //! - no transfer function other than the identity is in force where they are drawn: merging
 //!   resamples a fragment, and samples drawn under one are kept as they are;
 //! - they tile one rectangle edge to edge with no gap or overlap — stacked top to bottom, placed
@@ -23,7 +23,7 @@
 use pdfcraft_content::{Matrix, Op, parse, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
-use crate::images::{components, content_bytes, decodable, page_resources, pixels, resample, transfer_of};
+use crate::images::{components, content_bytes, decodable, int_of, page_resources, pixels, resample, transfer_of};
 use crate::{OptimizeError, Report, Stage};
 
 /// Fewest stacked images treated as fragments of one picture.
@@ -110,12 +110,16 @@ fn fragment_image(doc: &Document, xobjects: &Dict, name: &[u8]) -> Option<(ObjRe
     if d.name(b"Subtype") != Some(b"Image") || d.int(b"BitsPerComponent") != Some(8) || d.contains(b"Mask") || d.contains(b"SMask") {
         return None;
     }
+    // The merged image would show whatever the state of the fragment's layer (§8.11.3.3).
+    if d.contains(b"OC") {
+        return None;
+    }
     if matches!(d.get(b"ImageMask"), Some(Object::Bool(true))) || !decodable(doc, s)? {
         return None;
     }
     let cs = d.get(b"ColorSpace")?.clone();
     let n = components(doc, &cs)?;
-    let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
+    let (w, h) = (u32::try_from(int_of(doc, d, b"Width")?).ok()?, u32::try_from(int_of(doc, d, b"Height")?).ok()?);
     (w > 0 && h > 0).then_some((r, w, h, cs, n))
 }
 
