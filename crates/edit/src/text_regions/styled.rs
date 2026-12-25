@@ -643,12 +643,12 @@ impl LineFit {
     }
 }
 
-/// How much wider a slanted text matrix (italics made from an upright font) makes the box of each
-/// word, and of the whole `source`, than its advance.
-fn slant_width(source: &TextLine) -> f64 {
+/// How much wider a slanted text matrix (italics made from an upright font) makes a `rect` of
+/// `source` than its advance.
+fn slant_width(source: &TextLine, rect: [f64; 4]) -> f64 {
     let m = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).0;
     let slant = (m[0] * m[2] + m[1] * m[3]) / (m[0] * m[3] - m[1] * m[2]);
-    if slant.is_finite() { slant.abs() * (source.rect[3] - source.rect[1]) } else { 0.0 }
+    if slant.is_finite() { slant.abs() * (rect[3] - rect[1]) } else { 0.0 }
 }
 
 /// The font each source line's white space is written in. Its producer can draw a space in another
@@ -670,10 +670,9 @@ fn fit_line(source: &TextLine, whole: f64, words: f64, blank: impl Fn(char) -> f
     let whole = if written.is_finite() { written } else { whole };
     let spacing = source.origin.state.char_spacing;
     let unit = source.origin.state.scale * across(source);
-    let slant = slant_width(source);
-    let right = source.rect[2] - slant;
+    let right = source.rect[2] - slant_width(source, source.rect);
     let row = LineFit::of_letters(((right - source.rect[0]) / (whole * unit)).clamp(0.5, 2.0));
-    let mut ink: Vec<_> = source.ink.iter().map(|word| (word[0], word[2] - slant)).collect();
+    let mut ink: Vec<_> = source.ink.iter().map(|word| (word[0], word[2] - slant_width(source, *word))).collect();
     ink.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (Some(first), Some(last)) = (ink.first(), ink.last()) else { return row };
     // The gaps between words are the widest: a word can be drawn letter by letter.
@@ -2192,8 +2191,8 @@ pub(crate) fn rewrite_styled_block(
             * across(source)
             * fit.letters
     };
-    let advance = |item: &(char, usize, String)| advance_at(item, false);
-    let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
+    // The width of `items`, those from `visible` on being the spaces that end a row.
+    let measure = |items: &[StyledChar], visible: usize| -> Result<f64, EditError> {
         let mut width = 0.0;
         let mut at = 0;
         while let Some(item) = items.get(at) {
@@ -2216,13 +2215,13 @@ pub(crate) fn rewrite_styled_block(
                     * scale
                     * source.origin.k;
             } else {
-                width += segment.iter().map(&advance).sum::<f64>();
+                width += segment.iter().zip(at..).map(|(c, i)| advance_at(c, i >= visible)).sum::<f64>();
             }
             at = end;
         }
         Ok(width)
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, |items| measure(items, items.len()))?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2252,8 +2251,7 @@ pub(crate) fn rewrite_styled_block(
     let after = if split { &o.state } else { &o.bt_state };
     let at = if split { start } else { o.bt_op };
     validate_contextual_rows(&rows, &kept)?;
-    let end_excess = |row: &[StyledChar]| row.iter().skip(visible_end(row)).map(|c| advance(c) - advance_at(c, true)).sum::<f64>();
-    let measured: Vec<_> = rows.iter().map(|row| Ok(measure(row)? - end_excess(row))).collect::<Result<_, EditError>>()?;
+    let measured: Vec<_> = rows.iter().map(|row| measure(row, visible_end(row))).collect::<Result<_, _>>()?;
     let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance_at)?;
     let ShapedRows { runs: shaped_runs, advances: segment_advances, char_advances } = shaped;
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
