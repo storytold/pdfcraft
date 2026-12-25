@@ -158,9 +158,15 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
-            // Without data, a list's template value is a saved value too, shown by its label.
+            // Show a list default by its label and a canonical time default in its display picture.
             let default_label = match (&data_value, &f.ui, &f.value) {
                 (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
+                (None, Ui::DateTimeEdit, Value::Text(v)) if crate::data::is_time_field(f) && f.data_picture.is_none() => {
+                    [&f.display_picture, &f.picture]
+                        .into_iter()
+                        .find_map(|p| p.as_deref().and_then(crate::data::time_letters))
+                        .map(|pattern| Value::Text(crate::data::canonical_to_pattern(v, &pattern)))
+                }
                 _ => None,
             };
             let value = data_value.as_ref().or(default_label.as_ref()).unwrap_or(&f.value);
