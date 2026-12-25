@@ -459,6 +459,9 @@ impl Session {
     ) -> Result<Vec<u8>, EditError> {
         // A header and footer with no text prints nothing, so it is no reason to refuse a print.
         let running = running.filter(|r| r.text.iter().any(|t| !t.trim().is_empty()));
+        if running.is_some() && settings.area.is_some() {
+            return Err(EditError::RunningWithArea);
+        }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));

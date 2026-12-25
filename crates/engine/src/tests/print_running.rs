@@ -139,3 +139,18 @@ fn a_header_or_footer_line_off_a_short_page_is_refused() {
         assert!(s.print_pdf_with(id, &actual(vec![0]), None, Some(&hf)).is_ok(), "slot {slot}: prints on the tall page");
     }
 }
+
+#[test]
+fn a_header_or_footer_with_text_is_refused_for_a_selected_area_before_any_output() {
+    let (s, id) = session_with(1);
+    let settings = print::Settings { area: Some([10.0, 10.0, 100.0, 100.0]), ..actual(vec![0]) };
+    assert_eq!(s.print_pdf_with(id, &settings, None, Some(&footer("Proof"))), Err(EditError::RunningWithArea));
+}
+
+#[test]
+fn a_header_or_footer_with_no_text_still_prints_a_selected_area() {
+    let (s, id) = session_with(1);
+    let settings = print::Settings { area: Some([10.0, 10.0, 100.0, 100.0]), ..actual(vec![0]) };
+    assert!(s.print_pdf_with(id, &settings, None, Some(&footer("  "))).is_ok());
+    assert!(s.print_pdf_with(id, &settings, None, None).is_ok());
+}

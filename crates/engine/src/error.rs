@@ -65,6 +65,10 @@ pub enum EditError {
     Redact(#[from] pdfcraft_redact::RedactError),
     #[error("{0}")]
     Print(String),
+    /// A header or footer with text was asked for on a print of a selected area: the line would
+    /// be stamped outside the area, then clipped or left out.
+    #[error("area prints part of a page, without a header or footer: leave out one or the other")]
+    RunningWithArea,
     #[error("{0}")]
     Accessibility(String),
     #[error(transparent)]

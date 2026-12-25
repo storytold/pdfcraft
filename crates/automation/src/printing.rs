@@ -465,7 +465,7 @@ impl Automation {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
         }
         if running.is_some() && area.is_some() {
-            return Err(bad("area prints part of a page, without a header or footer: leave out one or the other"));
+            return Err(bad(pdfcraft_engine::EditError::RunningWithArea.to_string()));
         }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
         let allows = self.doc(a)?.allows_printing();
