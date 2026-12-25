@@ -1,0 +1,8 @@
+TabPanel "Properties"
+  Button "Move tab group"
+  Label "Properties"
+  Button "Close Properties"
+  Group "Properties"
+    Heading "Properties"
+    Label "Select an image to see its properties."
+    MultilineTextInput = "Select an image to see its properties."
