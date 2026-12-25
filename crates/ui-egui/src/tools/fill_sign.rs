@@ -130,6 +130,8 @@ pub struct TypeBox {
     /// The border around the text.
     pub border: TextBorder,
     pub focus: bool,
+    /// True only when a brand-new box was just created (not when refocusing after a refusal).
+    pub fresh_history: bool,
 }
 
 /// What opens after the current type box's queued placement succeeds. The submitted draft
@@ -471,7 +473,16 @@ impl<'a> FillSignTool<'a> {
                 // deselects, as a comment tool's note or text box does: Escape then closes the box and
                 // leaves the tool in two presses.
                 *self.input.member = None;
-                let next = TypeBox { page, at: top, text: String::new(), size: text_size, color: text_color, border: text_border, focus: true };
+                let next = TypeBox {
+                    page,
+                    at: top,
+                    text: String::new(),
+                    size: text_size,
+                    color: text_color,
+                    border: text_border,
+                    focus: true,
+                    fresh_history: true,
+                };
                 submit_text(self.input.fill_text, self.input.fill_placement, Some(next), info, author).map(|edit| FillOutcome::Edit(Box::new(edit)))
             }
             FillTool::Date => Some(match date_text {

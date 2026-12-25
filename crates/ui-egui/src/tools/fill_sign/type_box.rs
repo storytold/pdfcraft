@@ -28,6 +28,7 @@ const MARGIN_Y: f32 = 2.0;
 struct TypeBoxHost<'a> {
     text: &'a mut String,
     history: &'a mut TypingHistory,
+    pre_selection: TextSelection,
     ctx: &'a egui::Context,
     origin: Pos2,
     size: f32,
@@ -126,10 +127,13 @@ impl TextEditorHost for TypeBoxHost<'_> {
         let before = self.text.clone();
         self.text.replace_range(a..b, text);
         let kept = text.chars().count();
+        let caret = start + kept;
         if *self.text != before || kind == EditKind::Committed {
-            let caret = start + kept;
+            let before_sel = if self.pre_selection.range() == (start..end) { self.pre_selection } else { TextSelection::new(start, end) };
+            self.history.set_selection(Some(before_sel));
             self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
         }
+        self.pre_selection = TextSelection::caret_at(caret);
         let inserted = start..start + kept;
         Some(TextReplacement::new(inserted.clone(), TextSelection::caret_at(inserted.end)))
     }
@@ -224,7 +228,7 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
     // canvas background: that press is the one that opened it, not a click away from it.
     let fresh = std::mem::take(&mut tb.focus);
-    if fresh {
+    if std::mem::take(&mut tb.fresh_history) {
         fill_history.restart(Typed::of(tb.text.clone(), None, Vec::new()));
     }
     let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
@@ -236,7 +240,14 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let zoom = placed.scale as f32 * unit;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
-    let mut host = TypeBoxHost { text: &mut tb.text, history: fill_history, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
+    let mut host = TypeBoxHost {
+        text: &mut tb.text,
+        history: fill_history,
+        pre_selection: *fill_selection,
+        ctx: &ctx,
+        origin: corner + vec2(MARGIN_X, MARGIN_Y),
+        size,
+    };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
     let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).min(600.0 * unit).max(60.0);
@@ -293,10 +304,7 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
             fill_history.restart(Typed::of(String::new(), None, Vec::new()));
             None
         }
-        EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => {
-            fill_history.restart(Typed::of(String::new(), None, Vec::new()));
-            submit_text(fill_text, fill_text_placement, None, info, author)
-        }
+        EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => submit_text(fill_text, fill_text_placement, None, info, author),
         // `EditorEnd` is non-exhaustive: an end this code does not know leaves the box open.
         _ => None,
     }

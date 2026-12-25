@@ -630,6 +630,16 @@ impl PdfCraftApp {
         })
     }
 
+    /// Whether an open form field or unfocused Fill & Sign box absorbs Redo (because it has
+    /// typing undo history and no redo of its own), so menu Redo must be disabled rather than
+    /// appearing enabled when it would do nothing.
+    pub(crate) fn page_box_absorbs_redo(&self) -> bool {
+        self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
+            v.session.forms.focus.as_ref().is_some_and(|f| f.history.can_undo() && !f.history.can_redo())
+                || v.session.fill_text.as_ref().is_some_and(|tb| !tb.focus) && v.session.fill_history.can_undo() && !v.session.fill_history.can_redo()
+        })
+    }
+
     /// Typing in a box on the page (a paragraph being edited, added text, a form field, or a Fill &
     /// Sign type box) that the page doesn't have yet: Undo and Redo keys take it back in the box
     /// first.
@@ -1711,6 +1721,7 @@ impl PdfCraftApp {
         let Some(view) = self.views.get_mut(i) else { return };
         if submitted && applied {
             view.session.fill_text = placement.next;
+            view.session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
         } else if let Some(draft) = view.session.fill_text.as_mut() {
             draft.focus = true;
         }
@@ -2270,6 +2281,7 @@ mod fill_text_placement_tests {
             color: [0.0; 3],
             border: crate::fill_sign::TextBorder::NONE,
             focus: false,
+            fresh_history: false,
         };
         let placement = crate::fill_sign::typed(0, draft.at, &draft.text, draft.size, 0, "test");
         let view = &mut app.views[0];
@@ -2281,6 +2293,61 @@ mod fill_text_placement_tests {
         assert!(app.apply_queued_edit(&ctx, 0).0);
         let doc = app.session.get(app.views[0].id).unwrap();
         assert_eq!(doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Retried text")).count(), 1);
+    }
+
+    #[test]
+    fn refused_fill_text_placement_keeps_typing_history() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
+        let draft = crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: "Hello".into(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+            fresh_history: false,
+        };
+        let view = &mut app.views[0];
+        view.session.fill_history.restart(crate::edit_text_ui::Typed::of(String::new(), None, Vec::new()));
+        view.session.fill_history.record(
+            craft::text::ui::editor::EditKind::Typed,
+            crate::edit_text_ui::Typed::of("Hello".into(), Some(craft::text::ui::editor::TextSelection::caret_at(5)), Vec::new()),
+        );
+        view.session.fill_text = Some(draft);
+        assert!(view.session.fill_history.can_undo());
+        app.finish_fill_text_placement(&ctx, 0, Some(crate::fill_sign::TextPlacement { next: None }), true, false);
+        let view = &app.views[0];
+        assert!(view.session.fill_text.as_ref().is_some_and(|tb| tb.focus && !tb.fresh_history));
+        assert!(view.session.fill_history.can_undo(), "typing history must survive a refused placement");
+    }
+
+    #[test]
+    fn page_box_with_undo_and_no_redo_absorbs_menu_redo() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
+        let mut history = crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("abc".into(), None, Vec::new()));
+        history.record(
+            craft::text::ui::editor::EditKind::Typed,
+            crate::edit_text_ui::Typed::of("abcd".into(), Some(craft::text::ui::editor::TextSelection::caret_at(4)), Vec::new()),
+        );
+        app.views[0].session.forms.focus = Some(crate::forms_ui::Focus {
+            name: "f".into(),
+            obj: Some(pdfcraft_cos::ObjRef::new(1, 0)),
+            widget: 0,
+            text: "abcd".into(),
+            picked: Vec::new(),
+            selection: craft::text::ui::editor::TextSelection::caret_at(4),
+            history,
+            list_open: false,
+            calendar_open: false,
+        });
+        assert!(app.page_box_absorbs_redo());
+        let redo_spec = pdfcraft_engine::commands::command("edit.redo").expect("edit.redo");
+        assert!(!app.command_enabled(redo_spec));
     }
 }
 

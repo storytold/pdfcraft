@@ -280,6 +280,7 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
         color: [0.0; 3],
         border: Default::default(),
         focus: false,
+        fresh_history: false,
     };
     h.state_mut().views[second].session.fill_text = Some(typed);
     let ctx_h = h.ctx.clone();

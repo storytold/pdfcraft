@@ -172,6 +172,11 @@ impl TypingHistory {
         }
     }
 
+    /// Update the selection recorded as `before` the next edit without adding a selection-only step.
+    pub(crate) fn set_selection(&mut self, selection: Option<TextSelection>) {
+        self.current.selection = selection;
+    }
+
     /// The box went to `now` through an edit of `kind`. Its aligns are already followed to the new
     /// text ([`pdfcraft_engine::paragraph_align::remap_at`]).
     pub(crate) fn record(&mut self, kind: EditKind, now: Typed) {

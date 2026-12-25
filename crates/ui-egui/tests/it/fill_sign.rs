@@ -1852,6 +1852,7 @@ fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
         color: [0.0; 3],
         border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
+        fresh_history: false,
     });
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
     let mut reopened = crate::control::new_app();
@@ -1869,6 +1870,7 @@ fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
         color: [0.0; 3],
         border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
+        fresh_history: false,
     });
     app.flatten_fill_sign_on_save = true;
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
