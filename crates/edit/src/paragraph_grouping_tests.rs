@@ -588,3 +588,28 @@ fn a_paragraph_without_an_indent_wraps_at_its_whole_width() {
         assert!((rects[rects.len() - 1][0] - was[0]).abs() < 0.5, "{was:?} became {rects:?}");
     }
 }
+
+/// The break an edit wrote before a row says nothing of other text, once a later edit has removed that row.
+#[test]
+fn a_removed_row_does_not_join_the_text_around_it() {
+    // The removed row was above the next paragraph, or a row is drawn again in its place.
+    let two_text_objects = "BT /F1 10 Tf 72 700 Td (Signed by the owner) Tj 0 -12 Td (of this site) Tj ET \
+        BT /F1 10 Tf 200 676 Td (The date) Tj 0 -12 Td (and place) Tj ET";
+    let one_text_object = "BT /F1 10 Tf 110 700 Td (Name of the owner) Tj 0 -12 Td (and of the site) Tj \
+        -38 -16 Td (The date) Tj 0 -12 Td (and place) Tj 0 -12 Td (of the work) Tj ET";
+    let cases = [
+        (two_text_objects, vec![("owner\nof this site", "owner today"), ("owner\ntoday", "owner now")]),
+        (one_text_object, vec![("and place", "or place"), ("\nor place\nof the work", ""), ("Name of the owner", "Owner")]),
+    ];
+    for (content, edits) in cases {
+        let mut doc = page(content, "Helvetica");
+        for (from, to) in edits {
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            let at = blocks.iter().position(|block| block.editor_text.contains(from)).expect(from);
+            text::rewrite_block(&mut doc, 0, at, Some(&blocks[at].editor_text.replacen(from, to, 1)), &text::BlockStyle::default()).unwrap();
+            doc = reopen(&doc);
+            let blocks: Vec<_> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|block| block.editor_text).collect();
+            assert!(blocks.len() == 2 && blocks[1].starts_with("The date"), "{from:?} to {to:?}: {blocks:?}");
+        }
+    }
+}
