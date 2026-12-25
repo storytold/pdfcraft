@@ -1061,6 +1061,97 @@ fn explicit_font_and_disjoint_ranges_save_reopen_through_tools() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #7275: a range's `bold` or `italic` without `font` keeps the source family and changes only
+/// the weight or slant, through save and reopen, instead of being dropped.
+#[test]
+fn range_bold_or_italic_without_font_keeps_the_family_and_survives_save() {
+    let dir = workdir("range-bold-italic");
+    std::fs::write(dir.join("a.pdf"), same_text_pages(1, "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Alpha beta gamma.) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    for (case, range, face) in [
+        ("bold", json!({"range":[6,10],"bold":true}), "Helvetica-Bold"),
+        ("italic", json!({"range":[6,10],"italic":true}), "Helvetica-Oblique"),
+        ("both", json!({"range":[6,10],"bold":true,"italic":true}), "Helvetica-BoldOblique"),
+    ] {
+        let id = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({"doc":id,"page":1,"paragraph":1,"ranges":[range]}));
+        let path = format!("{case}.pdf");
+        ok(&mut a, "doc_save", json!({"doc":id,"path":path}));
+        let reopened = ok(&mut a, "doc_open", json!({"path":path}))["doc"].as_u64().unwrap();
+        let lines = ok(&mut a, "text_lines", json!({"doc":reopened,"page":1}));
+        let fonts: Vec<(String, String)> = lines["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| (l["text"].as_str().unwrap().trim().to_owned(), l["font"].as_str().unwrap().to_owned()))
+            .collect();
+        assert!(fonts.iter().any(|(text, font)| text == "beta" && font == face), "{case}: {fonts:?}");
+        assert!(fonts.iter().any(|(text, font)| text == "Alpha" && font == "Helvetica"), "{case}: {fonts:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #7275 review: a refused range names the character that can't be drawn, except when that is the
+/// text of a document that doesn't allow copying it. Text the caller gave is named either way.
+#[test]
+fn a_refused_range_does_not_name_a_character_of_text_that_may_not_be_copied() {
+    let dir = workdir("range-refused-no-copy");
+    // The `O` is a қ (U+049B), which only upright fallback glyphs draw once the range is italic.
+    let font = "Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [79 /uni049B] >>";
+    std::fs::write(dir.join("a.pdf"), pages_with_base_font(font, "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Original) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    let open = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_protect", json!({"doc":open,"open_password":"open","permissions_password":"boss","copy":false,"changes":"any-except-extract"}));
+    ok(&mut a, "doc_save", json!({"doc":open,"path":"locked.pdf"}));
+    let locked = ok(&mut a, "doc_open", json!({"path":"locked.pdf","password":"open"}))["doc"].as_u64().unwrap();
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for tool in ["text_edit", "text_edit_layout"] {
+        let mut refused = |doc: u64, text: Option<&str>| {
+            let mut args = json!({"doc":doc,"page":1,"paragraph":1,"ranges":[{"range":[0,2],"italic":true}]});
+            if let Some(text) = text {
+                args["text"] = json!(text);
+            }
+            err(&mut a, tool, args).to_string()
+        };
+        let message = refused(locked, None);
+        assert!(!message.contains('қ') && !message.contains("049B") && message.contains("doesn't allow copying"), "{tool}: {message}");
+        for message in [refused(plain, None), refused(locked, Some("қriginals"))] {
+            assert!(message.contains("U+049B"), "{tool}: {message}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #7275: a range's `bold` or `italic` without `font` keeps the source family, so a face that
+/// only hints at a standard one ("Georgia" for Times) is refused with an actionable message
+/// instead of saving the word in another typeface, and the page keeps its words.
+#[test]
+fn range_bold_without_font_is_refused_on_a_face_that_is_not_a_standard_font() {
+    let dir = workdir("range-bold-georgia");
+    std::fs::write(dir.join("a.pdf"), pages_with_base_font("Georgia", "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Alpha beta gamma.) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    let id = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let before = page_text(&mut a, id);
+    let ranges = json!([{"range":[6,10],"bold":true}]);
+    for tool in ["text_edit", "text_edit_layout"] {
+        let refused = err(&mut a, tool, json!({"doc":id,"page":1,"paragraph":1,"ranges":ranges}));
+        let message = refused.to_string();
+        assert!(message.contains("Georgia") && message.contains("helvetica, times or courier"), "{tool}: {message}");
+    }
+    assert_eq!(page_text(&mut a, id), before, "a refused range changes nothing");
+    // Naming the family is the explicit way, and it still applies.
+    ok(&mut a, "text_edit", json!({"doc":id,"page":1,"paragraph":1,"ranges":[{"range":[6,10],"font":"times","bold":true}]}));
+    let lines = ok(&mut a, "text_lines", json!({"doc":id,"page":1}));
+    let fonts: Vec<(String, String)> = lines["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["text"].as_str().unwrap().trim().to_owned(), l["font"].as_str().unwrap().to_owned()))
+        .collect();
+    assert!(fonts.iter().any(|(text, font)| text == "beta" && font == "Times-Bold"), "{fonts:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn added_arabic_text_keeps_copy_search_and_editor_order_after_retyping_and_reopen() {
     if pdfcraft_fonts::document_arabic_font().is_none() {
@@ -2468,6 +2559,30 @@ fn same_text_pages(pages: usize, content: &str) -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ];
     objs.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 3 0 R >>".to_string()));
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// One page of `content` whose `/F1` is `base`, for a face that is not a standard font.
+fn pages_with_base_font(base: &str, content: &str) -> Vec<u8> {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [5 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} >>"),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 3 0 R >>".into(),
+    ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -4340,6 +4455,33 @@ fn doc_info_reports_the_five_page_boxes() {
         assert_eq!(page["boxes_user"]["bleed"], json!([5.0, 10.0, 195.0, 290.0]), "{page}");
         assert_eq!(page["boxes_user"]["art"], json!([0.0, 0.0, 200.0, 300.0]), "{page}");
     }
+}
+
+/// ISO 32000-2 §14.11.2.1: a smaller media box leaves the crop and bleed boxes as stored, and the
+/// tool lists each one it no longer contains.
+#[test]
+fn shrinking_the_media_box_lists_the_boxes_left_outside() {
+    let dir = workdir("boxes-outside");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "crop", "margins": [10, 20, 30, 40] }));
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1, 2], "box": "bleed", "margins": [0, 0, 0, 0] }));
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 40, 50] }));
+    let outside = r["boxes_outside"].as_array().unwrap();
+    let named: Vec<(u64, &str)> = outside.iter().map(|b| (b["page"].as_u64().unwrap(), b["box"].as_str().unwrap())).collect();
+    assert_eq!(named, [(1, "crop"), (1, "bleed")], "page 2 was not resized; trim and art follow the crop box");
+    let media = [0.0, 0.0, 160.0, 250.0];
+    for b in outside {
+        let r: Vec<f64> = b["rect_user_space"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(r[2] > media[2] || r[3] > media[3], "{b} reaches past the new media box");
+    }
+    // The boxes stay as they were, so the same request lists them again.
+    let again = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 0, 0] }));
+    assert_eq!(again["boxes_outside"], r["boxes_outside"]);
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [3], "box": "media", "margins": [0, 0, 40, 50] }));
+    assert_eq!(r["boxes_outside"], json!([]), "a page with no other boxes has nothing outside");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "margins": [5, 5, 5, 5] }));
+    assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
 }
 
 #[test]
