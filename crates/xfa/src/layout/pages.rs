@@ -87,8 +87,10 @@ impl Layouter<'_> {
         }
     }
 
-    fn page_no(&self) -> usize {
-        self.pages.len()
+    fn page_no(&self) -> i64 {
+        // The initial number fits i32 and MAX_PAGES bounds the increment. An
+        // unnumbered cover leaves the first number for the first numbered page.
+        self.initial_number + self.numbered_pages.saturating_sub(1) as i64
     }
 
     /// The text an embedded field `id` shows, at most `max` bytes of a field value (the page
@@ -103,6 +105,7 @@ impl Layouter<'_> {
     pub(super) fn embed_in(&self, id: &str, max: usize, scope: &str) -> String {
         let v = match self.tpl.page_roles.iter().find(|(i, _)| i == id).map(|(_, r)| *r) {
             Some(PageRole::Number) => self.page_no().to_string(),
+            Some(PageRole::PhysicalNumber) => self.pages.len().to_string(),
             Some(PageRole::Count) => PAGE_COUNT_MARK.to_string(),
             None => match self.values.get(id) {
                 None => String::new(),
@@ -228,6 +231,9 @@ impl Layouter<'_> {
             && let Some(u) = self.uses.get_mut(c.area)
         {
             *u = u.saturating_sub(1);
+            if self.areas.get(c.area).is_some_and(|a| !a.unnumbered) {
+                self.numbered_pages = self.numbered_pages.saturating_sub(1);
+            }
         }
         if let Some(old) = self.pages.pop() {
             self.items = self.items.saturating_sub(old.items.len());
@@ -290,6 +296,10 @@ impl Layouter<'_> {
         if let Some(u) = self.uses.get_mut(idx) {
             *u += 1;
         }
+        if self.pages.is_empty() {
+            self.initial_number = i64::from(area.initial_number.unwrap_or(1));
+        }
+        self.numbered_pages += usize::from(!area.unnumbered);
         self.pages.push(Page { width: area.width, height: area.height, items: Vec::new(), area: area.name.clone() });
         let content = area.content.first().copied().unwrap_or(Rect::new(0.0, 0.0, area.width, area.height));
         self.cur = Some(Cursor { area: idx, content: 0, rect: content, y: content.y, placed: false });

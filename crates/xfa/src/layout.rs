@@ -190,6 +190,8 @@ struct Layouter<'t> {
     areas: Rc<Vec<PageArea>>,
     uses: Vec<usize>,
     pages: Vec<Page>,
+    initial_number: i64,
+    numbered_pages: usize,
     cur: Option<Cursor>,
     names: HashMap<String, usize>,
     /// State before the current master was drawn, for replacing an otherwise empty page.
@@ -280,6 +282,8 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     let areas = match &tpl.root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
+            initial_number: None,
+            unnumbered: false,
             name: None,
             id: None,
             width: 612.0,
@@ -302,6 +306,8 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         uses: vec![0; areas.len()],
         areas: Rc::new(areas),
         pages: Vec::new(),
+        initial_number: 1,
+        numbered_pages: 0,
         cur: None,
         names: HashMap::new(),
         page_fields: 0,

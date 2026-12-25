@@ -234,7 +234,34 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
     );
     let (tpl, _) = parse(&tpl).unwrap();
     assert_eq!(tpl.embedded.iter().map(String::as_str).collect::<Vec<_>>(), ["inCaption", "inDraw", "inValue"]);
-    assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
+    assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::PhysicalNumber), ("sheets".to_string(), PageRole::Count)]);
+}
+
+#[test]
+fn embedded_page_numbers_skip_inserts_but_sheet_numbers_do_not() {
+    let area = |name: &str, attrs: &str| {
+        format!(
+            r##"
+<pageArea name="{name}" {attrs}><occur min="1" max="1"/>
+ <contentArea x="0.5in" y="1in" w="7in" h="9in"/><medium short="8.5in" long="11in"/>
+ <draw w="5in" h="0.3in"><value><exData contentType="text/html">
+ <body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Page <span xfa:embed="#p"/> on sheet <span xfa:embed="#s"/></p></body>
+ </exData></value></draw>
+</pageArea>"##
+        )
+    };
+    let template = format!(
+        r#"<template><subform layout="tb"><pageSet>{}{}{}</pageSet>
+ <field id="p" presence="hidden"><event activity="ready" ref="$layout"><script>$.rawValue = xfa.layout.page($)</script></event></field>
+ <field id="s" presence="hidden"><event activity="ready" ref="$layout"><script>$.rawValue = xfa.layout.sheet($) + 1</script></event></field>
+</subform></template>"#,
+        area("first", r#"initialNumber="7""#),
+        area("insert", r#"numbered="0""#),
+        area("body", r#"initialNumber="99""#)
+    );
+    let form = layout_xml(&template).unwrap();
+    let shown: Vec<_> = form.pages.iter().map(|p| texts(p).join(" ")).collect();
+    assert_eq!(shown, ["Page 7 on sheet 1", "Page 7 on sheet 2", "Page 8 on sheet 3"]);
 }
 
 /// An embedded sheet number is the page's own on every page, not a constant 1, and the sheet
@@ -288,10 +315,10 @@ fn sheet_roles_are_read_from_formcalc_and_from_any_ready_script() {
     assert_eq!(
         tpl.page_roles,
         vec![
-            ("fc".to_string(), PageRole::Number),
-            ("fcCase".to_string(), PageRole::Number),
+            ("fc".to_string(), PageRole::PhysicalNumber),
+            ("fcCase".to_string(), PageRole::PhysicalNumber),
             ("fcCount".to_string(), PageRole::Count),
-            ("second".to_string(), PageRole::Number)
+            ("second".to_string(), PageRole::PhysicalNumber)
         ]
     );
 }
