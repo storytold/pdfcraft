@@ -1,7 +1,7 @@
 use super::{
     Arc, DocId, Document, EditError, Keys, OpenError, RecoverySnapshot, RenderPool, SaveOptions, Session, SignOptions, StatusCaptions, TrustStore,
-    check_reopens, display_bytes, display_config, guard, render_threads, shown_signatures, writable, write_full,
-    write_incremental, xfa_sync_datasets,
+    check_reopens, display_bytes, display_config, guard, render_threads, shown_signatures, writable, write_full, write_incremental,
+    xfa_sync_datasets,
 };
 
 impl Session {
