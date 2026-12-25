@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{SaveOptions, write_full};
 
-use crate::{DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
+use crate::{CopyOf, DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
 
 /// Where an optimization is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,42 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
+    /// The pages shown: the copy must show them all, or a page was lost on the way.
+    shown: usize,
+    check: CopyCheck,
+}
+
+/// What an optimized copy must reopen as before it is written, as a save is checked (#1698):
+/// the passwords that open the document now (object reader, renderer) and its page count.
+///
+/// [`OptimizeJob::run`] does not check that its copy reopens, because a caller may not write it
+/// (Reduce File Size keeps no copy that isn't smaller, a batch step keeps the original instead, a
+/// stronger `target_bytes` step that isn't smaller is dropped). Every copy that is written goes through
+/// [`CopyCheck::check`] first; [`Session::optimized_bytes`] and [`Session::reduced_bytes`] do it.
+#[derive(Clone, Debug)]
+pub struct CopyCheck {
+    password: Option<String>,
+    render_password: Option<String>,
+    pages: usize,
+}
+
+impl CopyCheck {
+    /// Refuse `bytes` with [`EditError::UnusableCopy`], naming the copy as `of`, unless the object
+    /// reader reopens them and the renderer finds the document's pages. A panic in either reader
+    /// is a refusal too.
+    pub fn check(&self, bytes: &Arc<Vec<u8>>, of: CopyOf) -> Result<(), EditError> {
+        let refuse = |reason: String| EditError::UnusableCopy(of, reason);
+        guard(|| {
+            pdfcraft_cos::Document::open_with_password(bytes.clone(), self.password.as_deref()).map_err(|e| e.to_string())?;
+            let pages = pdfcraft_render::page_count(bytes.clone(), self.render_password.as_deref()).map_err(|e| e.to_string())?;
+            if pages != self.pages {
+                return Err(format!("it shows {pages} pages where the document has {}", self.pages));
+            }
+            Ok(())
+        })
+        .map_err(refuse)?
+        .map_err(refuse)
+    }
 }
 
 impl Session {
@@ -72,6 +108,10 @@ impl Session {
             return Err(EditError::Signed);
         }
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        // A rewrite that takes data out of the document, as Remove Hidden Information does.
+        if !doc.allows_modification() {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
         Ok(OptimizeJob {
             cos: editor.cos.clone(),
             settings: settings.clone(),
@@ -81,20 +121,29 @@ impl Session {
                 object_streams: settings.effective_object_streams(),
                 ..SaveOptions::default()
             },
+            shown: doc.info.pages.len(),
+            check: CopyCheck { password: editor.keys.reopen.clone(), render_password: doc.password.clone(), pages: doc.info.pages.len() },
         })
     }
 }
 
 impl OptimizeJob {
-    /// Optimize and write the copy. `progress` is called as each stage starts and before each
-    /// image; returning `false` stops with [`EditError::Cancelled`]. A panic is returned as an
-    /// error, so a worker thread always reports back.
+    /// The check the copy must pass before it is written, as the document is now.
+    pub fn copy_check(&self) -> CopyCheck {
+        self.check.clone()
+    }
+
+    /// Optimize and write the copy to bytes. A copy that reads with another page count is
+    /// refused; whether it reopens is not checked (see [`CopyCheck`]). `progress` is called
+    /// as each stage starts and before each image; returning `false` stops with
+    /// [`EditError::Cancelled`]. A panic is returned as an error, so a worker thread always
+    /// reports back.
     pub fn run(self, mut progress: impl FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
         guard(move || self.work(&mut progress)).map_err(EditError::Optimize)?
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, shown, check } = self;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
@@ -135,7 +184,18 @@ impl OptimizeJob {
         let all: Vec<pdfcraft_cos::ObjRef> = cos.object_numbers().into_iter().map(|n| pdfcraft_cos::ObjRef::new(n, cos.generation(n))).collect();
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
-        let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
+        let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
+        // A damaged page tree can be rewritten so that it reads with a page fewer.
+        // A copy that reads with another page count means the page tree is damaged. One that
+        // doesn't read at all is left to the [`CopyCheck`], as it may not be written.
+        match pdfcraft_render::page_count(bytes.clone(), check.render_password.as_deref()) {
+            Ok(pages) if pages != shown => {
+                return Err(EditError::Invalid(format!(
+                    "this document's page tree is damaged: it shows {shown} page(s), but the optimized copy would show {pages}, so it can't be optimized (nothing was written)"
+                )));
+            }
+            Ok(_) | Err(_) => {}
+        }
+        Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }
 }

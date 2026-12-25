@@ -124,6 +124,9 @@ const WHITE_LUMINANCE: f64 = 0.9;
 /// Bytes of a hidden line's text read (copied or trimmed) that cost one comparison: a byte scan
 /// is far cheaper than a box comparison, but a long padded line under many covers adds up.
 const TEXT_BYTES_PER_COMPARISON: usize = 16;
+/// Line boxes checked against a cover's area that cost one comparison: the check only finds the
+/// lines near the cover, and is far cheaper than comparing it with a line's words.
+const BOXES_PER_COMPARISON: usize = 16;
 
 /// Audit every page for faux redactions and unapplied redaction marks. Fails closed: any
 /// content that cannot be decoded, or that needs more work or report than the audit's bounds, is
@@ -139,16 +142,17 @@ pub fn audit_redactions(doc: &Document) -> Result<Vec<AuditFinding>, AuditError>
 /// Work and output bounds for one audit.
 #[derive(Clone, Copy)]
 struct Limits {
-    /// Cover-against-line comparisons per page, counting a line once per word box it has (at
-    /// least once), since [`covers`] walks them, and a cover once per area it paints (a
-    /// highlight's quads).
+    /// Cover-against-line comparisons per page, for the lines near each cover, counting a line
+    /// once per word box it has (at least once), since [`covers`] walks them, and a cover once
+    /// per area it paints (a highlight's quads). Finding the lines near a cover costs one per
+    /// [`BOXES_PER_COMPARISON`] lines.
     comparisons: usize,
     /// Bytes of covered text the findings report.
     covered_text: usize,
 }
 
 impl Limits {
-    /// Every cover is compared with every line of its page, and each finding repeats the text
+    /// In the worst case every cover is near every line of its page, and each finding repeats the text
     /// it covers, so both grow with the square of the content: a few megabytes of covers over
     /// one long line would otherwise take hours and gigabytes.
     const DEFAULT: Limits = Limits { comparisons: 50_000_000, covered_text: 64 << 20 };
@@ -158,8 +162,11 @@ impl Limits {
 struct Budget {
     limits: Limits,
     comparisons: usize,
-    /// What comparing one area of a cover with every line of the current page costs.
-    page_cost: usize,
+    /// For each line of the current page, the union of its boxes checked by `covers` (`None`:
+    /// unusable, so every cover is near it) and what comparing one area of a cover with it costs.
+    lines: Vec<(Option<[f64; 4]>, usize)>,
+    /// Union of every box checked by `covers`. None disables the shortcut.
+    text_bounds: Option<[f64; 4]>,
     covered_text: usize,
 }
 
@@ -169,13 +176,18 @@ impl Budget {
     /// covered text walks the runs, which can draw no words at all (`( ) Tj`).
     fn start_page(&mut self, lines: &[TextLine]) {
         self.comparisons = 0;
-        self.page_cost = lines.iter().fold(0, |n, line| n.saturating_add(line.ink.len().max(line.runs().count()).max(1)));
+        // A word can reach beyond its line. If any coordinate is unusable, keep the
+        // ordinary checks for its line so these filters cannot hide a finding.
+        self.lines = lines.iter().map(|l| (bounds(std::iter::once(&l.rect).chain(&l.ink)), l.ink.len().max(l.runs().count()).max(1))).collect();
+        self.text_bounds = bounds(lines.iter().flat_map(|l| std::iter::once(&l.rect).chain(&l.ink)));
     }
 
     /// The text `areas` hide in the `lines` that `hides` ([`covered_words`]), joined with single
     /// spaces, or `None` when they show no text. Without `copying` the text is empty and never
     /// assembled: one long line under many covers would otherwise be copied once per cover,
-    /// outside both bounds. Every area is compared with every line, so each one costs the page.
+    /// outside both bounds. A cover wholly outside the text costs one box check per area.
+    /// Otherwise only the lines one of its areas might touch are compared, and charged in full
+    /// for all its areas: the others can't be hidden, as [`covers`] needs an overlap (#10677).
     fn hidden_text(
         &mut self,
         lines: &[TextLine],
@@ -183,10 +195,28 @@ impl Budget {
         areas: &[[f64; 4]],
         hides: impl Fn(&TextLine) -> bool,
     ) -> Result<Option<String>, AuditError> {
-        self.spend(self.page_cost.saturating_mul(areas.len()))?;
+        if lines.is_empty() || areas.is_empty() {
+            return Ok(None);
+        }
+        if let Some(b) = self.text_bounds
+            && areas.iter().all(|r| apart(r, &b))
+        {
+            self.spend(areas.len())?;
+            return Ok(None);
+        }
+        self.spend(lines.len().saturating_mul(areas.len()).div_ceil(BOXES_PER_COMPARISON))?;
+        let mut near = Vec::new();
+        let mut cost = 0usize;
+        for (line, (bounds, line_cost)) in lines.iter().zip(&self.lines) {
+            if bounds.is_none_or(|b| areas.iter().any(|r| !apart(r, &b))) {
+                near.push(line);
+                cost = cost.saturating_add(*line_cost);
+            }
+        }
+        self.spend(cost.saturating_mul(areas.len()))?;
         if !copying {
             let mut hidden = false;
-            for line in lines.iter().filter(|l| hides(l)) {
+            for line in near.into_iter().filter(|l| hides(l)) {
                 // Trimming walks the line's text (padding and all): it costs its bytes.
                 self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
                 if !line.text.trim().is_empty() {
@@ -197,7 +227,7 @@ impl Budget {
             return Ok(hidden.then(String::new));
         }
         let mut covered = String::new();
-        for line in lines.iter().filter(|l| hides(l)) {
+        for line in near.into_iter().filter(|l| hides(l)) {
             // Copying and trimming the line walks its text once per cover: a long padded
             // line under many covers would otherwise be read far more than its runs suggest.
             self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
@@ -233,9 +263,10 @@ impl Budget {
 
 fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
-    let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
+    let mut budget = Budget { limits, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     let mut out = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let crop = page.crop(doc);
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
         let mut blank_clips = std::collections::HashSet::new();
@@ -245,7 +276,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
             if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
                 let covered_text = budget.report_text(covered, copying)?;
-                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: r.rect, covered_text });
+                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
         }
         // 2. Redact annotations that were never applied, and highlights and filled squares that
@@ -266,6 +297,38 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         }
     }
     Ok(out)
+}
+
+/// The rectangle a finding reports for a cover at `rect`: an edge that overflowed to infinity (a fill under a huge
+/// scale), or is finite but too large to survive the consumers' f32 narrowing and x100 rounding, is the page's `crop`
+/// edge on that side, so the finding keeps numbers JSON can carry (#9530, #9975). Which text the cover hides is still
+/// decided on `rect` itself.
+fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
+    // An unusable low edge becomes the crop's low edge, but no higher than the usable high edge (a cover wholly left
+    // of or below the page); an unusable high edge likewise no lower than the usable low edge. The box stays ordered.
+    let fits = |v: f64| {
+        let f = v as f32;
+        f.is_finite() && (f * 100.0).is_finite()
+    };
+    let low = |lo: f64, hi: f64, c: f64| {
+        if fits(lo) {
+            lo
+        } else if fits(hi) {
+            c.min(hi)
+        } else {
+            c
+        }
+    };
+    let high = |lo: f64, hi: f64, c: f64| {
+        if fits(hi) {
+            hi
+        } else if fits(lo) {
+            c.max(lo)
+        } else {
+            c
+        }
+    };
+    [low(rect[0], rect[2], crop[0]), low(rect[1], rect[3], crop[1]), high(rect[0], rect[2], crop[2]), high(rect[1], rect[3], crop[3])]
 }
 
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
@@ -356,6 +419,18 @@ fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
     }
 }
 
+/// The box around `rects`, or `None` when one of their coordinates is not finite.
+fn bounds<'a>(mut rects: impl Iterator<Item = &'a [f64; 4]>) -> Option<[f64; 4]> {
+    rects.try_fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, r| {
+        r.iter().all(|v| v.is_finite()).then(|| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])
+    })
+}
+
+/// Do `a` and `b` share no area? False when a coordinate can't say (NaN).
+fn apart(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[2] <= b[0] || a[3] <= b[1] || a[0] >= b[2] || a[1] >= b[3]
+}
+
 /// The area of a rectangle, 0 when it is empty or inverted.
 fn area(r: &[f64; 4]) -> f64 {
     (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)
@@ -404,6 +479,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
     // A missing /Annots means no marks; a malformed one fails the audit.
     let Some(items) = resolved.as_array() else { return Err(AuditError::BadAnnots) };
     let mut out = Vec::new();
+    // Made on the first appearance stream that has to be read, for the whole page.
+    let mut appearances: Option<cover::AppearanceCheck> = None;
     for a in items {
         // Borrowed from the resolved object: one large dictionary listed many times is not
         // copied once per listing.
@@ -420,9 +497,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
         let flags = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
         let drawn = flags & (2 | 32) == 0;
         // The color the annotation paints opaquely: a highlight's `/C`, a square's interior `/IC`.
-        // `None`: no color (drawn transparent), or `/CA` below 1.
-        let opaque = |key: &[u8]| -> Option<[f64; 3]> {
-            let alpha = dict.get(b"CA").and_then(|a| doc.resolve(a).as_f64()).unwrap_or(1.0);
+        // `None`: no color (drawn transparent), or `alpha` below 1.
+        let opaque = |key: &[u8], alpha: f64| -> Option<[f64; 3]> {
             let rgb = match nums(key).as_slice() {
                 [g] => [*g, *g, *g],
                 [r, g, b] => [*r, *g, *b],
@@ -434,16 +510,29 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
             }
             Some(rgb.map(|v| v.clamp(0.0, 1.0)))
         };
+        let alpha = |key: &[u8]| dict.get(key).and_then(|a| doc.resolve(a).as_f64());
         let kind = match subtype(doc, dict)?.as_deref() {
             Some(b"Redact") => Mark::Redact,
-            Some(b"Highlight") => match opaque(b"C") {
+            Some(b"Highlight") => match opaque(b"C", alpha(b"CA").unwrap_or(1.0)) {
                 Some(rgb) if drawn => Mark::Highlight(rgb),
                 _ => continue,
             },
-            Some(b"Square") => match opaque(b"IC") {
-                Some(rgb) if drawn => Mark::Square(rgb),
-                _ => continue,
-            },
+            Some(b"Square") => {
+                // With an appearance stream, what that paints is what shows: its own opacity
+                // decides, not the annotation's keys. Without one, the fill's opacity is `/ca`,
+                // or `/CA` when `/ca` is absent; `/CA` alone is then for the border (as
+                // pdfcraft-annot reads the pair).
+                let fill_alpha = if dict.get(b"AP").is_some() {
+                    let checker = appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc));
+                    if checker.paints_opaque(doc, dict) { 1.0 } else { 0.0 }
+                } else {
+                    alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)
+                };
+                match opaque(b"IC", fill_alpha) {
+                    Some(rgb) if drawn => Mark::Square(rgb),
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         let v = nums(b"Rect");
