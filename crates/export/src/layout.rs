@@ -290,7 +290,7 @@ const RULE_THICK: f64 = 3.0;
 
 /// Rule comparisons one page may spend deciding whether its tables are ruled; past it a table
 /// counts as unruled, so a hostile page of many rules and cells stays quick.
-const RULE_BUDGET: usize = 4_000_000;
+pub(crate) const RULE_BUDGET: usize = 4_000_000;
 
 /// Whether `rules` separate every pair of neighbouring cells of a table whose rows are `rows`
 /// (block indices, top to bottom) and whose columns start at `edges` and end at `right`: between
@@ -384,6 +384,8 @@ fn ruled(blocks: &[Block], rules: &[[f64; 4]], rows: &[Vec<usize>], edges: &[f64
 /// per block, whether a table consumed it (so `items` can drop it from the paragraph flow).
 pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<bool>) {
     let mut budget = RULE_BUDGET;
+    // Looking for bands spends its own, so it cannot cost a later table its frame.
+    let mut band_budget = RULE_BUDGET;
     let mut consumed = vec![false; blocks.len()];
     // A list's bullets are not cells: beside their items' text they read as a two-column table.
     let mut bullet = vec![false; blocks.len()];
@@ -453,8 +455,11 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     }
     // Runs of consecutive rows that have two or more distinct columns are tables.
     let mut out = Vec::new();
-    let flush = |run: &mut Vec<Vec<(usize, usize)>>, out: &mut Vec<Table>, consumed: &mut Vec<bool>, budget: &mut usize| {
-        if run.len() < 2 {
+    // `shared` counts the band the run above already took: it is not a row of this table, but it
+    // counts toward the two rows a table needs and toward the rows that make two columns a table,
+    // as it would had the band joined.
+    let flush = |run: &mut Vec<Vec<(usize, usize)>>, shared: usize, out: &mut Vec<Table>, consumed: &mut Vec<bool>, budget: &mut usize| {
+        if run.len() + shared < 2 {
             run.clear();
             return;
         }
@@ -472,7 +477,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         } else {
             None
         };
-        let ok = (ncols >= 3 || (ncols == 2 && (run.len() >= 3 || frame.is_some()))) && ncols <= MAX_COLS;
+        let ok = (ncols >= 3 || (ncols == 2 && (run.len() + shared >= 3 || frame.is_some()))) && ncols <= MAX_COLS;
         if !ok {
             run.clear();
             return;
@@ -533,12 +538,41 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         ];
         out.push(Table { rect, cols: edges, rows: rows_out, ruled: frame });
     };
-    // Runs of consecutive multi-column rows are tables. Rows right on either side of a run that
+    // Runs of consecutive multi-column rows are tables. Rows on either side of a run that
     // hold a single cell wide enough to span two columns (a header band, a totals row) join
-    // the table; other single-column rows (captions, following text) stay paragraphs.
+    // the table only when they sit as close to it as its own rows do; other single-column rows
+    // (captions, nearby paragraphs) stay paragraphs.
     let spans_run = |edges: &[f64], bi: usize| -> bool {
         let b = &blocks[bi];
         edges.iter().any(|e| (*e - b.rect[0]).abs() <= COL_TOL) && edges.iter().any(|e| *e > b.rect[0] + COL_TOL && *e < b.rect[2] - COL_TOL)
+    };
+    let row_y = |row: &[(usize, usize)]| -> (f64, f64) {
+        row.iter().filter_map(|&(_, bi)| blocks.get(bi)).fold((f64::MAX, f64::MIN), |(y0, y1), b| (y0.min(b.rect[1]), y1.max(b.rect[3])))
+    };
+    // Measured from the upper row's cells that end above the lower row's top, so a tall cell
+    // reaching into the next row does not make every gap zero. `None` when no cell does.
+    let row_gap = |upper: &[(usize, usize)], lower: &[(usize, usize)]| -> Option<f64> {
+        let (_, l_y1) = row_y(lower);
+        let u_y0 = upper.iter().filter_map(|&(_, bi)| blocks.get(bi)).map(|b| b.rect[1]).filter(|y| *y >= l_y1).fold(f64::MAX, f64::min);
+        (u_y0 != f64::MAX).then_some(u_y0 - l_y1)
+    };
+    // The smallest gap between two rows' cells in one column, for rows `row_gap` cannot measure:
+    // a tall cell in the lower row can reach above every cell of the upper one (#7305).
+    // `tops` has an entry per column, all negative infinity between calls.
+    let column_gap = |upper: &[(usize, usize)], lower: &[(usize, usize)], tops: &mut [f64]| -> Option<f64> {
+        for (c, bi) in lower {
+            if let (Some(top), Some(b)) = (tops.get_mut(*c), blocks.get(*bi)) {
+                *top = top.max(b.rect[3]);
+            }
+        }
+        let gaps = upper.iter().filter_map(|(c, bi)| Some(blocks.get(*bi)?.rect[1] - tops.get(*c)?));
+        let gap = gaps.filter(|g| g.is_finite() && *g >= 0.0).reduce(f64::min);
+        for (c, _) in lower {
+            if let Some(top) = tops.get_mut(*c) {
+                *top = f64::NEG_INFINITY;
+            }
+        }
+        gap
     };
     let run_edges = |run: &[Vec<(usize, usize)>]| -> Vec<f64> {
         let mut es: Vec<f64> =
@@ -546,60 +580,6 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         es.sort_by(f64::total_cmp);
         es.dedup_by(|a, b| (*a - *b).abs() <= COL_TOL);
         es
-    };
-    // A row's vertical span [bottom, top].
-    let row_span = |row: &[(usize, usize)]| {
-        let bs = || row.iter().filter_map(|(_, i)| blocks.get(*i));
-        [bs().map(|b| b.rect[1]).fold(f64::INFINITY, f64::min), bs().map(|b| b.rect[3]).fold(f64::NEG_INFINITY, f64::max)]
-    };
-    // A run's top (its first row's top: rows are in order of their tops), bottom (the lowest of its
-    // rows' bottoms, as a tall cell in an earlier row can reach past the last row) and widest gap
-    // between neighbouring rows, in one pass over its rows. A gap is measured from the cells of
-    // the row above that end above the next row's top: a tall cell reaching past it would make
-    // the gap negative, and a run whose rows all overlap that way would measure none (#7305). When
-    // no cell does, as under a tall cell in the next row, it is measured column by column.
-    // `tops` has one entry a column, all negative infinity between calls.
-    let run_spacing = |run: &[Vec<(usize, usize)>], tops: &mut [f64]| -> Option<[f64; 3]> {
-        let (first, rest) = run.split_first()?;
-        let [mut bottom, top] = row_span(first);
-        let mut widest = 0.0_f64;
-        for (prev, row) in run.iter().zip(rest) {
-            let [low, high] = row_span(row);
-            bottom = bottom.min(low);
-            let above = prev.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.rect[1]).filter(|&y| y >= high).fold(f64::INFINITY, f64::min);
-            if above.is_finite() {
-                widest = widest.max(above - high);
-                continue;
-            }
-            for (c, i) in row {
-                if let (Some(top), Some(b)) = (tops.get_mut(*c), blocks.get(*i)) {
-                    *top = top.max(b.rect[3]);
-                }
-            }
-            let gap = prev
-                .iter()
-                .filter_map(|(c, i)| Some(blocks.get(*i)?.rect[1] - tops.get(*c)?))
-                .filter(|gap| *gap >= 0.0)
-                .fold(f64::INFINITY, f64::min);
-            if gap.is_finite() {
-                widest = widest.max(gap);
-            }
-            for (c, _) in row {
-                if let Some(top) = tops.get_mut(*c) {
-                    *top = f64::NEG_INFINITY;
-                }
-            }
-        }
-        Some([top, bottom, widest])
-    };
-    // Whether a band row `band` (above the run, or under it) is as close to the run as its rows
-    // are to each other, up to half a line more: a paragraph a paragraph gap away is not a band
-    // that belongs to the table (#7304).
-    let near_run = |[top, bottom, widest]: [f64; 3], band: &[(usize, usize)], above: bool| -> bool {
-        let b = row_span(band);
-        let gap = if above { b[0] - top } else { bottom - b[1] };
-        let size = band.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.size).fold(0.0, f64::max);
-        gap <= widest + 0.5 * size
     };
     let cont = continuations(blocks);
     let qual: Vec<bool> = rows
@@ -629,20 +609,48 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             i += 1;
         }
         let end = i; // run = rows[start..end]
-        let run = &rows[start..end];
+        let edges = run_edges(&rows[start..end]);
+        let max_gap =
+            rows[start..end].windows(2).filter_map(|w| row_gap(&w[0], &w[1]).or_else(|| column_gap(&w[0], &w[1], &mut tops))).fold(0.0_f64, f64::max)
+                + COL_TOL;
+        // A band that overlaps the row it is measured from is next to it.
+        let near = |upper: &[(usize, usize)], lower: &[(usize, usize)]| row_gap(upper, lower).is_none_or(|gap| gap <= max_gap);
+        // A band farther off than the run's own rows still joins when rules box it in with the
+        // adjacent row: the outer rule on its side and both side rules (a one-row run measures no gap).
+        let mut boxed = |upper: &[(usize, usize)], lower: &[(usize, usize)], side: usize| -> bool {
+            if rules.is_empty() || !(2..=MAX_COLS).contains(&edges.len()) {
+                return false;
+            }
+            let pair: Vec<Vec<usize>> = [upper, lower].iter().map(|row| row.iter().map(|(_, i)| *i).collect()).collect();
+            let right = pair.iter().flatten().filter_map(|&i| blocks.get(i)).map(|b| b.rect[2]).fold(f64::MIN, f64::max) + COL_TOL;
+            ruled(blocks, rules, &pair, &edges, right, &mut band_budget).is_some_and(|f| f[side] && f[1] && f[3])
+        };
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
-        let header = start > 0 && rows[start - 1].len() == 1 && spans_run(&run_edges(run), rows[start - 1][0].1);
-        let footer = end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(run), rows[end][0].1);
-        // The header and footer checks share one measurement of the run's spacing.
-        let spacing = if header || footer { run_spacing(run, &mut tops) } else { None };
-        if header && spacing.is_some_and(|s| near_run(s, &rows[start - 1], true)) {
-            pieces.push(rows[start - 1].clone());
+        // A band between two runs that the run above already emitted stays out of this one's rows,
+        // so its text is not exported twice, but it still counts toward this run's two-column threshold.
+        let mut shared = 0;
+        if start > 0
+            && rows[start - 1].len() == 1
+            && spans_run(&edges, rows[start - 1][0].1)
+            && (near(&rows[start - 1], &rows[start]) || boxed(&rows[start - 1], &rows[start], 0))
+        {
+            if consumed.get(rows[start - 1][0].1).copied().unwrap_or(false) {
+                shared = 1;
+            } else {
+                pieces.push(rows[start - 1].clone());
+            }
         }
-        pieces.extend(run.iter().cloned());
-        if footer && spacing.is_some_and(|s| near_run(s, &rows[end], false)) {
+        pieces.extend(rows[start..end].iter().cloned());
+        // A tall cell of an earlier row can reach below the last row, so a band under the run may be
+        // next to any of its rows.
+        if end < rows.len()
+            && rows[end].len() == 1
+            && spans_run(&edges, rows[end][0].1)
+            && (rows[start..end].iter().any(|row| near(row, &rows[end])) || boxed(&rows[end - 1], &rows[end], 2))
+        {
             pieces.push(rows[end].clone());
         }
-        flush(&mut pieces, &mut out, &mut consumed, &mut budget);
+        flush(&mut pieces, shared, &mut out, &mut consumed, &mut budget);
     }
     (out, consumed)
 }

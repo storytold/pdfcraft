@@ -5,7 +5,7 @@ use pdfcraft_cos::{SaveOptions, write_full, write_incremental};
 use pdfcraft_forms::{NewField, add_field, fields, set_value};
 
 use super::common::walk_xfdf;
-use super::xfdf::PDFCRAFT_NS;
+use super::xfdf::{PDFCRAFT_NS, split_choices};
 use super::*;
 
 /// Two blank pages with three fields (text, check box, list).
@@ -538,6 +538,184 @@ fn non_utf8_check_box_states_round_trip() {
     }
 }
 
+/// A radio group with `/Opt [(1) (2)]` whose buttons' on states are their positions `/0` and
+/// `/1` (ISO 32000-2 Table 230), with nothing on (`blank`) or the button named by `on`.
+fn radio_with_opt(on: Option<&str>) -> Document {
+    let (v, a, b) = match on {
+        Some("0") => (" /V /0", "/0", "/Off"),
+        Some("1") => (" /V /1", "/Off", "/1"),
+        _ => ("", "/Off", "/Off"),
+    };
+    let group = format!("<< /FT /Btn /Ff 49152 /T (r) /Opt [(1) (2)]{v} /Kids [5 0 R 6 0 R] >>");
+    let first =
+        format!("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 100 36 116] /P 3 0 R /AS {a} /AP << /N << /0 7 0 R /Off 7 0 R >> >> >>");
+    let second =
+        format!("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [60 100 76 116] /P 3 0 R /AS {b} /AP << /N << /1 7 0 R /Off 7 0 R >> >> >>");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>",
+        &group,
+        &first,
+        &second,
+        "<< /Length 0 >>
+stream
+
+endstream",
+    ];
+    let mut out = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{} 0 obj
+{o}
+endobj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// PDFBOX-5831: form data names a radio button by its `/Opt` export value, as export writes it
+/// ("1" for the first button). Imported, "1" turns on that button, not the second one, whose
+/// on state is `/1`; a state name no export value matches ("0") still selects its button.
+#[test]
+fn imported_data_names_a_radio_button_by_its_export_value() {
+    let on_widgets = |d: &Document| {
+        let f = fields(d).into_iter().next().unwrap();
+        (0..f.widgets.len()).filter(|&i| f.widget_on(i)).collect::<Vec<_>>()
+    };
+    for on in ["0", "1"] {
+        let src = radio_with_opt(Some(on));
+        for data in [export_xfdf(&src, false, true, "form.pdf").into_bytes(), export_fdf(&src, false, true, "form.pdf").unwrap()] {
+            let mut dst = radio_with_opt(None);
+            assert_eq!(import(&mut dst, &data).unwrap().fields, 1);
+            assert_eq!(on_widgets(&dst), on_widgets(&src), "button {on} round trip: {}", String::from_utf8_lossy(&data));
+        }
+    }
+    let state_name =
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"r\"><value>0</value></field></fields></xfdf>";
+    let mut dst = radio_with_opt(None);
+    import(&mut dst, state_name.as_bytes()).unwrap();
+    assert_eq!(on_widgets(&dst), [0], "a state name no export value matches selects its button");
+}
+
+/// A check box whose kids' on states are `/A` and `/B#20` ("B" and a space), with `/Opt [(other)
+/// (A)]`: the export value "A" names the second kid, whose state keeps its space. Imported, "A"
+/// turns that kid on with its exact state, not a trimmed "B" that no kid has.
+#[test]
+fn an_export_value_turns_on_a_check_box_state_with_spaces_in_its_name() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>",
+        "<< /FT /Btn /T (c) /Opt [(other) (A)] /V /Off /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 100 36 116] /P 3 0 R /AS /Off /AP << /N << /A 7 0 R /Off 7 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [60 100 76 116] /P 3 0 R /AS /Off /AP << /N << /B#20 7 0 R /Off 7 0 R >> >> >>",
+        "<< /Length 0 >>
+stream
+
+endstream",
+    ];
+    let mut out = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{} 0 obj
+{o}
+endobj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    let data = "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"c\"><value>A</value></field></fields></xfdf>";
+    let report = import(&mut doc, data.as_bytes()).unwrap();
+    assert_eq!((report.fields, report.rejected.len()), (1, 0), "{:?}", report.rejected);
+    let f = fields(&doc).into_iter().next().unwrap();
+    assert_eq!((0..f.widgets.len()).filter(|&i| f.widget_on(i)).collect::<Vec<_>>(), [1]);
+    let second = f.widgets[1].obj;
+    assert_eq!(doc.get(second).as_dict().unwrap().name(b"AS"), Some(&b"B "[..]));
+    assert_eq!(doc.get(f.obj).as_dict().unwrap().name(b"V"), Some(&b"B "[..]));
+}
+
 /// Who each comment replies to, by name, with its review state.
 fn threads(doc: &Document) -> Vec<(Option<String>, Option<String>, Option<String>)> {
     summaries(doc).into_iter().map(|s| (s.name, s.in_reply_to, s.state)).collect()
@@ -839,6 +1017,18 @@ fn quoted_empty_csv_value_clears_a_field() {
 }
 
 #[test]
+fn empty_value_of_a_one_field_form_round_trips_through_csv() {
+    let mut src = one_field();
+    set_value(&mut src, "Name", &FieldValue::Text(String::new())).unwrap();
+    let csv = export_data(&src, Format::Csv);
+    let mut dst = one_field();
+    set_value(&mut dst, "Name", &FieldValue::Text("Ada".into())).unwrap();
+    let report = import(&mut dst, csv.as_bytes()).unwrap_or_else(|e| panic!("{csv:?} -> {e:?}"));
+    assert_eq!(report.fields, 1, "{csv:?}");
+    assert!(values(&dst)[0].1.is_empty(), "{csv:?}");
+}
+
+#[test]
 fn multi_select_lists_round_trip_through_xml_csv_and_text() {
     let src = filled();
     for format in [Format::Xml, Format::Csv, Format::Txt] {
@@ -907,6 +1097,27 @@ fn reimporting_a_note_replaces_its_popup() {
     assert_eq!(popups.len(), 1, "one current pop-up, not one per import");
     let parent = doc.get(popups[0]).as_dict().and_then(|d| d.reference(b"Parent")).unwrap();
     assert!(refs.contains(&parent), "the pop-up belongs to a note that is still on the page");
+}
+
+/// A pop-up's `/Open` may be a reference to the boolean (ISO 32000-2, 7.3.10). The export tested
+/// the entry unresolved, so such a pop-up left as `open="no"` and importing the file closed it.
+#[test]
+fn an_open_popup_exports_as_open_when_its_flag_is_a_reference() {
+    let xfdf = concat!(
+        r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><text page="0" name="n1" rect="10,10,30,30"><contents>body</contents>"#,
+        r#"<popup page="0" rect="40,10,140,60" open="yes"/></text></annots></xfdf>"#,
+    );
+    let mut doc = blank();
+    import(&mut doc, xfdf.as_bytes()).unwrap();
+    assert!(export_xfdf(&doc, true, false, "a.pdf").contains(r#"open="yes""#), "a direct /Open true");
+    let note = find_by_name(&doc, "n1").unwrap();
+    let popup = doc.get(note).as_dict().and_then(|d| d.reference(b"Popup")).unwrap();
+    for (flag, exported) in [(true, r#"open="yes""#), (false, r#"open="no""#)] {
+        let flag = doc.add(Object::Bool(flag));
+        doc.update_dict(popup, |d| d.set(b"Open".to_vec(), Object::Ref(flag))).unwrap();
+        let out = export_xfdf(&doc, true, false, "a.pdf");
+        assert!(out.contains(exported), "{out}");
+    }
 }
 
 /// A partial import updates the parent without detaching replies and review statuses that
@@ -1070,6 +1281,104 @@ fn the_last_same_named_record_controls_its_reply_parent() {
         let last = notes.iter().find(|s| s.name.as_deref() == Some("duplicate")).unwrap();
         assert_eq!(last.in_reply_to, None, "a replaced record's deferred /IRT must not attach the final standalone comment");
     }
+}
+
+/// A comment's name is unique only on its page (`/NM`, ISO 32000-2 Table 166), and some tools
+/// number them from the start on every page. A reply is on its parent's page (Table 172), so it
+/// follows the comment of that name there, whether that one is in the file or already in the
+/// document, and a pasted copy follows the copy of it.
+#[test]
+fn a_reply_follows_the_comment_of_that_name_on_its_own_page() {
+    let note = |page: usize| format!(r#"<text page="{page}" name="a" rect="10,10,30,30"><contents>note {page}</contents></text>"#);
+    let reply = |page: usize| format!(r#"<text page="{page}" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply {page}</contents></text>"#);
+    let file = |annots: &[String]| format!("<xfdf><annots>{}</annots></xfdf>", annots.concat());
+    // What each reply answers.
+    let answered = |doc: &Document| {
+        let text = |d: &Dict| d.get(b"Contents").and_then(|c| c.as_string().map(|s| s.to_text())).unwrap_or_default();
+        let mut out = Vec::new();
+        for p in pdfcraft_model::pages(doc) {
+            for a in p.dict.get(b"Annots").and_then(Object::as_array).into_iter().flatten() {
+                let a = doc.resolve(a);
+                let d = a.as_dict().unwrap();
+                if let Some(parent) = d.reference(b"IRT") {
+                    out.push((text(d), text(doc.get(parent).as_dict().unwrap())));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let own = [("reply 0".to_string(), "note 0".to_string()), ("reply 1".to_string(), "note 1".to_string())];
+    let whole = file(&[note(0), reply(0), note(1), reply(1)]);
+    let mut doc = blank();
+    import(&mut doc, whole.as_bytes()).unwrap();
+    assert_eq!(answered(&doc), own, "XFDF");
+    let mut pasted = blank();
+    import_comments(&mut pasted, &whole, Some(0), Some("copy"), None).unwrap();
+    assert_eq!(answered(&pasted), own, "copies placed on one page");
+
+    // Only the replies are in the file; the notes are in the document.
+    let mut noted = blank();
+    import(&mut noted, file(&[note(0), note(1)]).as_bytes()).unwrap();
+    let mut replied = noted.clone();
+    import(&mut replied, file(&[reply(0), reply(1)]).as_bytes()).unwrap();
+    assert_eq!(answered(&replied), own, "XFDF without the notes");
+    let answer = |page: usize| format!("<< /Subtype /Text /Rect [10 10 30 30] /NM (r) /Contents (reply {page}) /Page {page} /IRT 4 0 R >>");
+    let fdf = fdf_with("/Annots [2 0 R 3 0 R]", &[answer(0), answer(1), "<< /Subtype /Text /NM (a) >>".into()]);
+    import(&mut noted, &fdf).unwrap();
+    assert_eq!(answered(&noted), own, "FDF without the notes");
+}
+
+/// A reply may bear its parent's name on another page (a file that gets the page wrong, or a
+/// paste onto one page): it answers the other comment, never itself, and a record that is not
+/// placed is nobody's parent.
+#[test]
+fn a_reply_bearing_its_parents_name_answers_the_parent() {
+    let note = r#"<text page="0" name="a" rect="10,10,30,30"><contents>note</contents></text>"#;
+    let reply = r#"<text page="1" name="a" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    let file = |annots: &[&str]| format!("<xfdf><annots>{}</annots></xfdf>", annots.concat());
+    let check = |doc: &Document, case: &str| {
+        let notes = summaries(doc);
+        let find = |text: &str| notes.iter().find(|s| s.contents.as_deref() == Some(text)).unwrap();
+        assert_eq!(find("reply").parent, Some((find("note").page, find("note").index)), "{case}");
+    };
+    for annots in [[note, reply], [reply, note]] {
+        let mut doc = blank();
+        import(&mut doc, file(&annots).as_bytes()).unwrap();
+        check(&doc, "XFDF");
+        let mut pasted = blank();
+        import_comments(&mut pasted, &file(&annots), Some(0), Some("copy"), None).unwrap();
+        check(&pasted, "copies");
+    }
+
+    // A record of an unknown kind takes a position in the file but is not copied.
+    let skipped = r#"<unknown page="0" name="a"/>"#;
+    let answer = r#"<text page="0" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    let mut pasted = blank();
+    import_comments(&mut pasted, &file(&[skipped, note, answer]), Some(0), Some("copy"), None).unwrap();
+    check(&pasted, "after a skipped record");
+
+    // The parent on the reply's page was not copied, and another page has a comment of that
+    // name: the reply stands alone, whichever is listed first.
+    let elsewhere = r#"<text page="1" name="a" rect="10,10,30,30"><contents>note</contents></text>"#;
+    let lost = r#"<text page="0" name="a" rect="1,2"/>"#;
+    let answer = r#"<text page="0" name="r" inreplyto="a" rect="10,10,30,30"><contents>reply</contents></text>"#;
+    for annots in [[skipped, elsewhere, answer], [lost, elsewhere, answer], [skipped, answer, elsewhere]] {
+        let mut pasted = blank();
+        import_comments(&mut pasted, &file(&annots), None, Some("copy"), None).unwrap();
+        let notes = summaries(&pasted);
+        assert_eq!(notes.len(), 2, "{annots:?}");
+        assert!(notes.iter().all(|s| s.parent.is_none()), "{annots:?}: the reply stands alone");
+    }
+
+    let mut noted = blank();
+    import(&mut noted, file(&[note]).as_bytes()).unwrap();
+    let fdf = fdf_with(
+        "/Annots [2 0 R]",
+        &["<< /Subtype /Text /Rect [10 10 30 30] /NM (a) /Contents (reply) /Page 1 /IRT 3 0 R >>".into(), "<< /Subtype /Text /NM (a) >>".into()],
+    );
+    import(&mut noted, &fdf).unwrap();
+    check(&noted, "FDF, the note in the document");
 }
 
 #[test]
@@ -1243,6 +1552,27 @@ fn xfdf_keeps_polygon_and_polyline_vertices() {
     let mut dst = blank();
     import(&mut dst, odd.as_bytes()).unwrap();
     assert_eq!(vertices(&dst), vec![("Polygon".to_string(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]);
+}
+
+#[test]
+fn xfdf_ignores_non_finite_opacity_and_width() {
+    let xml = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+        <square page="0" rect="10,10,50,50" name="a" opacity="nan" width="inf"/>
+        </annots></xfdf>"#;
+    let mut dst = blank();
+    import(&mut dst, xml.as_bytes()).unwrap();
+    for p in pdfcraft_model::pages(&dst) {
+        for a in p.dict.get(b"Annots").map(|a| dst.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
+            let d = dst.resolve(&a).as_dict().cloned().unwrap();
+            if let Some(ca) = d.get(b"CA").and_then(|o| o.as_f64()) {
+                assert!(ca.is_finite() && (0.0..=1.0).contains(&ca), "CA={ca}");
+            }
+            let bs = d.get(b"BS").map(|o| dst.resolve(o)).and_then(|o| o.as_dict().cloned());
+            if let Some(w) = bs.and_then(|bs| bs.get(b"W").and_then(|o| o.as_f64())) {
+                assert!(w.is_finite() && w >= 0.0, "W={w}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1933,6 +2263,28 @@ fn a_same_named_comment_import_never_replaces_a_form_widget() {
     assert_eq!(doc.get(widget), before, "the widget was overwritten by an imported comment");
 }
 
+/// An FDF comment's /A and /AA (page-open JavaScript, Launch) are not copied into the document.
+#[test]
+fn fdf_comment_actions_are_not_imported() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> /AA << /PO << /S /JavaScript /JS (app.alert) >> >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 1);
+    assert_eq!(report.actions_dropped, vec!["t1".to_string()], "one comment, named once for both its /A and /AA");
+    assert!(report.skipped.is_empty(), "a dropped action is not a missing appearance: {:?}", report.skipped);
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let note = doc
+        .resolve(page.dict.get(b"Annots").unwrap())
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.as_ref().and_then(|r| doc.get(r).as_dict().cloned()))
+        .find(|d| d.name(b"Subtype") == Some(b"Text".as_slice()))
+        .unwrap();
+    assert!(note.get(b"A").is_none() && note.get(b"AA").is_none(), "an action was imported: {note:?}");
+    assert!(note.get(b"Contents").is_some());
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;
@@ -2185,6 +2537,79 @@ fn annots_of(doc: &Document) -> Vec<Dict> {
         .map(|a| doc.resolve(a).as_dict().cloned().unwrap())
         .filter(|d| d.get(b"Subtype") != Some(&Object::name("Widget")))
         .collect()
+}
+
+/// XML, CSV and text write a multi-select list's choices in one cell joined by ", ", and the
+/// import splits the cell at every ", ", so a choice that holds ", " itself was cut apart and the
+/// whole value refused.
+#[test]
+fn multi_select_choices_with_commas_round_trip_through_xml_csv_and_text() {
+    let options = vec!["Smith, John".to_string(), "Doe, Jane".to_string(), "Other".to_string()];
+    let form = || {
+        let mut doc = one_field();
+        add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options: options.clone(), multi: true }, Some("People")).unwrap();
+        doc
+    };
+    let mut src = form();
+    set_value(&mut src, "People", &FieldValue::Choice(vec!["Smith, John".into(), "Doe, Jane".into()])).unwrap();
+    let want = fields(&src).into_iter().find(|f| f.name == "People").unwrap().value;
+    assert_eq!(want, ["Smith, John", "Doe, Jane"]);
+    for format in [Format::Xml, Format::Csv, Format::Txt] {
+        let data = export_data(&src, format);
+        let mut dst = form();
+        let report = import(&mut dst, data.as_bytes());
+        let got = fields(&dst).into_iter().find(|f| f.name == "People").unwrap().value;
+        assert_eq!(got, want, "{format:?}: {report:?}: {data:?}");
+    }
+}
+
+/// An option that is two other options joined by ", " must not swallow them: a cell the old split
+/// reads entirely as options gives what the old split gave.
+#[test]
+fn multi_select_comma_option_does_not_shadow_a_plain_split() {
+    let mut doc = one_field();
+    let options = ["A", "B", "C", "A, B"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let r = import(&mut doc, b"L\n\"A, B, C\"\n").unwrap();
+    let got = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value;
+    assert_eq!(got, ["A", "B", "C"], "{r:?}");
+}
+
+/// A cell that is a run of the options in two ways (here also what an export of the other
+/// selection writes) isn't imported as either: it is split plainly and the field refused.
+#[test]
+fn multi_select_cell_with_two_readings_is_refused() {
+    let mut doc = one_field();
+    let options = ["A", "B, C", "A, B", "C"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let r = import(&mut doc, b"L\n\"A, B, C\"\n").unwrap();
+    assert_eq!(r.rejected, ["L"], "{r:?}");
+    assert!(fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value.is_empty());
+}
+
+/// Options with an export value apart from the display text ("Smith, John"): the cell holds
+/// display texts, and the reading against the options matches them too.
+#[test]
+fn multi_select_cell_is_read_against_display_texts() {
+    let mut doc = one_field();
+    let options = ["x", "y"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let obj = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().obj;
+    let pair = |e: &str, d: &str| Object::Array(vec![Object::String(PdfString::text(e)), Object::String(PdfString::text(d))]);
+    doc.update_dict(obj, |d| d.set(b"Opt".to_vec(), Object::Array(vec![pair("1", "Smith, John"), pair("2", "Doe, Jane")]))).unwrap();
+    let r = import(&mut doc, b"L\n\"Smith, John, Doe, Jane\"\n").unwrap();
+    let got = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value;
+    assert_eq!(got, ["1", "2"], "{r:?}");
+}
+
+/// A cell is read against the options only up to the length of every option picked once (a
+/// selection is a set of option indices, `/I`), so a long unmatched cell is split at every ", "
+/// without the per-byte table: a repeat past that length is not read as options, one at it is.
+#[test]
+fn multi_select_cell_past_every_option_once_is_split_plainly() {
+    let options = [("Smith, John", "Smith, John"), ("o", "Other")].map(|(e, d)| (e.to_string(), d.to_string())).to_vec();
+    assert_eq!(split_choices("Smith, John, Other", &options), ["Smith, John", "Other"]);
+    assert_eq!(split_choices("Smith, John, Smith, John", &options), ["Smith", "John", "Smith", "John"]);
 }
 
 /// An empty text field exports as a `<field>` with no `<value>`, and the import skipped such a
@@ -2832,4 +3257,54 @@ fn xfdf_annotation_formatting_round_trips_via_shared_grammar() {
     let dst_bs = dst_bs.as_dict().unwrap();
     assert_eq!(dst_bs.name(b"S"), Some(b"D".as_slice()));
     assert_eq!(dst_bs.get(b"W").and_then(|w| dst.resolve(w).as_f64()), Some(2.5));
+}
+
+/// Check boxes sharing one name with different on states (`/A`, `/B`) are one field whose value
+/// picks the box. Importing `B` turned on the first box's state instead, whatever the data said.
+fn check_box_pair(value: &str) -> Document {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".to_string(),
+        "<< /Fields [5 0 R] >>".to_string(),
+        format!("<< /FT /Btn /T (choice) /V /{value} /Kids [6 0 R 7 0 R] >>"),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R /Rect [50 700 64 714] /AS /{} /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>",
+            if value == "A" { "A" } else { "Off" }
+        ),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R /Rect [80 700 94 714] /AS /{} /AP << /N << /B 8 0 R /Off 8 0 R >> >> >>",
+            if value == "B" { "B" } else { "Off" }
+        ),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+#[test]
+fn a_check_box_group_value_selects_its_own_box_on_import() {
+    let src = check_box_pair("B");
+    assert_eq!(values(&src), vec![("choice".to_string(), vec!["B".to_string()])]);
+    let exports = [
+        ("xfdf", export_xfdf(&src, false, true, "form.pdf").into_bytes()),
+        ("fdf", export_fdf(&src, false, true, "form.pdf").unwrap()),
+        ("xml", export_data(&src, Format::Xml).into_bytes()),
+    ];
+    for (format, data) in exports {
+        let mut dst = check_box_pair("Off");
+        let report = import(&mut dst, &data);
+        assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
+    }
 }

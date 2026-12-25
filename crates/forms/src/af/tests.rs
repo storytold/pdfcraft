@@ -337,6 +337,73 @@ fn numbers_format_like_acrobat() {
     assert_eq!(keystroke(&Format::None, "Name", " \t"), Ok(" \t".into()));
 }
 
+#[test]
+fn xfa_time_fields_keep_unrecognized_text_visible() {
+    for fmt in ["h:MM tt", "HH:MM:ss"] {
+        let xfa = Actions { format: Format::Time(fmt.into()), xfa_date: true, ..Actions::default() };
+        assert_eq!(xfa.format_value("after lunch"), "after lunch");
+        assert_eq!(xfa.format_value("  pending  "), "  pending  ");
+        assert_eq!(xfa.format_value("after 2 hours"), "after 2 hours");
+        assert_eq!(xfa.format_value("25:99"), "25:99");
+        assert_eq!(xfa.keystroke("Time", "after lunch"), Ok("after lunch".into()));
+    }
+    let xfa = Actions { format: Format::Time("h:MM tt".into()), xfa_date: true, ..Actions::default() };
+    assert_eq!(xfa.format_value("14:30"), "14:30");
+    assert_eq!(xfa.format_value("13:30 PM"), "13:30 PM");
+    assert_eq!(xfa.format_value("2:30"), "2:30");
+    assert_eq!(xfa.format_value("0:30 AM"), "0:30 AM");
+    assert_eq!(xfa.format_value("12:30 AM"), "12:30 AM");
+    assert_eq!(xfa.format_value("12:30 PM"), "12:30 PM");
+    assert_eq!(xfa.format_value("2:30p"), "2:30 PM");
+    assert_eq!(xfa.format_value("2.30 pm"), "2.30 pm", "a separator not accepted by the XFA data parser stays visible");
+    assert_eq!(format_value(&Format::Time("h:MM tt".into()), "14:30"), "2:30 pm");
+    let fallback = Actions { format: Format::Time("HH:MM:ss".into()), xfa_date: true, ..Actions::default() };
+    assert_eq!(fallback.format_value("09m05S30"), "09m05S30", "an unsupported picture's original text stays visible");
+    let custom = Actions { format: Format::Time("HHxMM".into()), xfa_date: true, ..Actions::default() };
+    assert_eq!(custom.format_value("9x5"), "09x05", "a marked widget's custom letter separator keeps its existing coercion");
+}
+
+#[test]
+fn xfa_time_appearance_and_saved_data_share_the_same_parse_boundary() {
+    let fmt = "h:MM tt";
+    let actions = Actions { format: Format::Time(fmt.into()), xfa_date: true, ..Actions::default() };
+    for text in ["2:30p", "12:30 AM", "12:30 PM", "13:30 PM", "2:30", "2.30 pm", "after 2 hours"] {
+        let canonical = pdfcraft_model::time_picture::pattern_to_canonical(text, fmt);
+        let shown = actions.format_value(text);
+        match canonical {
+            Some(expected) => assert_eq!(pdfcraft_model::time_picture::pattern_to_canonical(&shown, fmt), Some(expected), "{text}"),
+            None => assert_eq!(shown, text, "unrecognized input stays visible: {text}"),
+        }
+    }
+}
+
+#[test]
+fn xfa_time_commit_preserves_unrecognized_text_without_changing_other_fields() {
+    let xfa = Actions { format: Format::Time("h:MM tt".into()), xfa_date: true, ..Actions::default() };
+    for value in [" 13:30 PM ", " 2:30 ", " 2.30 pm ", " after 2 hours "] {
+        assert_eq!(xfa.keystroke("Time", value), Ok(value.to_string()), "{value}");
+        assert_eq!(xfa.format_value(value), value);
+    }
+    assert_eq!(xfa.keystroke("Time", " 2:30p "), Ok("2:30p".into()));
+    assert_eq!(xfa.keystroke("Time", "  "), Ok(String::new()));
+    let swapped = Actions { edit_time: Some("HH:MM".into()), ..xfa.clone() };
+    assert_eq!(swapped.keystroke("Time", " 14:30 "), Ok("14:30".into()));
+    assert_eq!(swapped.keystroke("Time", " 13:30 PM "), Ok(" 13:30 PM ".into()));
+    let plain = Actions { xfa_date: false, ..xfa };
+    assert_eq!(plain.keystroke("Time", " 13:30 PM "), Ok("13:30 PM".into()));
+    let custom = Actions { format: Format::Time("HHxMM".into()), xfa_date: true, ..Actions::default() };
+    assert_eq!(custom.keystroke("Time", " 9x5 "), Ok("9x5".into()));
+}
+
+#[test]
+fn xfa_time_with_distinct_edit_and_display_patterns_uses_edit_first() {
+    let actions = Actions { format: Format::Time("h:MM tt".into()), xfa_date: true, edit_time: Some("HH:MM".into()), ..Actions::default() };
+    assert_eq!(actions.format_value("14:30"), "2:30 PM");
+    assert_eq!(actions.format_value("2:30 PM"), "2:30 PM", "display pattern is also accepted");
+    assert_eq!(actions.format_value("13:30 PM"), "13:30 PM");
+    assert_eq!(parse_time_keystroke("AFTime_KeystrokeEx(\"HH:MM\");").as_deref(), Some("HH:MM"));
+}
+
 /// A date field laid out for an XFA form keeps text its pattern doesn't read, as typed, and
 /// shows a date only for a value that is one: in the pattern already, or an ISO date. Another
 /// viewer keeps and shows such text the same way on a synthetic form; an ordinary date field
@@ -364,6 +431,28 @@ fn xfa_date_fields_keep_and_show_what_their_pattern_does_not_read() {
     assert_eq!(mdy.format_value("xyz"), "xyz");
     assert_eq!(mdy.format_value("2016-02-30"), "2016-02-30", "not a real day: as typed");
     assert_eq!(xfa("ddmmmyy").format_value("18OCT16"), "18OCT16", "in the pattern, its case kept");
+    // Typed in an edit pattern unlike the display pattern: read with the one, shown in the other.
+    let swapped = Actions { edit_date: Some("dd/mm/yyyy".into()), ..xfa("mm/dd/yyyy") };
+    assert_eq!(swapped.format_value("18/10/2016"), "10/18/2016");
+    assert_eq!(swapped.format_value("10/11/2016"), "11/10/2016", "10 November");
+    assert_eq!(swapped.format_value("10/18/2016"), "10/18/2016", "not a day-first date: as typed");
+    assert_eq!(swapped.format_value("2016-10-18"), "10/18/2016");
+    assert_eq!(swapped.keystroke("Date", " 18/10/2016 "), Ok("18/10/2016".to_string()), "checked against the edit pattern");
+    assert_eq!(swapped.keystroke("Date", "10/18/2016"), Ok("10/18/2016".to_string()));
+}
+
+/// An XFA date field reads a two-digit year in its edit pattern as XFA picture clauses do, with
+/// the century split at 30 (`00` to `29` are 2000 to 2029, `30` to `99` are 1930 to 1999), when
+/// it shows the date through its display pattern. An ordinary date field keeps AFDate's split at 50.
+#[test]
+fn an_xfa_date_field_splits_a_two_digit_years_century_at_30() {
+    let shown = Actions { format: Format::Date("mmmm d, yyyy".into()), xfa_date: true, edit_date: Some("ddmmmyy".into()), ..Actions::default() };
+    for (typed, date) in
+        [("18OCT29", "October 18, 2029"), ("18OCT30", "October 18, 1930"), ("18OCT49", "October 18, 1949"), ("18OCT50", "October 18, 1950")]
+    {
+        assert_eq!(shown.format_value(typed), date, "{typed}");
+    }
+    assert_eq!(format_value(&Format::Date("mmmm d, yyyy".into()), "10/18/45"), "October 18, 2045", "an ordinary date field");
 }
 
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.
