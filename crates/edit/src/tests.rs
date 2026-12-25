@@ -4740,6 +4740,40 @@ fn a_recoloured_row_keeps_its_word_gaps() {
     assert!((after[2].1[1] - before[2].1[1]).abs() < 0.5, "the words before a tab stop stay together: {before:?} {after:?}");
 }
 
+/// Italics made by slanting an upright font: the slant widens each word's box, not its letters.
+#[test]
+fn a_slanted_justified_row_keeps_its_letters() {
+    for matrix in ["1 0 0.33 1 72 700", "1 0 -0.33 1 72 700", "1.2 0 0.4 1.2 72 700"] {
+        for row in ["(one two three four) Tj", "[(one ) -900 (two ) -900 (three ) -900 (four)] TJ"] {
+            let [before, after] = recoloured_words(text_page(&format!("BT /F1 12 Tf {matrix} Tm {row} 0 -14 Td (and a last row) Tj ET")));
+            assert_eq!(before.len(), after.len(), "{matrix} {row}: {after:?}");
+            // The row itself starts at the slanted box's left edge, as other rewritten rows do.
+            let moved = after[0].1[0] - before[0].1[0];
+            for ((word, was), (_, is)) in before.iter().zip(&after) {
+                let is = is.map(|x| x - moved);
+                assert!((was[0] - is[0]).abs() < 0.1 && (was[1] - is[1]).abs() < 0.1, "{matrix} {row}: {word} was at {was:?} and is at {is:?}");
+            }
+        }
+    }
+}
+
+/// A justified paragraph whose rows end in a space, aligned right or centred: its rows line up as
+/// if they weren't justified, the space that ends each one keeping its own width.
+#[test]
+fn justified_rows_that_end_in_a_space_line_up_when_aligned() {
+    let mut doc = text_page(
+        "BT /F1 12 Tf 72 700 Td [(one ) -900 (two ) -900 (three ) -900 (four )] TJ 0 -14 Td [(five ) -2500 (six ) -2500 (seven )] TJ 0 -14 Td (and a last row ) Tj ET",
+    );
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let ends = |doc: &Document| text::text_lines(doc, 0).unwrap().iter().map(|line| line.ink.last().unwrap()[2]).collect::<Vec<_>>();
+    for _ in 0..2 {
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { align: Some(crate::added::Align::Right), ..Default::default() }).unwrap();
+        doc = reopen(&doc);
+        let ends = ends(&doc);
+        assert!(ends.len() == 3 && ends.iter().all(|end| (end - ends[0]).abs() < 0.1), "{draft:?}: {ends:?}");
+    }
+}
+
 /// Spaces drawn in another font than the letters around them, as in Korean or Chinese mixed with
 /// Latin, are written in the letters' font, whose own space is wider here: the words stay in place.
 #[test]
