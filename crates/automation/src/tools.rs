@@ -499,6 +499,9 @@ pub fn tools() -> Vec<ToolDef> {
             json!({ "doc": doc(), "path": path("The bookmark to move"), "parent": path("New parent (omit for the top level)"), "position": { "type": "integer", "minimum": 1, "description": "1-based position among the new parent's children, counted after the bookmark is removed (default: last)." } }),
             &["doc", "path"],
         )),
+        t("bookmark_javascript", "Read or set a bookmark script",
+          "Read the primary JavaScript action (script is null for other destinations) and the number of direct following actions (next_actions). Supply script to replace the primary destination and keep following actions. Undoable. Does not run the script.")
+            .with(schema(json!({ "doc": doc(), "path": path("The bookmark"), "script": { "type":"string", "minLength":1, "description":"New source, at most 256 KiB. Omit to inspect." } }), &["doc", "path"])),
         t("bookmark_set_page", "Set a bookmark's page", "Point a bookmark at another page. Undoable.")
             .with(schema(json!({ "doc": doc(), "path": path("The bookmark"), "page": { "type": "integer", "minimum": 1 } }), &["doc", "path", "page"])),
         t(

@@ -225,6 +225,7 @@ impl Edit {
             Edit::RenameBookmark { .. } => Label::of("Rename bookmark"),
             Edit::DeleteBookmark { .. } => Label::of("Delete bookmark"),
             Edit::MoveBookmark { .. } => Label::of("Move bookmark"),
+            Edit::SetBookmarkScript { .. } => Label::of("Set bookmark script"),
             Edit::SetBookmarkPage { .. } => Label::of("Set bookmark destination"),
             // The bookmark Style and Colour menus' own names, already said in every language.
             Edit::SetBookmarkColor { .. } => Label::of("Colour"),

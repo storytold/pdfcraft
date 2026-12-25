@@ -18038,3 +18038,49 @@ fn overlaying_two_revisions_through_tools() {
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
 }
+
+#[test]
+fn bookmark_javascript_is_undoable_and_survives_saving_without_execution() {
+    let dir = workdir("bookmark-js");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "bookmark_add", json!({"doc":doc,"page":2,"title":"Show note"}));
+    let script = "app.alert('č');";
+    let args = json!({"doc":doc,"path":[1]});
+    let read = ok(&mut a, "bookmark_javascript", args.clone());
+    assert!(read["script"].is_null());
+    ok(&mut a, "bookmark_javascript", json!({"doc":doc,"path":[1],"script":script}));
+    assert!(ok(&mut a, "bookmark_list", json!({"doc":doc}))["bookmarks"][0]["page"].is_null());
+    ok(&mut a, "bookmark_javascript", json!({"doc":doc,"path":[1],"script":"this.pageNum=2;"}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "bookmark_javascript", args.clone())["script"], script);
+    assert!(a.call("bookmark_javascript", &json!({"doc":doc,"path":[1],"script":"  "})).is_err());
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"edited.pdf"}));
+    let mut b = auto(&dir);
+    let reopened = ok(&mut b, "doc_open", json!({"path":"edited.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut b, "bookmark_javascript", json!({"doc":reopened,"path":[1]}))["script"], script);
+}
+
+#[test]
+fn bookmark_javascript_keeps_the_chain_and_leaves_a_shared_action_alone() {
+    let dir = workdir("bookmark-js-chain");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>",
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Title (A) /Parent 3 0 R /Next 6 0 R /A 7 0 R >>",
+        "<< /Title (B) /Parent 3 0 R /Prev 5 0 R /A 7 0 R >>",
+        "<< /S /JavaScript /JS 8 0 R /Next [<< /S /GoTo /D [4 0 R /Fit] >> << /S /Named /N /LastPage >>] >>",
+        "<< /Length 4 >>\nstream\n1+2;\nendstream",
+    ]);
+    std::fs::write(dir.join("chain.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"chain.pdf"}))["doc"].as_u64().unwrap();
+    let updated = ok(&mut a, "bookmark_javascript", json!({"doc":doc,"path":[1],"script":"3+4;"}));
+    assert_eq!(updated["script"], "3+4;");
+    assert_eq!(updated["next_actions"], 2);
+    let other = ok(&mut a, "bookmark_javascript", json!({"doc":doc,"path":[2]}));
+    assert_eq!(other["script"], "1+2;");
+    assert_eq!(other["next_actions"], 2);
+}

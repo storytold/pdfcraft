@@ -654,6 +654,11 @@ impl Session {
         self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
+    /// Read one bookmark's primary script and the number of immediate /Next actions.
+    pub fn bookmark_script(&self, id: DocId, path: &[usize]) -> Result<(Option<String>, usize), EditError> {
+        Ok(pdfcraft_organize::bookmark_script(self.cos(id)?, path)?)
+    }
+
     /// The document's object model, for copying its pages out: refused when its page tree is not
     /// the one shown ([`crate::document::Document::check_page_tree`]).
     fn cos(&self, id: DocId) -> Result<&pdfcraft_cos::Document, EditError> {
