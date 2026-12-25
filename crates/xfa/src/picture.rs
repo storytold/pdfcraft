@@ -26,6 +26,35 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
     out
 }
 
+/// A literal display alternative for a missing value or numeric zero (XFA 3.3 pp. 1150–1159).
+/// Require a single quoted literal, with doubled apostrophes inside, or an empty body.
+pub(crate) fn display_literal(picture: &str, raw: &str) -> Option<String> {
+    let category = if raw.is_empty() {
+        "null"
+    } else {
+        // Check the digits too: a nonzero significand can underflow to floating-point zero.
+        let significand = raw.split_once(['e', 'E']).map_or(raw, |(s, _)| s);
+        if !picture.contains("zero") || raw.parse::<f64>().ok()? != 0.0 || significand.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+        "zero"
+    };
+    let body = alternatives(picture).into_iter().find_map(|p| p.trim().strip_prefix(category)?.trim_start().strip_prefix('{')?.strip_suffix('}'))?;
+    if body.is_empty() {
+        return Some(String::new());
+    }
+    let literal = body.strip_prefix('\'')?.strip_suffix('\'')?;
+    let mut chars = literal.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\'' && chars.next() != Some('\'') {
+            return None;
+        }
+        out.push(c);
+    }
+    Some(out)
+}
+
 /// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the

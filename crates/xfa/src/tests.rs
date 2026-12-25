@@ -1770,6 +1770,25 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
+#[test]
+fn literal_display_clauses_distinguish_blank_zero_and_small_values() {
+    let picture = "num{zz9}|null{'N/A'}|zero{'Paid | nothing''s due'}";
+    assert_eq!(crate::formatted_value(picture, "").as_deref(), Some("N/A"));
+    assert_eq!(crate::formatted_value(picture, "-0.00").as_deref(), Some("Paid | nothing's due"));
+    for raw in ["0.00001", "1e-500", "0.0.0", "free"] {
+        assert_eq!(crate::formatted_value(picture, raw), None, "{raw}");
+    }
+    assert_eq!(crate::formatted_value("zero{9}", "0"), None);
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><format><picture>null{'Missing'}</picture></format></field>
+ <field name="cost" access="nonInteractive" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal>0</decimal></value>
+  <format><picture>num{zz9}|zero{'Free'}</picture></format></field>
+</subform></template>"#;
+    let form = layout_xml(xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["Missing", "Free"]);
+}
+
 /// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
 /// pattern (the first of several alternatives); other kinds of picture, and values that aren't
 /// ISO dates, leave the raw value.
