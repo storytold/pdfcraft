@@ -263,7 +263,8 @@ pub(crate) enum CupsServer {
 
 /// The servers to ask for a queue's PPD, as the CUPS library picks its own without a
 /// `client.conf`: `CUPS_SERVER` (a socket path, or a host with an optional port and `/version=`
-/// suffix) when set; otherwise the local socket where it exists, then `localhost:631`.
+/// suffix) when set; otherwise the local socket where it exists (`/run/cups/cups.sock` and
+/// `/var/run/cups/cups.sock` on Linux, `/private/var/run/cupsd` on macOS), then `localhost:631`.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) fn cups_servers(cups_server: Option<&std::ffi::OsStr>) -> Vec<CupsServer> {
     // A socket path is any bytes, UTF-8 or not: it is taken as it is (CodeRabbit on #9374).
@@ -282,10 +283,17 @@ pub(crate) fn cups_servers(cups_server: Option<&std::ffi::OsStr>) -> Vec<CupsSer
         };
         return vec![CupsServer::Tcp(with_port)];
     }
-    ["/run/cups/cups.sock", "/var/run/cups/cups.sock"]
+    default_cups_servers(|p| p.exists())
+}
+
+/// The servers the CUPS library asks without `CUPS_SERVER`: each local socket that `exists`, then
+/// `localhost:631`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn default_cups_servers(exists: impl Fn(&std::path::Path) -> bool) -> Vec<CupsServer> {
+    ["/run/cups/cups.sock", "/var/run/cups/cups.sock", "/private/var/run/cupsd"]
         .iter()
         .map(std::path::Path::new)
-        .filter(|p| p.exists())
+        .filter(|p| exists(p))
         .map(|p| CupsServer::Socket(p.to_path_buf()))
         .chain(std::iter::once(CupsServer::Tcp("localhost:631".into())))
         .collect()

@@ -1425,6 +1425,12 @@ mod cups_options {
         assert_eq!(names(Some("printhost:8631/version=1.1")), ["printhost:8631"]);
         assert_eq!(names(Some("[::1]")), ["[::1]:631"]);
         assert_eq!(names(None).last().map(String::as_str), Some("localhost:631"), "localhost after any local socket");
+        // macOS's cupsd listens on /private/var/run/cupsd (icelyfire on #9374).
+        let mac = spool::default_cups_servers(|p| p == std::path::Path::new("/private/var/run/cupsd"));
+        assert!(
+            matches!(&mac[..], [CupsServer::Socket(p), CupsServer::Tcp(t)] if p == std::path::Path::new("/private/var/run/cupsd") && t == "localhost:631"),
+            "{mac:?}"
+        );
         assert_eq!(names(Some("  ")).last().map(String::as_str), Some("localhost:631"));
         // A socket path that isn't UTF-8 is still the server asked (CodeRabbit on #9374).
         use std::os::unix::ffi::OsStrExt as _;
