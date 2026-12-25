@@ -496,7 +496,7 @@ impl Session {
             page_count_after(&edit, expected, read).inspect_err(|_| discard_edit_callbacks(&cx))?;
             checked_bytes = Some(written);
         }
-        let mut notices = edit_notices(&edit, &editor.cos, &next);
+        let mut notices = edit_notices(&edit, &editor.cos, &next, &doc.form);
         // Places applied redactions left that still hold the removed text, and what became of
         // the PDF/A or PDF/UA identification in the XMP they removed: said, not silent.
         notices.extend(cx.redaction_elsewhere.filter(|e| e.total() > 0 || e.unsearched).map(EditNotice::RedactionElsewhere));
@@ -1035,7 +1035,7 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
 }
 
 /// What `edit`, taking `prev` to `next`, wants said: never silent (app-agents.md rule 13).
-fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
+fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, before: &[pdfcraft_forms::Field]) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
     let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::Full) {
         crate::doc_state::guard_logged("listing undrawn text", || undrawn_notices(prev, next))
@@ -1053,7 +1053,7 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
             notices.push(EditNotice::BackdropsLeftOff { pages });
         }
     }
-    let lost = crate::doc_state::guard_logged("listing the rich text a fill lost", || rich_text_lost(edit, prev, next)).unwrap_or_default();
+    let lost = crate::doc_state::guard_logged("listing the rich text a fill lost", || rich_text_lost(edit, prev, next, before)).unwrap_or_default();
     if !lost.is_empty() {
         notices.push(EditNotice::RichTextLost { fields: lost });
     }
@@ -1063,7 +1063,7 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
 /// The names of the text fields `edit` filled (in a batch too, or an import) that held a rich
 /// value in `prev`, or were given one, and hold none in `next`. A stored `/RV` counts whether or
 /// not it reads, so one too large or undecodable to read is still noticed when a fill removes it.
-fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<String> {
+fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document, before: &[pdfcraft_forms::Field]) -> Vec<String> {
     use pdfcraft_forms::{Field, FieldKind, FieldValue};
     use std::collections::{HashMap, HashSet};
     fn filled<'a>(edit: &'a Edit, held: &'a [String], out: &mut Vec<(&'a str, bool)>) {
@@ -1085,7 +1085,6 @@ fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_co
     let has_rv = |doc: &pdfcraft_cos::Document, f: &Field| {
         doc.get(f.obj).as_dict().and_then(|d| d.get(b"RV")).is_some_and(|rv| !matches!(*doc.resolve(rv), pdfcraft_cos::Object::Null))
     };
-    let (before, after) = (pdfcraft_forms::fields(prev), pdfcraft_forms::fields(next));
     let held: Vec<String> = if imports(edit) {
         let mut seen = HashSet::new();
         before.iter().filter(|f| f.kind == FieldKind::Text && has_rv(prev, f) && seen.insert(f.name.as_str())).map(|f| f.name.clone()).collect()
@@ -1115,13 +1114,16 @@ fn rich_text_lost(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_co
     for f in before.iter().filter(|f| f.kind == FieldKind::Text) {
         by_name.entry(f.name.as_str()).or_default().push(f);
     }
-    let after_by_obj: HashMap<_, &Field> = after.iter().filter(|f| f.kind == FieldKind::Text).map(|f| (f.obj, f)).collect();
     let mut lost: Vec<String> = Vec::new();
     let mut said: HashSet<&str> = HashSet::new();
     for (name, given) in names {
         for old in by_name.get(name).into_iter().flatten() {
-            let Some(new) = after_by_obj.get(&old.obj) else { continue };
-            if (given || has_rv(prev, old)) && !has_rv(next, new) && said.insert(name) {
+            // The field objects are the ones the form held before: a fill keeps them, so no
+            // second walk of the form is needed to find them in `next`.
+            if next.get(old.obj).as_dict().is_none() {
+                continue;
+            }
+            if (given || has_rv(prev, old)) && !has_rv(next, old) && said.insert(name) {
                 lost.push(name.to_owned());
             }
         }
