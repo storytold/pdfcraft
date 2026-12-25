@@ -598,6 +598,14 @@ impl Automation {
         let at = to_user(&info, x, y);
         let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();
         let kind = a.str("type")?;
+        let mark_size = a.opt_num("mark_size")?;
+        if mark_size.is_some() && !matches!(kind, "check" | "cross" | "dot" | "line") {
+            return Err(ToolError::InvalidArgs("mark_size is only for type check, cross, dot or line".into()));
+        }
+        let mark_size = mark_size.unwrap_or(FillMark::DEFAULT_SIZE);
+        if !(FillMark::MIN_SIZE..=FillMark::MAX_SIZE).contains(&mark_size) {
+            return Err(ToolError::InvalidArgs("mark_size must be 4–100 pt".into()));
+        }
         let scan = a.opt_bool("scan")?.unwrap_or(false);
         let sensitivity = a.opt_int("sensitivity")?;
         if (scan || sensitivity.is_some()) && a.opt_str("path")?.is_none() {
@@ -708,7 +716,7 @@ impl Automation {
                     "line" => FillMark::Line,
                     other => return Err(ToolError::InvalidArgs(format!("unknown type {other:?}"))),
                 };
-                (Shape::Mark { rect: mark.rect_at(at, i64::from(info.rotation)), mark }, String::new())
+                (Shape::Mark { rect: mark.rect_at_size(at, i64::from(info.rotation), mark_size), mark }, String::new())
             }
         };
         let mut style = Style::default_for(&shape);

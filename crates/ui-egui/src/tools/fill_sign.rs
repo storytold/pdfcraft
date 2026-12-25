@@ -401,6 +401,7 @@ pub enum FillOutcome {
 pub(crate) struct FillInput<'a> {
     pub tool: FillTool,
     pub text_size: f64,
+    pub mark_size: f64,
     pub text_color: [f64; 3],
     pub text_border: TextBorder,
     pub signature: Option<&'a SavedSignature>,
@@ -488,7 +489,7 @@ impl<'a> FillSignTool<'a> {
             },
             mark => {
                 let mark = mark.mark()?;
-                let rect = mark.rect_at(at, rotation);
+                let rect = mark.rect_at_size(at, rotation, self.input.mark_size);
                 Some(FillOutcome::Edit(Box::new(new(page, Shape::Mark { rect, mark }, String::new(), author))))
             }
         }

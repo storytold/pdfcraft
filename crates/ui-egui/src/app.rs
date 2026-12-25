@@ -360,6 +360,7 @@ impl PdfCraftApp {
             pending_lock: None,
             lock_answered: None,
             fill_text_size: fill_sign::TEXT_SIZE,
+            fill_mark_size: pdfcraft_engine::FillMark::DEFAULT_SIZE,
             fill_tool: fill_sign::FillTool::Signature,
             fill_text_color: [0.0; 3],
             fill_text_border: 0.0,
