@@ -9142,3 +9142,27 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn saved_draw_text_reaches_layout_and_scripts_only_with_automatic_restore() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb" restoreState="auto">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="section" layout="tb">
+  <draw name="title" w="2in" h="0.3in"><value><text>Draft</text></value></draw>
+  <draw name="note" w="2in" h="0.3in"><value><text>Pending</text></value></draw>
+ </subform>
+</subform></template>
+<form xmlns="http://www.xfa.org/schema/xfa-form/3.3/"><subform name="form"><subform name="section">
+ <draw name="title"><value><text>Ap<!-- saved -->proved</text></value></draw>
+ <draw name="note"><value><text/></value></draw>
+</subform></subform></form></xdp:xdp>"#;
+    let shown = |x: &str| layout_xml(x).unwrap().pages.iter().flat_map(texts).collect::<Vec<_>>();
+    assert_eq!(shown(xml), ["Approved"]);
+    let (tpl, _) = parse(xml).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let draws = &live.root.children[0].children;
+    assert_eq!(draws[0].value, "Approved");
+    assert!(draws[1].value.is_empty());
+    assert_eq!(shown(&xml.replace("auto", "manual")), ["Draft", "Pending"]);
+}
