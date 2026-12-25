@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 mod attachments;
 mod boxes;
+mod boxes_outside;
 mod comments;
 mod dedupe;
 mod import;
@@ -24,6 +25,7 @@ mod outline;
 mod outline_io;
 mod pdfx;
 mod prune;
+mod scale;
 mod separation;
 mod templates;
 mod transition;
@@ -32,6 +34,7 @@ mod xmp;
 
 pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
 pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
+pub use boxes_outside::{BoxOutside, boxes_outside_media};
 pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
@@ -45,6 +48,10 @@ pub use outline::{
     move_bookmark, rename_bookmark, set_bookmark_color, set_bookmark_open, set_bookmark_page, set_bookmark_style, top_level_bookmarks,
 };
 pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
+pub use scale::{
+    MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, MAX_RATIO_CHARS, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures,
+    SharedScale, rescaled_measures, scale_pages, shared_measures,
+};
 pub use templates::{Template, set_template_hidden, spawn_template, templates};
 pub use transition::{TRANSITION_DIRECTIONS, TRANSITION_STYLES, Transition, TransitionSpec, set_transition};
 pub use view::{InitialView, displays_doc_title, initial_view, set_initial_view};

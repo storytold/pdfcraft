@@ -78,6 +78,11 @@ impl TextSession {
         if self.changes_nothing(text, style) {
             return Ok(LineEdit { substituted: None });
         }
-        rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)
+        // A rewrite can be refused after it has embedded a font for an earlier span: it runs on a
+        // copy (which shares unchanged objects), and only a complete one reaches the document.
+        let mut staged = doc.clone();
+        let edit = rewrite_block_from(&mut staged, self.page, self.lines.clone(), self.block, text, style, max_glyphs)?;
+        *doc = staged;
+        Ok(edit)
     }
 }

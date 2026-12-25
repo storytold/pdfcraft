@@ -13,7 +13,9 @@
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
 //! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
-//! PdfCraft", #585), of the PdfCraft already running when there is one.
+//! PdfCraft", #585; its files arrive one process per file, so their order is not guaranteed there,
+//! unlike `--combine a b c`, which lists them as given), of the PdfCraft already running when there is one (Windows and Linux; macOS has
+//! no single-instance socket, so there a second `--combine` opens a window of its own).
 //!
 //! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
 //! hands them to the PdfCraft already running, where they open as tabs (`single_instance`).
@@ -59,6 +61,8 @@ mod startup;
 mod window_frame;
 #[cfg(target_os = "windows")]
 mod window_placement;
+#[cfg(target_os = "windows")]
+mod window_raise;
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
@@ -170,7 +174,8 @@ Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
+  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one (not on macOS);
+                              every argument after it is a file
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
@@ -800,6 +805,9 @@ fn app_creator<'a>(
                 app.window_frame = window_frame::guard(window);
             }
             set_taskbar_icon(window);
+            // Files from another launch bring the window forward without the Left Alt press
+            // winit's focus sends to the whole system (#10340).
+            app.raise_window = window_raise::raiser(window);
         }
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
@@ -932,13 +940,8 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
             error.to_owned()
         };
         log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
+        // Queue the update failure without replacing any earlier startup notices.
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
     }
 }
 

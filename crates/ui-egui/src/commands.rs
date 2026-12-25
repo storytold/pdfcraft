@@ -443,6 +443,7 @@ impl PdfCraftApp {
             | commands::Needs::PageExtraction
             | commands::Needs::Modification
             | commands::Needs::Annotate
+            | commands::Needs::ModifyAndAnnotate
             | commands::Needs::Import
                 if self.active.is_some() =>
             {
@@ -468,6 +469,9 @@ impl PdfCraftApp {
             },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "comment.copy" => tl!("Select a comment to copy").to_string(),
             // Documents are open, but Home or the Combine files tab is in front: the command needs
             // one of the document tabs, not another file (#8918).
             _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
@@ -800,6 +804,7 @@ impl PdfCraftApp {
                 self.notify_tr("Drag a rectangle on a page to crop it; double-click a page for Set Page Boxes");
             }
             "page.boxes" => self.open_page_boxes(ctx, false),
+            "page.scale" => self.open_page_scale(ctx),
             "page.extract" => self.open_extract(ctx),
             "page.rotate_dialog" => self.open_rotate(ctx),
             "page.split" => self.open_split(ctx, false),
@@ -979,7 +984,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -998,8 +1003,8 @@ impl PdfCraftApp {
                 }
             }
             "form.clear" => {
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
+                    self.discard_form_typing(doc, None);
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -1051,9 +1056,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
-                }
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
+                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],

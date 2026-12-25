@@ -927,6 +927,22 @@ impl Session {
         self.field_focus_target(id, name, None, widget, focus)
     }
 
+    /// Exits already run by the previous edit in the same UI input pass.
+    pub fn xfa_focus_exits(&self, id: DocId) -> Option<(u64, std::collections::HashSet<String>)> {
+        let doc = self.get(id)?;
+        (!doc.xfa_exited.is_empty()).then(|| (doc.xfa_removal_epoch(), doc.xfa_exited.clone()))
+    }
+
+    /// Keep those exits until the UI delivers the corresponding focus transition.
+    pub fn preserve_xfa_focus_exits(&mut self, id: DocId, previous: (u64, std::collections::HashSet<String>)) {
+        if let Ok(doc) = self.doc_mut(id)
+            && doc.xfa.is_some()
+            && doc.xfa_removal_epoch() == previous.0
+        {
+            doc.xfa_exited.extend(previous.1);
+        }
+    }
+
     /// [`Session::field_focus`] for the field object `target` ([`field_object_id`]) when given:
     /// of fields sharing `name`, the one that gained or lost focus runs its own script.
     pub fn field_focus_target(&mut self, id: DocId, name: &str, target: Option<u64>, widget: usize, focus: FieldFocus) -> Result<bool, EditError> {
