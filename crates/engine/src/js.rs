@@ -1787,6 +1787,44 @@ const XFA_CLICK_STACK: usize = 8 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 type XfaClick = std::sync::Arc<std::sync::Mutex<Option<(crate::session::BegunEdit, Result<(), EditError>)>>>;
 
+enum ScriptClick<'a> {
+    Link { page: usize, index: usize },
+    Bookmark(&'a [usize]),
+}
+
+/// Resolve only the requested outline item, with a bounded decode even for a
+/// compressed script. Refuse a chain before any part of it can run.
+fn bookmark_click_script(cos: &pdfcraft_cos::Document, path: &[usize]) -> Result<String, EditError> {
+    use pdfcraft_cos::{DecodeBudget, Object, PdfString};
+    const LIMIT: usize = 256 * 1024;
+    if path.is_empty() || path.len() > 33 {
+        return Err(EditError::Invalid("expected a bookmark path of 1 to 33 positions".into()));
+    }
+    let (item, _) = pdfcraft_organize::resolve_bookmark_path(cos, path)?;
+    let item = cos.get(item);
+    let action = item.as_dict().and_then(|d| d.get(b"A")).map(|a| cos.resolve(a));
+    let Some(action) =
+        action.as_deref().and_then(Object::as_dict).filter(|a| a.get(b"S").is_some_and(|s| cos.resolve(s).as_name() == Some(b"JavaScript")))
+    else {
+        return Err(EditError::Invalid("the bookmark has no JavaScript action".into()));
+    };
+    if action.get(b"Next").is_some_and(|v| !matches!(&*cos.resolve(v), Object::Null)) {
+        return Err(EditError::Invalid("chained bookmark actions are not supported".into()));
+    }
+    let source = match action.get(b"JS").map(|js| cos.resolve(js)).as_deref() {
+        Some(Object::String(s)) if s.bytes.len() <= 2 * LIMIT + 2 => s.to_text(),
+        Some(Object::Stream(stream)) => {
+            let bytes = DecodeBudget::new(2 * LIMIT + 2, 0).decode_strict(cos, stream).map_err(|e| EditError::Invalid(e.to_string()))?;
+            PdfString::literal(bytes).to_text()
+        }
+        _ => return Err(EditError::Invalid("missing, oversized or unreadable bookmark script".into())),
+    };
+    if source.len() > LIMIT {
+        return Err(EditError::Invalid("bookmark script exceeds 256 KiB".into()));
+    }
+    Ok(source)
+}
+
 /// A failed link action commits nothing: its field changes, requests and layer changes are
 /// dropped (the realm put its timers back), its alerts, console lines and error kept (#2081).
 fn drop_failed_link_effects(o: &mut Outcome) {
@@ -1814,23 +1852,16 @@ impl Session {
         }
     }
 
-    /// The job for link `index` (its raw annotation index) on page `page` (both 0-based) when
-    /// its action is JavaScript: event "Link"/"Mouse Up" with the document as its target, on
-    /// the link's page.
-    fn link_job(
+    /// A link uses its own page. A bookmark runs on the current page.
+    fn click_job(
         &self,
         id: DocId,
-        page: usize,
-        index: usize,
+        click: ScriptClick<'_>,
     ) -> Result<(pdfcraft_js::session::Job, std::sync::Arc<Vec<pdfcraft_js::FieldState>>), EditError> {
         if self.js_off {
             return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
-        let link = doc.info.links.iter().find(|l| l.page == page && l.index == index).ok_or_else(|| EditError::Invalid("link not found".into()))?;
-        let pdfcraft_render::LinkTarget::JavaScript(script) = &link.target else {
-            return Err(EditError::Invalid("the link has no JavaScript action".into()));
-        };
         // A read-only document's links run too (#2081): a script that changes a field then fails
         // to commit, as an edit there does, while its requests (go to a page, say) still apply.
         let cos = match &doc.editor {
@@ -1839,6 +1870,17 @@ impl Session {
                 .map_err(|e| EditError::Invalid(e.to_string()))?,
         };
         let cos = &cos;
+        let (kind, page, script) = match click {
+            ScriptClick::Link { page, index } => {
+                let link =
+                    doc.info.links.iter().find(|l| l.page == page && l.index == index).ok_or_else(|| EditError::Invalid("link not found".into()))?;
+                let pdfcraft_render::LinkTarget::JavaScript(script) = &link.target else {
+                    return Err(EditError::Invalid("the link has no JavaScript action".into()));
+                };
+                ("Link", page, script.clone())
+            }
+            ScriptClick::Bookmark(path) => ("Bookmark", doc.js_page, bookmark_click_script(cos, path)?),
+        };
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
@@ -1848,8 +1890,8 @@ impl Session {
         let fields = pdfcraft_forms::fields(cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
-            script: script.clone(),
-            event: pdfcraft_js::Event { kind: "Link".into(), ..pdfcraft_js::Event::doc("Mouse Up") },
+            script,
+            event: pdfcraft_js::Event { kind: kind.into(), ..pdfcraft_js::Event::doc("Mouse Up") },
             doc: runner.doc,
             fields: states.clone(),
             doc_scripts: runner.doc_scripts,
@@ -1865,7 +1907,17 @@ impl Session {
     /// unless the script failed: then nothing is committed and its requests are dropped. In a
     /// read-only document the requests apply and the changes are refused.
     pub fn run_link_javascript(&mut self, id: DocId, page: usize, index: usize, answers: &[Option<String>]) -> Result<Outcome, EditError> {
-        let (job, states) = self.link_job(id, page, index)?;
+        self.run_click(id, ScriptClick::Link { page, index }, answers)
+    }
+
+    /// Run one bookmark action by zero-based outline path. Until Bookmark objects
+    /// are available, event.target is null. Failure handling is the same as for links.
+    pub fn run_bookmark_javascript(&mut self, id: DocId, path: &[usize], answers: &[Option<String>]) -> Result<Outcome, EditError> {
+        self.run_click(id, ScriptClick::Bookmark(path), answers)
+    }
+
+    fn run_click(&mut self, id: DocId, click: ScriptClick<'_>, answers: &[Option<String>]) -> Result<Outcome, EditError> {
+        let (job, states) = self.click_job(id, click)?;
         let runtime = self.get(id).ok_or(EditError::NoDocument)?.js_runtime.clone();
         let mut o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(job, answers);
         drop_failed_link_effects(&mut o);
@@ -2032,7 +2084,7 @@ impl Session {
     /// Start link `index` on page `page` as [`Session::run_link_javascript`] runs it, without
     /// blocking on its prompts; [`Session::finish_javascript`] commits nothing if it failed.
     pub fn start_link_javascript(&mut self, id: DocId, page: usize, index: usize) -> Result<PendingScript, EditError> {
-        let (job, states) = self.link_job(id, page, index)?;
+        let (job, states) = self.click_job(id, ScriptClick::Link { page, index })?;
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let receiver =
             doc.js_runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.start(job).map_err(EditError::Invalid)?;

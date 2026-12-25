@@ -434,7 +434,7 @@ pub fn bookmark_page(doc: &Document, offset: usize, limit: usize) -> BookmarkPag
 }
 
 /// The object of the bookmark at `path`, and its parent object (the outline root for top-level).
-fn resolve_path(doc: &Document, path: &[usize]) -> Result<(ObjRef, ObjRef)> {
+pub fn resolve_path(doc: &Document, path: &[usize]) -> Result<(ObjRef, ObjRef)> {
     let root = outline_root(doc).ok_or_else(|| OutlineError::NoSuchBookmark(path.to_vec()))?;
     if path.is_empty() {
         return Err(OutlineError::NoSuchBookmark(Vec::new()));
