@@ -5,18 +5,19 @@ use super::{
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
+pub(super) struct Radio<'a> {
+    pub group: &'a str,
+    pub on: &'a str,
+    pub tip: Option<String>,
+    pub chosen: bool,
+    pub individual: bool,
+}
+
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
     /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
     /// taller than its content area. `radio` is set for a group's radio button; `sib` is its SOM index.
-    pub(super) fn draw_field(
-        &mut self,
-        f: &Field,
-        rect: Rect,
-        ctx: &Ctx,
-        radio: Option<(&str, &str, Option<String>, bool)>,
-        sib: usize,
-    ) -> Result<(), XfaError> {
+    pub(super) fn draw_field(&mut self, f: &Field, rect: Rect, ctx: &Ctx, radio: Option<Radio<'_>>, sib: usize) -> Result<(), XfaError> {
         if let Some(b) = &f.common.border
             && f.ui != Ui::Button
         {
@@ -225,10 +226,15 @@ impl Layouter<'_> {
                 let r = Rect::new(x, y, s, s);
                 let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "1".into());
                 let (kind, tip, checked) = match radio {
-                    Some((group, on_value, tip, chosen)) => (
-                        WidgetKind::Radio { group: group.to_string(), on: on_value.to_string(), round: f.check_round },
-                        tip.or_else(|| f.tooltip.clone()),
-                        chosen,
+                    Some(radio) => (
+                        WidgetKind::Radio {
+                            group: radio.group.to_string(),
+                            on: radio.on.to_string(),
+                            round: f.check_round,
+                            individual: radio.individual,
+                        },
+                        radio.tip.or_else(|| f.tooltip.clone()),
+                        radio.chosen,
                     ),
                     None => (
                         WidgetKind::CheckBox { on: on.clone(), round: f.check_round },

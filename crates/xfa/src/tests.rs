@@ -2080,6 +2080,51 @@ fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     assert!(!write_datasets(&mut plain, &[]).unwrap().written);
 }
 
+#[test]
+fn unnamed_exclusion_group_binds_each_button_in_its_parent_scope() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<subform name="address" layout="tb">
+<exclGroup layout="tb">
+<field name="first" w="108pt" h="18pt"><ui><checkButton/></ui><items><text>New York</text></items></field>
+<field name="second" w="108pt" h="18pt"><ui><checkButton/></ui><items><text>Boston</text></items></field>
+</exclGroup>
+</subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form><address><first>New York</first><second/><other>keep</other></address></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let radio = fields.iter_mut().find(|f| matches!(f.data, FieldData::Radio(_))).unwrap();
+    assert_eq!(radio.data, FieldData::Radio(Some("New_York".into())));
+    let name = radio.name.clone();
+    assert_eq!(read_values(&doc, &fields), [(name.clone(), FieldData::Radio(Some("New York".into())))]);
+    assert!(!write_datasets(&mut doc, &fields).unwrap().written);
+    fields[0].data = FieldData::Radio(Some("Boston".into()));
+    let saved = write_datasets(&mut doc, &fields).unwrap();
+    assert!(saved.written && saved.warnings.is_empty(), "{saved:?}");
+    let packet = read_packets(&doc).unwrap().unwrap();
+    let data = parse_datasets(&packet.xdp).unwrap();
+    let value = |child: &str| data.text_at(&som_to_path(&format!("form.address.{child}")));
+    assert_eq!(value("first"), Some(""));
+    assert_eq!(value("second"), Some("Boston"));
+    assert_eq!(value("other"), Some("keep"));
+    assert_eq!(read_values(&doc, &fields), [(name.clone(), FieldData::Radio(Some("Boston".into())))]);
+    let tpl = crate::parse::parse(&packet.xdp).unwrap().0;
+    let live = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(live.root.children[0].children[0].value, "Boston");
+    let mut reopened = Document::open(Arc::new(shell(&packet.xdp))).unwrap();
+    render_into(&mut reopened).unwrap();
+    assert_eq!(field_data(&reopened)[0].data, fields[0].data);
+    fields[0].data = FieldData::Radio(None);
+    assert!(write_datasets(&mut doc, &fields).unwrap().written);
+    assert_eq!(read_values(&doc, &fields), [(name, FieldData::Radio(None))]);
+}
+
 /// A radio item whose text contains a space keeps that text in the datasets. The appearance
 /// state is a PDF name (`New_York`); writing it back used to clear the selection on the next layout.
 #[test]
