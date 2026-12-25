@@ -456,9 +456,10 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     // Runs of consecutive rows that have two or more distinct columns are tables.
     let mut out = Vec::new();
     // `shared` counts the band the run above already took: it is not a row of this table, but it
-    // counts toward the rows that make two columns a table, as it would had the band joined.
+    // counts toward the two rows a table needs and toward the rows that make two columns a table,
+    // as it would had the band joined.
     let flush = |run: &mut Vec<Vec<(usize, usize)>>, shared: usize, out: &mut Vec<Table>, consumed: &mut Vec<bool>, budget: &mut usize| {
-        if run.len() < 2 {
+        if run.len() + shared < 2 {
             run.clear();
             return;
         }

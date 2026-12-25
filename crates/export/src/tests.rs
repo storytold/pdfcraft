@@ -1592,6 +1592,29 @@ fn a_two_column_run_under_a_taken_band_stays_a_table() {
     assert_eq!(tables(&blocks, &[]).0.len(), 1);
 }
 
+/// A single three-column row under a band the table above took is still a table with that band, as
+/// it is under a free band; the band's text is exported once.
+#[test]
+fn a_one_row_run_under_a_taken_band_stays_a_table() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    blocks.push(line("4", 72.0, 100.0, 644.0));
+    blocks.push(line("CLK", 160.0, 210.0, 644.0));
+    blocks.push(line("Clock", 280.0, 350.0, 644.0));
+    let (found, consumed) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[1].rows.len(), 1, "the lower table keeps its one row: {found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+    assert!(consumed.iter().all(|used| *used), "{consumed:?}");
+}
+
 #[test]
 fn shared_base64_keeps_padded_unwrapped_export_bytes() {
     for (input, expected) in
