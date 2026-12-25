@@ -259,3 +259,21 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
   embeds a font that is not an `ATTRIBUTION.toml` entry.
 - The ArtCraft name, wordmark and logos in `docs/brand/` are trademarks of the ArtCraft Team, not open
   source (terms in `docs/brand/LICENSE-brand.txt`); they stay in PdfCraft, unmodified.
+
+### Optional content in exported text
+
+Office export uses the default layer configuration for marked content and form
+text, including the default View usage auto-state that the renderer applies when
+opening a document. This filters exported text, not the source PDF, and it is
+not redaction. The redaction audit continues to read retained glyphs independently
+of layer visibility. The visibility checks are bounded across each page and its
+forms; a page whose text cannot be read within the configuration or membership
+limits or the work budget is reported as truncated. Desktop export names incomplete
+pages in the save notice, and automation lists them in its truncation metadata.
+Edit Text also distinguishes a refused page read from a page with no editable
+paragraphs, and names newly refused pages to the user. Configuration limits are
+document-wide: the usage-application cap is checked before interpreting a page,
+including applications for non-View events. The reader does not scan past that
+cap just to recover ordinary text. ActualText enclosing a form invocation is
+conservatively ignored because the form may contain hidden text; retaining the
+replacement would require proving the visibility of the form's nested content.

@@ -1,3 +1,4 @@
+use crate::optional_content::Visibility;
 use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
@@ -495,6 +496,8 @@ fn text_lines_in(
     let mut cache = HashMap::new();
     let mut lines: Vec<TextLine> = Vec::new();
     let mut carry = Carry::new();
+    // The glyph-only path is used by audits; it intentionally sees retained hidden text.
+    carry.visibility = actual_text.then(|| Visibility::new(doc));
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
     let pieces = joined(&content_streams(doc, &p.dict)?);
@@ -761,6 +764,12 @@ impl FormBudget {
     pub(crate) fn new(decode: DecodeBudget) -> Self {
         Self { visits: 0, decode, truncated: false }
     }
+
+    /// Inject an already-spent visit allowance in tests without constructing a large PDF.
+    #[cfg(test)]
+    pub(crate) fn at_visit_limit(decode: DecodeBudget) -> Self {
+        Self { visits: MAX_FORM_VISITS, decode, truncated: false }
+    }
 }
 
 /// A form XObject a page draws: its object, content, resources, its matrix composed with the
@@ -830,7 +839,7 @@ pub(crate) fn form_call(
     }
     let form = doc.resolve(o);
     let Object::Stream(s) = &*form else { return None };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    if crate::optional_content::resolved_name(doc, &s.dict, b"Subtype", &mut None) != Some(b"Form") {
         return None;
     }
     // Only a form left unread loses content; an image at the limit is still read by its caller.
@@ -887,7 +896,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         let mut forms = invoked.into_iter().peekable();
         for s in shown {
             while let Some((i, name, ts)) = forms.next_if(|f| f.0 < s.op) {
-                enter(w, resources, &name, ts, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
+                enter(w, resources, &name, ts, carry, i)?;
                 // Text after a form starts a new line.
                 last = None;
             }
@@ -905,20 +914,12 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             add_shown(&mut w.lines, &mut last, s, si);
         }
         for (i, name, ts) in forms {
-            enter(w, resources, &name, ts, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
+            enter(w, resources, &name, ts, carry, i)?;
         }
         Ok(())
     }
-    /// `text_left`: the page's text budget, shared with the forms the page draws.
-    fn enter(
-        w: &mut Walk,
-        resources: &Dict,
-        name: &[u8],
-        ts: Ts,
-        text_left: &mut usize,
-        containers: std::rc::Rc<super::containers::Containers>,
-        at: Vec<usize>,
-    ) -> Result<(), EditError> {
+    /// The form shares the page's text and visibility-work budgets.
+    fn enter(w: &mut Walk, resources: &Dict, name: &[u8], ts: Ts, parent: &mut Carry, position: usize) -> Result<(), EditError> {
         let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
         let ops = parse(&form.data).ops;
         // The form starts with the graphics state at its `Do`, its own matrix applied.
@@ -933,10 +934,11 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             stack: Vec::new(),
             marked: Vec::new(),
             layers: Vec::new(),
-            text_left: *text_left,
+            visibility: parent.visibility.as_ref().map(Visibility::fresh),
+            text_left: parent.text_left,
             gap_space: false,
-            containers,
-            at,
+            containers: parent.containers.clone(),
+            at: [parent.at.as_slice(), &[position]].concat(),
         };
         let stream = w.next_stream;
         w.next_stream = w.next_stream.saturating_add(1);
@@ -944,7 +946,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             w.path.push(r);
         }
         walk(w, &ops, form.resources(resources), &mut carry, &|_| stream)?;
-        *text_left = carry.text_left;
+        parent.text_left = carry.text_left;
         if form.obj.is_some() {
             w.path.pop();
         }
@@ -956,6 +958,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
     let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode) };
     let mut carry = Carry::new();
+    carry.visibility = Some(Visibility::new(doc));
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
     // do: a comment, an operator's operands or a marked-content sequence (its /ActualText too)
     // can run on from one stream into the next. Text still counts as the stream its operator

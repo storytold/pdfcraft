@@ -399,7 +399,13 @@ impl Document {
 
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
-        self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
+        self.text_blocks_checked(page).unwrap_or_default()
+    }
+
+    /// Edit text: distinguish an unreadable page from one with no editable paragraphs.
+    pub fn text_blocks_checked(&self, page: usize) -> Result<Vec<pdfcraft_edit::TextBlock>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        editor.text_blocks(page).map(|blocks| blocks.as_ref().clone()).map_err(|error| error.to_string())
     }
 
     /// Saved measurement annotations, calculated from their geometry and PDF scales, plus
@@ -503,7 +509,13 @@ impl Document {
 
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
     pub fn text_lines(&self, page: usize) -> Vec<pdfcraft_edit::TextLine> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
+        self.text_lines_checked(page).unwrap_or_default()
+    }
+
+    /// Edit text: distinguish an unreadable page from one with no lines.
+    pub fn text_lines_checked(&self, page: usize) -> Result<Vec<pdfcraft_edit::TextLine>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        pdfcraft_edit::text_lines(&editor.cos, page).map_err(|error| error.to_string())
     }
 
     /// Advances when an XFA script removes an instance and may reassign SOM paths.

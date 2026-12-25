@@ -1,6 +1,7 @@
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
 use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use crate::optional_content::Visibility;
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -699,6 +700,7 @@ pub(super) struct Carry {
     pub(super) marked: Vec<Option<usize>>,
     /// For each open marked-content sequence, its optional content group when it is `/OC`.
     pub(super) layers: Vec<Option<Vec<u8>>>,
+    pub(super) visibility: Option<Visibility>,
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
     pub(super) text_left: usize,
     pub(super) containers: Rc<super::containers::Containers>,
@@ -744,6 +746,7 @@ impl Carry {
             stack: Vec::new(),
             marked: Vec::new(),
             layers: Vec::new(),
+            visibility: None,
             text_left: MAX_PAGE_TEXT,
             containers: Rc::default(),
             at: Vec::new(),
@@ -772,10 +775,66 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
-    actual_text: Vec<Option<(usize, usize, String)>>,
+    actual_text: Vec<Option<(usize, usize, usize, String)>>,
+    actual_text_generation: usize,
+    // Only replacements from the current generation can still emit logical text.
+    active_actual_text: usize,
 }
 
 impl MarkedContent {
+    /// Advance the visibility scope and discard logical replacements that may contain hidden text.
+    fn update_visibility(
+        &mut self,
+        visibility: Option<&mut Visibility>,
+        doc: &Document,
+        resources: &Dict,
+        xobjects: Option<&Dict>,
+        op: &Op,
+        reads_actual_text: bool,
+    ) -> Result<bool, EditError> {
+        let Some(visibility) = visibility else { return Ok(true) };
+        let draw = op.is("Do");
+        let (draws_form, draws_non_text) = if draw {
+            op.name(0).and_then(|name| xobjects.and_then(|objects| objects.get(name))).map_or((false, false), |object| {
+                let mut held = None;
+                match crate::optional_content::resolve_in_place(doc, object, &mut held) {
+                    Object::Stream(stream) => {
+                        let mut subtype = None;
+                        let name = crate::optional_content::resolved_name(doc, &stream.dict, b"Subtype", &mut subtype);
+                        (name == Some(b"Form"), matches!(name, Some(b"Image" | b"PS")))
+                    }
+                    _ => (false, false),
+                }
+            })
+        } else {
+            (false, false)
+        };
+        // Images and legacy PostScript XObjects contribute no glyphs to this
+        // text reader. It never enters either. In a visible enclosing scope retain
+        // the line-continuation boundary, but only spend membership work on them
+        // when an active logical replacement can supply text. Forms and unknown
+        // XObjects retain visibility checks.
+        let skip_non_text = draws_non_text && self.active_actual_text == 0;
+        visibility.apply(doc, resources, op);
+        let visible =
+            visibility.visible() && (!draw || skip_non_text || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
+        visibility.check_budget()?;
+        let nonempty = |o: &Object| matches!(o, Object::String(s) if !s.bytes.is_empty());
+        // A numeric-only TJ changes position, not the glyphs covered by ActualText.
+        let shows_text = !visible
+            && match op.op.as_slice() {
+                b"Tj" | b"'" | b"\"" => op.operands.last().is_some_and(nonempty),
+                b"TJ" => op.operands.last().and_then(Object::as_array).is_some_and(|items| items.iter().any(nonempty)),
+                _ => false,
+            };
+        // A form can contain hidden text that a logical replacement would otherwise restore.
+        if (reads_actual_text && draws_form) || (!visible && (shows_text || draw)) {
+            self.actual_text_generation += 1;
+            self.active_actual_text = 0;
+        }
+        Ok(visible)
+    }
+
     fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
@@ -787,22 +846,30 @@ impl MarkedContent {
             .push(layer.then(|| op.operands.get(1).and_then(Object::as_name).map_or_else(|| format!("@{index}").into_bytes(), <[u8]>::to_vec)));
         self.edited.push(if op.name(0) == Some(b"PCEdLine") { Some(index) } else { self.edited.last().copied().flatten() });
         // The property list is inline or named in the resources' /Properties (§14.6.2).
+        let mut held = None;
         let list = logical_text.and_then(|properties| match op.operands.get(1) {
-            Some(Object::Name(name)) => properties.get(name).and_then(|object| doc.dict(object)),
-            other => other.and_then(Object::as_dict).cloned(),
+            Some(Object::Name(name)) => properties.get(name).and_then(|object| super::dict_in_place(doc, object, &mut held)),
+            other => other.and_then(Object::as_dict),
         });
-        let logical = list.as_ref().and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
+        let logical = list.and_then(|dict| dict.get(b"ActualText")).and_then(|value| match value {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
-        self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        if logical.is_some() {
+            self.active_actual_text += 1;
+        }
+        self.actual_text.push(logical.map(|text| (shown_count, index, self.actual_text_generation, text)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, logical))) = self.actual_text.pop() {
+        let logical = self.actual_text.pop().flatten();
+        if let Some((start, open, generation, logical)) = logical
+            && generation == self.actual_text_generation
+        {
+            self.active_actual_text -= 1;
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
@@ -849,6 +916,17 @@ struct TextRunState<'a> {
     soft_break: bool,
     hard_break: bool,
     soft_gap: usize,
+}
+
+fn show_visible_text(op: &Op, i: usize, state: &mut TextRunState<'_>, visible: bool) -> Result<bool, EditError> {
+    let before = state.out.len();
+    show_text(op, i, state)?;
+    if !visible {
+        // Advance the pen as usual, but never emit a hidden show into the read result.
+        state.out.truncate(before);
+        state.carry.gap_space = false;
+    }
+    Ok(state.out.len() > before)
 }
 
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
@@ -1092,6 +1170,12 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     Ok(())
 }
 
+fn collect_visible_invocation(invoked: Option<&mut Vec<Invocation>>, i: usize, op: &Op, ts: &Ts, visible: bool) {
+    if visible && let (Some(list), Some(name)) = (invoked, op.name(0)) {
+        list.push((i, name.to_vec(), ts.clone()));
+    }
+}
+
 pub(super) fn interpret(
     doc: &Document,
     ops: &[Op],
@@ -1102,9 +1186,13 @@ pub(super) fn interpret(
     // `Some(properties)`: read `/ActualText`, looking named property lists up in `properties`.
     logical_text: Option<&Dict>,
 ) -> Result<Vec<Shown>, EditError> {
-    let (mut held_fonts, mut held_states, none) = (None, None, Dict::new());
+    if let Some(visibility) = &carry.visibility {
+        visibility.check_budget()?;
+    }
+    let (mut held_fonts, mut held_states, mut held_xobjects, none) = (None, None, None, Dict::new());
     let fonts_res = super::resource_dict(doc, resources, b"Font", &mut held_fonts).unwrap_or(&none);
     let states = super::resource_dict(doc, resources, b"ExtGState", &mut held_states).unwrap_or(&none);
+    let xobjects = carry.visibility.as_ref().and_then(|_| super::resource_dict(doc, resources, b"XObject", &mut held_xobjects));
     let mut out: Vec<Shown> = Vec::new();
     let mut by_font: HashMap<pdfcraft_cos::ObjRef, CachedFont> = HashMap::new();
     let mut ts = carry.ts.clone();
@@ -1135,6 +1223,8 @@ pub(super) fn interpret(
     let mut pending_clip: Option<Option<Vec<[f64; 4]>>> = None;
     let mut clip_pending = false;
     for (i, op) in ops.iter().enumerate() {
+        let visible = marked.update_visibility(carry.visibility.as_mut(), doc, resources, xobjects, op, logical_text.is_some())?;
+
         // A gap's space carries only into a `Tj` or `TJ` right after it.
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
             carry.gap_space = false;
@@ -1201,7 +1291,7 @@ pub(super) fn interpret(
                     hard_break = true;
                     soft_break = false;
                 }
-                marked.begin(doc, op, i, logical_text, out.len());
+                marked.begin(doc, op, i, logical_text.filter(|_| visible), out.len());
             }
             b"EMC" => {
                 marked.end(i, &mut out);
@@ -1322,11 +1412,7 @@ pub(super) fn interpret(
                     ts.line_cap = line_cap(doc, params.get(b"LC")).unwrap_or(ts.line_cap);
                 }
             }
-            b"Do" => {
-                if let (Some(list), Some(name)) = (invoked.as_deref_mut(), op.name(0)) {
-                    list.push((i, name.to_vec(), ts.clone()));
-                }
-            }
+            b"Do" => collect_visible_invocation(invoked.as_deref_mut(), i, op, &ts, visible),
             b"Td" | b"TD" => {
                 if let Some([x, y]) = op.nums::<2>() {
                     if op.is("TD") {
@@ -1347,7 +1433,6 @@ pub(super) fn interpret(
                 tm = tlm;
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                let before = out.len();
                 let mut state = TextRunState {
                     ts: &mut ts,
                     tm: &mut tm,
@@ -1361,10 +1446,9 @@ pub(super) fn interpret(
                     hard_break,
                     soft_gap,
                 };
-                show_text(op, i, &mut state)?;
                 // A numeric-only TJ adjustment shows no glyphs and pushes nothing: the break
                 // belongs to whichever text-showing operator comes next.
-                if out.len() > before {
+                if show_visible_text(op, i, &mut state, visible)? {
                     soft_break = false;
                     hard_break = false;
                     soft_gap = 1;
@@ -1427,4 +1511,118 @@ fn runs_on(previous: &[f64; 4], next: &[f64; 4]) -> bool {
     let height = (previous[3] - previous[1]).max(next[3] - next[1]);
     let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
     (centre(previous) - centre(next)).abs() < height / 2.0 && next[0] >= previous[0] && next[0] - previous[2] < height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hidden glyphs have already discarded the outer logical replacement.
+    /// The unrelated image must not make the remaining ordinary text unreadable.
+    #[test]
+    fn discarded_actual_text_does_not_require_image_membership() {
+        let mut doc = crate::paragraph_spacing_tests::page("");
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let hidden = doc.add(Object::Dict(group.clone()));
+        let image_group = doc.add(Object::Dict(group));
+        let mut config = Dict::new();
+        config.set(b"OFF".to_vec(), Object::Array(vec![Object::Ref(hidden)]));
+        let mut oc = Dict::new();
+        oc.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(hidden), Object::Ref(image_group)]));
+        oc.set(b"D".to_vec(), Object::Dict(config));
+        let root = doc.trailer().get(b"Root").and_then(Object::as_ref).unwrap();
+        doc.update_dict(root, |d| d.set(b"OCProperties".to_vec(), Object::Dict(oc))).unwrap();
+        let mut image = Dict::new();
+        image.set(b"Type".to_vec(), Object::name("XObject"));
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(1));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        image.set(b"OC".to_vec(), Object::Ref(image_group));
+        let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        let mut objects = Dict::new();
+        objects.set(b"Im".to_vec(), Object::Ref(image));
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut resources = doc.dict(&Object::Ref(page)).unwrap().get(b"Resources").and_then(|o| doc.dict(o)).unwrap();
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        let mut properties = Dict::new();
+        properties.set(b"Hidden".to_vec(), Object::Ref(hidden));
+        resources.set(b"Properties".to_vec(), Object::Dict(properties.clone()));
+        let read = |content: &[u8]| {
+            let mut carry = Carry::new();
+            carry.visibility = Some(Visibility::with_test_work(&doc, 1));
+            let ops = pdfcraft_content::parse(content).ops;
+            interpret(&doc, &ops, &resources, &mut HashMap::new(), &mut carry, None, Some(&properties))
+        };
+        let shown = read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Im Do BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // The newer replacement can emit logical text, then close; the old
+        // parent remains discarded and the subsequent image is unrelated.
+        let shown = read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Span <</ActualText (New)>> BDC BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC /Im Do BT /F1 12 Tf 40 660 Td (More) Tj ET EMC").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["New", "More"]);
+        // A newly opened replacement remains eligible inside the invalidated
+        // parent and therefore still requires membership for its image.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Span <</ActualText (New)>> BDC /Im Do BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC EMC").is_err());
+    }
+
+    /// Original one-pixel image, empty legacy PostScript and ordinary text, using a
+    /// tiny injected work allowance. Their membership cannot affect text outside ActualText.
+    #[test]
+    fn unrelated_non_text_membership_does_not_refuse_text_read() {
+        let mut doc = Document::new_empty();
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let group = doc.add(Object::Dict(group));
+        let mut image = Dict::new();
+        image.set(b"Type".to_vec(), Object::name("XObject"));
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(1));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        image.set(b"OC".to_vec(), Object::Ref(group));
+        let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        // Empty legacy PostScript and unrecognized XObjects. Neither body is executed or read.
+        let mut objects = Dict::new();
+        objects.set(b"Im".to_vec(), Object::Ref(image));
+        for (resource, subtype) in [("Ps", "PS"), ("Unknown", "Unknown")] {
+            let mut unused = Dict::new();
+            unused.set(b"Type".to_vec(), Object::name("XObject"));
+            unused.set(b"Subtype".to_vec(), Object::name(subtype));
+            unused.set(b"OC".to_vec(), Object::Ref(group));
+            let unused = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(unused, &[])));
+            objects.set(resource.as_bytes().to_vec(), Object::Ref(unused));
+        }
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(font));
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        let properties = Dict::new();
+        let read = |content: &[u8]| {
+            let mut carry = Carry::new();
+            carry.visibility = Some(Visibility::with_test_work(&doc, 0));
+            let ops = pdfcraft_content::parse(content).ops;
+            interpret(&doc, &ops, &resources, &mut HashMap::new(), &mut carry, None, Some(&properties))
+        };
+        let shown = read(b"/Im Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // An image within ActualText may contribute logical text; retain the
+        // visibility requirement rather than silently reporting that span.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /Im Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET EMC").is_err());
+        // PostScript is a known, unconsumed subtype. The text walk can read
+        // surrounding ordinary text without deciding its membership.
+        let shown = read(b"/Ps Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // Retain refusal for ActualText and arbitrary, unrecognized subtypes.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /Ps Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET EMC").is_err());
+        assert!(read(b"/Unknown Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").is_err());
+    }
 }

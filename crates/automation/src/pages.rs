@@ -1,4 +1,5 @@
 use super::dispatch::Content;
+use super::documents::checked_text_read;
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
 use super::text_cache::TextSource;
@@ -106,7 +107,8 @@ impl Automation {
             }
             // The number names the paragraph text_paragraphs listed, as it does for text_edit.
             let doc = self.doc(a)?;
-            let index = self.paragraph_index(doc.id, page, block, &doc.text_blocks(page))?;
+            let blocks = checked_text_read(page, doc.text_blocks_checked(page))?;
+            let index = self.paragraph_index(doc.id, page, block, &blocks)?;
             doc.text_edit_preview(page, index).map_err(failed)?.render_background(scale).map_err(failed)?
         } else if let Some(added) = added {
             let index = usize::try_from(added)

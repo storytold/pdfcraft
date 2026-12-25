@@ -442,7 +442,7 @@ impl OfficeFormat {
 pub struct OfficeExport {
     /// The exported file.
     pub bytes: Vec<u8>,
-    /// Pages (0-based) that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
+    /// Pages (0-based) whose checked text or image read failed, or that draw forms nested deeper than [`MAX_FORM_DEPTH`] or more of them
     /// than [`MAX_FORM_VISITS`], or pictures past [`MAX_EXPORT_IMAGE_BYTES`] or past what one export
     /// may decode: export stops reading there to stay bounded on hostile files, so the text and images of those forms, or
     /// those pictures, are missing from `bytes`. RTF also lists the pages that lost a picture to
@@ -494,6 +494,16 @@ impl crate::Document {
         image_budget: usize,
         image_work: &mut pdfcraft_cos::ImageBudget,
     ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
+        self.export_pages_with_image_reader(images, image_budget, image_work, pdfcraft_edit::reading_images_checked)
+    }
+
+    fn export_pages_with_image_reader(
+        &self,
+        images: bool,
+        image_budget: usize,
+        image_work: &mut pdfcraft_cos::ImageBudget,
+        read_images: impl Fn(&pdfcraft_cos::Document, usize) -> Result<pdfcraft_edit::ReadingImages, pdfcraft_edit::EditError>,
+    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new()) };
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
@@ -514,8 +524,9 @@ impl crate::Document {
                     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
                 };
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
-                let forms_unread = reading.truncated;
+                let reading = pdfcraft_edit::reading_blocks_checked(cos, i)
+                    .unwrap_or_else(|_| pdfcraft_edit::ReadingBlocks { blocks: Vec::new(), truncated: true });
+                let text_unread = reading.truncated;
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -537,7 +548,13 @@ impl crate::Document {
                         }
                     })
                     .collect();
-                let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
+                let image_read = if images {
+                    read_images(cos, i).unwrap_or_else(|_| pdfcraft_edit::ReadingImages { images: Vec::new(), truncated: true })
+                } else {
+                    pdfcraft_edit::ReadingImages::default()
+                };
+                let image_unread = image_read.truncated;
+                let placed = image_read.images;
                 let mut over_budget = false;
                 let images = placed
                     .iter()
@@ -561,7 +578,7 @@ impl crate::Document {
                         })
                     })
                     .collect();
-                if forms_unread || over_budget {
+                if text_unread || image_unread || over_budget {
                     truncated.push(i);
                 }
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.
@@ -608,6 +625,33 @@ impl crate::Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn office_completeness_reports_independent_image_read_failure() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("blank.pdf", None, bytes, None).unwrap();
+        let doc = session.get(id).unwrap();
+
+        // On an ordinary blank page the independent text read succeeds. Inject the image
+        // traversal outcome, so the completeness handoff needs no large form fixture.
+        let (pages, truncated) = doc.export_pages_with_image_reader(true, 1 << 20, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX), |_, _| {
+            Ok(pdfcraft_edit::ReadingImages { images: Vec::new(), truncated: true })
+        });
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].blocks.is_empty() && pages[0].images.is_empty());
+        assert_eq!(truncated, [0]);
+        let (_, truncated) = doc.export_pages_with_image_reader(true, 1 << 20, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX), |_, _| {
+            Err(pdfcraft_edit::EditError::Invalid("injected refused image read".into()))
+        });
+        assert_eq!(truncated, [0]);
+
+        // Markdown does not read images; only requested content can make it incomplete.
+        let (_, truncated) =
+            doc.export_pages_with_image_reader(false, 0, &mut pdfcraft_cos::ImageBudget::with_work(0), |_, _| panic!("image read was not requested"));
+        assert!(truncated.is_empty());
+        assert!(doc.export_pages_checked(true, 1 << 20).1.is_empty());
+    }
 
     #[test]
     fn mark_differences_marks_each_occurrence() {

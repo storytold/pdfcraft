@@ -806,16 +806,34 @@ pub(crate) fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> 
 /// The paragraphs of `page` as the document has them now.
 fn blocks_of(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
     match session.edit_lines.get(&page) {
-        Some((generation, blocks)) if *generation == doc.edit_generation() => blocks.clone(),
+        Some((generation, blocks)) if *generation == doc.edit_generation() => blocks.clone().unwrap_or_default(),
         _ => doc.text_blocks(page),
     }
 }
 
 /// [`blocks_of`], kept for the next call while the document is unchanged.
 fn page_blocks(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
-    let blocks = blocks_of(session, doc, page);
-    session.edit_lines.insert(page, (doc.edit_generation(), blocks.clone()));
-    blocks
+    cached_page_blocks(session, doc.edit_generation(), page, || doc.text_blocks_checked(page).ok())
+}
+
+/// Cache successful and refused reads separately; notify once per page and generation.
+fn cached_page_blocks(
+    session: &mut PageSession,
+    generation: u64,
+    page: usize,
+    read: impl FnOnce() -> Option<Vec<pdfcraft_engine::TextBlock>>,
+) -> Vec<pdfcraft_engine::TextBlock> {
+    if let Some((cached_generation, blocks)) = session.edit_lines.get(&page)
+        && *cached_generation == generation
+    {
+        return blocks.clone().unwrap_or_default();
+    }
+    let blocks = read();
+    if blocks.is_none() {
+        session.edit_text_unreadable.push(page);
+    }
+    session.edit_lines.insert(page, (generation, blocks.clone()));
+    blocks.unwrap_or_default()
 }
 
 /// Where a press at the closed paragraph `i` of `boxes` reaches: its box and, on an upright page, the
@@ -1584,6 +1602,37 @@ mod tests {
         }
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         out
+    }
+
+    #[test]
+    fn unreadable_edit_text_is_distinct_from_empty_and_cached_once() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, two_paragraphs()).unwrap();
+        let view = &mut app.views[0];
+        let doc = app.session.get(view.id).unwrap();
+        let generation = doc.edit_generation();
+        assert_eq!(doc.text_blocks_checked(0).unwrap().len(), 2);
+        assert!(doc.text_blocks_checked(1).is_err());
+        let session = &mut view.session;
+
+        // A bounded failed read is injected: no oversized or malformed PDF needed.
+        assert!(cached_page_blocks(session, generation, 0, || None).is_empty());
+        assert_eq!(session.edit_text_unreadable, [0]);
+        assert!(session.edit_lines[&0].1.is_none());
+        assert!(cached_page_blocks(session, generation, 0, || panic!("cached refusal must not reread")).is_empty());
+        assert_eq!(session.edit_text_unreadable, [0]);
+
+        // A new generation can retry. An ordinary blank result is not an error.
+        assert!(cached_page_blocks(session, generation + 1, 0, || Some(Vec::new())).is_empty());
+        assert!(session.edit_lines[&0].1.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(session.edit_text_unreadable, [0]);
+
+        app.posted_notices.clear();
+        crate::canvas::report_unreadable_edit_text(&mut app, 0);
+        let notice = craft::ui::notices::PostedNotice::new("Could not read editable text on pages 1.");
+        assert_eq!(app.posted_notices, [notice]);
+        crate::canvas::report_unreadable_edit_text(&mut app, 0);
+        assert_eq!(app.posted_notices.len(), 1);
     }
 
     /// Where an edge's reach above or below its box overlaps the next paragraph's edge, the

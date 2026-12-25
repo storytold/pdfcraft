@@ -378,7 +378,9 @@ pub struct PageSession {
     pub(crate) marks_across_pages: Option<usize>,
     /// Edit text: the lines per page (with the document generation they were read at), and the
     /// line being edited.
-    pub(crate) edit_lines: HashMap<usize, (u64, Vec<pdfcraft_engine::TextBlock>)>,
+    pub(crate) edit_lines: HashMap<usize, (u64, Option<Vec<pdfcraft_engine::TextBlock>>)>,
+    /// Pages whose editable paragraphs could not be read, newly refused this generation.
+    pub(crate) edit_text_unreadable: Vec<usize>,
     /// Edit text: a click on grouped artwork with text queued [`Edit::PrepareText`] for its page:
     /// the page and the point clicked (user space), whose paragraph opens once the page is
     /// prepared, so one click on grouped text starts editing it.
@@ -483,6 +485,7 @@ impl PageSession {
             redaction_refused: false,
             marks_across_pages: None,
             edit_lines: HashMap::new(),
+            edit_text_unreadable: Vec::new(),
             grouped_text_click: None,
             line_editor: None,
             applied_editor: None,
@@ -837,6 +840,15 @@ impl DocView {
     /// The number of pages the view was last given.
     pub(crate) fn page_count(&self) -> usize {
         self.page_count
+    }
+}
+
+/// Report new unreadable Edit Text pages after the canvas pass.
+pub(crate) fn report_unreadable_edit_text(app: &mut PdfCraftApp, index: usize) {
+    let unreadable = std::mem::take(&mut app.views[index].session.edit_text_unreadable);
+    if !unreadable.is_empty() {
+        let pages = unreadable.iter().map(|page| (page + 1).to_string()).collect::<Vec<_>>().join(", ");
+        app.notify_fmt("Could not read editable text on pages {pages}.", &[("pages", &pages)]);
     }
 }
 
@@ -2375,6 +2387,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some((page, i)) = app.views[index].session.links.open_existing.take() {
         app.open_link_props(page, None, Some(i));
     }
+    report_unreadable_edit_text(app, index);
     if std::mem::take(&mut app.views[index].session.redaction_refused) {
         app.notify_tr("Part of the selected text is on a page whose text could not be read, so nothing was marked for redaction. Mark that page with a box instead.");
     }

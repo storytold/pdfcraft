@@ -1,3 +1,4 @@
+use super::documents::checked_text_read;
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
@@ -388,8 +389,8 @@ impl Automation {
                 let doc = self.doc_to_copy(&a)?;
                 let info = &doc.info.pages[page];
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
-                let lines: Vec<Value> = doc
-                    .text_lines(page)
+                let current = checked_text_read(page, doc.text_lines_checked(page))?;
+                let lines: Vec<Value> = current
                     .iter()
                     .enumerate()
                     .map(|(i, l)| {
@@ -545,10 +546,11 @@ impl Automation {
             "text_paragraphs" => {
                 let page = self.page(&a)?;
                 let doc = self.doc_to_copy(&a)?;
-                let info = &doc.info.pages[page];
+                let info = doc.info.pages[page].clone();
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
-                let current = doc.text_blocks(page);
+                let current = doc.text_blocks_checked(page);
                 let id = doc.id;
+                let current = self.record_checked_listing(id, page, current)?;
                 let blocks: Vec<Value> = current
                     .iter()
                     .enumerate()
@@ -571,7 +573,6 @@ impl Automation {
                         p
                     })
                     .collect();
-                self.record_listing(id, page, &current);
                 json!({ "page": page + 1, "count": blocks.len(), "paragraphs": blocks })
             }
             "text_font_files" => {
@@ -631,7 +632,7 @@ impl Automation {
                 let page = self.page(&a)?;
                 let doc = self.doc(&a)?;
                 let k = a.int("paragraph")?;
-                let blocks = doc.text_blocks(page);
+                let blocks = checked_text_read(page, doc.text_blocks_checked(page))?;
                 let index = self.paragraph_index(doc.id, page, k, &blocks)?;
                 let source = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs("paragraph is out of range".into()))?;
                 let text = a.opt_str("text")?.unwrap_or(&source.editor_text);
@@ -658,7 +659,7 @@ impl Automation {
                 let k = a.int("paragraph")?;
                 let (id, blocks) = {
                     let doc = self.doc(&a)?;
-                    (doc.id, doc.text_blocks(page))
+                    (doc.id, checked_text_read(page, doc.text_blocks_checked(page))?)
                 };
                 let index = self.paragraph_index(id, page, k, &blocks)?;
                 let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
@@ -1004,7 +1005,7 @@ impl Automation {
     /// `text_edit` by line number: replace the line's text.
     fn text_edit_line(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
-        let before = self.doc(a)?.text_lines(page);
+        let before = checked_text_read(page, self.doc(a)?.text_lines_checked(page))?;
         let n = before.len();
         let line = a.int("line")?;
         if line < 1 || line as usize > n {
@@ -1085,10 +1086,10 @@ impl Automation {
         let k = a.int("paragraph")?;
         let (block, lines) = {
             let doc = self.doc(a)?;
-            let blocks = doc.text_blocks(page);
+            let blocks = checked_text_read(page, doc.text_blocks_checked(page))?;
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
             let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
-            (block, doc.text_lines(page))
+            (block, checked_text_read(page, doc.text_lines_checked(page))?)
         };
         let text = block.editor_text.as_str();
         let range = script_range(a, text)?;

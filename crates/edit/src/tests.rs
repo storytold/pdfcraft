@@ -4,6 +4,9 @@ use pdfcraft_cos::{Document, SaveOptions, write_full, write_incremental};
 
 use super::*;
 
+#[path = "optional_content_tests.rs"]
+mod optional_content_tests;
+
 #[path = "added_view_tests.rs"]
 mod added_view_tests;
 #[path = "mark_transaction_tests.rs"]
@@ -5922,6 +5925,34 @@ fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
     let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
     assert_eq!(direct.len(), 1);
     assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
+/// The export inventory follows the same default layer decision for either Form subtype
+/// representation. Only inventory counts are compared; no picture data is read or exported.
+#[test]
+fn reading_images_respects_default_form_visibility() {
+    for subtype in ["/Form", "9 0 R"] {
+        for shown in [true, false] {
+            let config = if shown { "/ON [8 0 R]" } else { "/OFF [8 0 R]" };
+            let doc = build(&[
+                &format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [8 0 R] /D << {config} >> >> >>"),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> >>",
+                &stream("", "/F Do"),
+                &stream(
+                    &format!("/Type /XObject /Subtype {subtype} /BBox [0 0 50 50] /OC 8 0 R /Resources << /XObject << /Picture 6 0 R >> >>"),
+                    "10 0 0 10 0 0 cm /Picture Do",
+                ),
+                &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "a"),
+                "null",
+                "<< /Type /OCG /Name (Example) >>",
+                "/Form",
+            ]);
+            let inventory = images::reading_images_checked(&doc, 0).unwrap();
+            assert!(!inventory.truncated);
+            assert_eq!(inventory.images.len(), usize::from(shown));
+        }
+    }
 }
 
 /// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
@@ -14329,6 +14360,38 @@ fn repeated_content_references_share_one_decode_budget() {
         Ok(lines) => panic!("read {} lines from more content than a page may decode", lines.len()),
         Err(e) => assert!(matches!(e, EditError::Invalid(_)), "{e}"),
     }
+}
+
+#[test]
+fn checked_image_read_retains_its_independent_form_truncation() {
+    // One ordinary form with a single image. Inject only the already-spent visit allowance.
+    let doc = page_with(|doc| {
+        let image = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Image")),
+            (b"Width".to_vec(), Object::Int(1)),
+            (b"Height".to_vec(), Object::Int(1)),
+            (b"ColorSpace".to_vec(), Object::name("DeviceGray")),
+            (b"BitsPerComponent".to_vec(), Object::Int(8)),
+        ]);
+        let image = doc.add(Stream::from_raw(image, vec![0]));
+        let resources =
+            |name: &[u8], object| Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(name.to_vec(), Object::Ref(object))])))]);
+        let form = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"BBox".to_vec(), Object::Array([0, 0, 100, 100].map(Object::from).to_vec())),
+            (b"Resources".to_vec(), Object::Dict(resources(b"Im", image))),
+        ]);
+        let form = doc.add(Stream::flate(form, b"q 20 0 0 20 10 10 cm /Im Do Q"));
+        let page = doc.add(Stream::flate(Dict::new(), b"/F Do"));
+        (Object::Ref(page), resources(b"F", form))
+    });
+    let complete = images::reading_images_checked(&doc, 0).unwrap();
+    assert_eq!(complete.images.len(), 1);
+    assert!(!complete.truncated);
+    assert_eq!(images::reading_images(&doc, 0).unwrap(), complete.images);
+    let refused = images::reading_images_at_form_limit(&doc, 0).unwrap();
+    assert!(refused.images.is_empty());
+    assert!(refused.truncated);
 }
 
 #[test]

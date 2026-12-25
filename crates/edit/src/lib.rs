@@ -58,10 +58,14 @@ mod image_opacity;
 pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
-pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub use images::{
+    ArrangeOrder, ImageChange, PageImage, ReadingImages, change_image, page_images, reading_images, reading_images_checked, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
+};
 pub mod bidi;
 pub mod indic;
 mod linebreak;
+mod optional_content;
 pub mod paragraph_align;
 pub mod text;
 pub use text::{

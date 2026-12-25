@@ -181,7 +181,11 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         // delimiters, so other rows can be inside it (review on #2955). Then the sequence stays
         // as it is, since it is also what reads its own two-font line back as one, and only
         // this line's operators go.
-        let others_inside = lines.iter().any(|l| l.ops.iter().any(|o| (open..=close).contains(o) && !drops.contains(o)));
+        let others_inside = lines.iter().any(|l| l.ops.iter().any(|o| (open..=close).contains(o) && !drops.contains(o)))
+            // A sequence can also contain a layer scope whose hidden text isn't in lines.
+            // Keep the scope and its operators; removing its delimiters can expose retained
+            // content even when the line being replaced is the only visible line.
+            || ops[open..=close].iter().any(|op| op.is("BDC") && op.name(0) == Some(b"OC"));
         // Either way the replacement starts in the line's own font: inside the sequence the font
         // in effect at the line's first operator can be the substitute's, which a replacement
         // the line's font shows by itself would otherwise inherit (review on #2955).
