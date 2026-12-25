@@ -689,7 +689,7 @@ fn plans(doc: &Document, pages: &[usize], request: &ScaleRequest) -> Result<(Pag
 }
 
 /// The page as a reader reads it: its own entries, with the boxes it inherits.
-fn reader_page(doc: &Document, page: ObjRef, inherited: &Dict) -> pdfcraft_model::Page {
+pub(crate) fn reader_page(doc: &Document, page: ObjRef, inherited: &Dict) -> pdfcraft_model::Page {
     let mut dict = doc.get(page).as_dict().cloned().unwrap_or_default();
     for key in [&b"MediaBox"[..], b"CropBox"] {
         if let Some(v) = inherited.get(key) {

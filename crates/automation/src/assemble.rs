@@ -137,18 +137,10 @@ impl Automation {
             None => PageBox::Crop,
             Some(b) => PageBox::from_name(b).ok_or_else(|| ToolError::InvalidArgs(format!("unknown box {b:?}")))?,
         };
-        let nums = |key: &str| -> Result<Option<[f64; 4]>> {
-            a.get(key)
-                .map(|v| {
-                    let v: Vec<f64> = v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-                    <[f64; 4]>::try_from(v).map_err(|_| ToolError::InvalidArgs(format!("{key} must be 4 numbers")))
-                })
-                .transpose()
-        };
-        let spec = match (nums("margins")?, nums("rect")?) {
-            (Some(_), Some(_)) => return Err(ToolError::InvalidArgs("pass margins or rect, not both".into())),
-            (Some(m), None) => BoxSpec::Margins(m),
-            (None, Some(r)) => {
+        let spec = match (a.nums::<4>("margins")?, a.nums::<4>("rect")?, a.nums::<2>("centered_size")?) {
+            (Some(m), None, None) => BoxSpec::Margins(m),
+            (None, None, Some(size)) => BoxSpec::Centered(size),
+            (None, Some(r), None) => {
                 // Top-left-origin points on the displayed page → user space (one page at a time).
                 if pages.len() != 1 {
                     return Err(ToolError::InvalidArgs("rect applies to a single page; use margins for several".into()));
@@ -157,7 +149,8 @@ impl Automation {
                 let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
                 BoxSpec::Rect([u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64])
             }
-            (None, None) => BoxSpec::Remove,
+            (None, None, None) => BoxSpec::Remove,
+            _ => return Err(ToolError::InvalidArgs("pass only one of margins, rect or centered_size".into())),
         };
         let mut out = self.apply(a, Edit::SetPageBox { pages: pages.clone(), which, spec })?;
         let doc = self.doc(a)?;

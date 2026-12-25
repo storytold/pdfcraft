@@ -3213,6 +3213,29 @@ fn page_label_prefixes_are_bounded_in_total() {
 }
 
 #[test]
+fn centered_boxes_fit_each_pages_media_and_reject_the_whole_range_if_one_is_too_small() {
+    let mut doc = open(fixture());
+    let pages = walk(&doc).unwrap();
+    doc.update_dict(pages[2].0, |d| {
+        d.set(b"UserUnit".to_vec(), Object::Int(2));
+        d.set(b"MediaBox".to_vec(), Object::Array([-10, 30, 490, 530].map(Object::Int).to_vec()));
+    })
+    .unwrap();
+    let before = page_boxes(&doc).unwrap();
+    assert!(set_page_box(&mut doc, &[2, 0], PageBox::Trim, BoxSpec::Centered([350.0, 100.0])).is_err());
+    assert_eq!(page_boxes(&doc).unwrap(), before);
+    set_page_box(&mut doc, &[0, 2], PageBox::Trim, BoxSpec::Centered([200.0, 100.0])).unwrap();
+    let boxes = page_boxes(&open(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    for (i, unit) in [(0, 1.0), (2, 2.0)] {
+        let (media, trim) = (boxes[i][0], boxes[i][3]);
+        for axis in 0..2 {
+            assert_eq!(trim[axis] - media[axis], media[axis + 2] - trim[axis + 2]);
+            assert_eq!((trim[axis + 2] - trim[axis]) * unit, [200.0, 100.0][axis]);
+        }
+    }
+}
+
+#[test]
 fn page_boxes_default_inherit_and_set() {
     let mut doc = open(fixture());
     let b = page_boxes(&doc).unwrap();

@@ -275,6 +275,28 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
 }
 
 #[test]
+fn set_page_boxes_centers_a_typed_size_on_each_page() {
+    let mut h = harness();
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_label("Center by size").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Top").is_none());
+    type_margin(&mut h, "Width", "3");
+    type_margin(&mut h, "Height", "4");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    for boxes in doc.page_boxes() {
+        let (media, crop) = (boxes[0], boxes[1]);
+        for i in 0..2 {
+            assert_eq!(crop[i] - media[i], media[i + 2] - crop[i + 2]);
+            assert_eq!(crop[i + 2] - crop[i], [216.0, 288.0][i]);
+        }
+    }
+}
+
+#[test]
 fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     let mut h = harness();
     assert!(h.execute("page.boxes"));
