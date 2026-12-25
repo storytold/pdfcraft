@@ -172,7 +172,14 @@ impl PdfCraftApp {
             }
             return;
         }
-        self.execute(ctx, page_command.filter(|_| organize).unwrap_or(id));
+        if self.execute(ctx, page_command.filter(|_| organize).unwrap_or(id))
+            && fired.source == craft::ui::runtime::commands::FireSource::Key
+            && matches!(id, "view.next_tab" | "view.previous_tab")
+            && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+        {
+            // The new tab's canvas is registered later in this pass.
+            view.reader_focus_attempts = if view.organize { 0 } else { 2 };
+        }
     }
 
     /// Answers a key press whose command only the app's own state disabled: the user is told

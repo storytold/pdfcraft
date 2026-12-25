@@ -443,6 +443,37 @@ fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
     assert!(h.state().views.is_empty(), "⌘W closes the clean document tab");
 }
 
+#[test]
+fn cycling_tabs_keeps_page_navigation_on_the_document() {
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Mac);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, fixture(3)).unwrap();
+    h.run_steps(4);
+    let pos = h.state().views[1].page_screen_rect(0).unwrap().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    let reader = h.ctx.memory(|m| m.focused()).expect("the page has keyboard focus");
+    for (mods, index) in [(Modifiers::CTRL, 0), (Modifiers::CTRL | Modifiers::SHIFT, 1)] {
+        h.key_press_modifiers(mods, Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.state().active, Some(index));
+        if index == 1 {
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(reader), "returning to the tab should restore the reader's focus");
+        }
+        h.key_press(Key::End);
+        h.run_steps(3);
+        assert_eq!(h.state().views[index].current(), 2, "End should reach the document after {mods:?}");
+        h.key_press(Key::Home);
+        h.run_steps(3);
+        assert_eq!(h.state().views[index].current(), 0);
+    }
+}
+
 /// Ctrl+Tab and Ctrl+Shift+Tab step through the tabs in the strip's order, wrap around at either
 /// end and include the Combine files tab after the documents (#1542). A Windows or Linux Ctrl
 /// press is both `ctrl` and `command`.
