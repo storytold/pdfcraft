@@ -50,18 +50,9 @@ impl PdfCraftApp {
         target: Option<PickTarget>,
         then: impl FnOnce(&mut PdfCraftApp, &egui::Context, Picked) + 'static,
     ) -> PickId {
-        self.pick_file_with_close_guard(request, target, false, then)
-    }
-
-    /// Image import picks share the drop invariant: do not edit while a Save changes decision is
-    /// outstanding. Other pickers, including the decision's own Save picker, can still answer.
-    pub(crate) fn pick_file_with_close_guard(
-        &mut self,
-        request: PickRequest,
-        target: Option<PickTarget>,
-        wait_for_close: bool,
-        then: impl FnOnce(&mut PdfCraftApp, &egui::Context, Picked) + 'static,
-    ) -> PickId {
+        // A pending close owns the decision about edits to this document.
+        // Its own Save picker must remain able to complete.
+        let wait_for_close = target.is_some() && request.kind != craft::host::PickKind::Save;
         let id = self.host.files().pick(request);
         self.picks.waiting.insert(id, WaitingPick { target, wait_for_close, then: Box::new(then) });
         id

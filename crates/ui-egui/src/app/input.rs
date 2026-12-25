@@ -925,6 +925,23 @@ mod browser_drop_tests {
     }
 
     #[test]
+    fn browser_drop_insert_picker_waits_for_the_close_decision() {
+        use craft::host::{Picked, ScriptedFiles};
+        let (mut app, ctx, _, pdf) = fixture();
+        let source = app.views[0].id;
+        let service = std::sync::Arc::new(ScriptedFiles::held());
+        app.host = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).files(service.clone()).build());
+        app.insert_from_file_dialog();
+        app.close_guard = Some(craft::quit::CloseGuard::new(craft::quit::CloseScope::Close, vec![source]));
+        assert!(service.answer(Picked::Contents(vec![(pdf.name, pdf.bytes.unwrap().to_vec())])).is_some());
+        app.process_picks(&ctx);
+        assert_eq!(app.session.get(source).unwrap().info.pages.len(), 2);
+        app.close_guard = None;
+        app.process_picks(&ctx);
+        assert_eq!(app.session.get(source).unwrap().info.pages.len(), 3);
+    }
+
+    #[test]
     fn browser_drop_image_picker_waits_for_close_without_blocking_the_save_picker() {
         use craft::host::{PickRequest, Picked, ScriptedFiles};
         for discard in [false, true] {

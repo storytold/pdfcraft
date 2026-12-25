@@ -215,8 +215,7 @@ impl PdfCraftApp {
         // The document to edit is the one active now, not whichever is active when the pick is
         // answered (#167).
         let target = purpose.edits_active_document().then(|| self.pick_target(self.active_ids().map(|(_, id)| id))).flatten();
-        let wait_for_close = matches!(purpose, FilePurpose::AddImages { .. });
-        self.pick_file_with_close_guard(picker_request(purpose, multiple), target, wait_for_close, move |app, ctx, picked| {
+        self.pick_file(picker_request(purpose, multiple), target, move |app, ctx, picked| {
             app.use_picked(ctx, purpose, picked);
         });
     }
