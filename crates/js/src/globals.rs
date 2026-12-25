@@ -408,6 +408,25 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     result.and(restored)
 }
 
+/// Keep digit runs as strings so scripts can distinguish "02" from "2".
+/// A leading decimal separator has an implicit zero before it.
+fn af_extract_nums(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let value = arg(args, 0).to_string(ctx)?;
+    // Bound the native scan before copying the input. The number of groups
+    // is bounded by the same limit, even with alternating digits and spaces.
+    if value.len() > super::MAX_SCRIPT_BYTES {
+        return Err(error("AFExtractNums input is too long"));
+    }
+    // A lone surrogate separates groups. Escaping it would invent digits.
+    let input = value.to_std_string_lossy();
+    let mut groups = input.split(|c: char| !c.is_ascii_digit()).filter(|part| !part.is_empty()).peekable();
+    if groups.peek().is_none() {
+        return Ok(JsValue::null());
+    }
+    let zero = input.starts_with(['.', ',']).then_some("0");
+    Ok(JsArray::from_iter(zero.into_iter().chain(groups).map(s), ctx).into())
+}
+
 /// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
 /// `AFSimple_Calculate(op, names)`, with the semantics of the native Simple calculation
 /// (`pdfcraft_forms::af::calculate`), so a total read right after `calculateNow()` is the one the
@@ -545,7 +564,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -554,6 +573,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("AFExtractNums", 1, NativeFunction::from_fn_ptr(af_extract_nums)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),

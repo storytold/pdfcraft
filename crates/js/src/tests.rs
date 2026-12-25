@@ -3626,6 +3626,17 @@ fn caught_reset_limit_cannot_admit_additional_resets() {
 }
 
 #[test]
+fn af_extract_nums_preserves_digit_strings_and_distinguishes_no_match() {
+    let script = r#"
+        var parts = AFExtractNums(event.value);
+        event.value = JSON.stringify([parts, AFExtractNums(".75"), AFExtractNums(",03"), AFExtractNums("none"), AFExtractNums(12), AFExtractNums("4\uD8005")]);
+    "#;
+    let out = go(script, &Event::field("Validate", "qty", "A-007/2\u{00a0}19.00"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, r#"[["007","2","19","00"],["0","75"],["0","03"],null,["12"],["4","5"]]"#);
+}
+
+#[test]
 fn af_simple_calculate_expands_groups_and_duplicate_names() {
     let fields = vec![
         FieldState::new("row.0", FieldType::Text, vec!["2".into()]),
