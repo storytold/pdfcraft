@@ -1567,7 +1567,7 @@ fn miter_limit_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op
     } else {
         None
     }?;
-    (value.is_finite() && value >= 1.0 && value <= MAX_COORDINATE).then_some(value)
+    (value.is_finite() && value >= 1.0).then(|| value.min(MAX_COORDINATE))
 }
 
 /// A `gs` operator's `/ca` or `/CA` alpha, when the ExtGState sets a valid value.
@@ -1634,7 +1634,7 @@ fn parse_gstate(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, name: &[u8
     let line_width = number(b"LW").map(normalized_line_width).transpose()?;
     let enabled = |key: &[u8]| number(key).filter(|v| v.is_finite() && (0.0..=2.0).contains(v) && v.fract() == 0.0).map(|v| v as u8);
     let alpha = |key: &[u8]| number(key).filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
-    let miter_limit = number(b"ML").filter(|v| v.is_finite() && (1.0..=MAX_COORDINATE).contains(v));
+    let miter_limit = number(b"ML").filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.min(MAX_COORDINATE));
     let dash = dash_state_from_dict(doc, dict, entries).map(|(array, phase)| (Arc::from(array), phase));
     Ok(ParsedGState {
         line_width,

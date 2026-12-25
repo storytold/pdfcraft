@@ -634,7 +634,7 @@ fn replay(
                 // A path already constructed keeps its construction-time geometry. Hold a
                 // singular transform that follows it until the path is emitted and painted, so
                 // the path is drawn under the transform that was active when it was built.
-                if !path.is_empty() && ctm_ok && ctm.invert().is_none() {
+                if !path.is_empty() && (!deferred_path_cms.is_empty() || (ctm_ok && ctm.invert().is_none())) {
                     if path_base_ctm.is_none() {
                         path_base_ctm = Some((previous, previous_ok));
                     }

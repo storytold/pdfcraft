@@ -3247,16 +3247,12 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
         let [a, b, c, d, _, _] = inverse.0;
         let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
-        let local_ok = local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12);
         if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
             let folded = local.then(&cm);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
                 if folded_move_preserved(&ops, start, *target, scope, at, folded, true, offset) {
                     folds.insert(at, folded);
                     continue;
-                }
-                if !local_ok {
-                    return Err(EditError::Invalid("the image move is too large".into()));
                 }
                 insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
                 continue;
@@ -3274,15 +3270,9 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
                     folds.insert(at, folded);
                     continue;
                 }
-                if !local_ok {
-                    return Err(EditError::Invalid("the image move is too large".into()));
-                }
                 insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
                 continue;
             }
-        }
-        if !local_ok {
-            return Err(EditError::Invalid("the image move is too large".into()));
         }
         insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
     }

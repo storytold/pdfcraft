@@ -1310,6 +1310,8 @@ impl PdfCraftApp {
         view.session.pending_edit = None;
         view.session.fill_signature = None;
         if let Some((draft, select_added, identity)) = saved_draft {
+            // The queued copy holds the unremapped draft; it must not overwrite the remap below.
+            view.session.content.queued = None;
             let remapped = match draft.index {
                 None => (draft.page < doc.info.pages.len()).then_some(None),
                 Some(index) => {
