@@ -223,6 +223,21 @@ fn invisible_text_in_a_stream_damaged_partway_stays() {
     assert_eq!(kept.raw, damaged.raw, "stored as it was");
 }
 
+/// Invisible text in a stream read whole stays too when another of the page's streams isn't: what
+/// that one holds isn't known, and invisible text in it would stay beside the new words.
+#[test]
+fn invisible_text_beside_a_stream_not_read_whole_stays() {
+    let mut doc = page("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj ET", &[("Spare", "")]);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Removable);
+    // The spare form's object becomes the page's second content stream, damaged partway.
+    let (first, second) = (pdfcraft_cos::ObjRef::new(4, 0), pdfcraft_cos::ObjRef::new(7, 0));
+    doc.set(second, crate::tests::damaged_flate(b"BT /F1 9 Tf 0 Tr 10 600 Td (shown) Tj ET\n", b"BT /F1 9 Tf 3 Tr 10 500 Td (lost) Tj ET"));
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(second)]))).unwrap();
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
+    assert!(remove_invisible_text(&mut doc, 0).is_err());
+}
+
 /// A form that holds only invisible text is no longer drawn, whether it sets the mode itself or
 /// inherits it from where it is drawn. A form that paints something too, or whose text shows
 /// (the mode was restored before it is drawn), is drawn as before.

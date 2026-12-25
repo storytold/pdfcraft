@@ -127,7 +127,9 @@ pub struct OcrSettings {
     /// layer, from this app or another program): such a page is read even with
     /// `skip_text_pages`, its invisible text does not count as already there, and the new words
     /// replace it in the same step ([`Edit::RemoveInvisibleText`]). Visible text still counts,
-    /// and a page where nothing is found keeps its old layer.
+    /// and a page where nothing is found keeps its old layer. A page that also shows text is
+    /// only read when `force_ocr` or `skip_text_pages` off says so; its invisible text is then
+    /// replaced too, and the text that shows stays.
     pub replace_invisible_text: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
@@ -1056,23 +1058,24 @@ impl OcrShot {
         };
         // Validate recognition geometry and compare against existing text in view space,
         // undoing preprocessing and region offsets before testing overlap.
-        let (fresh, already): (Vec<_>, Vec<_>) = outcome.lines.iter().flat_map(|l| &l.words).filter(|w| box_writable(w)).partition(|w| {
-            let [l, t, r, b] = w.rect;
-            let bounds = [(l, t), (r, t), (r, b), (l, b)].into_iter().fold(
-                [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
-                |mut bounds, (x, y)| {
-                    let (x, y) = inverse.apply(f64::from(x), f64::from(y));
-                    let x = (x as f32 + offset[0]) / scale;
-                    let y = (y as f32 + offset[1]) / scale;
-                    bounds[0] = bounds[0].min(x);
-                    bounds[1] = bounds[1].min(y);
-                    bounds[2] = bounds[2].max(x);
-                    bounds[3] = bounds[3].max(y);
-                    bounds
-                },
-            );
-            covered(bounds, &self.existing) < ALREADY_ON_PAGE
-        });
+        let (fresh, already): (Vec<_>, Vec<_>) =
+            outcome.lines.iter().flat_map(|l| &l.words).filter(|w| box_writable(w) && !w.text.trim().is_empty()).partition(|w| {
+                let [l, t, r, b] = w.rect;
+                let bounds = [(l, t), (r, t), (r, b), (l, b)].into_iter().fold(
+                    [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+                    |mut bounds, (x, y)| {
+                        let (x, y) = inverse.apply(f64::from(x), f64::from(y));
+                        let x = (x as f32 + offset[0]) / scale;
+                        let y = (y as f32 + offset[1]) / scale;
+                        bounds[0] = bounds[0].min(x);
+                        bounds[1] = bounds[1].min(y);
+                        bounds[2] = bounds[2].max(x);
+                        bounds[3] = bounds[3].max(y);
+                        bounds
+                    },
+                );
+                covered(bounds, &self.existing) < ALREADY_ON_PAGE
+            });
         let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect::<Vec<_>>();
         let mut notes = outcome.notes;
         // Only visible editable output needs display glyphs. Searchable output preserves
@@ -2137,6 +2140,25 @@ mod tests {
         for (page, text) in crate::tests::page_texts(&s, id).iter().enumerate() {
             assert!(text.contains("word") && !text.contains("earlier"), "page {page}, applied page by page: {text:?}");
         }
+    }
+
+    /// A page that shows text beside the earlier layer is left alone by default. Asked to read it
+    /// all the same (Force OCR), replacing takes the earlier layer off there too, and the text that
+    /// shows stays.
+    #[test]
+    fn replacing_on_a_page_that_shows_text_needs_force_and_keeps_that_text() {
+        let content = "BT /F1 12 Tf 20 180 Td (Letterhead) Tj ET BT /F1 12 Tf 3 Tr 20 20 Td (earlier) Tj ET";
+        let (r, fake) = fake_recognizers();
+        let mut s = Session::new();
+        let id = s.open("mixed.pdf", None, pdf_of_pages(&[content], ""), None).unwrap();
+        let replace = OcrSettings { replace_invisible_text: true, ..Default::default() };
+        s.recognize_text_with(id, &[], replace.clone(), &r).unwrap();
+        assert_eq!(fake.calls(), 0, "a page with text of its own that shows is not read");
+        assert!(crate::tests::page_texts(&s, id).concat().contains("earlier"), "and keeps its earlier layer");
+
+        s.recognize_text_with(id, &[], OcrSettings { force_ocr: true, ..replace }, &r).unwrap();
+        let after = crate::tests::page_texts(&s, id).concat();
+        assert!(after.contains("Letterhead") && after.contains("word") && !after.contains("earlier"), "{after:?}");
     }
 
     /// Replacing takes the earlier layer off the whole page, so a region doesn't replace it: the

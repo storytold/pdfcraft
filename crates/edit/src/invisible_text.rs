@@ -23,7 +23,7 @@ use pdfcraft_content::{Op, parse};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::EditError;
-use crate::text::{can_rewrite, content_streams, first_op_after_damage, joined, rewritten_contents};
+use crate::text::{Read, can_rewrite, content_streams, first_op_after_damage, joined, rewritten_contents};
 
 /// What [`remove_invisible_text`] took off a page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +198,11 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     // A text object still open at the end: its invisible shows stay.
     kept += text.map_or(0, |shows| invisible_of(&shows));
     edits.sort_by_key(|(range, _)| range.start);
+    // What a stream not read whole holds isn't known: invisible text in it would stay beside the
+    // new words, so none is taken off.
+    if removed.any() && streams.iter().any(|s| s.read != Read::Whole) {
+        kept = kept.saturating_add(1);
+    }
     Ok(Plan { page: p, streams, pieces, edits, removed, kept })
 }
 
