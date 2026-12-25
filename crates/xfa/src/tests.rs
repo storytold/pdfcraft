@@ -1770,6 +1770,19 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
+#[test]
+fn predefined_datetime_pictures_show_both_parts_of_a_local_value() {
+    let shown = crate::formatted_value;
+    let raw = "2024-02-29T13:05:09";
+    assert_eq!(shown("datetime.short{}|datetime.medium{}", raw).as_deref(), Some("2/29/24 1:05 PM"));
+    assert_eq!(shown("datetime.medium{}", raw).as_deref(), Some("Feb 29, 2024 1:05:09 PM"));
+    assert_eq!(shown("datetime.default{}", "20240229T130509"), shown("datetime.medium{}", raw));
+    for invalid in ["2023-02-29T13:05:09", "2024-02-29T24:05:09", "2024-02-29", "13:05:09", "2024-02-29T13:05:09Z"] {
+        assert_eq!(shown("datetime.short{}", invalid), None, "{invalid}");
+    }
+    assert_eq!(shown("datetime.long{}", raw), None, "no zone name available");
+}
+
 /// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
 /// pattern (the first of several alternatives); other kinds of picture, and values that aren't
 /// ISO dates, leave the raw value.
