@@ -88,12 +88,31 @@ struct OcrReview {
 
 /// One page's remembered `text_paragraphs` listing.
 pub(crate) struct Listing {
-    /// The page object the listing was taken from.
-    pub(crate) page_object: Option<pdfcraft_cos::ObjRef>,
-    /// The document's save epoch (`save_generation`) when it was taken.
-    pub(crate) save_epoch: u64,
+    /// The (page object, save epoch) identities the listing is valid under: the one it was taken
+    /// with, plus the ones a full save re-stamped it onto, so an undo back past that save finds
+    /// the original pair again. A listing never moves to another page object within one epoch.
+    pub(crate) stamps: Vec<(Option<pdfcraft_cos::ObjRef>, u64)>,
     /// The listed paragraphs, by number.
     pub(crate) keys: Vec<BlockKey>,
+}
+
+impl Listing {
+    /// Most identities a listing keeps, so repeated saves do not grow it without bound.
+    const MAX_STAMPS: usize = 8;
+
+    /// Whether the listing is valid for the page object `page` in save epoch `epoch`. A stamp
+    /// without a page object matches any page when `lenient`.
+    pub(crate) fn names(&self, page: Option<pdfcraft_cos::ObjRef>, epoch: u64, lenient: bool) -> bool {
+        self.stamps.iter().any(|&(o, e)| e == epoch && if lenient { o.is_none() || o == page } else { o.is_some() && o == page })
+    }
+
+    /// Also make the listing valid for `page` in `epoch`, dropping the oldest identities past the cap.
+    pub(crate) fn add_stamp(&mut self, page: Option<pdfcraft_cos::ObjRef>, epoch: u64) {
+        self.stamps.push((page, epoch));
+        if self.stamps.len() > Self::MAX_STAMPS {
+            self.stamps.remove(0);
+        }
+    }
 }
 
 /// A headless PdfCraft session driven by tool calls.

@@ -15707,6 +15707,58 @@ fn edit_undo_does_not_rebind_a_listing_to_another_page_with_the_same_count() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Two pages with the same paragraph text and geometry that differ only in a non-text marker (the
+/// second draws a rectangle), so `text_blocks` cannot tell them apart.
+fn twin_pages_pdf() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    use std::sync::Arc;
+
+    let text = "BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Twin paragraph, first row.) Tj T* (Twin paragraph, second row.) Tj ET \
+                BT /F1 12 Tf 14.4 TL 1 0 0 1 10 150 Tm (Other paragraph, a single row.) Tj ET";
+    let mut doc = Document::open(Arc::new(fixture(2))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), text.as_bytes())));
+    doc.set(ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), format!("{text} 1 0 0 rg 150 20 30 30 re f").as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// Undo within one save epoch must not re-stamp a listing onto a twin page (same paragraph text and
+/// geometry, different non-text content) that a page move put at the listed position.
+#[test]
+fn edit_undo_does_not_rebind_a_listing_to_a_twin_page() {
+    let dir = workdir("text-edit-listing-undo-twin-page");
+    std::fs::write(dir.join("p.pdf"), twin_pages_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_move", json!({"doc":doc,"pages":[1],"to":2}));
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert!(listed["count"].as_u64().unwrap() >= 2, "{listed}");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let before = page_text(&mut a, doc);
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":2,"text":"Changed."}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert_eq!(page_text(&mut a, doc), before, "no page was rewritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undoing an unrelated edit must not revive a number that was already stale: a line edit changed
+/// paragraph 1 without updating the listing, so undoing a later paragraph 2 edit keeps 1 refused.
+#[test]
+fn edit_undo_does_not_revive_an_already_stale_paragraph_number() {
+    let dir = workdir("text-edit-listing-undo-stale");
+    std::fs::write(dir.join("p.pdf"), three_paragraph_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"line":1,"text":"Alpha line rewritten."}));
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":2,"text":"Bravo edited."}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":1,"text":"Changed."}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A full save to a new path renumbers the document's objects; a listing whose page still has the
 /// same paragraphs is re-stamped, so its numbers keep naming them without listing the page again.
 #[test]

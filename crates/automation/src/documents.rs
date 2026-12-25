@@ -212,7 +212,7 @@ impl Automation {
         }
         let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let save_generation = self.session.get(doc).map_or(0, |d| d.save_generation());
-        self.listed.insert((doc, page), Listing { page_object, save_epoch: save_generation, keys: blocks.iter().map(BlockKey::of).collect() });
+        self.listed.insert((doc, page), Listing { stamps: vec![(page_object, save_generation)], keys: blocks.iter().map(BlockKey::of).collect() });
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -240,7 +240,7 @@ impl Automation {
         let Some(keys) = keys else { return Ok(i) };
         let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let current_save = self.session.get(doc).map_or(0, |d| d.save_generation());
-        let same_page = entry.is_some_and(|l| l.save_epoch == current_save && (l.page_object.is_none() || l.page_object == current_page));
+        let same_page = entry.is_some_and(|l| l.names(current_page, current_save, true));
         if same_page && keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
             return Ok(i);
         }
@@ -253,14 +253,31 @@ impl Automation {
         })
     }
 
+    /// Which listed keys still name a paragraph of their page as it is now, per page: capture it
+    /// before an undo or redo, so `refresh_listings_after_restore` can tell a number the restored
+    /// operation changed from one that was already stale.
+    pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<bool>> {
+        let Some(current) = self.session.get(doc) else { return std::collections::HashMap::new() };
+        self.listed
+            .iter()
+            .filter(|((d, _), _)| *d == doc)
+            .map(|((_, page), l)| {
+                let blocks = current.text_blocks(*page);
+                (*page, l.keys.iter().map(|key| key.find_unique(&blocks).is_some()).collect())
+            })
+            .collect()
+    }
+
     /// Re-anchor the remembered listings after undo or redo restored another state of the
     /// document. A key updated by an edit names a paragraph in the state after that edit, which
     /// the restored PDF no longer has; refresh each listed page from the restored blocks by
-    /// position when the same physical page is at that position and the count matches, and drop
-    /// the listing when regrouping changed the count. A listing whose page was replaced by a
+    /// position when the same physical page (page object and save epoch, one of the listing's
+    /// stamps) is at that position and the count matches, and drop the listing when regrouping
+    /// changed the count. Only the keys that were `live` before the restore are refreshed: a
+    /// number that was already stale stays refused. A listing whose page was replaced by a
     /// restore keeps its old keys, so the next number lookup refuses it instead of rebinding it
-    /// to the restored page, unless every paragraph of the restored page still matches its key.
-    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId) {
+    /// to the restored page.
+    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId, live: &std::collections::HashMap<usize, Vec<bool>>) {
         let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
         if pages.is_empty() {
             return;
@@ -274,21 +291,8 @@ impl Automation {
             let blocks = current.text_blocks(page);
             let current_page = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
             let current_save = current.save_generation();
-            let same_page = self
-                .listed
-                .get(&(doc, page))
-                .is_some_and(|l| l.save_epoch == current_save && l.page_object.is_some() && l.page_object == current_page);
+            let same_page = self.listed.get(&(doc, page)).is_some_and(|l| l.names(current_page, current_save, false));
             if !same_page {
-                // A restore can return to a state from before a full save, whose page objects and
-                // epoch differ from the ones a save re-stamped the listing with. The listing still
-                // names the page when every paragraph matches its key by position: re-stamp it.
-                if let Some(listing) = self.listed.get_mut(&(doc, page))
-                    && listing.keys.len() == blocks.len()
-                    && listing.keys.iter().zip(&blocks).all(|(key, block)| key.matches(block))
-                {
-                    listing.page_object = current_page;
-                    listing.save_epoch = current_save;
-                }
                 continue;
             }
             if self.listed.get(&(doc, page)).is_some_and(|l| l.keys.len() == blocks.len()) {
@@ -302,8 +306,11 @@ impl Automation {
                     })
                 });
                 if order_kept && let Some(listing) = self.listed.get_mut(&(doc, page)) {
-                    for (key, block) in listing.keys.iter_mut().zip(&blocks) {
-                        *key = BlockKey::of(block);
+                    let was_live = live.get(&page);
+                    for (i, (key, block)) in listing.keys.iter_mut().zip(&blocks).enumerate() {
+                        if was_live.and_then(|v| v.get(i)).copied().unwrap_or(false) {
+                            *key = BlockKey::of(block);
+                        }
                     }
                 }
             } else {
@@ -327,15 +334,12 @@ impl Automation {
         let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
         for page in pages {
             let Some(listing) = self.listed.get_mut(&(doc, page)) else { continue };
-            let valid_before =
-                listing.save_epoch == before_epoch && (listing.page_object.is_none() || listing.page_object == before_pages.get(page).copied());
-            if !valid_before {
+            if !listing.names(before_pages.get(page).copied(), before_epoch, true) {
                 continue;
             }
             let blocks = current.text_blocks(page);
             if listing.keys.len() == blocks.len() && listing.keys.iter().zip(&blocks).all(|(key, block)| key.matches(block)) {
-                listing.page_object = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
-                listing.save_epoch = current_epoch;
+                listing.add_stamp(current_pages.as_ref().and_then(|pages| pages.get(page).copied()), current_epoch);
             }
         }
     }

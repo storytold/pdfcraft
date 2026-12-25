@@ -58,7 +58,8 @@ fn refresh_after_restore_does_not_restamp_a_reordered_listing() {
     assert_eq!(listed["count"], 2, "{listed}");
     // A listing taken before the restore saw the two paragraphs in the other order.
     a.listed.get_mut(&(doc, 0)).unwrap().keys.reverse();
-    a.refresh_listings_after_restore(doc);
+    let live = a.live_listing_keys(doc);
+    a.refresh_listings_after_restore(doc, &live);
     let blocks = a.session.get(doc).unwrap().text_blocks(0);
     let first = a.paragraph_index(doc, 0, 1, &blocks).unwrap();
     assert_eq!(blocks[first].text, "Bravo.", "number 1 still names the listed paragraph");

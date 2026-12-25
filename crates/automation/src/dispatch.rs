@@ -208,14 +208,16 @@ impl Automation {
             "doc_split" => self.doc_split(&a)?,
             "edit_undo" => {
                 let id = self.doc(&a)?.id;
+                let live = self.live_listing_keys(id);
                 let label = self.session.undo(id).map_err(failed)?.to_string();
-                self.refresh_listings_after_restore(id);
+                self.refresh_listings_after_restore(id, &live);
                 json!({ "undone": label, "document": summary(self.doc(&a)?) })
             }
             "edit_redo" => {
                 let id = self.doc(&a)?.id;
+                let live = self.live_listing_keys(id);
                 let label = self.session.redo(id).map_err(failed)?.to_string();
-                self.refresh_listings_after_restore(id);
+                self.refresh_listings_after_restore(id, &live);
                 json!({ "redone": label, "document": summary(self.doc(&a)?) })
             }
             "command_list" => self.command_list(&a)?,
