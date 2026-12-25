@@ -23,7 +23,7 @@ pub(super) fn escape(s: &str) -> (String, bool) {
             // Parsers turn a raw carriage return into a line feed; a reference keeps it.
             '\r' => out.push_str("&#xD;"),
             '\u{FFFE}' | '\u{FFFF}' => dropped = true,
-            c if c.is_control() && c != '\n' && c != '\t' => dropped = true,
+            c if c < ' ' && c != '\n' && c != '\t' => dropped = true,
             c => out.push(c),
         }
     }
