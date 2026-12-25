@@ -13862,6 +13862,20 @@ fn undo_and_redo_roll_back_on_a_refresh_panic_or_error() {
     // Redo now succeeds cleanly.
     assert_eq!(s.redo(id).unwrap().as_str(), "Rotate page");
     assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+
+    // After a full save, a rolled-back undo or redo keeps the save generation of the state it stays in.
+    let full = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, full, None).unwrap();
+    let saved = s.get(id).unwrap().save_generation();
+    panic_on_refresh(1);
+    assert_eq!(s.undo(id), Err(EditError::Reopen("injected refresh panic".into())));
+    assert_eq!(s.get(id).unwrap().save_generation(), saved, "a failed undo keeps the saved state's generation");
+    s.undo(id).unwrap();
+    let undone = s.get(id).unwrap().save_generation();
+    panic_on_refresh(1);
+    assert_eq!(s.redo(id), Err(EditError::Reopen("injected refresh panic".into())));
+    assert_eq!(s.get(id).unwrap().save_generation(), undone, "a failed redo keeps the undone state's generation");
+    s.redo(id).unwrap();
     rolls_back_metadata_scope(&mut s, id);
     rolls_back_protection_keys(&mut s, id);
 }
