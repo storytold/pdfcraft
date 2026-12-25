@@ -265,7 +265,7 @@ pub(super) fn uniquify_keys(entries: &mut [(Vec<u8>, Object)]) {
 }
 
 /// A name-tree key as text: UTF-16 with either byte-order mark, else PDFDocEncoding.
-pub(super) fn key_text(key: &[u8]) -> String {
+pub(crate) fn key_text(key: &[u8]) -> String {
     match key {
         [0xff, 0xfe, rest @ ..] => {
             let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
