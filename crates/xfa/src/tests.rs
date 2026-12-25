@@ -417,6 +417,28 @@ fn the_template_parses_with_fonts_captions_and_rich_text() {
     assert!(last.break_before_page);
 }
 
+#[test]
+fn barcode_encoding_checks_the_bound_value_without_disclosing_it_in_warnings() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+    <subform name="form" layout="tb">
+    <field name="latin" w="4in" h="1in"><ui><barcode type="dataMatrix" charEncoding="iso-8859-1"/></ui></field>
+    <field name="basic" w="4in" h="1in"><ui><barcode type="dataMatrix" charEncoding="UCS-2"/></ui><value><text>𐀀</text></value></field>
+    <field name="ok" w="4in" h="1in"><ui><barcode type="dataMatrix" charEncoding="ISO-8859-1"/></ui><value><text>€</text></value></field>
+    </subform></template>
+    <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+    <form><latin>sample€</latin><ok>café</ok></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let warnings = form.warnings.join(" ");
+    assert!(warnings.contains("ISO-8859-1") && warnings.contains("UCS-2"), "{warnings}");
+    assert!(!warnings.contains("sample"));
+    let shown = form.pages.iter().flat_map(texts).collect::<String>();
+    assert_eq!(shown.matches("[!]").count(), 2, "{shown}");
+    assert!(shown.contains("café"));
+    assert_eq!(data.text_at(&som_to_path("form.latin")), Some("sample€"));
+}
+
 /// A page area that declares far more content areas than any real master keeps only the first
 /// 128, with a warning. `split_block` walks every content area of a page before starting a new
 /// one, re-scanning the unplaced items each time, so tens of thousands of them cost time
