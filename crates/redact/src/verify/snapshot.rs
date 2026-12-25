@@ -67,10 +67,10 @@ impl Snapshot {
         if chosen.is_empty() {
             return Err(RedactError::NothingToApply);
         }
-        Snapshot::capture_marks(doc, &chosen)
+        Snapshot::capture_marks(doc, &chosen, None)
     }
 
-    pub(crate) fn capture_marks(doc: &Document, chosen: &[&Mark]) -> Result<Snapshot, RedactError> {
+    pub(crate) fn capture_marks(doc: &Document, chosen: &[&Mark], keep: Option<[f64; 4]>) -> Result<Snapshot, RedactError> {
         let mut by_page: Vec<usize> = chosen.iter().map(|m| m.page).collect();
         by_page.sort_unstable();
         by_page.dedup();
@@ -93,7 +93,7 @@ impl Snapshot {
             let mut scratch = doc.clone();
             let mut sink = Report::default();
             let removed: Vec<Removed> = {
-                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images);
+                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images).keeping(keep);
                 scope.removed = Some(Vec::new());
                 process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY);
                 scope.removed.take().unwrap_or_default()

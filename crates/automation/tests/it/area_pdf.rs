@@ -143,11 +143,14 @@ fn a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused() 
     let dir = workdir("refused");
     let mut a = Automation::new().with_root(&dir).unwrap();
     let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
-    for rect in [json!([10, 10, 10, 90]), json!([500, 500, 600, 600]), json!([0, 0, 1])] {
+    for rect in [json!([10, 10, 10, 90]), json!([500, 500, 600, 600]), json!([0, 0, 1]), json!([20, "x", 20, 200, 380]), json!([20, 20, 200, 380, 5])]
+    {
         let e = a.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": rect, "path": "bad.pdf" }));
         assert!(e.is_err(), "{rect}");
     }
     assert!(!dir.join("bad.pdf").exists(), "a refused area writes nothing");
+    let own = a.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "in.pdf" }));
+    assert!(own.is_err() && std::fs::read(dir.join("in.pdf")).unwrap() == source(), "the open document's file is not replaced by an area of it");
 
     ok(
         &mut a,
@@ -201,5 +204,18 @@ fn a_comment_that_could_not_be_flattened_is_named_in_the_result() {
     let r = ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
     assert!(r["flatten_error"].as_str().is_some_and(|e| e.contains("U+6B22")), "{r}");
     assert_eq!(r["comments_flattened"], 0, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_is_told_that_saving_an_area_can_replace_a_file() {
+    let dir = workdir("replaces");
+    std::fs::write(dir.join("area.pdf"), "an earlier file").unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
+    assert!(std::fs::read(dir.join("area.pdf")).unwrap().starts_with(b"%PDF"), "the earlier file was replaced");
+    let tool = pdfcraft_automation::tools().into_iter().find(|t| t.name == "doc_export_area_pdf").unwrap();
+    assert!(tool.destructive, "so the tool says it can");
     let _ = std::fs::remove_dir_all(&dir);
 }

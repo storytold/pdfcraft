@@ -175,18 +175,6 @@ fn nothing_but_the_page_travels_along() {
     assert!(page.dict.get(b"Annots").is_none());
 }
 
-#[test]
-fn content_too_far_away_to_cut_is_refused_not_kept() {
-    let far = Pdf::new()
-        .obj("<< /Type /Catalog /Pages 2 0 R >>")
-        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
-        .stream("", "BT /F1 14 Tf 1 0 0 1 50000000 300 Tm (FARAWAYTEXT) Tj ET")
-        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .build();
-    assert!(matches!(extract_region(&open(far), 0, AREA), Err(RegionError::TooLarge)));
-}
-
 /// `pairs` run-length pairs of `0x00`: 128 bytes each once decoded, a bomb of 64 to 1.
 fn zeros(pairs: usize) -> Vec<u8> {
     [0x81u8, 0x00].repeat(pairs)
@@ -207,16 +195,7 @@ fn bomb_page(contents: &str, streams: usize, pairs: usize) -> Vec<u8> {
 fn one_stream_named_many_times_cannot_outgrow_the_page_decode_allowance() {
     // 70 MiB decoded, named four times: each fits the per-stream bound, together they do not.
     let mut doc = open(bomb_page("[4 0 R 4 0 R 4 0 R 4 0 R]", 1, 70 << 13));
-    assert!(super::layers::drop_unused(&mut doc).is_err());
-}
-
-#[test]
-fn content_that_outgrows_the_decode_allowance_is_refused_not_passed_unchecked() {
-    // Five streams of 60 MiB: each is under the per-stream bound and holds no large number.
-    let doc = open(bomb_page("[4 0 R 5 0 R 6 0 R 7 0 R 8 0 R]", 5, 60 << 13));
-    assert!(super::tidy::has_huge_coordinates(&doc));
-    let small = open(bomb_page("[4 0 R]", 1, 1 << 13));
-    assert!(!super::tidy::has_huge_coordinates(&small));
+    assert!(super::usage::drop_undrawn(&mut doc).is_err());
 }
 
 #[test]
@@ -236,4 +215,195 @@ fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
     assert_eq!(report.flattened, 0);
     let (_, clean) = extract_region(&open(fixture("")), 0, AREA).unwrap();
     assert_eq!(clean.flatten_error, None);
+}
+
+/// A one-page file whose content is `content`, with Helvetica as `/F1`, `resources` added to the
+/// page's and `objects` numbered from 6.
+fn page_with(content: &str, resources: &str, objects: &[(&str, &str)]) -> Vec<u8> {
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /ON [6 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {resources} >> >>"))
+        .stream("", content)
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .obj("<< /Type /OCG /Name (USEDLAYERNAME) >>");
+    for (dict, data) in objects {
+        pdf = if data.is_empty() { pdf.obj(*dict) } else { pdf.stream(dict, *data) };
+    }
+    pdf.build()
+}
+
+/// What is left of `bytes` once its [`AREA`] is saved.
+fn cut(bytes: Vec<u8>) -> Vec<u8> {
+    saved_text(&extract_region(&open(bytes), 0, AREA).unwrap().0)
+}
+
+#[test]
+fn composed_transforms_cannot_carry_content_past_the_cut() {
+    let step = "1 0 0 1 5000000 0 cm";
+    let shown = |inner: &str| format!("BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET q {step} {step} {inner} Q");
+    let form = ("/Type /XObject /Subtype /Form /BBox [0 0 200 20] /Matrix [1 0 0 1 5000000 0]", "BT /F1 10 Tf 0 5 Td (FARSECRET) Tj ET");
+    let text = "BT /F1 14 Tf 30 300 Td (FARSECRET) Tj ET";
+    let pixels = ("/Type /XObject /Subtype /Image /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "FARSECRET");
+    for (what, bytes) in [
+        ("text", page_with(&shown(text), "", &[])),
+        (
+            "a scale",
+            page_with(&format!("BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET q 10000 0 0 10000 0 0 cm 10000 0 0 10000 0 0 cm {text} Q"), "", &[]),
+        ),
+        ("a form", page_with(&shown("/X Do"), "/XObject << /X 7 0 R >>", &[form])),
+        ("an image", page_with(&shown("90 0 0 90 0 300 cm /X Do"), "/XObject << /X 7 0 R >>", &[pixels])),
+    ] {
+        let saved = cut(bytes);
+        assert!(!contains(&saved, "FARSECRET"), "{what} moved far off the page by several transforms is still in the file");
+        assert!(contains(&saved, "INSIDEWORD"), "{what}");
+    }
+}
+
+#[test]
+fn a_glyph_that_crosses_the_edge_by_a_hair_is_removed() {
+    // Helvetica's A is 0.667 em wide: at 12 points it ends 8.004 points right of its start.
+    for (x, stays) in [(192.496, false), (191.9, true)] {
+        let saved = cut(page_with(&format!("BT /F1 12 Tf 1 0 0 1 {x} 300 Tm (A) Tj ET"), "", &[]));
+        assert_eq!(contains(&saved, "(A)"), stays, "a glyph at {x}, the edge at {}", AREA[2]);
+    }
+}
+
+#[test]
+fn a_long_number_in_text_is_not_a_coordinate() {
+    let saved = cut(page_with("BT /F1 12 Tf 30 300 Td (123456789) Tj ET", "", &[]));
+    assert!(contains(&saved, "123456789"));
+}
+
+#[test]
+fn a_layer_still_drawn_keeps_its_binding_however_the_content_is_written() {
+    let props = "/Properties << /OC1 6 0 R >>";
+    let form = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400]", "/OC/OC1 BDC BT /F1 12 Tf 30 300 Td(INSIDEWORD)Tj ET EMC");
+    for (what, content, resources) in [
+        ("no white space", "/OC/OC1 BDC BT /F1 12 Tf 30 300 Td(INSIDEWORD)Tj ET EMC", props.to_string()),
+        ("an escaped name", "/OC /O#431 BDC BT /F1 12 Tf 30 300 Td (INSIDEWORD) Tj ET EMC", props.to_string()),
+        ("a form that uses the page's resources", "/X Do", format!("{props} /XObject << /X 7 0 R >>")),
+    ] {
+        let (out, _) = extract_region(&open(page_with(content, &resources, &[form])), 0, AREA).unwrap();
+        let page = pdfcraft_model::page_at(&out, 0).unwrap();
+        let res = out.resolve(page.dict.get(b"Resources").unwrap());
+        let bound = res.as_dict().unwrap().get(b"Properties").map(|p| out.resolve(p)).is_some_and(|p| p.as_dict().unwrap().contains(b"OC1"));
+        assert!(bound, "{what}: the content still names the layer");
+        assert!(contains(&saved_text(&out), "USEDLAYERNAME"), "{what}");
+    }
+}
+
+#[test]
+fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>")
+        .stream("", "0 0 1 rg 30 100 40 40 re f")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (FIELDSECRET) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
+        .build();
+    let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
+    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
+    let saved = saved_text(&out);
+    assert!(contains(&saved, "30 100 40 40 re"), "the page's own content stays");
+    assert!(!contains(&saved, "FIELDSECRET") && !contains(&saved, "6B228FCE"), "the field is not in the new page");
+}
+
+#[test]
+fn a_result_the_proof_cannot_check_is_refused() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", "BT /F1 12 Tf 60 200 Td <00410042> Tj ET")
+        .obj("<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [6 0 R] >>")
+        .obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo << /Registry (X) /Ordering (Y) /Supplement 0 >> /DW 1000 >>")
+        .build();
+    let r = extract_region(&open(src), 0, AREA);
+    assert!(matches!(r, Err(RegionError::Unchecked(_))), "{:?}", r.map(|r| r.1));
+}
+
+#[test]
+fn a_string_of_spaces_is_not_text_the_proof_cannot_read() {
+    let saved = cut(page_with("BT /F1 12 Tf 30 300 Td (INSIDEWORD) Tj ( ) Tj ET", "", &[]));
+    assert!(contains(&saved, "INSIDEWORD"));
+}
+
+#[test]
+fn content_outside_is_found_wherever_the_page_draws_it_from() {
+    let inside = "BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET";
+    let far = "BT /F1 10 Tf 300 300 Td (FARSECRET) Tj ET";
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+    let glyphs = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >>";
+    for (what, content, resources, objects) in [
+        (
+            "a picture nothing draws",
+            inside.to_string(),
+            "/XObject << /X 7 0 R >>",
+            vec![("/Subtype /Image /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "FARSECRET")],
+        ),
+        ("a form whose box lies inside", format!("{inside} q 1 0 0 1 50 50 cm /X Do Q"), "/XObject << /X 7 0 R >>", vec![(form, far)]),
+        (
+            "a form in a form",
+            format!("{inside} q 1 0 0 1 50 50 cm /X Do Q"),
+            "/XObject << /X 7 0 R /Y 8 0 R >>",
+            vec![(form, "1 0 0 1 10 10 cm /Y Do"), (form, far)],
+        ),
+        ("replacement text", format!("{inside} /Span << /ActualText (FARSECRET) >> BDC {} EMC", far.replace("FARSECRET", "x")), "", vec![]),
+        (
+            "replacement text for words on both sides",
+            format!("{inside} /Span << /ActualText (FARSECRET) >> BDC BT /F1 14 Tf 30 200 Td (a) Tj 270 0 Td (b) Tj ET EMC"),
+            "",
+            vec![],
+        ),
+        (
+            "replacement text in a property list",
+            format!("{inside} /Span /P1 BDC BT /F1 14 Tf 30 200 Td (a) Tj 270 0 Td (b) Tj ET EMC"),
+            "/Properties << /P1 << /ActualText (FARSECRET) >> >>",
+            vec![],
+        ),
+        (
+            "a Type 3 glyph",
+            format!("{inside} BT /T 20 Tf 300 300 Td (a) Tj ET"),
+            "/Font << /F1 5 0 R /T 7 0 R >>",
+            vec![(glyphs, ""), ("", "1000 0 d0 % FARSECRET\n0 0 500 500 re f")],
+        ),
+        ("a clip outside", format!("{inside} q 300 111.25 40 40 re W n 30 30 5 5 re f Q"), "", vec![]),
+    ] {
+        let saved = cut(page_with(&content, resources, &objects));
+        assert!(!contains(&saved, "FARSECRET") && !contains(&saved, "111.25"), "{what} is still in the file");
+        assert!(contains(&saved, "INSIDEWORD"), "{what}");
+    }
+}
+
+#[test]
+fn text_in_a_soft_mask_that_lies_outside_refuses_the_export() {
+    let group = "/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Group << /S /Transparency /CS /DeviceGray >>";
+    let state = ("<< /SMask << /S /Luminosity /G 8 0 R >> >>", "");
+    let page = |x: u32| {
+        let mask = format!("BT /F1 14 Tf {x} 300 Td (MASKWORD) Tj ET");
+        open(page_with("/G gs 30 280 100 60 re f", "/ExtGState << /G 7 0 R >>", &[state, (group, &mask)]))
+    };
+    assert!(extract_region(&page(300), 0, AREA).is_err());
+    let (out, _) = extract_region(&page(30), 0, AREA).unwrap();
+    assert!(contains(&saved_text(&out), "MASKWORD"), "a mask that lies inside stays");
+}
+
+#[test]
+fn shapes_and_shadings_across_the_edge_do_not_refuse_the_export() {
+    let shading = "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 400 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";
+    let cell = ("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources << >>", "0 0 4 4 re f");
+    for (what, content, resources) in [
+        ("a shading over the page", "/S sh", shading),
+        ("a shading in a clip", "q 30 30 300 300 re W n /S sh Q", shading),
+        ("a pattern", "/Pattern cs /P scn 30 30 40 40 re f 30 90 300 40 re f", "/Pattern << /P 7 0 R >>"),
+    ] {
+        let r = extract_region(&open(page_with(content, resources, &[cell])), 0, AREA);
+        let (out, _) = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let page = pdfcraft_model::page_at(&out, 0).unwrap();
+        let used = resources.split(' ').next().unwrap().trim_start_matches('/');
+        let res = out.resolve(page.dict.get(b"Resources").unwrap());
+        assert!(res.as_dict().unwrap().contains(used.as_bytes()), "{what}: its resource stays");
+        assert!(!contains(&saved_text(&out), "30 90 300 40"), "{what}");
+    }
 }

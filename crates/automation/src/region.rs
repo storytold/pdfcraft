@@ -14,9 +14,15 @@ impl Automation {
         let doc = self.doc_to_copy(a)?;
         let id = doc.id;
         let page = self.page(a)?;
-        let r: Vec<f64> = a.get("rect").and_then(Value::as_array).map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-        let rect = <[f64; 4]>::try_from(r).map_err(|_| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
+        // Every element has to be a number: one skipped would move the others into its place.
+        let rect: Option<Vec<f64>> = a.get("rect").and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect());
+        let rect = rect.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
         let path = self.resolve(a.str("path")?, true)?;
+        if self.doc(a)?.path.as_deref().is_some_and(|own| std::path::Path::new(own) == path) {
+            return Err(ToolError::InvalidArgs(
+                "path is the open document's own file, and the area would replace the whole of it: give another path".into(),
+            ));
+        }
         let (bytes, report) = self.session.region_pdf(id, page, rect).map_err(failed)?;
         write_atomic(&path, &bytes)?;
         let hidden: Vec<Value> = report.hidden_removed.iter().map(|(k, n)| json!({ "kind": k, "count": n })).collect();
@@ -33,7 +39,6 @@ impl Automation {
             "annotations_dropped": report.annotations_dropped,
             "layers_dropped": report.layers_dropped,
             "removed": hidden,
-            "unverifiable": report.unverifiable,
         }))
     }
 }

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use pdfcraft_cos::{DecodeBudget, Document, ObjRef, Object};
+use pdfcraft_cos::{Document, ObjRef, Object};
 
 /// Most objects the walk from the page visits before it gives up.
 const MAX_VISITED: usize = 500_000;
@@ -20,7 +20,6 @@ pub(crate) fn drop_unused(doc: &mut Document) -> Result<usize, String> {
     let Some(props) = catalog.as_dict().and_then(|c| c.get(b"OCProperties")).map(|p| doc.resolve(p)) else { return Ok(0) };
     let Some(props) = props.as_dict().cloned() else { return Ok(0) };
     let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
-    prune_properties(doc, page.obj)?;
     let used = reachable(doc, page.obj)?;
     let all: Vec<Object> = props.get(b"OCGs").map(|g| doc.resolve(g)).and_then(|g| g.as_array().cloned()).unwrap_or_default();
     let keep = |o: &Object| o.as_ref().is_some_and(|r| used.contains(&r));
@@ -78,80 +77,4 @@ fn refs_of(o: &Object, out: &mut Vec<ObjRef>) {
         Object::Stream(s) => s.dict.iter().filter(|(k, _)| k.as_slice() != b"Parent").for_each(|(_, v)| refs_of(v, out)),
         _ => {}
     }
-}
-
-/// Drop the page's `/Properties` entries that its content no longer names, so a layer whose
-/// drawing was cut away is not kept alive by its resource entry.
-fn prune_properties(doc: &mut Document, page: ObjRef) -> Result<(), String> {
-    let page_obj = doc.get(page);
-    let Some(pd) = page_obj.as_dict() else { return Ok(()) };
-    let mut content: Vec<u8> = Vec::new();
-    // One allowance for all of the page's content streams, so a stream named many times or a
-    // bomb in each of many cannot decode past it.
-    if let Some(contents) = pd.get(b"Contents") {
-        for part in DecodeBudget::page().decode_contents(doc, contents) {
-            content.extend(part.map_err(|e| e.to_string())?);
-            content.push(b'\n');
-        }
-    }
-    let live = live_layer_names(&content);
-    let named = |name: &[u8]| live.iter().any(|l| l.as_slice() == name);
-    let (res_ref, res) = match pd.get(b"Resources") {
-        Some(Object::Ref(r)) => (Some(*r), doc.get(*r).as_dict().cloned()),
-        Some(Object::Dict(d)) => (None, Some(d.clone())),
-        _ => (None, None),
-    };
-    let Some(mut res) = res else { return Ok(()) };
-    let props = res.get(b"Properties").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned());
-    let Some(props) = props else { return Ok(()) };
-    let mut kept = pdfcraft_cos::Dict::new();
-    for (k, v) in props.iter() {
-        if named(k) {
-            kept.set(k.clone(), v.clone());
-        }
-    }
-    res.set(b"Properties".to_vec(), Object::Dict(kept));
-    match res_ref {
-        Some(r) => doc.update_dict(r, |d| *d = res).map_err(|e| e.to_string()),
-        None => doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).map_err(|e| e.to_string()),
-    }
-}
-
-/// Property names that mark a block (`/OC /Name BDC ... EMC`) holding something drawn, plus any
-/// name the scan cannot account for, which stays so an unreadable stream never hides a layer in use.
-fn live_layer_names(content: &[u8]) -> Vec<Vec<u8>> {
-    let text = content;
-    let toks: Vec<&[u8]> = text.split(|b| b.is_ascii_whitespace()).filter(|t| !t.is_empty()).collect();
-    let mut live: Vec<Vec<u8>> = Vec::new();
-    let mut stack: Vec<Option<Vec<u8>>> = Vec::new();
-    let mut seen: Vec<Vec<u8>> = Vec::new();
-    let mut i = 0usize;
-    while i < toks.len() {
-        let t = toks[i];
-        let opens = t == b"BDC" || t == b"BMC";
-        if opens {
-            let name = (i >= 2 && toks[i - 2] == b"/OC" && toks[i - 1].starts_with(b"/")).then(|| toks[i - 1][1..].to_vec());
-            if let Some(n) = &name {
-                seen.push(n.clone());
-            }
-            stack.push(name);
-        } else if t == b"EMC" {
-            stack.pop();
-        } else if draws(t) {
-            for n in stack.iter().flatten() {
-                live.push(n.clone());
-            }
-        }
-        i = i.saturating_add(1);
-    }
-    // Unbalanced nesting means the scan lost its place: keep every name it met.
-    if !stack.is_empty() {
-        return seen;
-    }
-    live
-}
-
-/// Whether a token paints: a string, an XObject or shading, an inline image or a path paint.
-fn draws(t: &[u8]) -> bool {
-    t.contains(&b'(') || t.contains(&b'<') || matches!(t, b"Do" | b"sh" | b"BI" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*")
 }

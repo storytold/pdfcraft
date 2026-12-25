@@ -15,31 +15,33 @@
 //!    information except invisible text is removed: document information and XMP, attachments,
 //!    remaining annotations, bookmarks, links, actions and scripts, thumbnails and private data,
 //!    and layers that are off together with their content.
-//! 3. Four redaction marks, with no fill, cover everything around the area; applying them removes
-//!    glyphs, path segments, image pixels, shadings and form content outside it.
-//! 4. The page boxes become the area, and what the page no longer uses is dropped (layer names,
-//!    catalog entries that name other pages).
-//! 5. The redaction proof sweeps the result for everything the cut removed; a survivor refuses the
-//!    export.
+//! 3. Everything not wholly inside the area is removed ([`pdfcraft_redact::keep_only`]): glyphs,
+//!    paths, image pixels, shadings and form content, wherever the page's matrices put them.
+//! 4. The page boxes become the area, and what the page no longer uses is dropped (resources
+//!    nothing draws with, layers, catalog entries that name other pages).
+//! 5. The redaction proof checks the result independently. A survivor, or a part it can't check,
+//!    refuses the export.
 //!
 //! # What happens at the edge
 //!
-//! Redaction semantics: a glyph whose box crosses the edge is removed whole, its advance kept so
-//! the rest of the line does not move; a fill is cut at the edge; a stroked path is cut back
-//! about one stroke width inside the edge; image samples outside are destroyed; a clip that
-//! crosses the edge is kept (it only limits what is drawn, and everything it limited is cut).
-//! Content wholly inside keeps its exact position. Invisible text (render mode 3, an OCR layer)
-//! inside the area stays, outside it goes.
+//! A glyph whose box crosses the edge at all is removed whole, its advance kept so the rest of the
+//! line does not move. A filled or stroked path that crosses the edge is removed whole too: cut
+//! back, its outline would still be in the file. Image samples outside are destroyed. A shading is
+//! clipped to the area. A clip that crosses the edge is kept with its outline (it only limits what
+//! is drawn, and what it limited is cut). Content wholly inside keeps its exact position.
+//! Invisible text (render mode 3, an OCR layer) inside the area stays, outside it goes. Shapes in
+//! the cell of a pattern or in a soft mask have no single place on the page and stay; text or a
+//! picture in one that may lie outside refuses the export.
 
 #![forbid(unsafe_code)]
 
 mod layers;
 mod tidy;
+mod usage;
 
-use pdfcraft_annot::{Meta, NewAnnotation, OverlayLook, Shape, Style, add_annotation};
 use pdfcraft_cos::{Document, Object};
 use pdfcraft_redact::sanitize::{Hidden, remove_hidden};
-use pdfcraft_redact::{ProofOptions, Snapshot};
+use pdfcraft_redact::{ProofOptions, RedactError};
 
 /// A refused export.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -57,9 +59,6 @@ pub enum RegionError {
     /// The page could not be copied, flattened or tidied.
     #[error("{0}")]
     Prepare(String),
-    /// The page uses coordinates too large for the cut to reach, so outside content could stay.
-    #[error("the page uses coordinates too large to cut safely")]
-    TooLarge,
     /// Applying the cut was refused or failed; nothing was exported.
     #[error("the cut could not be made: {0}")]
     Cut(String),
@@ -81,15 +80,15 @@ pub struct RegionReport {
     pub glyphs: usize,
     /// Images removed or cleared (their pixels outside the area are gone).
     pub images_changed: usize,
-    /// Paths removed or cut back at the edge.
+    /// Paths removed, and shadings clipped to the area.
     pub paths_changed: usize,
     /// Form XObjects rewritten or removed.
     pub forms_changed: usize,
     /// Comments and form fields drawn into page content before the cut.
     pub flattened: usize,
-    /// Why comments and form fields could not be drawn into the page, when flattening was
-    /// refused (nothing was drawn then). They were removed with the other annotations, so what
-    /// they showed is not in the new page.
+    /// Why comments or form fields could not be drawn into the page, when flattening was refused:
+    /// all of them, or the form fields alone. Those were removed with the other annotations, so
+    /// what they showed is not in the new page.
     pub flatten_error: Option<String>,
     /// Annotations that were not drawn into the page and were removed (links, pop-ups, anything
     /// without an appearance).
@@ -98,8 +97,6 @@ pub struct RegionReport {
     pub hidden_removed: Vec<(&'static str, usize)>,
     /// Layers dropped because nothing on the page uses them any more.
     pub layers_dropped: usize,
-    /// Regions the proof could not verify (text it could not decode); the cut was still made.
-    pub unverifiable: usize,
 }
 
 /// The categories removed from the new page: everything the hidden-information pass knows except
@@ -115,9 +112,9 @@ const REMOVED: [Hidden; 8] = [
     Hidden::PrivateData,
 ];
 
-/// How far the strips around the area reach. The annotation writer refuses coordinates at 1e7,
-/// so content placed beyond [`tidy::LIMIT`] cannot be cut and the export is refused instead.
-const FAR: f64 = 9.0e6;
+/// How far past the area's edge, in points, content may reach and still count as inside: room for
+/// the rounding of the numbers, far below anything that can be seen or read.
+const TOLERANCE: f64 = 0.001;
 
 /// The new one-page document holding `area` of page `page` (0-based) of `src`, with the cut made.
 ///
@@ -143,52 +140,56 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
     }
     let mut report = RegionReport { area: kept, ..RegionReport::default() };
     let mut out = pdfcraft_organize::extract_pages(src, &[page]).map_err(|e| RegionError::Prepare(e.to_string()))?;
-    match pdfcraft_edit::flatten(&mut out, &[0], true, true) {
-        Ok(n) => report.flattened = n,
-        Err(e) => report.flatten_error = Some(e.to_string()),
-    }
-    report.annotations_dropped = tidy::annotation_count(&out);
-    report.hidden_removed = match remove_hidden(&mut out, &REMOVED) {
-        Ok(done) => done.into_iter().map(|(h, n)| (h.label(), n)).collect(),
-        Err(pdfcraft_redact::RedactError::NothingToApply) => Vec::new(),
-        Err(e) => return Err(RegionError::Prepare(e.to_string())),
-    };
-    if tidy::has_huge_coordinates(&out) {
-        return Err(RegionError::TooLarge);
-    }
-    add_cut_marks(&mut out, kept)?;
-    let snapshot = Snapshot::capture(&out, Some(&[0])).map_err(|e| RegionError::Cut(e.to_string()))?;
-    let applied = pdfcraft_redact::apply(&mut out, None).map_err(|e| RegionError::Cut(e.to_string()))?;
+    flatten_and_clean(&mut out, &mut report)?;
+    let cut = [kept[0] - TOLERANCE, kept[1] - TOLERANCE, kept[2] + TOLERANCE, kept[3] + TOLERANCE];
+    let (applied, snapshot) = pdfcraft_redact::keep_only(&mut out, 0, cut).map_err(|e| RegionError::Cut(e.to_string()))?;
     report.glyphs = applied.glyphs;
     report.images_changed = applied.images_removed.saturating_add(applied.images_cleared);
     report.paths_changed = applied.paths_removed.saturating_add(applied.paths_clipped);
     report.forms_changed = applied.forms_rewritten.saturating_add(applied.forms_removed);
     tidy::frame_page(&mut out, kept).map_err(RegionError::Prepare)?;
     tidy::strip_catalog(&mut out).map_err(RegionError::Prepare)?;
+    usage::drop_undrawn(&mut out).map_err(RegionError::Prepare)?;
     report.layers_dropped = layers::drop_unused(&mut out).map_err(RegionError::Prepare)?;
     let proof = snapshot.prove(&out, None, &ProofOptions::default());
     if proof.survivors() > 0 {
         return Err(RegionError::Survivors(proof.survivors()));
     }
-    if proof.unswept() > 0 {
-        return Err(RegionError::Unchecked(format!("{} surface(s) not swept", proof.unswept())));
+    if !proof.passed() {
+        return Err(RegionError::Unchecked(format!(
+            "{} place(s) not searched, {} side(s) of the area not verified",
+            proof.unswept(),
+            proof.unverifiable()
+        )));
     }
-    report.unverifiable = proof.unverifiable();
     Ok((out, report))
 }
 
-/// Four fill-less redaction marks that together cover everything outside `keep`.
-fn add_cut_marks(doc: &mut Document, keep: [f64; 4]) -> Result<(), RegionError> {
-    let [x0, y0, x1, y1] = keep;
-    let strips = [[-FAR, -FAR, FAR, y0], [-FAR, y1, FAR, FAR], [-FAR, y0, x0, y1], [x1, y0, FAR, y1]];
-    let style =
-        Style { fill: None, ..Style::default_for(&Shape::Redact { quads: Vec::new(), overlay: String::new(), look: OverlayLook::default() }) };
-    for (i, strip) in strips.into_iter().enumerate() {
-        let shape = Shape::Redact { quads: vec![pdfcraft_annot::rect_quad(strip)], overlay: String::new(), look: OverlayLook::default() };
-        let new = NewAnnotation { page: 0, shape, style: style.clone(), contents: String::new(), author: String::new() };
-        let meta = Meta { date: None, id: format!("region-cut-{i}") };
-        add_annotation(doc, &new, &meta).map_err(|e| RegionError::Prepare(e.to_string()))?;
+/// Draws comments and form fields into the page, then removes them and everything hidden.
+fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
+    match pdfcraft_edit::flatten(out, &[0], true, true) {
+        Ok(n) => report.flattened = n,
+        Err(e) => report.flatten_error = Some(e.to_string()),
     }
+    report.annotations_dropped = tidy::annotation_count(out);
+    let mut clean = out.clone();
+    let removed = match remove_hidden(&mut clean, &REMOVED) {
+        // Removing form fields draws them first, so a field that can't be drawn stops it as it
+        // stopped the flattening. The fields leave the page either way: hidden, none is drawn.
+        Err(e) if !matches!(e, RedactError::NothingToApply) => {
+            clean = out.clone();
+            tidy::hide_widgets(&mut clean).map_err(RegionError::Prepare)?;
+            report.flatten_error.get_or_insert_with(|| e.to_string());
+            remove_hidden(&mut clean, &REMOVED)
+        }
+        done => done,
+    };
+    report.hidden_removed = match removed {
+        Ok(done) => done.into_iter().map(|(h, n)| (h.label(), n)).collect(),
+        Err(RedactError::NothingToApply) => return Ok(()),
+        Err(e) => return Err(RegionError::Prepare(e.to_string())),
+    };
+    *out = clean;
     Ok(())
 }
 

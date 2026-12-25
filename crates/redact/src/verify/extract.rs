@@ -596,6 +596,7 @@ impl Extractor<'_> {
             b"TJ" => op.back(0).and_then(Object::as_array).map(|a| a.iter().collect()).unwrap_or_default(),
             _ => op.operands.last().into_iter().collect(),
         };
+        // Whether some text was read: white space counts when every code of it is known.
         let mut any_text = false;
         for it in items {
             if let Some(n) = it.as_f64() {
@@ -606,10 +607,11 @@ impl Extractor<'_> {
             }
             let Some(s) = it.as_string() else { continue };
             let t = font.dec.decode(&s.bytes);
-            any_text |= !squash(&t).is_empty();
             push_squashed(&mut self.out.text, &t);
             push_squashed(&mut self.out.raw, &latin1(&s.bytes));
-            for (code, text) in font.dec.split(&s.bytes) {
+            let codes = font.dec.split(&s.bytes);
+            any_text |= !squash(&t).is_empty() || (!codes.is_empty() && codes.iter().all(|(_, text)| text.is_some()));
+            for (code, text) in codes {
                 let w = font.width(code);
                 let space = text.as_deref().is_some_and(|t| t == " ");
                 // The glyph's centre, in text space (the box runs from 0.2 em below the

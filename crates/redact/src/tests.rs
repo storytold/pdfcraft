@@ -550,6 +550,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
     ];
     let mut doc = pdf(objs);
     let mut applying = Applying {
+        keep: None,
         report: Report::default(),
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
