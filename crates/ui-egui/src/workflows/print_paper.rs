@@ -102,6 +102,7 @@ impl PrintDraft {
 
     /// Add (or replace, by name) a custom paper and choose it.
     pub fn add_custom_paper(&mut self, paper: CustomPaper) {
+        self.pending_setup_paper = None;
         self.custom_papers.retain(|p| p.name != paper.name);
         if self.custom_papers.len() >= MAX_CUSTOM {
             self.custom_papers.remove(0);

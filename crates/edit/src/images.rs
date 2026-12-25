@@ -47,9 +47,10 @@ pub struct PageImage {
     pub width: u32,
     pub height: u32,
     /// The content stream its `Do` (its first token) is in, and the `Do`'s index among the
-    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]).
+    /// operators of the page's streams joined ([`pdfcraft_content::Pieces`]). For an image inside a
+    /// form ([`reading_images`]), those of the page's `Do` that draws the form.
     pub stream: usize,
-    pub(crate) op: usize,
+    pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
     draw_matrix: [f64; 6],
     clips: Vec<ClipPath>,
@@ -112,7 +113,7 @@ fn too_many_images() -> EditError {
     EditError::Invalid(format!("the page draws more than {MAX_PAGE_IMAGES} images"))
 }
 
-fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
+pub(crate) fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
     pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
@@ -1110,18 +1111,19 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Some(resource) = xo.get(name) else { continue };
             let obj = doc.resolve(resource);
             let Object::Stream(s) = &*obj else { continue };
-            let is_form = s.dict.name(b"Subtype") == Some(b"Form");
+            let is_form = crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form");
             let (matrix, bounds) = if is_form {
                 let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
                     v.as_array().and_then(|a| {
                         if a.len() != 4 {
                             return None;
                         }
-                        let mut b = [0.0; 4];
+                        let mut b = [0.0_f64; 4];
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
-                        Some(b)
+                        // Any two opposite corners name the box (ISO 32000-2 §7.9.5).
+                        Some([b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])])
                     })
                 }) else {
                     continue;
@@ -1135,7 +1137,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                     None => Matrix::IDENTITY,
                 };
                 (matrix.then(&ctm), bounds)
-            } else if s.dict.name(b"Subtype") == Some(b"Image") {
+            } else if crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                 (ctm, [0.0, 0.0, 1.0, 1.0])
             } else {
                 continue;
@@ -1161,8 +1163,8 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                 name: String::from_utf8_lossy(name).into_owned(),
                 object: resource.as_ref(),
                 is_form,
-                width: if is_form { 0 } else { s.dict.int(b"Width").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
-                height: if is_form { 0 } else { s.dict.int(b"Height").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
+                width: if is_form { 0 } else { pixels(doc, &s.dict, b"Width") },
+                height: if is_form { 0 } else { pixels(doc, &s.dict, b"Height") },
                 stream: pieces.piece_of(op.span.start),
                 op: i,
                 draw_matrix: ctm.0,
@@ -1171,6 +1173,12 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
         }
     }
     Ok(out)
+}
+
+/// An image's `/Width` or `/Height` (`key`) in pixels, written directly or given by reference
+/// (ISO 32000-2 §7.3.10): 0 when it isn't a non-negative integer, `u32::MAX` past that.
+fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
+    u32::try_from(crate::ungroup::int_of(doc, d, key).unwrap_or(0).max(0)).unwrap_or(u32::MAX)
 }
 
 /// The images page `page` (0-based) shows, in drawing order, including those drawn inside form
@@ -1189,7 +1197,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
         ops: &[Op],
         resources: &Dict,
         st: &mut ImageState,
-        stream: &dyn Fn(&Op) -> usize,
+        page_do: &dyn Fn(usize, &Op) -> (usize, usize),
         forms: &mut Forms,
         out: &mut Vec<PageImage>,
     ) -> Result<(), EditError> {
@@ -1205,16 +1213,33 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     if let Some(r) = form.obj {
                         forms.path.push(r);
                     }
-                    let bounds =
+                    let bbox =
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
                             let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
+                            Some([doc.resolve(x0).as_f64()?, doc.resolve(y0).as_f64()?, doc.resolve(x1).as_f64()?, doc.resolve(y1).as_f64()?])
                         });
+                    let bounds = bbox.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
-                    let piece = stream(op);
-                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
+                    if let Some([x0, y0, x1, y1]) = bbox {
+                        // A rotated or sheared BBox clips to its quadrilateral, not its bounding rectangle.
+                        // Keep every ancestor clip too: the next nested Form inherits this exact shape.
+                        let (Some(p0), Some(p1), Some(p2), Some(p3)) =
+                            (inner.point(x0, y0), inner.point(x1, y0), inner.point(x1, y1), inner.point(x0, y1))
+                        else {
+                            return Err(EditError::Invalid("the Form BBox contains invalid coordinates".into()));
+                        };
+                        let mut path = BezPath::new();
+                        path.move_to(p0);
+                        path.line_to(p1);
+                        path.line_to(p2);
+                        path.line_to(p3);
+                        path.close_path();
+                        inner.placement.clips.push(ClipPath { path: Arc::new(path), even_odd: false, app_crop: false });
+                    }
+                    let drawn_by = page_do(i, op);
+                    walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_, _| drawn_by, forms, out)?;
                     if form.obj.is_some() {
                         forms.path.pop();
                     }
@@ -1223,12 +1248,13 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
                 let obj = doc.get(r);
                 let Object::Stream(s) = &*obj else { continue };
-                if s.dict.name(b"Subtype") != Some(b"Image") {
+                if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
                 if out.len() >= MAX_PAGE_IMAGES {
                     return Err(too_many_images());
                 }
+                let (stream, op) = page_do(i, op);
                 out.push(PageImage {
                     rect: ctm.bbox([0.0, 0.0, 1.0, 1.0]),
                     visible_rect: intersection(ctm.bbox([0.0, 0.0, 1.0, 1.0]), st.placement.clip),
@@ -1237,10 +1263,10 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     name: String::from_utf8_lossy(name).into_owned(),
                     object: Some(r),
                     is_form: false,
-                    width: s.dict.int(b"Width").unwrap_or(0).max(0) as u32,
-                    height: s.dict.int(b"Height").unwrap_or(0).max(0) as u32,
-                    stream: stream(op),
-                    op: i,
+                    width: pixels(doc, &s.dict, b"Width"),
+                    height: pixels(doc, &s.dict, b"Height"),
+                    stream,
+                    op,
                     draw_matrix: ctm.0,
                     clips: st.placement.clips.clone(),
                 });
@@ -1255,7 +1281,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
-    walk(doc, &pieces.parse().ops, &res, &mut st, &|op| pieces.piece_of(op.span.start), &mut forms, &mut out)?;
+    walk(doc, &pieces.parse().ops, &res, &mut st, &|i, op| (pieces.piece_of(op.span.start), i), &mut forms, &mut out)?;
     Ok(out)
 }
 
@@ -1287,6 +1313,8 @@ pub enum ImageChange {
     /// Grouped Form artwork only: draw the form's content in place of its `Do`, so its text and
     /// pictures become the page's own and can be edited one by one (#2964).
     Ungroup,
+    /// Draw it at this opacity, 0 (transparent) to 1 (opaque), see [`crate::image_opacities`].
+    Opacity(f64),
 }
 
 /// The user-space transform that maps box `from` onto box `to` (move and resize).
@@ -2514,6 +2542,9 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
         ImageChange::Crop(keep) => {
             return crop_image_impl(doc, &p, &all, &img, *keep);
         }
+        ImageChange::Opacity(alpha) => {
+            return crate::image_opacity::set_image_opacity(doc, page, &img, *alpha);
+        }
         ImageChange::Ungroup => {
             if !img.is_form {
                 return Err(EditError::Invalid("only grouped Form artwork can be ungrouped".into()));
@@ -2756,6 +2787,20 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
+/// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
+/// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
+fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
+    // Scopes this can't read are left to the move's other paths, which refuse what they must.
+    let Ok(scopes) = image_scopes(ops, index, "moved", hidden) else { return Ok(None) };
+    let (true, Some((start, end, placement))) = (scopes.clipped, scopes.isolated) else { return Ok(None) };
+    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
+    let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+    if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+        return Err(EditError::Invalid("the image move is too large".into()));
+    }
+    Ok(Some((start, end, local)))
+}
+
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
@@ -2846,6 +2891,15 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             Some((i, m)) => clips.insert(i, (m, false)),
             None => clips.insert(at, (c, true)),
         };
+    }
+    // A clip drawn inside a scope that holds only this image (`q re W n cm q gs Do Q Q`) belongs
+    // to it too: the scope moves, not the `Do` alone.
+    for index in plans.keys().copied().collect::<Vec<_>>() {
+        let Some(&(_, _, offset)) = plans.get(&index) else { continue };
+        let Some((start, end, local)) = own_clip_scope(&ops, index, offset, hidden)? else { continue };
+        crop_starts.insert(start, local);
+        crop_ends.insert(end);
+        plans.remove(&index);
     }
     // An image already alone in `q cm Do Q` moves by changing that `cm`, not by nesting another.
     for index in 0..ops.len() {

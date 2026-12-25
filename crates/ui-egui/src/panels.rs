@@ -9,12 +9,14 @@ pub(super) mod all_tools_ui;
 mod attachments;
 pub(crate) mod bookmarks;
 pub(super) mod comments_panel;
+mod dock_room;
 mod edit;
 mod fields;
 pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;
 mod pages;
+pub(super) mod properties_panel;
 mod right;
 pub(super) mod search_ui;
 pub mod side_panels;
@@ -68,5 +70,18 @@ mod human_size_tests {
         assert_eq!(human_size(1_048_525), "1.0 MB");
         assert_eq!(human_size(1_048_575), "1.0 MB");
         assert_eq!(human_size(1_048_576), "1.0 MB");
+    }
+}
+
+#[cfg(test)]
+mod availability_chip_tests {
+    use super::{Availability, tools::availability_chip};
+
+    #[test]
+    fn only_tools_not_ready_get_a_chip() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(availability_chip(Availability::Ready), None);
+        assert_eq!(availability_chip(Availability::Planned("M10")).as_deref(), Some("Coming soon"));
+        assert_eq!(availability_chip(Availability::Provider).as_deref(), Some("AI"));
     }
 }
