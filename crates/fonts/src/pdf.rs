@@ -42,12 +42,16 @@ pub struct Metrics {
     explicit_default: bool,
     /// The standard-14 face to measure with when the dictionary carries no `/Widths`.
     std14: Option<crate::Std14>,
+    /// [`Metrics::std14`] is the face `/BaseFont` names (or a common alias of it), not a guess.
+    std14_named: bool,
     /// Glyph units → text space (0.001, or `/FontMatrix[0]` for Type 3).
     pub scale: f64,
     /// Glyph box in text space per unit of font size.
     pub ascent: f64,
     pub descent: f64,
     pub composite: bool,
+    /// Type 3 glyphs use their own drawing procedures and cannot form a text clip.
+    pub type3: bool,
     /// Code → Unicode text.
     unicode: Unicode,
     /// `/BaseFont` (or Type 3 descriptor's `/FontName`), and whether it is a subset (`ABCDEF+Name`: other glyphs are missing).
@@ -57,6 +61,9 @@ pub struct Metrics {
     /// font name and, when present, `/FontDescriptor` flags/weight/angle.
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font name or a non-zero `/ItalicAngle` only: the descriptor's Italic flag
+    /// alone doesn't count, since exporters set it on upright faces.
+    pub slanted: bool,
     /// Whether this font draws Indic text in visual order (pre-base vowel signs before their
     /// consonant): a known legacy Indic font whose Unicode mapping is Indic. See [`legacy_indic_font`].
     pub visual_order: bool,
@@ -67,6 +74,11 @@ pub struct Metrics {
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
+    /// Subset simple font with an sfnt program only: one bit per code (0–255) whose glyph the
+    /// program has. See [`codes_with_glyphs`].
+    glyph_codes: Option<[u64; 4]>,
+    /// Whether this font is an OCR placeholder font with no real letterforms (e.g. `/Glyphless`).
+    glyphless: bool,
     /// A stream these metrics come from (a CMap, the program, `/CIDToGIDMap`, a Type 3 glyph
     /// description) was left unread because the decode allowance [`Metrics::from_dict_within`]
     /// was given was spent: what it would have decided (code lengths, CIDs, widths, meanings, a
@@ -91,6 +103,79 @@ fn dict(doc: &Document, o: Option<&Object>) -> Option<Dict> {
     o.and_then(|o| doc.resolve(o).as_dict().cloned())
 }
 
+/// Strip a six-letter uppercase `ABCDEF+` subset prefix, if present.
+fn strip_subset_prefix(name: &str) -> &str {
+    name.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(name, |(_, rest)| rest)
+}
+
+/// Whether `name` identifies an OCR placeholder font that carries widths and Unicode mappings
+/// for invisible (`3 Tr`) text selection but no real letterforms.
+fn glyphless_font_name(name: &str) -> bool {
+    let stem = strip_subset_prefix(name).to_ascii_lowercase();
+    stem.starts_with("glyphless") || stem.starts_with("hiddenhorzocr") || stem.starts_with("hiddenvertocr")
+}
+
+/// Whether `font` carries a known OCR placeholder font name (`Glyphless*`, `HiddenHorzOCR`,
+/// `HiddenVertOCR`, with optional six-letter `ABCDEF+` subset prefix).
+fn has_glyphless_font_name(doc: &Document, font: &Dict) -> bool {
+    let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
+    let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"));
+    [font.name(b"BaseFont"), descendant.as_ref().and_then(|d| d.name(b"BaseFont")), descriptor.as_ref().and_then(|d| d.name(b"FontName"))]
+        .into_iter()
+        .flatten()
+        .any(|name| glyphless_font_name(&String::from_utf8_lossy(name)))
+}
+
+/// If every non-zero `/CIDToGIDMap` entry (skipping CID 0) maps to the exact same glyph ID and
+/// there are at least 64 such entries, returns that shared glyph ID.
+fn shared_single_gid(map: &[u8]) -> Option<usize> {
+    let mut gids = map.as_chunks::<2>().0.iter().skip(1).map(|gid| usize::from(u16::from_be_bytes(*gid))).filter(|&gid| gid != 0);
+    let mapped_gid = gids.next()?;
+    let mut mapped = 1usize;
+    for gid in gids {
+        if gid != mapped_gid {
+            return None;
+        }
+        mapped += 1;
+    }
+    (mapped >= 64).then_some(mapped_gid)
+}
+
+/// Returns `Some(gid)` when `loca` has exactly one outlined glyph ID (`>= 1`), stopping at the
+/// second outlined glyph.
+fn only_outlined_gid_from_loca(loca: &skrifa::raw::tables::loca::Loca<'_>) -> Option<usize> {
+    let mut outlined =
+        (1..loca.len().min(0x1_0000)).filter(|&gid| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start));
+    let gid = outlined.next()?;
+    outlined.next().is_none().then_some(gid)
+}
+
+/// Returns `Some(gid)` when the TrueType program in `face` has exactly one outlined glyph ID.
+fn only_outlined_gid(face: &skrifa::FontRef<'_>) -> Option<usize> {
+    use skrifa::raw::TableProvider as _;
+    let loca = face.loca(None).ok()?;
+    only_outlined_gid_from_loca(&loca)
+}
+
+/// Whether `descendant`'s `/CIDToGIDMap` stream maps at least 64 CIDs solely to `mapped_gid`.
+/// Returns `None` if decoding failed or spent the allowance.
+fn stream_shares_single_gid(doc: &Document, descendant: Option<&Dict>, mapped_gid: usize, budget: &mut DecodeBudget) -> Option<bool> {
+    let cid_to_gid = descendant.and_then(|d| d.get(b"CIDToGIDMap")).map(|o| doc.resolve(o));
+    let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return Some(false) };
+    let mut reads = Reads::new(doc, budget);
+    let Some(map) = reads.decode(map, MAX_CID_TO_GID) else {
+        return (!reads.refused).then_some(false);
+    };
+    Some(shared_single_gid(&map) == Some(mapped_gid))
+}
+
+#[cfg(test)]
+fn is_glyphless(doc: &Document, font: &Dict) -> bool {
+    let mut budget = DecodeBudget::new(usize::MAX, 0);
+    let mut reads = Reads::new(doc, &mut budget);
+    has_glyphless_font_name(doc, font) || composite_outlines_and_glyphless(doc, font, false, None, &mut reads).1
+}
+
 /// Whether `font`'s `/Encoding` is the name Identity-H, given directly or through a reference,
 /// as [`Metrics::from_dict`] reads it (a Type 0 font's `/Encoding` may be indirect).
 fn identity_h(doc: &Document, font: &Dict) -> bool {
@@ -100,9 +185,7 @@ fn identity_h(doc: &Document, font: &Dict) -> bool {
 /// Whether `base_font` (subset tag allowed) names a legacy Indic font family that is laid out in
 /// visual order (Kruti Dev, DevLys, Chanakya, Shusha, Shivaji, Walkman, Akruti, APS-DV, DV-TT…).
 fn legacy_indic_font(base_font: &str) -> bool {
-    let name =
-        base_font.split_once('+').filter(|(tag, _)| tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())).map_or(base_font, |(_, n)| n);
-    let name = name.to_ascii_lowercase();
+    let name = strip_subset_prefix(base_font).to_ascii_lowercase();
     ["kruti", "devlys", "chanakya", "shusha", "shivaji", "walkman", "akruti"].iter().any(|n| name.contains(n))
         || ["aps-", "dv-"].iter().any(|p| name.starts_with(p))
 }
@@ -123,6 +206,9 @@ const MAX_SFNT: usize = 16 << 20;
 /// streams of the metrics read that adapts a program without a Unicode cmap.
 pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    if has_glyphless_font_name(doc, font) {
+        return None;
+    }
     let descendant = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref());
     let descriptor = dict(doc, descendant.as_ref().unwrap_or(font).get(b"FontDescriptor"))?;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
@@ -138,10 +224,16 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
             continue;
         }
         let own_cmap = face.charmap().mappings().next().is_some();
+        let single_gid = only_outlined_gid(&face);
         // A legacy THSarabunPSK subset may keep a Latin-only cmap beside its Thai glyphs, which
         // only the PDF's verified maps reach (`composite_glyph_maps`); other programs keep theirs.
         let base_font = font.name(b"BaseFont").map(String::from_utf8_lossy).unwrap_or_default();
         if own_cmap && !base_font.rsplit('+').next().is_some_and(|f| f.starts_with("THSarabunPSK")) {
+            if let Some(gid) = single_gid
+                && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
+            {
+                continue;
+            }
             return Some(bytes);
         }
         // A composite font's cmap is rebuilt only through Identity-H codes (`composite_glyph_maps`):
@@ -149,6 +241,11 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
         // cmap of its own is kept as it is, as when the rebuild finds nothing.
         if font.name(b"Subtype") == Some(b"Type0") && !identity_h(doc, font) {
             if own_cmap {
+                if let Some(gid) = single_gid
+                    && stream_shares_single_gid(doc, descendant.as_ref(), gid, budget) != Some(false)
+                {
+                    continue;
+                }
                 return Some(bytes);
             }
             continue;
@@ -156,9 +253,10 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
         // PDF subsets may remove the Unicode cmap entirely. Rebuild an editor-only
         // cmap from ToUnicode and the actual CID-to-glyph map; source bytes stay unchanged.
         // Metrics read past the allowance, its widths' read of the program again included,
-        // adapt no copy.
-        let metrics = Metrics::from_dict_within(doc, font, budget);
-        if metrics.past_allowance {
+        // adapt no copy. Skip redundant structural glyphless check when >=2 (or 0) outlined glyphs exist.
+        let known_glyphless = single_gid.is_none().then_some(false);
+        let metrics = Metrics::from_dict_with_glyphless(doc, font, budget, known_glyphless);
+        if metrics.glyphless || metrics.past_allowance {
             continue;
         }
         let mut mappings = std::collections::BTreeMap::new();
@@ -206,35 +304,66 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
     None
 }
 
-/// The CIDs (below 65 536) of a Type 0 font over an embedded TrueType program whose glyph has
-/// outline data, through `/CIDToGIDMap`; empty when the program or the map can't be read.
-/// Subsetters keep glyph ids and empty the glyphs they drop, so an empty glyph is a missing one.
-fn cids_with_outlines(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Vec<u64> {
+/// The CIDs (below 65 536) of a subset Type 0 font over an embedded TrueType program whose glyph
+/// has outline data, plus whether the font is a shared-glyph placeholder font. Decodes
+/// `FontFile2` and `/CIDToGIDMap` at most once each against `reads`.
+fn composite_outlines_and_glyphless(
+    doc: &Document,
+    font: &Dict,
+    is_subset: bool,
+    known_glyphless: Option<bool>,
+    reads: &mut Reads<'_>,
+) -> (Vec<u64>, bool) {
     use skrifa::raw::TableProvider as _;
+    if known_glyphless == Some(true) {
+        return (Vec::new(), true);
+    }
     let Some(descendant) = dict(doc, font.get(b"DescendantFonts").and_then(|o| doc.resolve(o).as_array().and_then(|a| a.first()).cloned()).as_ref())
     else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
-    let Some(program) = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned()) else { return Vec::new() };
-    let program = doc.resolve(&program);
-    let Object::Stream(stream) = program.as_ref() else { return Vec::new() };
-    let Some(bytes) = reads.decode(stream, MAX_SFNT) else { return Vec::new() };
-    let Some(loca) = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| face.loca(None).ok()) else { return Vec::new() };
+    let font_file2 = |doc: &Document, reads: &mut Reads<'_>| {
+        let program = dict(doc, descendant.get(b"FontDescriptor")).and_then(|d| d.get(b"FontFile2").cloned())?;
+        let program = doc.resolve(&program);
+        let Object::Stream(stream) = program.as_ref() else { return None };
+        reads.decode(stream, MAX_SFNT)
+    };
+    if !is_subset {
+        if known_glyphless == Some(false) {
+            return (Vec::new(), false);
+        }
+        let cid_to_gid = descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o));
+        let Some(Object::Stream(map)) = cid_to_gid.as_deref() else { return (Vec::new(), false) };
+        let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
+        let Some(mapped_gid) = shared_single_gid(&map) else { return (Vec::new(), false) };
+        let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
+        let glyphless = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| only_outlined_gid(&face)) == Some(mapped_gid);
+        return (Vec::new(), glyphless);
+    }
+    let Some(bytes) = font_file2(doc, reads) else { return (Vec::new(), false) };
+    let Some(loca) = skrifa::FontRef::from_index(&bytes, 0).ok().and_then(|face| face.loca(None).ok()) else { return (Vec::new(), false) };
     let outlined = |gid: u32| loca.get_raw(gid as usize).zip(loca.get_raw(gid as usize + 1)).is_some_and(|(start, end)| end > start);
     match descendant.get(b"CIDToGIDMap").map(|o| doc.resolve(o)).as_deref() {
-        None | Some(Object::Name(_)) => bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))),
+        None | Some(Object::Name(_)) => (bit_set_below_64k((0..loca.len().min(0x1_0000) as u32).filter(|&gid| outlined(gid))), false),
         Some(Object::Stream(map)) => {
-            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return Vec::new() };
-            bit_set_below_64k(
+            let Some(map) = reads.decode(map, MAX_CID_TO_GID) else { return (Vec::new(), false) };
+            if known_glyphless.is_none()
+                && let Some(single_gid) = only_outlined_gid_from_loca(&loca)
+                && shared_single_gid(&map) == Some(single_gid)
+            {
+                return (Vec::new(), true);
+            }
+            let cids = bit_set_below_64k(
                 map.as_chunks::<2>()
                     .0
                     .iter()
                     .enumerate()
                     .filter(|(_, gid)| outlined(u32::from(u16::from_be_bytes(**gid))))
                     .map(|(cid, _)| cid as u32),
-            )
+            );
+            (cids, false)
         }
-        Some(_) => Vec::new(),
+        Some(_) => (Vec::new(), false),
     }
 }
 
@@ -259,11 +388,9 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         }
         let advances = face.glyph_metrics(Size::unscaled(), LocationRef::default());
         let (charmap, cmap) = (face.charmap(), face.cmap().ok());
-        let found = |g: Option<GlyphId>| g.filter(|g| *g != GlyphId::NOTDEF);
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = found(m.unicode.encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
-                    .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap.as_ref()?.map_codepoint(code + o))));
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code);
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -274,6 +401,60 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         m.first = 0;
         return;
     }
+}
+
+/// The glyph a simple font's embedded sfnt program draws for `code`, looked up the way the
+/// renderer does: the encoding's character in the Unicode cmap, else the code itself (as in a
+/// symbolic cmap). `None` for `.notdef`.
+fn simple_glyph(
+    charmap: &skrifa::charmap::Charmap,
+    cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
+    encoding: &HashMap<u32, String>,
+    code: u32,
+) -> Option<skrifa::GlyphId> {
+    let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
+    found(encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
+        .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap?.map_codepoint(code + o))))
+}
+
+/// The codes (0–255) of a subset simple font whose glyph its embedded sfnt program has: found
+/// by [`simple_glyph`] and, in a TrueType program, with an outline, unless the code shows white
+/// space. A subsetter drops the other glyphs, or leaves them empty, while the font's `/Widths`
+/// may still give every code a width. `None` without a readable sfnt program.
+fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
+        let Some(object) = descriptor.get(key) else { continue };
+        let object = doc.resolve(object);
+        let Object::Stream(stream) = object.as_ref() else { continue };
+        let Some(bytes) = reads.decode(stream, MAX_SFNT) else { continue };
+        let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { continue };
+        let (charmap, cmap, loca) = (face.charmap(), face.cmap().ok(), face.loca(None).ok());
+        let outlined = |gid: skrifa::GlyphId| {
+            let gid = gid.to_u32() as usize;
+            loca.as_ref().is_none_or(|loca| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start))
+        };
+        let mut bits = [0u64; 4];
+        let mut resolved = false;
+        for code in 0..=255u32 {
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code) else { continue };
+            resolved = true;
+            let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
+            if (blank || outlined(gid))
+                && let Some(word) = bits.get_mut(code as usize / 64)
+            {
+                *word |= 1u64 << (code % 64);
+            }
+        }
+        // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
+        // another way (`post` names, code as glyph id), so the program says nothing about them.
+        if !resolved {
+            continue;
+        }
+        return Some(bits);
+    }
+    None
 }
 
 /// Add or replace an editor-only cmap with a bounded Unicode format-12 table.
@@ -572,6 +753,8 @@ struct Unicode {
     /// One bit per code below 65 536 that has an explicit entry; empty without any. A miss then skips the
     /// hash lookup. See [`bit_set_below_64k`].
     explicit_low: Vec<u64>,
+    /// Codes of `encoding` whose text is a reading of numbered glyph names, not stated by the font.
+    guessed: HashSet<u32>,
 }
 
 /// A sequential `bfrange`: code `lo + k` (up to `hi`) maps to `units` with its last unit moved on by `k`.
@@ -825,6 +1008,15 @@ fn number(t: &Tok) -> Option<u32> {
     }
 }
 
+/// Does `name` name a CMap that writes vertically? Every predefined CMap that does (ISO 32000-2
+/// §9.7.5.2, Table 116) is named `V`, the vertical form of `H`, or ends in `-V` (`Identity-V`,
+/// `UniJIS-UCS2-V` and the like), and the renderer lays out its text as a column. A name that
+/// isn't predefined but ends in `-V` is taken as vertical too, though the renderer can't load it
+/// and lays out its text as a row or draws none.
+pub fn vertical_cmap_name(name: &[u8]) -> bool {
+    name == b"V" || name.ends_with(b"-V")
+}
+
 /// The font's `/BaseFont` (a Type 3 font's descriptor `/FontName` when it has none), read without
 /// building its metrics, so it decodes no CMap.
 pub fn base_font_name(doc: &Document, font: &Dict) -> String {
@@ -899,19 +1091,24 @@ impl Metrics {
             default: 500.0,
             explicit_default: false,
             std14: Some(crate::Std14::Helvetica),
+            std14_named: false,
             scale: 0.001,
             ascent: 0.9,
             descent: -0.25,
             composite: false,
+            type3: false,
             unicode: Unicode { encoding: (32..127u8).map(|c| (u32::from(c), char::from(c).to_string())).collect(), ..Unicode::default() },
             base_font: "Helvetica".into(),
             subset: false,
             bold: false,
             italic: false,
+            slanted: false,
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             outlined_cids: Vec::new(),
+            glyph_codes: None,
+            glyphless: false,
             past_allowance: false,
             codespaces_dropped: false,
         }
@@ -930,6 +1127,10 @@ impl Metrics {
     /// it reads (a page's, say): each stream pays for what it decodes, usable or not. A stream the
     /// allowance can't pay for is left unread, and [`Metrics::past_allowance`] says so.
     pub fn from_dict_within(doc: &Document, font: &Dict, budget: &mut DecodeBudget) -> Self {
+        Self::from_dict_with_glyphless(doc, font, budget, None)
+    }
+
+    fn from_dict_with_glyphless(doc: &Document, font: &Dict, budget: &mut DecodeBudget, known_glyphless: Option<bool>) -> Self {
         let mut reads = Reads::new(doc, budget);
         let mut m = Self::read_metrics(doc, font, &mut reads);
         let base = base_font_name(doc, font);
@@ -937,9 +1138,13 @@ impl Metrics {
         let (bold, italic) = style_from_name(&base);
         m.bold |= bold;
         m.italic |= italic;
+        m.slanted |= italic;
         m.base_font = base;
-        if m.composite && m.subset {
-            m.outlined_cids = cids_with_outlines(doc, font, &mut reads);
+        m.glyphless = has_glyphless_font_name(doc, font);
+        if m.composite && !m.glyphless {
+            let (outlines, structural_glyphless) = composite_outlines_and_glyphless(doc, font, m.subset, known_glyphless, &mut reads);
+            m.outlined_cids = outlines;
+            m.glyphless = structural_glyphless;
         }
         m.code_len = match &m.codes {
             Codes::One => 1,
@@ -947,14 +1152,18 @@ impl Metrics {
             Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
-        if m.std14.is_some() {
+        if m.std14.is_some() && !m.glyphless {
             embedded_widths(doc, font, &mut m, &mut reads);
+        }
+        if !m.composite && m.subset && !m.glyphless {
+            m.glyph_codes = codes_with_glyphs(doc, font, &m.unicode.encoding, &mut reads);
         }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
         for (&code, text) in m.unicode.explicit.iter().map(|(c, (_, t))| (c, t)).chain(m.unicode.encoding.iter()) {
             if let Some(ch) = only_char(text)
                 && m.shows(code, ch)
+                && !m.text_is_guess(code)
             {
                 keep(&mut reverse, ch, code);
             }
@@ -974,7 +1183,9 @@ impl Metrics {
     fn read_metrics(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Self {
         let mut m = Metrics::fallback();
         m.std14 = None;
-        let subtype = font.name(b"Subtype").unwrap_or(b"Type1").to_vec();
+        let subtype = font.get(b"Subtype").map(|kind| doc.resolve(kind));
+        let subtype = subtype.as_deref().and_then(Object::as_name).unwrap_or(b"Type1");
+        m.type3 = subtype == b"Type3";
         let descriptor;
         // A Type 3 font measured from its glyph descriptions' `d1` boxes or its `/FontBBox` (see below).
         let mut type3_measured = false;
@@ -1067,7 +1278,9 @@ impl Metrics {
                 let base = String::from_utf8_lossy(font.name(b"BaseFont").unwrap_or(b"")).into_owned();
                 // The real face, bold and italic included: the published metrics differ by style,
                 // so Times-Bold is not Times-Roman and neither is Helvetica scaled.
-                m.std14 = crate::Std14::from_base_font(&base).or(Some(crate::Std14::Helvetica));
+                let recognised = crate::Std14::recognise(&base);
+                m.std14_named = matches!(recognised, Some((_, crate::Std14Match::Alias)));
+                m.std14 = recognised.map(|(face, _)| face).or(Some(crate::Std14::Helvetica));
             }
         }
         if let Some(d) = descriptor {
@@ -1075,6 +1288,7 @@ impl Metrics {
             let angle = d.get(b"ItalicAngle").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             let weight = d.get(b"FontWeight").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             m.italic |= flags & 64 != 0 || angle.abs() > 0.1;
+            m.slanted |= angle.abs() > 0.1;
             m.bold |= flags & 262_144 != 0 || weight >= 600.0;
             // Type 3 descriptors may omit these metrics; the glyph-space FontBBox still applies.
             let ascent = d.get(b"Ascent").and_then(|v| doc.resolve(v).as_f64());
@@ -1116,7 +1330,7 @@ impl Metrics {
         out
     }
 
-    fn cid(&self, code: u32) -> u32 {
+    pub(crate) fn cid(&self, code: u32) -> u32 {
         if self.cid_map.is_empty() {
             return code;
         }
@@ -1141,6 +1355,24 @@ impl Metrics {
                 w => w / 1000.0,
             },
             None => self.default * self.scale,
+        }
+    }
+
+    /// Whether [`Metrics::width`] of `code` is a width the font declares: a `/Widths` entry (or
+    /// the embedded program's advance where `/Widths` is absent), a `/W` entry or an explicit
+    /// `/DW`, or the published metrics of the standard-14 face `/BaseFont` names. It is not for a
+    /// `/MissingWidth`, the implied `/DW` of 1000, or a standard-14 face guessed from the name.
+    pub fn width_declared(&self, code: u32) -> bool {
+        if self.composite {
+            let cid = self.cid(code);
+            return self.explicit_default || self.cid_widths.contains_key(&cid) || self.cid_ranges.find(cid).is_some();
+        }
+        if code.checked_sub(self.first).and_then(|i| self.widths.get(i as usize)).is_some() {
+            return true;
+        }
+        match self.std14.filter(|_| self.std14_named) {
+            Some(f) => u8::try_from(self.std14_code(f, code)).is_ok_and(|c| f.width(c) != 0.0),
+            None => false,
         }
     }
 
@@ -1173,10 +1405,19 @@ impl Metrics {
         self.unicode.text(code)
     }
 
+    /// Whether the text of `code` is a reading of its numbered glyph name that the font does not
+    /// state: it may be wrong, so it can't prove what was shown.
+    pub fn text_is_guess(&self, code: u32) -> bool {
+        self.unicode.guessed.contains(&code) && !self.unicode.may_be_explicit(code) && self.unicode.covering(code).is_none()
+    }
+
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).
     /// Only asked for codes the font's Unicode mapping gives: a subset's `ToUnicode` lists the
     /// glyphs it kept, while its `/W` leaves out those of the default width (#1443).
     fn has_glyph(&self, code: u32) -> bool {
+        if self.glyphless {
+            return false;
+        }
         if self.composite {
             let cid = self.cid(code);
             // CID 0 is `.notdef` (an unmapped code lands there too), whatever ToUnicode says: Word
@@ -1194,12 +1435,17 @@ impl Metrics {
                 // still says /W may leave out glyphs of that width (#1443).
                 || (self.outlined_cids.is_empty() && self.explicit_default);
         }
+        // A subset's `/Widths` can give every code a width, the dropped glyphs' too: only its
+        // program says which glyphs it kept (#4038).
+        let kept = |code: u32| self.glyph_codes.is_none_or(|bits| bits.get(code as usize / 64).is_some_and(|w| (w >> (code % 64)) & 1 == 1));
         match code.checked_sub(self.first).and_then(|i| self.widths.get(i as usize)) {
             // A full font keeps its space whatever `/Widths` says; a subset that gives its space no width has no
             // space glyph (pdfTeX writes 0 for the codes it never uses), and a typed space drawn as code 32 would
             // glue the words together (#6131): the edit sets it as a positioning gap instead. Only when code 32
             // is a space: another glyph a subset puts there keeps its code.
-            Some(w) => *w > 0.0 || (code == 32 && !(self.subset && self.text_of(code).is_some_and(|t| t.chars().all(char::is_whitespace)))),
+            Some(w) => {
+                (*w > 0.0 && kept(code)) || (code == 32 && !(self.subset && self.text_of(code).is_some_and(|t| t.chars().all(char::is_whitespace))))
+            }
             None => self.widths.is_empty() && !self.subset,
         }
     }
@@ -1226,9 +1472,9 @@ impl Metrics {
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
     pub fn encode(&self, text: &str) -> Option<Vec<u8>> {
-        // A refused read cannot establish the mappings or glyphs needed to write new text.
-        // Empty text needs neither and remains usable for erasing existing text.
-        if self.past_allowance && !text.is_empty() {
+        // A glyphless OCR font has no real letterforms; a refused read cannot establish the mappings
+        // or glyphs needed to write new text (empty text still encodes unless glyphless).
+        if self.glyphless || (self.past_allowance && !text.is_empty()) {
             return None;
         }
         // The lowest code showing each wanted character. Explicit entries and the encoding are
@@ -1558,6 +1804,46 @@ fn glyph_component(part: &str) -> Option<String> {
     u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(String::from)
 }
 
+/// The numbers a glyph name outside the glyph list may give its glyph: one to three letters, then
+/// one to six digits, read in decimal and in hexadecimal (`G92`, `C174`), ignoring a `.` suffix.
+fn glyph_name_numbers(name: &str) -> impl Iterator<Item = u32> + '_ {
+    let stem = name.split('.').next().unwrap_or_default();
+    (1..=3).flat_map(move |letters| {
+        let digits = stem.get(..letters).zip(stem.get(letters..)).and_then(|(l, d)| {
+            let ok = l.bytes().all(|b| b.is_ascii_alphabetic()) && (1..=6).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_hexdigit());
+            ok.then_some(d)
+        });
+        digits.into_iter().flat_map(|d| [10, 16].into_iter().filter_map(move |radix| u32::from_str_radix(d, radix).ok()))
+    })
+}
+
+/// Text for the `/Differences` names [`glyph_text`] cannot read that only number their glyph
+/// (`/G41` … `/GFF`, as the Windows PostScript driver names the fonts it converts). The renderer's
+/// text layer reads them the same way only once craft-libs#3374 lands; until then this is the editor
+/// and extraction alone.
+///
+/// Only when every such name in `unread` sits at the code it numbers, at 0x20 or above: a font
+/// whose names count its glyphs (`/C1` at 1, `/C70` at 2) says nothing about characters. A code
+/// then reads as its character in `named`, the base encoding the font names. With none named it
+/// reads as its Latin-1 character, not Standard's, as the text layer does; a control, or a code
+/// the named table leaves undefined, reads as nothing.
+fn numbered_name_texts(unread: &[(u32, String)], named: Option<&[u32; 256]>) -> Vec<(u32, String)> {
+    let numbered = || unread.iter().filter(|(code, name)| *code <= 0xFF && glyph_name_numbers(name).next().is_some());
+    if !numbered().all(|(code, name)| *code >= 0x20 && glyph_name_numbers(name).any(|n| n == *code)) {
+        return Vec::new();
+    }
+    numbered()
+        .filter_map(|(code, _)| {
+            let base = match named {
+                Some(table) => table.get(usize::try_from(*code).ok()?).copied().filter(|u| *u != 0)?,
+                None => *code,
+            };
+            let c = char::from_u32(base).filter(|c| !c.is_control())?;
+            Some((*code, c.to_string()))
+        })
+        .collect()
+}
+
 /// [`glyph_text`] for names that stand for exactly one character.
 pub fn glyph_unicode(name: &str) -> Option<char> {
     let mut chars = glyph_text(name)?.chars().collect::<Vec<_>>().into_iter();
@@ -1679,6 +1965,16 @@ fn post_name<'a>(post: &skrifa::raw::tables::post::Post<'a>, custom: &[&'a str],
     }
 }
 
+/// The table of a Latin base encoding a simple font names.
+fn named_base_table(name: Option<&[u8]>) -> Option<&'static [u32; 256]> {
+    match name? {
+        b"WinAnsiEncoding" => Some(&crate::encodings::WIN_ANSI),
+        b"MacRomanEncoding" => Some(&crate::encodings::MAC_ROMAN),
+        b"StandardEncoding" => Some(&crate::encodings::STANDARD),
+        _ => None,
+    }
+}
+
 /// Code → Unicode for a font: its ToUnicode CMap (for a composite font, also the name
 /// `/Identity-H` or `/Identity-V`, read as code = Unicode), else (simple fonts) its encoding.
 fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'_>) -> Unicode {
@@ -1705,10 +2001,9 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             font.name(b"BaseFont").map(|b| crate::Std14::from_base_font(&String::from_utf8_lossy(b))),
             Some(Some(crate::Std14::Symbol | crate::Std14::ZapfDingbats))
         );
+        let named = named_base_table(base_name.as_deref());
         let table: Option<&[u32; 256]> = match base_name.as_deref() {
-            Some(b"WinAnsiEncoding") => Some(&crate::encodings::WIN_ANSI),
-            Some(b"MacRomanEncoding") => Some(&crate::encodings::MAC_ROMAN),
-            Some(b"StandardEncoding") => Some(&crate::encodings::STANDARD),
+            _ if named.is_some() => named,
             // MacExpert is small caps, oldstyle figures and fractions, not Latin at these codes,
             // and we hold no table for it either.
             Some(b"MacExpertEncoding") => None,
@@ -1733,6 +2028,8 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             && let Some(diffs) = d.get(b"Differences").map(|x| doc.resolve(x)).and_then(|x| x.as_array().cloned())
         {
             let mut code = 0u32;
+            // Keyed by code: a later entry for a code replaces an earlier one.
+            let mut unread = std::collections::BTreeMap::new();
             for item in diffs {
                 match &item {
                     // Out-of-range codes map nothing a simple font can show.
@@ -1740,14 +2037,29 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                     Object::Name(n) => {
                         // A name we cannot read removes any inherited meaning for that code,
                         // rather than leaving the base encoding's letter standing in for it.
-                        match glyph_text(&String::from_utf8_lossy(n)) {
-                            Some(t) => out.encoding.insert(code, t),
-                            None => out.encoding.remove(&code),
+                        let name = String::from_utf8_lossy(n);
+                        match glyph_text(&name) {
+                            Some(t) => {
+                                unread.remove(&code);
+                                out.encoding.insert(code, t)
+                            }
+                            None => {
+                                unread.insert(code, name.into_owned());
+                                out.encoding.remove(&code)
+                            }
                         };
                         code = code.saturating_add(1);
                     }
                     _ => {}
                 }
+            }
+            // Symbol and ZapfDingbats with no Latin base named stay unread, as above.
+            let latin = named.is_some() || (!symbolic_builtin && base_name.as_deref() != Some(b"MacExpertEncoding".as_slice()));
+            if latin && matches!(font.name(b"Subtype"), Some(b"Type1" | b"MMType1" | b"Type3")) {
+                let unread: Vec<(u32, String)> = unread.into_iter().collect();
+                let guesses = numbered_name_texts(&unread, named);
+                out.guessed.extend(guesses.iter().map(|(code, _)| *code));
+                out.encoding.extend(guesses);
             }
         }
     }
@@ -1893,6 +2205,31 @@ mod encoding_tests {
 
     /// The glyph list specification's hex forms: `uni` and groups of exactly four uppercase
     /// digits, `u` and four to six.
+    /// An indirect Type 0 subtype still selects the descendant's CID widths and two-byte codes.
+    #[test]
+    fn indirect_type0_subtype_keeps_cid_metrics() {
+        let (mut doc, mut font) = simple("Composite", None, Some(Object::name("Identity-H")));
+        let subtype = doc.add(Object::name("Type0"));
+        let mut descendant = Dict::new();
+        descendant.set(b"DW".to_vec(), Object::Int(625));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(descendant)]));
+        let metrics = Metrics::from_dict(&doc, &font);
+        assert!(metrics.composite);
+        assert_eq!(metrics.codes(&[0x01, 0x02]), [(0x0102, 2)]);
+        assert_eq!(metrics.width(0x0102), 0.625);
+    }
+
+    /// An indirect Type 3 subtype is still read as Type 3, and other subtypes are not.
+    #[test]
+    fn indirect_type3_subtype_sets_the_type3_flag() {
+        let (mut doc, mut font) = simple("Glyphs", None, None);
+        assert!(!Metrics::from_dict(&doc, &font).type3);
+        let subtype = doc.add(Object::name("Type3"));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        assert!(Metrics::from_dict(&doc, &font).type3);
+    }
+
     #[test]
     fn glyph_names_take_uppercase_hex_in_whole_groups() {
         assert_eq!(glyph_text("uni20ac"), None, "the specification's hex digits are uppercase");
@@ -1948,6 +2285,17 @@ mod encoding_tests {
     }
 
     #[test]
+    fn numbered_glyph_names_under_mac_expert_read_as_nothing() {
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("MacExpertEncoding"));
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x41), Object::name("G41")]));
+        let (doc, d) = simple("Expert", None, Some(Object::Dict(enc)));
+        let m = Metrics::from_dict(&doc, &d);
+        assert_eq!(m.text_of(0x41), None);
+        assert!(!m.text_is_guess(0x41));
+    }
+
+    #[test]
     fn a_ligature_or_unreadable_name_in_differences_is_handled() {
         // A ligature name maps one code to two characters, so text extraction reads "fi".
         let (doc, d) = simple("Custom", None, Some(differences(vec![Object::Int(65), Object::name("f_i")])));
@@ -1960,6 +2308,74 @@ mod encoding_tests {
         let m = Metrics::from_dict(&doc, &d);
         assert_eq!(m.text_of(65), None);
         assert_eq!(m.text_of(66).as_deref(), Some("B"), "neighbouring codes keep their meaning");
+    }
+
+    /// The Windows PostScript driver names its converted fonts' glyphs `/G41` … `/GFF`, with no
+    /// `/ToUnicode`: each reads as its code's character in the base encoding, as the renderer's
+    /// text layer reads it, so the editor, find and redaction see the same text as copy does.
+    #[test]
+    fn numbered_glyph_names_at_their_own_codes_read_through_the_base_encoding() {
+        let names = |base: Option<&str>, items: &[(i64, &str)]| {
+            let mut enc = Dict::new();
+            if let Some(b) = base {
+                enc.set(b"BaseEncoding".to_vec(), Object::name(b));
+            }
+            let diffs = items.iter().flat_map(|(c, n)| [Object::Int(*c), Object::name(n)]).collect();
+            enc.set(b"Differences".to_vec(), Object::Array(diffs));
+            let (doc, d) = simple("MSTT31c5f0", None, Some(Object::Dict(enc)));
+            Metrics::from_dict(&doc, &d)
+        };
+        let driver = [(0x41, "G41"), (0x92, "G92"), (0x96, "G96"), (0xE9, "GE9")];
+        let m = names(Some("WinAnsiEncoding"), &driver);
+        assert_eq!(m.decode(b"A\x92\x96\xe9"), "A\u{2019}\u{2013}\u{e9}");
+        // The text is a reading of the names, which redaction must not rely on.
+        assert!(m.text_is_guess(0x41) && m.text_is_guess(0x92));
+        // The Standard base reads too, and so do the other font kinds that take the names.
+        let m = names(Some("StandardEncoding"), &[(0x41, "G41")]);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("A"));
+        for kind in ["MMType1", "Type3"] {
+            let mut enc = Dict::new();
+            enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+            enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x92), Object::name("G92")]));
+            let (doc, mut d) = simple("MSTT31c5f0", None, Some(Object::Dict(enc)));
+            d.set(b"Subtype".to_vec(), Object::name(kind));
+            assert_eq!(Metrics::from_dict(&doc, &d).text_of(0x92).as_deref(), Some("\u{2019}"), "{kind}");
+        }
+        let m = names(Some("MacRomanEncoding"), &[(0x8A, "G8A")]);
+        assert_eq!(m.text_of(0x8A).as_deref(), Some("\u{e4}"));
+        // With no base encoding named, Latin-1, whose 0x80-0x9F are controls and read as nothing.
+        let m = names(None, &driver);
+        assert_eq!(m.decode(b"A\x92\x96\xe9"), "A\u{e9}");
+        // A name numbering another code makes every numbered name in the font a count, not a code.
+        let m = names(Some("WinAnsiEncoding"), &[(0x41, "G41"), (0x42, "G01")]);
+        assert_eq!((m.text_of(0x41), m.text_of(0x42)), (None, None));
+        // So does one at a control code, as a glyph counter from 1 has.
+        let m = names(Some("WinAnsiEncoding"), &[(0x01, "C1"), (0x41, "G41")]);
+        assert_eq!(m.text_of(0x41), None);
+        // A later entry for a code replaces an earlier numbered name there, whether it reads or not.
+        let m = names(None, &[(0x41, "G41"), (0x41, "uni0042")]);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("B"));
+        let m = names(Some("WinAnsiEncoding"), &[(0x41, "G41"), (0x41, "g7")]);
+        assert_eq!(m.text_of(0x41), None);
+        // A TrueType font's names are its `post` names, which the renderer doesn't read this way.
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x92), Object::name("G92")]));
+        let (doc, mut d) = simple("Arial", None, Some(Object::Dict(enc)));
+        d.set(b"Subtype".to_vec(), Object::name("TrueType"));
+        assert_eq!(Metrics::from_dict(&doc, &d).text_of(0x92), None);
+        // A named table is the only source: a code it leaves undefined (Standard has no 0xA0) reads as nothing.
+        let m = names(Some("StandardEncoding"), &[(0xA0, "GA0")]);
+        assert_eq!(m.text_of(0xA0), None);
+        // A reading of the names reads text but never writes it: the glyph may draw another character.
+        let m = names(Some("WinAnsiEncoding"), &driver);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("A"));
+        assert_eq!(m.encode("A"), None);
+        // Symbol's codes aren't Latin, so its numbered names stay unread with no base named.
+        let mut enc = Dict::new();
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x61), Object::name("G61")]));
+        let (doc, d) = simple("Symbol", None, Some(Object::Dict(enc)));
+        assert_eq!(Metrics::from_dict(&doc, &d).text_of(0x61), None);
     }
 
     #[test]
@@ -2049,6 +2465,17 @@ mod encoding_tests {
             assert!(embedded_sfnt_within(&doc, &font, &mut budget).is_none());
         }
         assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn named_glyphless_ocr_fonts_are_recognised_without_a_shared_gid_map() {
+        for base in ["GlyphlessFont", "ABCDEF+Glyphless", "HiddenHorzOCR", "ABCDEF+HiddenVertOCR"] {
+            let (doc, d) = simple(base, None, Some(Object::name("WinAnsiEncoding")));
+            let m = Metrics::from_dict(&doc, &d);
+            assert!(m.glyphless && is_glyphless(&doc, &d), "{base} must be marked glyphless by name alone");
+            assert!(!m.has_glyph(b'A'.into()), "{base} must not claim visible glyph outlines");
+            assert!(m.encode("A").is_none(), "{base} must not encode replacement text");
+        }
     }
 }
 

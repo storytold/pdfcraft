@@ -1,8 +1,12 @@
 use super::common::{
-    FLAGS, MAX_DEPTH, SUBTYPES, arr, check_form_xml_depth, csv, el_text, esc, hex, n, nums_of, parse_form_xml, parse_hex, quad_has_area, rect_strict,
-    text_of, walk_xfdf, xml_nesting_depth,
+    MAX_DEPTH, arr, check_form_xml_depth, csv, el_text, esc, hex, n, nums_of, parse_form_xml, parse_hex, quad_has_area, rect_strict, text_of,
+    walk_xfdf,
 };
 use super::*;
+use craft_xfdf::grammar::{
+    AnnotFormat, BorderStyle, CaretSymbol, SUBTYPES, format_flags, format_pairs, pairs, parse_flags, parse_format_attrs, rich_plain,
+    rich_text_element, standalone, with_comment_nodes, write_format_attrs,
+};
 
 // ── export ──────────────────────────────────────────────────────────────────────────────────
 
@@ -113,21 +117,6 @@ fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     }
 }
 
-/// Rich text deeper than this is written as text rather than as markup, so the XFDF it goes into
-/// stays well inside the nesting the reader accepts (`MAX_XML_DEPTH`).
-const MAX_RICH_DEPTH: usize = 512;
-
-/// Rich text (`/RC`) as `<contents-richtext>` holds it: its root element alone (no XML
-/// declaration), when the text is well-formed XML; `None` otherwise.
-fn rich_text_element(rc: &str) -> Option<String> {
-    let t = rc.trim_start_matches('\u{feff}');
-    if xml_nesting_depth(t) > MAX_RICH_DEPTH {
-        return None;
-    }
-    let parsed = parse_form_xml(t).ok()?;
-    Some(parsed.to_xml())
-}
-
 /// The formatting attributes of a comment: XFDF 3.0 "Border style attributes" (`width`, `style`,
 /// `dashes`), "Border effect attributes" (`style="cloudy"`, `intensity`), and the free text
 /// (`rotation`, `justification`), stamp (`rotation`), circle/square/caret (`fringe`), line
@@ -137,7 +126,6 @@ fn rich_text_element(rc: &str) -> Option<String> {
 fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
     let num = |k: &[u8]| d.get(k).and_then(|o| doc.resolve(o).as_f64()).filter(|v| v.is_finite());
     let name = |k: &[u8]| d.get(k).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec));
-    let list = |v: &[f64]| v.iter().map(|x| n(*x)).collect::<Vec<_>>().join(",");
     // The border: /BS, or (without one) the older /Border array [h v width dashes].
     let (width, style, dashes) = match d.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned()) {
         Some(bs) => (
@@ -151,191 +139,103 @@ fn format_attrs(doc: &Document, d: &Dict, sub: &[u8], attrs: &mut String) {
             (border.get(2).and_then(|w| doc.resolve(w).as_f64()), (!dash.is_empty()).then(|| b"D".to_vec()), dash)
         }
     };
-    if let Some(w) = width.filter(|w| w.is_finite()) {
-        let _ = write!(attrs, " width=\"{}\"", n(w));
-    }
-    // One `style` attribute names both: a cloudy border effect (/BE /S /C) takes it.
     let cloudy = d.get(b"BE").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).filter(|b| b.name(b"S") == Some(b"C".as_slice()));
-    if let Some(be) = cloudy {
-        attrs.push_str(" style=\"cloudy\"");
-        if let Some(i) = be.get(b"I").and_then(|i| doc.resolve(i).as_f64()).filter(|i| i.is_finite()) {
-            let _ = write!(attrs, " intensity=\"{}\"", n(i));
-        }
-    } else if let Some(s) = match style.as_deref() {
-        Some(b"D") => Some("dash"),
-        Some(b"B") => Some("bevelled"),
-        Some(b"I") => Some("inset"),
-        Some(b"U") => Some("underline"),
-        _ => None,
-    } {
-        let _ = write!(attrs, " style=\"{s}\"");
-    }
-    // The dash array (/D) whatever the style, as `dashes` maps it; only `style="dash"` draws it.
-    if !dashes.is_empty() && dashes.iter().all(|v| v.is_finite()) {
-        let _ = write!(attrs, " dashes=\"{}\"", list(&dashes));
-    }
-    if let Some(r) = d.get(b"Rotate").and_then(|o| doc.resolve(o).as_int()) {
-        let _ = write!(attrs, " rotation=\"{r}\"");
-    }
-    if let Some(q) = d.get(b"Q").and_then(|o| doc.resolve(o).as_int()) {
-        // Free text names its justification; a redaction mark gives the number (XFDF 3.0).
-        match (sub, q) {
-            (b"FreeText", 0) => attrs.push_str(" justification=\"left\""),
-            (b"FreeText", 1) => attrs.push_str(" justification=\"centered\""),
-            (b"FreeText", 2) => attrs.push_str(" justification=\"right\""),
-            (b"FreeText", _) => {}
-            (_, q) => {
-                let _ = write!(attrs, " justification=\"{q}\"");
-            }
-        }
-    }
-    let rd = nums_of(doc, d.get(b"RD"));
-    if rd.len() == 4 && rd.iter().all(|v| v.is_finite()) {
-        let _ = write!(attrs, " fringe=\"{}\"", list(&rd));
-    }
-    if let Some(ll) = num(b"LL") {
-        let _ = write!(attrs, " leaderLength=\"{}\"", n(ll));
-    }
-    if let Some(lle) = num(b"LLE") {
-        let _ = write!(attrs, " leaderExtend=\"{}\"", n(lle));
-    }
-    if let Some(llo) = num(b"LLO") {
-        let _ = write!(attrs, " leader-offset=\"{}\"", n(llo));
-    }
-    if let Some(Object::Bool(cap)) = d.get(b"Cap").map(|o| doc.resolve(o)).as_deref() {
-        let _ = write!(attrs, " caption=\"{}\"", if *cap { "yes" } else { "no" });
-    }
-    if let Some(cp) = name(b"CP") {
-        let _ = write!(attrs, " caption-style=\"{}\"", esc(&String::from_utf8_lossy(&cp)));
-    }
-    if let [h, v] = nums_of(doc, d.get(b"CO")).as_slice()
-        && h.is_finite()
-        && v.is_finite()
-    {
-        let _ = write!(attrs, " caption-offset-h=\"{}\" caption-offset-v=\"{}\"", n(*h), n(*v));
-    }
-    match name(b"Sy").as_deref() {
-        Some(b"P") => attrs.push_str(" symbol=\"paragraph\""),
-        Some(b"None") => attrs.push_str(" symbol=\"none\""),
-        _ => {}
-    }
-    if let Some(t) = text_of(doc, d, b"OverlayText") {
-        let _ = write!(attrs, " overlay-text=\"{}\"", esc(&t));
-    }
-    if let Some(Object::Bool(repeat)) = d.get(b"Repeat").map(|o| doc.resolve(o)).as_deref() {
-        let _ = write!(attrs, " overlay-text-repeat=\"{repeat}\"");
-    }
+    let fmt = AnnotFormat {
+        width,
+        border_style: match style.as_deref() {
+            Some(b"D") => Some(BorderStyle::Dash),
+            Some(b"B") => Some(BorderStyle::Bevelled),
+            Some(b"I") => Some(BorderStyle::Inset),
+            Some(b"U") => Some(BorderStyle::Underline),
+            _ => None,
+        },
+        dashes: (!dashes.is_empty()).then_some(dashes),
+        cloudy_intensity: cloudy.map(|be| be.get(b"I").and_then(|i| doc.resolve(i).as_f64()).filter(|i| i.is_finite())),
+        rotation: d.get(b"Rotate").and_then(|o| doc.resolve(o).as_int()),
+        justification: d.get(b"Q").and_then(|o| doc.resolve(o).as_int()),
+        fringe: nums_of(doc, d.get(b"RD")).try_into().ok(),
+        leader_length: num(b"LL"),
+        leader_extend: num(b"LLE"),
+        leader_offset: num(b"LLO"),
+        caption: match d.get(b"Cap").map(|o| doc.resolve(o)).as_deref() {
+            Some(Object::Bool(cap)) => Some(*cap),
+            _ => None,
+        },
+        caption_style: name(b"CP").map(|cp| String::from_utf8_lossy(&cp).into_owned()),
+        caption_offset: match nums_of(doc, d.get(b"CO")).as_slice() {
+            [h, v] => Some([*h, *v]),
+            _ => None,
+        },
+        symbol: match name(b"Sy").as_deref() {
+            Some(b"P") => Some(CaretSymbol::Paragraph),
+            Some(b"None") => Some(CaretSymbol::None),
+            _ => None,
+        },
+        overlay_text: text_of(doc, d, b"OverlayText"),
+        overlay_text_repeat: match d.get(b"Repeat").map(|o| doc.resolve(o)).as_deref() {
+            Some(Object::Bool(repeat)) => Some(*repeat),
+            _ => None,
+        },
+    };
+    write_format_attrs(&fmt, sub == b"FreeText", attrs);
 }
 
 /// The formatting attributes of an XFDF comment element back as dictionary entries (see
 /// [`format_attrs`]). Values that are not numbers, or out of range, are left out.
 fn read_format(node: &craft_xml::El, d: &mut Dict) {
-    let num = |a: &str| node.attr(a).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-    let style = node.attr("style").map(str::trim);
-    let dashes = node.attr("dashes").map(csv).filter(|v| !v.is_empty() && v.iter().all(|x| *x >= 0.0) && v.iter().any(|x| *x > 0.0));
-    let bs_style = match style {
-        Some("dash") => Some("D"),
-        Some("bevelled" | "beveled") => Some("B"),
-        Some("inset") => Some("I"),
-        Some("underline") => Some("U"),
-        Some("solid") => Some("S"),
-        _ => None,
-    };
-    let width = num("width");
-    if width.is_some() || bs_style.is_some() || dashes.is_some() {
+    let fmt = parse_format_attrs(node);
+    if fmt.width.is_some() || fmt.border_style.is_some() || fmt.dashes.is_some() {
         let mut bs = Dict::new();
         // XFDF 3.0: the width is 1 and the style solid unless given.
-        bs.set(b"W".to_vec(), Object::Real(width.unwrap_or(1.0).max(0.0)));
-        bs.set(b"S".to_vec(), Object::name(bs_style.unwrap_or("S")));
-        if let Some(dv) = &dashes {
+        bs.set(b"W".to_vec(), Object::Real(fmt.width.unwrap_or(1.0).max(0.0)));
+        bs.set(b"S".to_vec(), Object::name(fmt.border_style.map_or("S", BorderStyle::as_pdf_name)));
+        if let Some(dv) = &fmt.dashes {
             bs.set(b"D".to_vec(), arr(dv));
         }
         d.set(b"BS".to_vec(), Object::Dict(bs));
     }
-    if style == Some("cloudy") {
+    if let Some(intensity) = fmt.cloudy_intensity {
         let mut be = Dict::new();
         be.set(b"S".to_vec(), Object::name("C"));
-        let intensity = num("intensity").unwrap_or(1.0);
-        be.set(b"I".to_vec(), Object::Real(intensity.clamp(0.0, 2.0)));
+        be.set(b"I".to_vec(), Object::Real(intensity.unwrap_or(1.0).clamp(0.0, 2.0)));
         d.set(b"BE".to_vec(), Object::Dict(be));
     }
-    if let Some(r) = node.attr("rotation").and_then(|r| r.trim().parse::<i32>().ok()) {
-        d.set(b"Rotate".to_vec(), Object::Int(i64::from(r)));
+    if let Some(r) = fmt.rotation {
+        d.set(b"Rotate".to_vec(), Object::Int(r));
     }
-    let q = match node.attr("justification").map(str::trim) {
-        Some("left" | "0") => Some(0),
-        Some("centered" | "center" | "1") => Some(1),
-        Some("right" | "2") => Some(2),
-        _ => None,
-    };
-    if let Some(q) = q {
+    if let Some(q) = fmt.justification {
         d.set(b"Q".to_vec(), Object::Int(q));
     }
-    if let Some(rd) = node.attr("fringe").map(csv).filter(|r| r.len() == 4) {
+    if let Some(rd) = fmt.fringe {
         d.set(b"RD".to_vec(), arr(&rd));
     }
-    if let Some(ll) = num("leaderLength") {
+    if let Some(ll) = fmt.leader_length {
         d.set(b"LL".to_vec(), Object::Real(ll));
     }
-    if let Some(lle) = num("leaderExtend").filter(|v| *v >= 0.0) {
+    if let Some(lle) = fmt.leader_extend {
         d.set(b"LLE".to_vec(), Object::Real(lle));
     }
-    if let Some(llo) = num("leader-offset").filter(|v| *v >= 0.0) {
+    if let Some(llo) = fmt.leader_offset {
         d.set(b"LLO".to_vec(), Object::Real(llo));
     }
-    match node.attr("caption").map(str::trim) {
-        Some("yes" | "true") => d.set(b"Cap".to_vec(), Object::Bool(true)),
-        Some("no" | "false") => d.set(b"Cap".to_vec(), Object::Bool(false)),
-        _ => {}
+    if let Some(cap) = fmt.caption {
+        d.set(b"Cap".to_vec(), Object::Bool(cap));
     }
-    if let Some(cp) = node.attr("caption-style").map(str::trim).filter(|c| matches!(*c, "Inline" | "Top")) {
-        d.set(b"CP".to_vec(), Object::name(cp));
+    if let Some(cp) = fmt.caption_style {
+        d.set(b"CP".to_vec(), Object::name(&cp));
     }
-    let (h, v) = (num("caption-offset-h"), num("caption-offset-v"));
-    if h.is_some() || v.is_some() {
-        d.set(b"CO".to_vec(), arr(&[h.unwrap_or(0.0), v.unwrap_or(0.0)]));
+    if let Some([h, v]) = fmt.caption_offset {
+        d.set(b"CO".to_vec(), arr(&[h, v]));
     }
-    match node.attr("symbol").map(str::trim) {
-        Some("paragraph" | "P") => d.set(b"Sy".to_vec(), Object::name("P")),
-        Some("none" | "None") => d.set(b"Sy".to_vec(), Object::name("None")),
-        _ => {}
+    if let Some(sym) = fmt.symbol {
+        d.set(b"Sy".to_vec(), Object::name(sym.as_pdf_name()));
     }
-    if let Some(t) = node.attr("overlay-text") {
-        d.set(b"OverlayText".to_vec(), PdfString::text(t));
+    if let Some(t) = fmt.overlay_text {
+        d.set(b"OverlayText".to_vec(), PdfString::text(&t));
     }
-    match node.attr("overlay-text-repeat").map(str::trim) {
-        Some("true" | "yes") => d.set(b"Repeat".to_vec(), Object::Bool(true)),
-        Some("false" | "no") => d.set(b"Repeat".to_vec(), Object::Bool(false)),
-        _ => {}
+    if let Some(repeat) = fmt.overlay_text_repeat {
+        d.set(b"Repeat".to_vec(), Object::Bool(repeat));
     }
-}
-
-/// A `<contents-richtext>` element's plain text, a line per paragraph: what `/Contents` gets
-/// when the element comes without `<contents>`.
-fn walk_rich_plain(node: &craft_xml::El, out: &mut String) {
-    for n in &node.children {
-        match n {
-            craft_xml::Node::El(el) => {
-                if el.local() == "br" || (matches!(el.local(), "p" | "div" | "li") && !out.is_empty() && !out.ends_with('\r')) {
-                    out.push('\r');
-                }
-                walk_rich_plain(el, out);
-            }
-            craft_xml::Node::Text(t) => {
-                // Indentation between elements is not text.
-                if !(t.trim().is_empty() && t.contains('\n')) {
-                    out.push_str(&t.replace("\r\n", "\r").replace('\n', "\r"));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rich_plain(node: &craft_xml::El) -> String {
-    let mut out = String::new();
-    walk_rich_plain(node, &mut out);
-    out.trim_end_matches('\r').to_string()
 }
 
 /// The name of every annotation, for `inreplyto`: its /NM, or, for one without one (other tools
@@ -423,21 +323,21 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
         out.push_str("<inklist>");
         for g in ink {
             let v = nums_of(doc, Some(&g));
-            let pts: Vec<String> = v.as_chunks::<2>().0.iter().map(|p| format!("{},{}", n(p[0]), n(p[1]))).collect();
-            let _ = write!(out, "<gesture>{}</gesture>", pts.join(";"));
+            let pts: Vec<[f64; 2]> = v.as_chunks::<2>().0.to_vec();
+            let _ = write!(out, "<gesture>{}</gesture>", format_pairs(&pts));
         }
         out.push_str("</inklist>");
     }
     // Polygon and polyline points (XFDF `<vertices>`: `x,y;x,y;…`).
     let vertices = nums_of(doc, d.get(b"Vertices"));
-    let pts: Vec<String> = vertices.as_chunks::<2>().0.iter().map(|p| format!("{},{}", n(p[0]), n(p[1]))).collect();
+    let pts: Vec<[f64; 2]> = vertices.as_chunks::<2>().0.to_vec();
     if !pts.is_empty() {
-        let _ = write!(out, "<vertices>{}</vertices>", pts.join(";"));
+        let _ = write!(out, "<vertices>{}</vertices>", format_pairs(&pts));
     }
     if let Some(pd) = d.get(b"Popup").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
         let r = nums_of(doc, pd.get(b"Rect"));
         if r.len() == 4 {
-            let open = matches!(pd.get(b"Open"), Some(Object::Bool(true)));
+            let open = pd.get(b"Open").is_some_and(|o| matches!(&*doc.resolve(o), Object::Bool(true)));
             let _ = write!(
                 out,
                 "<popup page=\"{pi}\" rect=\"{},{},{},{}\" open=\"{}\"/>",
@@ -498,8 +398,7 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
                 }
             }
             let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
-            let fl: Vec<&str> = FLAGS.iter().filter(|(b, _)| flags & b != 0).map(|(_, s)| *s).collect();
-            let _ = write!(attrs, " flags=\"{}\"", fl.join(","));
+            let _ = write!(attrs, " flags=\"{}\"", format_flags(flags));
             if let Some(c) = hex(&nums_of(doc, d.get(b"C"))) {
                 let _ = write!(attrs, " color=\"{c}\"");
             }
@@ -623,12 +522,6 @@ pub fn export_xfdf_comments(doc: &Document, which: &[(usize, usize)], file: &str
     out
 }
 
-/// Whether `text` is XFDF with comments in it (what a paste of copied comments carries).
-pub fn is_xfdf_comments(text: &str) -> bool {
-    let head: String = text.chars().take(400).collect();
-    head.contains("<xfdf") && text.contains("<annots")
-}
-
 /// What a comment of an XFDF text looks like, for drawing a bundle of copied comments before
 /// it is placed: its geometry in user space and its colour (RGB 0–1).
 #[derive(Clone, Debug, PartialEq)]
@@ -648,23 +541,6 @@ pub enum Outline {
     Text { rect: [f64; 4], text: String, size: f64, color: Option<[f64; 3]> },
 }
 
-/// Every comment element of an XFDF text, in order (none when it is no XFDF).
-fn with_comment_nodes(text: &str, mut f: impl FnMut(&craft_xml::El)) {
-    if check_form_xml_depth(text).is_err() {
-        return;
-    }
-    let Ok(root) = parse_form_xml(text) else { return };
-    if root.local() != "xfdf" {
-        return;
-    }
-    let Some(annots) = root.child(craft_xml::Local("annots")) else { return };
-    for node in annots.elements() {
-        if SUBTYPES.iter().any(|(_, t)| *t == node.local().to_ascii_lowercase()) {
-            f(node);
-        }
-    }
-}
-
 /// The comment elements of an XFDF text: tag, `inreplyto`, rect.
 fn comment_nodes(text: &str) -> Vec<(String, Option<String>, Vec<f64>)> {
     let mut out = Vec::new();
@@ -672,11 +548,6 @@ fn comment_nodes(text: &str) -> Vec<(String, Option<String>, Vec<f64>)> {
         out.push((node.local().to_owned(), node.attr("inreplyto").map(str::to_owned), node.attr("rect").map(csv).unwrap_or_default()));
     });
     out
-}
-
-/// Pairs `x,y;x,y;…` (XFDF vertices and ink gestures).
-fn pairs(text: &str) -> Vec<[f64; 2]> {
-    text.split(';').filter_map(|p| if let [x, y] = csv(p).as_slice() { Some([*x, *y]) } else { None }).collect()
 }
 
 /// The outlines of the comments in an XFDF text (replies, which have no place of their own,
@@ -785,6 +656,21 @@ pub fn comment_count(text: &str) -> usize {
     comment_nodes(text).iter().filter(|(_, irt, _)| irt.is_none()).count()
 }
 
+/// The pages (0-based) the comments of an XFDF text are on, each once, replies left out: the
+/// pages a paste at their own positions would put a copy on top of its original.
+pub fn comment_pages(text: &str) -> Vec<usize> {
+    let mut pages = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_none()
+            && let Some(page) = node.attr("page").and_then(|p| p.parse::<usize>().ok())
+            && !pages.contains(&page)
+        {
+            pages.push(page);
+        }
+    });
+    pages
+}
+
 /// The box around every comment in an XFDF text, in the pages' user space: [x0, y0, x1, y1],
 /// or `None` without a comment with a rect. What a paste shows hanging on the pointer and centres
 /// on the point: replies, which have no place of their own (some tools still give them a rect, at
@@ -806,6 +692,26 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
         }
     }
     bounds
+}
+
+/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
+/// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
+/// rect (#7684).
+pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    let mut out = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_some() {
+            return;
+        }
+        if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
+            && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        {
+            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+        }
+    });
+    out
 }
 
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
@@ -846,6 +752,78 @@ pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> 
 
 // ── import ──────────────────────────────────────────────────────────────────────────────────
 
+/// A multi-select list's cell split back into its choices. The cell is split at every ", " as
+/// before; if each piece is an option (export value or display text, as `set_value` accepts), that
+/// is the result. Otherwise an option can hold ", " itself ("Smith, John"), so the cell is read as
+/// a run of the field's options separated by ", "; a cell that isn't one, or is one in more than
+/// one way, is split at every ", " (and the unknown parts are refused).
+pub(crate) fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<String> {
+    let is_option = |v: &str| options.iter().any(|(e, d)| e == v || d == v);
+    let plain: Vec<String> = cell.split(", ").filter(|v| !v.is_empty()).map(str::to_string).collect();
+    if plain.iter().all(|v| is_option(v)) {
+        return plain;
+    }
+    // A selection is a set of option indices (/I), so a cell export_data writes holds each option
+    // at most once: a longer cell isn't a run of options, and the per-byte table below would be
+    // sized and scanned by the input alone.
+    let longest_run = options
+        .iter()
+        .fold(0usize, |n, (e, d)| n.saturating_add(e.len().max(d.len())))
+        .saturating_add(options.len().saturating_sub(1).saturating_mul(2));
+    if cell.len() > longest_run {
+        return plain;
+    }
+    // prev[s] = the start of the choice that ends just before the ", " at s - 2, and whether
+    // more than one run of choices ends there; done = the same for the last choice, which ends
+    // the cell
+    let mut prev: Vec<Option<(usize, bool)>> = vec![None; cell.len() + 1];
+    let mut done = None;
+    // Choices from two different starts that end at the same place are two readings.
+    let reach = |slot: &mut Option<(usize, bool)>, s: usize, twice: bool| match slot {
+        None => *slot = Some((s, twice)),
+        Some((from, again)) => *again |= *from != s,
+    };
+    for s in 0..cell.len() {
+        let twice = match prev.get(s).copied().flatten() {
+            Some((_, twice)) => twice,
+            None if s == 0 => false,
+            None => continue,
+        };
+        for e in options.iter().flat_map(|(e, d)| [e, d]).filter(|e| !e.is_empty()) {
+            if !cell.get(s..).is_some_and(|rest| rest.starts_with(e.as_str())) {
+                continue;
+            }
+            let end = s + e.len();
+            if end == cell.len() {
+                reach(&mut done, s, twice);
+            } else if cell.get(end..).is_some_and(|rest| rest.starts_with(", "))
+                && let Some(slot) = prev.get_mut(end + 2)
+            {
+                reach(slot, s, twice);
+            }
+        }
+    }
+    // A cell with two readings isn't guessed at.
+    let Some((mut start, false)) = done else {
+        return plain;
+    };
+    let mut end = cell.len();
+    let mut out = Vec::new();
+    loop {
+        out.push(cell.get(start..end).unwrap_or_default().to_string());
+        if start == 0 {
+            break;
+        }
+        end = start.saturating_sub(2);
+        match prev.get(start).copied().flatten() {
+            Some((p, _)) => start = p,
+            None => break,
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Set the values of fields named in `values` (full names), counting what took.
 pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)], report: &mut Report) {
     let all = pdfcraft_forms::fields(doc);
@@ -857,14 +835,29 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
+        // Form data names a button by its export value, its `/Opt` entry where the field has one
+        // per button, as export writes it; an on-state name is read only where no export value
+        // matches (Field::state_for_export). With `/Opt [(1) (2)]` and states `/0 /1`, "1" is the
+        // first button, not the state `/1` of the second (ISO 32000-2 Table 230).
+        let button = (!first.is_empty() && first != "Off").then(|| f.state_for_export(&first)).flatten().map(str::to_owned);
         let v = match f.kind {
             FieldKind::Text => FieldValue::Text(first),
-            FieldKind::CheckBox => f.check_box_value(Some(first.as_str())),
-            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then_some(first)),
+            // The check box setter trims a name it is given, so a state with spaces around it is
+            // named by a widget that has it: every kid with that state turns on either way.
+            FieldKind::CheckBox => match button {
+                Some(state) if state.trim() != state => match f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state.as_str())) {
+                    Some(i) => FieldValue::Widget(i),
+                    None => FieldValue::Text(state),
+                },
+                Some(state) => FieldValue::Text(state),
+                None => f.check_box_value(Some(first.as_str())),
+            },
+            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
-            // (as export_data writes them); split it unless the whole cell is one option.
+            // (as export_data writes them); split it into the field's options unless the whole
+            // cell is one option.
             FieldKind::List if f.has(pdfcraft_forms::flags::MULTI_SELECT) && vals.len() == 1 && !f.options.iter().any(|(e, _)| *e == first) => {
-                FieldValue::Choice(first.split(", ").filter(|v| !v.is_empty()).map(str::to_string).collect())
+                FieldValue::Choice(split_choices(&first, &f.options))
             }
             FieldKind::Combo | FieldKind::List => FieldValue::Choice(vals.iter().filter(|v| !v.is_empty()).cloned().collect()),
             FieldKind::PushButton | FieldKind::Signature => continue,
@@ -914,12 +907,7 @@ fn annot_from_xml(node: &craft_xml::El, ns: &[(String, String)], subtype: &str, 
     if let Some(v) = node.attr("icon") {
         d.set(b"Name".to_vec(), Object::name(v));
     }
-    let flags: i64 = node
-        .attr("flags")
-        .unwrap_or("print")
-        .split(',')
-        .filter_map(|f| FLAGS.iter().find(|(_, s)| s.eq_ignore_ascii_case(f.trim())).map(|x| x.0))
-        .fold(0, |bits, flag| bits | flag);
+    let flags = parse_flags(node.attr("flags"));
     d.set(b"F".to_vec(), Object::Int(flags));
     if let Some(c) = node.attr("color").and_then(parse_hex) {
         d.set(b"C".to_vec(), arr(&c));
@@ -927,7 +915,7 @@ fn annot_from_xml(node: &craft_xml::El, ns: &[(String, String)], subtype: &str, 
     if let Some(c) = node.attr("interior-color").and_then(parse_hex) {
         d.set(b"IC".to_vec(), arr(&c));
     }
-    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()) {
+    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()).filter(|o| o.is_finite()) {
         d.set(b"CA".to_vec(), Object::Real(o.clamp(0.0, 1.0)));
     }
     read_format(node, &mut d);
@@ -1028,36 +1016,6 @@ fn read_rich_text(rich: &craft_xml::El, ns: &[(String, String)], has_contents: b
         d.set(b"Contents".to_vec(), PdfString::text(&rich_plain(rich)));
     }
 }
-
-/// The one element `markup` (cut out of `rich`, a `<contents-richtext>`) as an XML
-/// document of its own: the namespaces it inherits from the XFDF around it are declared on it,
-/// the default one (XHTML declared on `<contents-richtext>`, say; not XFDF's own, which a
-/// standalone document has no use for) and the prefixes it uses. Unchanged when nothing is
-/// inherited, or when the declarations would not make it parse.
-fn standalone(el: &craft_xml::El, ns: &[(String, String)]) -> String {
-    let mut clone = (*el).clone();
-    let markup = clone.to_xml();
-    if let Some((_, uri)) = ns.iter().rfind(|(p, _)| p.is_empty())
-        && !uri.is_empty()
-        && uri != XFDF_NS
-        && !clone.has_attr("xmlns")
-    {
-        clone.set_attr("xmlns", uri);
-    }
-    for (prefix, uri) in ns {
-        if prefix.is_empty() || prefix == "xml" {
-            continue;
-        }
-        let attr_name = format!("xmlns:{prefix}");
-        if markup.contains(&format!("{prefix}:")) && !clone.has_attr(&attr_name) {
-            clone.set_attr(&attr_name, uri);
-        }
-    }
-    clone.to_xml()
-}
-
-/// XFDF's own namespace (ISO 19444-1).
-const XFDF_NS: &str = "http://ns.adobe.com/xfdf/";
 
 /// Put an annotation dictionary on a page, replacing one with the same `/NM`. Returns its
 /// reference.
@@ -1305,29 +1263,33 @@ pub(crate) fn import_xfdf_with(
         return Err(DataError::Malformed(format!("page {} is not in the document", p + 1)));
     }
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
-    let mut by_name: HashMap<String, ObjRef> = HashMap::new();
-    let mut later: HashMap<ObjRef, String> = HashMap::new();
-    // Fresh names: every copy gets one from its own position, and `name` → the first copy's,
-    // so replies find their copied parent (a name two source comments share, as other tools
-    // write, still gives two copies).
-    let mut renamed: HashMap<String, String> = HashMap::new();
+    let mut by_name = Named::default();
+    let mut later: HashMap<ObjRef, (ObjRef, Option<usize>, String)> = HashMap::new();
     let root_ns: Vec<(String, String)> = root.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())).collect();
-    if let (Some(prefix), Some(annots)) = (fresh, root.child(craft_xml::Local("annots"))) {
-        for (n, node) in annots.elements().enumerate() {
-            if let Some(nm) = node.attr("name") {
-                renamed.entry(nm.to_string()).or_insert_with(|| format!("{prefix}-{}", n + 1));
-            }
-        }
-    }
     if let Some(annots) = root.child(craft_xml::Local("annots")) {
         let mut annot_ns = root_ns;
         annot_ns.extend(annots.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
         for (n, node) in annots.elements().enumerate() {
             let tag = node.local().to_ascii_lowercase();
-            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else { continue };
-            let own_page = node.attr("page").and_then(|p| p.parse::<usize>().ok());
-            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
-            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
+            let own_page = page_attr(node);
+            // A record that is not placed still holds its name on its page (see `Named::skip`).
+            let skip = |by_name: &mut Named| {
+                if let Some(name) = node.attr("name") {
+                    by_name.skip(own_page, name);
+                }
+            };
+            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else {
+                skip(&mut by_name);
+                continue;
+            };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
             // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
             if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
@@ -1340,10 +1302,10 @@ pub(crate) fn import_xfdf_with(
                     Err(why) => report.skipped.push(format!("{}: {why}", node.attr("name").unwrap_or(&tag))),
                 }
             }
-            let assigned = fresh.map(|prefix| format!("{prefix}-{}", n + 1));
-            if let Some(name) = &assigned {
-                // A copy under a name of its own (one even where the original had none).
-                d.set(b"NM".to_vec(), PdfString::text(name));
+            if let Some(prefix) = fresh {
+                // A copy under a name of its own (one even where the original had none), from
+                // its position: two source comments sharing a name still give two copies.
+                d.set(b"NM".to_vec(), PdfString::text(&format!("{prefix}-{}", n + 1)));
             }
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
@@ -1351,18 +1313,12 @@ pub(crate) fn import_xfdf_with(
             let r = place(doc, page, d)?;
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
-            if let Some(name) = assigned.clone().or_else(|| node.attr("name").map(str::to_owned)) {
-                by_name.insert(name, r);
+            // By the name the file gives it, which is what a reply's `inreplyto` holds.
+            if let Some(name) = node.attr("name") {
+                by_name.add(own_page, name, r);
             }
             if let Some(irt) = node.attr("inreplyto") {
-                match (fresh, renamed.get(irt)) {
-                    // The parent is among the copies: the reply follows it.
-                    (Some(_), Some(parent)) => later.insert(r, parent.clone()),
-                    // A copy's parent was not copied: the reply stands alone rather than
-                    // attaching to a same-named comment the document happens to have.
-                    (Some(_), None) => None,
-                    (None, _) => later.insert(r, irt.to_string()),
-                };
+                later.insert(r, (page, own_page, irt.to_string()));
             }
             // A pop-up window.
             if let Some(pop) = node.child(craft_xml::Local("popup"))
@@ -1378,8 +1334,29 @@ pub(crate) fn import_xfdf_with(
             report.comments += 1;
         }
     }
-    for (r, irt) in later {
-        if let Some(parent) = by_name.get(&irt).copied().or_else(|| find_by_name(doc, &irt)) {
+    for (r, (page, own_page, irt)) in later {
+        // A reply may bear its parent's name, and never answers itself.
+        let other = |p: &&ObjRef| **p != r;
+        let here = by_name.on_page(own_page, &irt);
+        let anywhere = by_name.anywhere(&irt);
+        let parent = if fresh.is_some() {
+            // A copy answers a copy: the first of that name on its page, else elsewhere. With
+            // none it stands alone rather than attaching to a comment the document happens to
+            // have, and so it does when its page's parent of that name was not copied: a
+            // comment of that name on another page is not its parent.
+            let first = here.iter().find(other).copied();
+            if first.is_none() && by_name.skipped(own_page, &irt) { None } else { first.or_else(|| anywhere.iter().find(other).copied()) }
+        } else {
+            // The comment of that name on the reply's page, from this file (its last record) or
+            // already there, before one on another page: names repeat across pages.
+            here.iter()
+                .rfind(other)
+                .copied()
+                .or_else(|| find_on_page(doc, page, &irt, Some(r)))
+                .or_else(|| anywhere.iter().rfind(other).copied())
+                .or_else(|| find_other(doc, &irt, Some(r)))
+        };
+        if let Some(parent) = parent {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
@@ -1396,15 +1373,65 @@ pub(crate) fn import_xfdf_with(
     Ok(report)
 }
 
-pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
-    for p in pdfcraft_model::pages(doc) {
-        for a in p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
-            if let Some(r) = a.as_ref()
-                && doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm)
-            {
-                return Some(r);
-            }
-        }
+/// The comments an import placed, by the name the file gives each, in file order. A name is
+/// unique only among the annotations of its page (`/NM`, ISO 32000-2 Table 166), and some tools
+/// number them from the start on every page, so each is kept by its page as the file gives it,
+/// and by the name alone for a file that leaves pages out.
+#[derive(Default)]
+struct Named {
+    on_page: HashMap<(Option<usize>, String), Vec<ObjRef>>,
+    anywhere: HashMap<String, Vec<ObjRef>>,
+    /// The names of records that were not placed, by page: a parent the import left out.
+    skipped: HashSet<(Option<usize>, String)>,
+}
+
+impl Named {
+    /// A record of this name on this page was not placed, so a reply to it has no parent there.
+    fn skip(&mut self, page: Option<usize>, name: &str) {
+        self.skipped.insert((page, name.to_string()));
     }
-    None
+
+    fn skipped(&self, page: Option<usize>, name: &str) -> bool {
+        self.skipped.contains(&(page, name.to_string()))
+    }
+
+    fn add(&mut self, page: Option<usize>, name: &str, r: ObjRef) {
+        self.on_page.entry((page, name.to_string())).or_default().push(r);
+        self.anywhere.entry(name.to_string()).or_default().push(r);
+    }
+
+    fn on_page(&self, page: Option<usize>, name: &str) -> &[ObjRef] {
+        self.on_page.get(&(page, name.to_string())).map_or(&[], Vec::as_slice)
+    }
+
+    fn anywhere(&self, name: &str) -> &[ObjRef] {
+        self.anywhere.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The 0-based page a comment's element names.
+fn page_attr(node: &craft_xml::El) -> Option<usize> {
+    node.attr("page").and_then(|p| p.parse().ok())
+}
+
+/// The first comment named `nm` in the document, whatever its page.
+#[cfg(test)]
+pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
+    find_other(doc, nm, None)
+}
+
+/// The first comment named `nm` in the document other than `not`, whatever its page.
+pub(crate) fn find_other(doc: &Document, nm: &str, not: Option<ObjRef>) -> Option<ObjRef> {
+    pdfcraft_model::pages(doc).iter().find_map(|p| find_on_page(doc, p.obj, nm, not))
+}
+
+/// The first comment named `nm` on `page` other than `not`.
+pub(crate) fn find_on_page(doc: &Document, page: ObjRef, nm: &str, not: Option<ObjRef>) -> Option<ObjRef> {
+    let page = doc.get(page);
+    let annots = doc.resolve(page.as_dict()?.get(b"Annots")?);
+    annots
+        .as_array()?
+        .iter()
+        .filter_map(Object::as_ref)
+        .find(|r| Some(*r) != not && doc.get(*r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm))
 }
