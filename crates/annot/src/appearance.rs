@@ -1547,6 +1547,28 @@ fn shaped_border(
     Some(rect)
 }
 
+/// A callout's leader line through the `/CL` numbers `cl`, or `None` when they give fewer than
+/// two points or a non-finite one. Keeping its bumps inside `/Rect` can move a cloud's `inner`
+/// rectangle in from the `text_box`; a leader line ending in the text box then ends on that
+/// inner rectangle, so it still reaches the cloud. One ending outside the text box, or where the
+/// cloud already is, keeps its end.
+fn leader_points(cl: &[f64], text_box: [f64; 4], inner: Option<[f64; 4]>) -> Option<Vec<(f64, f64)>> {
+    let mut pts: Vec<(f64, f64)> = cl.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+    if pts.len() < 2 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    if let (Some(inner), Some(end)) = (inner, pts.last_mut()) {
+        let in_box = (text_box[0]..=text_box[2]).contains(&end.0) && (text_box[1]..=text_box[3]).contains(&end.1);
+        // `cloud_round` returns an inner rectangle at least 1 wide and high (a NaN fails that),
+        // and the check here says so again, so neither `clamp` has a NaN bound or a lower bound
+        // past its upper one.
+        if in_box && inner[0] <= inner[2] && inner[1] <= inner[3] {
+            *end = (end.0.clamp(inner[0], inner[2]), end.1.clamp(inner[1], inner[3]));
+        }
+    }
+    Some(pts)
+}
+
 fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing, dr_face: Option<pdfcraft_fonts::Std14>) -> Option<Stream> {
     let d = context.dict;
     let parts = context.parts;
@@ -1581,6 +1603,9 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     };
     let full = rect;
     let mut rect = rect;
+    // A cloudy border's line width, and a callout's cloud: its inner rectangle and bump radius.
+    let cw = if bw > 0.0 { bw } else { 1.0 };
+    let mut callout_cloud = None;
     if d.contains(b"CL") {
         let cl = nums(d, b"CL").filter(|l| l.len() == 4 || l.len() == 6)?;
         let rd = callout_rd(d)?;
@@ -1588,6 +1613,8 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
             return None;
         }
+        // `None` with a cloud too when none fits round the text box; the callout is then not drawn.
+        callout_cloud = context.cloud.and_then(|intensity| cloud_round(full, rect, Some(rect), cloud_bump(cw, intensity), cw));
         // The leader line, for a callout (Table 177 `/IT`; [`is_callout`]).
         if is_callout(d) {
             let end = match d.get(b"LE") {
@@ -1598,10 +1625,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
                 return None;
             }
             let lw = bw.max(0.5);
-            let pts: Vec<(f64, f64)> = cl.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
-            if pts.len() < 2 || pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
-                return None;
-            }
+            let pts = leader_points(&cl, rect, callout_cloud.map(|(inner, _)| inner))?;
             c.push_str(&format!("{}{}{} w 1 J 1 j\n", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(lw)));
             for (i, p) in pts.iter().enumerate() {
                 c.push_str(&format!("{} {} {}\n", n(p.0), n(p.1), if i == 0 { "m" } else { "l" }));
@@ -1622,9 +1646,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     // box the `/CL` branch above reads from `/RD`, so the cloud, the text and the leader line
     // agree when `/RD` differs at the top and the bottom.
     if let Some(intensity) = context.cloud {
-        let cw = if bw > 0.0 { bw } else { 1.0 };
-        let bump = cloud_bump(cw, intensity);
-        let (inner, bump) = if d.contains(b"CL") { cloud_round(full, rect, Some(rect), bump, cw) } else { cloud_inner(d, full, bump, cw) }?;
+        let (inner, bump) = if d.contains(b"CL") { callout_cloud } else { cloud_inner(d, full, cloud_bump(cw, intensity), cw) }?;
         let pts = [(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])];
         c.push_str(&format!("{}{}{} w 1 j\n{}", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(cw), dash(d)));
         c.push_str(&cloud_path(&pts, bump));

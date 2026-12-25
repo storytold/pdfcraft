@@ -4007,6 +4007,74 @@ fn a_cloudy_callout_with_an_uneven_rd_goes_round_its_text_box() {
     assert!(e[3] < 240.0, "not round the box /RD read left, top, right, bottom leaves: {e:?}");
 }
 
+/// How far the point `p` is from the closed outline the path `ops` draws (sampled along each
+/// curve), or 0 when `p` lies inside it.
+fn gap_to_outline(ops: &str, p: (f64, f64)) -> f64 {
+    let mut pts = Vec::new();
+    let mut at = (0.0, 0.0);
+    for line in ops.lines() {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let Some((op, nums)) = t.split_last() else { continue };
+        let v: Vec<f64> = nums.iter().filter_map(|n| n.parse().ok()).collect();
+        match (*op, v.as_slice()) {
+            ("m" | "l", [x, y]) => {
+                at = (*x, *y);
+                pts.push(at);
+            }
+            ("c", [x1, y1, x2, y2, x3, y3]) => {
+                for i in 1..=32 {
+                    let t = f64::from(i) / 32.0;
+                    let u = 1.0 - t;
+                    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                    pts.push((a * at.0 + b * x1 + c * x2 + d * x3, a * at.1 + b * y1 + c * y2 + d * y3));
+                }
+                at = (*x3, *y3);
+            }
+            _ => {}
+        }
+    }
+    let edges = || pts.iter().zip(pts.iter().cycle().skip(1));
+    let inside = edges().filter(|(a, b)| (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1)).count() % 2 == 1;
+    if inside {
+        return 0.0;
+    }
+    edges()
+        .map(|(a, b)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// A cloudy callout's leader line reaches its cloud. Without `/RD` the cloud keeps its bumps
+/// inside `/Rect` (Table 169 leaves their size open), which moves it in from the text box the
+/// leader line ends at; the leader line now ends on the cloud's inner rectangle. The values are
+/// the cloudy callout of the public CTAN pdfcomment example (PDFBOX-3353,
+/// `CTAN-example-Annotations.pdf`), whose leader line ended about 5 pt short of the cloud.
+#[test]
+fn a_cloudy_callout_leader_line_reaches_the_cloud_moved_in_from_its_text_box() {
+    let ops = built(
+        "<< /Type /Annot /Subtype /FreeText /C [1 .7 0] /DA (/Georgia 8.96635 Tf 1 0 0 rg) /Contents (This one was placed) /F 4 /Q 0 \
+         /BS << /W 1.99998 /S /S /D [3 3] >> /BE << /S /C /I 1.3 >> /IT /FreeTextCallout /CL [170 515 120 460 200 460] /LE /ClosedArrow \
+         /Rect [198.425 430.866 453.543 484.724] >>",
+    )
+    .expect("the callout is drawn");
+    let leader: Vec<&str> = ops.lines().skip_while(|l| !l.ends_with(" w 1 J 1 j")).skip(1).take_while(|l| *l != "S").collect();
+    let end: Vec<f64> = leader.last().expect("a leader line").split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
+    assert!(leader.first().is_some_and(|l| l.starts_with("170 515 m")) && end[1] == 460.0, "the leader line keeps its course: {ops}");
+    let cloud: Vec<&str> = ops.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).collect();
+    let gap = gap_to_outline(&cloud.join("\n"), (end[0], end[1]));
+    assert!(gap <= 0.0, "the leader line ends {gap} pt short of the cloud: {ops}");
+    // A leader line ending where the cloud already is keeps its end.
+    let kept = built(
+        "<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 100 400 300] /RD [110 60 10 60] /DA (/Helv 9 Tf 0 g) \
+         /Contents (x) /BS << /W 2 >> /BE << /S /C /I 1.3 >> /CL [170 280 120 200 210 200] >>",
+    )
+    .expect("drawn");
+    assert!(kept.contains("170 280 m\n120 200 l\n210 200 l\nS"), "the callout line as it was: {kept}");
+}
+
 /// Table 180: `/RD` gives the differences between "the left, top, right, and bottom coordinates
 /// of Rect and those of the square or circle, respectively"; a cloudy square's bumps sit on that
 /// inner square.
