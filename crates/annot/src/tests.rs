@@ -540,10 +540,10 @@ fn restyling_a_squiggly_refuses_more_quads_than_the_minimum_vertex_budget_allows
 #[test]
 fn set_style_refusal_leaves_an_inline_annotation_unpromoted() {
     let short = [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
-    let cloud = Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))]));
+    let measure = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))]));
     let cases: [(Markup, &[u8], Object); 3] = [
         (Markup::Squiggly, b"QuadPoints", create::num_array(&vec![short; 66_667].concat())),
-        (Markup::Highlight, b"BE", cloud),
+        (Markup::Highlight, b"Measure", measure),
         (Markup::Highlight, b"F", Object::Int(crate::types::FLAG_LOCKED)),
     ];
     for (kind, key, value) in cases {
@@ -696,7 +696,7 @@ fn set_quads_refuses_inline_locked_or_non_markup_annotations_without_promotion()
     assert!(changed.is_empty(), "refusal changed objects or page entries: {changed:?}");
 }
 
-/// A cloudy imported markup cannot be redrawn. Refusal must not promote an inline dictionary,
+/// An imported markup with a measurement dictionary cannot be redrawn. Refusal must not promote an inline dictionary,
 /// rewrite either form of /Annots, allocate objects, or replace the existing appearance.
 #[test]
 fn set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_byte() {
@@ -708,8 +708,8 @@ fn set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_b
             let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![q] }), &meta("source")).unwrap();
             let page = page_refs(&doc).unwrap()[0];
             let mut dict = list(&doc, 0)[h].clone();
-            dict.set(b"BE".to_vec(), Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))])));
-            assert!(appearance::build(&doc, &dict).is_none(), "cloudy highlight appearances are unsupported");
+            dict.set(b"Measure".to_vec(), Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))])));
+            assert!(appearance::build(&doc, &dict).is_none(), "imported measurement appearances are kept");
             let mut entries = annots(&doc, page);
             entries[h] = if inline { Object::Dict(dict) } else { Object::Ref(doc.add(Object::Dict(dict))) };
             if indirect_annots {
@@ -2346,13 +2346,15 @@ fn restyling_a_replace_text_pair_restyles_both_members() {
     assert!(set_style(&mut locked, 0, c, StyleChange::new(Some(green), None, None, None), &meta("")).is_err());
     assert_eq!(color(&locked, c), red.color.to_vec(), "the caret keeps its colour");
 
-    // A width takes no part of the strikeout, so one that can't be redrawn doesn't refuse it.
-    let mut cloudy = doc.clone();
-    let (_, sr) = crate::lookup::annot_ref(&mut cloudy, 0, s).unwrap();
-    let cloud = Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))]));
-    cloudy.update_dict(sr, |d| d.set(b"BE".to_vec(), cloud)).unwrap();
-    assert!(!crate::draw::can_draw(&cloudy, &crate::lookup::annot_dict(&cloudy, sr)), "a cloudy strikeout can't be drawn");
-    set_style(&mut cloudy, 0, c, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
+    // A width takes no part of the strikeout, so one that can't be redrawn (an imported
+    // measurement's) doesn't refuse it. A `/BE` no longer serves: on a strikeout it means
+    // nothing (Table 181) and is drawn as without one.
+    let mut measured = doc.clone();
+    let (_, sr) = crate::lookup::annot_ref(&mut measured, 0, s).unwrap();
+    let measure = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))]));
+    measured.update_dict(sr, |d| d.set(b"Measure".to_vec(), measure)).unwrap();
+    assert!(!crate::draw::can_draw(&measured, &crate::lookup::annot_dict(&measured, sr)), "a measured strikeout can't be redrawn");
+    set_style(&mut measured, 0, c, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
 }
 
 #[test]
