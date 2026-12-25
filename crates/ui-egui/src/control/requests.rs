@@ -60,6 +60,10 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(state)
         }
         "ui.commands" => Ok(app.commands()),
+        "ui.graphics" => {
+            only_params(p, method, &[])?;
+            Ok(json!({ "report": app.graphics_report() }))
+        }
         "ui.panel" | "ui.dock.reset" => app.panel(method == "ui.dock.reset", p),
         "ui.command" if str_param("id")? == "ui.panel" => app.panel(false, p.get("params").unwrap_or(p)),
         "ui.command" => app.command(ctx, str_param("id")?),
@@ -98,7 +102,7 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(json!({ "quitting": quitting, "needs_confirmation": !quitting }))
         }
         other => Err(format!(
-            "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.move, ui.release, ui.wheel, ui.key, ui.type, ui.ime, ui.drop, ui.capsLock, ui.dialog.*, ui.pick, ui.window, ui.dock.apply, ui.dock.reset, ui.panel, ui.resize, ui.quit, ui.command, ui.commands, ui.set, ui.open, ui.screenshot)"
+            "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.move, ui.release, ui.wheel, ui.key, ui.type, ui.ime, ui.drop, ui.capsLock, ui.dialog.*, ui.pick, ui.window, ui.dock.apply, ui.dock.reset, ui.panel, ui.resize, ui.quit, ui.command, ui.commands, ui.graphics, ui.set, ui.open, ui.screenshot)"
         )),
     })();
     Reply::from_result(r)
