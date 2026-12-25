@@ -13339,6 +13339,27 @@ fn xfa_focus_scripts_run_through_form_focus() {
     }
 }
 
+#[test]
+fn xfa_full_event_requires_a_full_text_field() {
+    let dir = workdir("xfa-full-event");
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <field name="code" w="2in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="2"/></value>
+  <event activity="full"><script contentType="application/x-javascript">xfa.host.messageBox("code full");</script></event>
+ </field>
+</subform></template></xdp:xdp>"#;
+    std::fs::write(dir.join("full.pdf"), pdfcraft_xfa::fixtures::shell(xml)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "full.pdf" }))["doc"].as_u64().unwrap();
+    let event = json!({"doc":doc, "field":"code", "event":"full"});
+    assert!(a.call("form_focus", &event).is_err());
+    ok(&mut a, "form_fill", json!({"doc":doc,"values":{"code":"éB"}}));
+    let result = ok(&mut a, "form_focus", event);
+    assert_eq!(result["alerts"][0]["message"], "code full");
+    assert_eq!(result["changed"], false);
+}
+
 /// form_focus refuses a field with no widget, which nothing can focus, instead of reporting a
 /// focus change that ran nothing.
 #[test]

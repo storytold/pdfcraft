@@ -584,14 +584,14 @@ pub fn tools() -> Vec<ToolDef> {
         .with(schema(json!({ "doc": doc(), "values": { "type": "object", "description": "Field name → value." } }), &["doc", "values"])),
         t(
             "form_focus",
-            "Move the focus into or out of a field",
+            "Move the focus or simulate a refused insertion",
             "A field gains (event enter) or loses (event exit) focus, as when someone clicks or tabs into or out of it, and the dynamic XFA form's enter or exit scripts for it run; on another form, the widget's own On Focus or On Blur JavaScript runs, if it has one (see also js_event). widget picks the radio button or copy of the field (1-based, default 1; see form_fields). What the scripts change is one undoable edit, and none when they change nothing. Changing a field's value (form_fill) runs its exit scripts already, so the next exit of that field doesn't run them again. Returns changed, and the scripts' alerts, console output, requests and errors.",
         )
         .with(schema(
             json!({
                 "doc": doc(),
                 "field": { "type": "string", "description": "Field name (from form_fields)." },
-                "event": { "type": "string", "enum": ["enter", "exit"] },
+                "event": { "type": "string", "enum": ["enter", "exit", "full"], "description": "Use full to simulate a further insertion into an editable dynamic XFA text field already at its character limit." },
                 "widget": { "type": "integer", "minimum": 1, "description": "Widget of the field (1-based, default 1): a radio button of the group, or a copy of the field." },
             }),
             &["doc", "field", "event"],

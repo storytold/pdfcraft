@@ -1098,19 +1098,24 @@ impl PdfCraftApp {
         }
     }
 
-    /// The pointer triggers tab `i` queued (Mouse Enter, Exit, Down, and a check box's Mouse Up
-    /// after its toggle), each running its widget's JavaScript in the document's realm (#269).
+    /// Run a queued XFA full event and the widget's pointer triggers after the frame's edit.
     fn run_field_triggers(&mut self, ctx: &egui::Context, i: usize) {
         let Some(view) = self.views.get_mut(i) else { return };
         let triggers = std::mem::take(&mut view.session.forms.triggers);
         let id = view.id;
-        for ((name, object, widget), trigger) in triggers {
+        let full = view.session.forms.full.take().map(|target| (target, None));
+        for ((name, object, widget), trigger) in full.into_iter().chain(triggers.into_iter().map(|(target, trigger)| (target, Some(trigger)))) {
             // The field being edited as it was, so a script changing it shows in its editor
             // while a draft the user already typed into is kept (as `run_focus_scripts` does).
             let before: Option<(String, Vec<String>)> = self.views.get(i).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_trigger_target(id, &name, Some(object), widget, trigger) {
+            let result = if let Some(trigger) = trigger {
+                self.session.field_trigger_target(id, &name, Some(object), widget, trigger)
+            } else {
+                self.session.field_full(id, &name, Some(object), widget)
+            };
+            match result {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())

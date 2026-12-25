@@ -212,6 +212,8 @@ struct FieldHost<'a> {
     /// The caret as the editor last had it, which the layout keeps in view.
     caret: usize,
     laid: Option<FieldLayout>,
+    /// An insertion was refused because the draft already holds the maximum number of characters.
+    full: bool,
 }
 
 impl FieldHost<'_> {
@@ -240,6 +242,9 @@ impl TextEditorHost for FieldHost<'_> {
         let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
         // The framework drops a refused replace whole, so a paste keeps the part that fits here.
         let room = self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
+        if room == 0 && range.is_empty() && !text.is_empty() && self.field.kind == FormFieldKind::Text {
+            self.full = true;
+        }
         let insert: String = text.chars().take(room).collect();
         let before = self.text.clone();
         let mut after = before.clone();
@@ -399,7 +404,18 @@ pub(crate) fn show(
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
         let Focus { text, selection, .. } = focus;
-        let mut host = FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, caret: selection.caret, laid: None };
+        let mut host = FieldHost {
+            ctx: ui.ctx().clone(),
+            view: body.view,
+            field: f,
+            widget: w,
+            geo,
+            room,
+            text,
+            caret: selection.caret,
+            laid: None,
+            full: false,
+        };
         // PLAN: paints through an egui `Painter` with black text, as pdf-forms-w7's `paint_page` does; both move to the `Draw` tokens and the field's `/DA` colour together.
         let painter = ui.painter_at(rect.intersect(body.rect));
         painter.rect_filled(rect, CornerRadius::ZERO, FIELD_FILL);
@@ -416,6 +432,9 @@ pub(crate) fn show(
             .returns_focus(false);
         let editor = if f.has(field_flags::PASSWORD) { editor.masked() } else { editor };
         let out = ui.push_id((&f.name, f.obj, widget), |ui| editor.show_at(ui, rect)).inner;
+        if host.full && info.xfa.is_some() {
+            session.forms.full = Some(super::widget_ref(f, widget));
+        }
         ended = out.ended;
         shown = Some(out.response.id);
     }
