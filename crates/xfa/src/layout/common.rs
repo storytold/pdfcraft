@@ -5,7 +5,7 @@ use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
 /// as the field shows it (a multi-select list's picks on separate lines), else the default.
-pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource> {
+pub(super) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
@@ -15,7 +15,8 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
             .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
             .flatten()
             .map(|pattern| (pattern, data_date_letters(f)));
-        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
+        let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
+        let mut src = EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
         src.value = src.shown(data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -23,7 +24,8 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
 }
 
 /// What an embedded field shows: see [`collect_values`].
-pub(super) struct EmbedSource {
+pub(super) struct EmbedSource<'t> {
+    pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     pub(super) default: String,
     /// The value of its first instance, as shown.
@@ -32,7 +34,40 @@ pub(super) struct EmbedSource {
     date: Option<(String, Option<String>)>,
 }
 
-impl EmbedSource {
+/// Saved choices in display order. The first matching saved value wins.
+pub(super) struct ChoiceLabels<'t>(HashMap<&'t str, &'t str>);
+
+impl<'t> ChoiceLabels<'t> {
+    pub(super) fn new(f: &'t super::Field) -> Self {
+        let mut labels = HashMap::new();
+        for (code, label) in f.item_values.iter().zip(&f.items) {
+            labels.entry(code.as_str()).or_insert(label.as_str());
+        }
+        Self(labels)
+    }
+
+    /// Keep unknown picks verbatim. Bound expansion while substituting long labels.
+    pub(super) fn display(&self, value: &str, max: usize) -> String {
+        let mut out = String::new();
+        for (i, code) in value.lines().enumerate() {
+            if out.len() == max {
+                break;
+            }
+            if i > 0 {
+                out.push('\n');
+            }
+            let label = self.0.get(code).or_else(|| self.0.get(code.trim())).copied().unwrap_or(code);
+            let part = crate::text::prefix(label, max - out.len());
+            out.push_str(part);
+            if part.len() < label.len() {
+                break;
+            }
+        }
+        out
+    }
+}
+
+impl EmbedSource<'_> {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.date) {

@@ -324,6 +324,27 @@ fn embedded_fields_are_known_by_the_data_paths_scripts_write() {
     assert!(!crate::script::field_is_embedded(&tpl, "form[0].plain[0]"));
 }
 
+#[test]
+fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+<field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Red</text><text>Blue</text></items><items save="1"><text>R</text><text>B</text></items>
+<value><text>B</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/></p>
+</body></exData></value></draw></subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<row><pick><value>R</value><value>other</value></pick></row><row><pick> B </pick></row><row/>
+</form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Pick Red") && rendered.contains("other"), "{rendered}");
+    assert_eq!(rendered.matches("Pick Blue").count(), 2, "{rendered}");
+}
+
 /// Text embedding a field shows the value the data gives it: each row of a repeating subform
 /// its own row's, a page area's field the value scripts write under the area, a multi-select
 /// list its picks, a date in its display picture (XFA 3.3 p. 221) in every row; a row without

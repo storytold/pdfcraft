@@ -204,7 +204,7 @@ struct Layouter<'t> {
     /// ([`common::collect_names`]), which a made-up `_2`, `_3` name must not take.
     template_names: HashSet<String>,
     /// Field values by `id`, for embedded fields in rich text.
-    values: HashMap<String, common::EmbedSource>,
+    values: HashMap<String, common::EmbedSource<'t>>,
     warnings: Vec<String>,
     warned: HashSet<String>,
     fields: usize,

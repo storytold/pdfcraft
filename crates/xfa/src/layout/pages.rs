@@ -113,7 +113,10 @@ impl Layouter<'_> {
                     } else {
                         std::borrow::Cow::Owned(src.shown(super::common::data_value(self.data, &at)))
                     };
-                    text::prefix(&shown, max).to_string()
+                    match &src.labels {
+                        Some(labels) => labels.display(&shown, max),
+                        None => text::prefix(&shown, max).to_string(),
+                    }
                 }
             },
         };
