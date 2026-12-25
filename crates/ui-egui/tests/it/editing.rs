@@ -872,6 +872,21 @@ fn dont_show_again_turns_the_question_about_several_pdfs_off() {
     }
 }
 
+/// The answer also reaches an open Preferences window, which would put its own back otherwise.
+#[test]
+fn dont_show_again_holds_while_preferences_is_open() {
+    let mut h = several_open(2, true);
+    h.state_mut().open_preferences();
+    h.run_steps(2);
+    close_window(&mut h);
+    // Preferences covers the question here, so its controls are pressed through the accessibility tree.
+    h.get_by_label("Don't show again").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Close all").click_accesskit();
+    h.run_steps(5);
+    assert!(!h.state().ask_before_closing_several);
+}
+
 /// Unsaved changes ask on their own: the question about several PDFs neither precedes nor follows them.
 #[test]
 fn unsaved_changes_are_the_only_question_when_closing_several_pdfs() {
