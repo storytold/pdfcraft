@@ -2998,22 +2998,32 @@ fn selection_control_wheel_still_zooms() {
     }
 }
 
+/// A selection drag keeps the wheel until its release, wherever the pointer is: a wheel turned outside the
+/// document scrolls it while the button is held, and no longer once it is up.
 #[test]
-fn selection_wheel_outside_document_does_not_scroll() {
+fn selection_wheel_outside_document_scrolls_only_while_the_button_is_held() {
     let (mut h, view, _) = selection_wheel_harness();
-    h.hover_at(egui::pos2(1398.0, 2.0));
+    let outside = egui::pos2(1398.0, 2.0);
+    h.hover_at(outside);
     h.run_steps(2);
-    let before = h.state().views[view].page_screen_rect(0).unwrap().top();
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: egui::vec2(0.0, -1.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(40);
-    let after = h.state().views[view].page_screen_rect(0).unwrap().top();
-    assert!((after - before).abs() < 1.0, "outside wheel moved document: {before} -> {after}");
+    let wheeled = |h: &mut Harness<'static, PdfCraftApp>| {
+        let before = h.state().views[view].page_screen_rect(0).unwrap().top();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(40);
+        before - h.state().views[view].page_screen_rect(0).unwrap().top()
+    };
+    let held = wheeled(&mut h);
+    assert!(held > 1.0, "the wheel scrolls the document being selected in: {held}");
+    h.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let released = wheeled(&mut h);
+    assert!(released.abs() < 1.0, "outside wheel moved document: {released}");
 }
 
 #[test]

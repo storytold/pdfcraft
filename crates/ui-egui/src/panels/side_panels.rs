@@ -364,7 +364,7 @@ fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::R
 /// toolbar from `before`, its rect when they began: a toolbar put somewhere while the placement waits (for the window
 /// controls to come back, say) stays where it was put.
 fn keep_a_placed_toolbar(app: &mut PdfCraftApp, before: Option<egui::Rect>) {
-    if app.place_toolbar && toolbar_rect(&app.dock) != before {
+    if app.place_toolbar && toolbar_rect(&app.dock).map(|rect| rect.min) != before.map(|rect| rect.min) {
         app.place_toolbar = false;
     }
 }
@@ -625,7 +625,10 @@ impl PanelSpecs<PanelId> for DockSpecs {
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
+                // A titled header names every panel of its group, and the rail's nine names push the panel menu out of it.
+                // With the menu at its start the header names the open panel alone.
                 let mut spec = PanelSpec::new(label)
+                    .menu_at_start()
                     .icon(IconSpec::svg(IconId::new(icon)))
                     .command(crate::menus::panel_command(panel.name()))
                     .limits(self.panel_limits(panel));
@@ -958,6 +961,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
     let rtl = Env::of(ui).direction.is_rtl();
     let area = output.float_space.as_ref().map(|space| space.area);
+    let fitted_at = toolbar_rect(&app.dock).map(|rect| rect.min);
     let mut moved = place && place_toolbar_by_the_page(app, &output.columns, area, rtl);
     // The toolbar follows the page edge while it is hidden too (Home, Read mode), so it is beside that edge when it
     // shows again: a rail moved on Home moves the edge once a document opens.
@@ -973,6 +977,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let before = right_of(&app.dock);
     let toolbar_before = toolbar_rect(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
+    let actions = fit_the_toolbar_in_place(actions, fitted_at, toolbar_before);
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
         for action in actions {
@@ -988,6 +993,20 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if let Some(panel) = open_side(&app.dock).and_then(PanelId::side) {
         app.last_right = panel;
     }
+}
+
+/// The dock proposes the size of a window its content fits as a move to that size where it measured the window, `measured`.
+/// The app may have moved the toolbar since, to `placed`, so its fit takes the size there instead of moving it back.
+fn fit_the_toolbar_in_place(mut actions: Vec<Action<PanelId>>, measured: Option<egui::Pos2>, placed: Option<egui::Rect>) -> Vec<Action<PanelId>> {
+    let (Some(measured), Some(placed)) = (measured, placed) else { return actions };
+    for action in &mut actions {
+        if let Action::MoveFloating { panel: PanelId::Toolbar, rect, .. } = action
+            && rect.min == measured
+        {
+            *rect = egui::Rect::from_min_size(placed.min, rect.size());
+        }
+    }
+    actions
 }
 
 /// A side panel's close collapses the rail to its icons instead of taking panels out of the layout, which would drop

@@ -1921,6 +1921,7 @@ fn a_folder_adds_its_pdfs_images_and_text_in_order_and_optionally_its_subfolders
     queue_pick(&[dir.as_path()]);
     h.get_by_label("More ways to add files").click();
     h.run_steps(2);
+    assert_eq!(combine_names(&h).len(), 3, "the arrow opens the menu alone, not the file picker");
     h.get_by_label("Add folder and subfolders…").click();
     h.run_steps(4);
     assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf"]);
@@ -2360,7 +2361,7 @@ fn files_dropped_on_the_pages_panel_are_inserted_there() {
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
-    h.step();
+    h.run_steps(2);
     assert_eq!(h.state().views[0].panel_gap, Some(1));
     drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
     h.run_steps(4);

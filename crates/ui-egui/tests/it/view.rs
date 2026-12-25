@@ -57,9 +57,10 @@ fn rect(h: &Harness<'static, PdfCraftApp>, page: usize) -> Option<egui::Rect> {
 
 /// Turns on the Preferences row `label` in the Documents and view card and applies it with OK, as a user does.
 fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
-    h.get_by_label(label).scroll_to_me();
+    let row = egui::accesskit::Role::CheckBox;
+    h.get_by_role_and_label(row, label).scroll_to_me();
     h.run_steps(4);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(row, label).click();
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(3);
@@ -727,7 +728,10 @@ fn preferences_name_the_appearance_card_once() {
     h.run_steps(3);
     assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
     let card = h.get_by_role_and_label(label, "Appearance").rect().top();
-    assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").rect().top() > card,
+        "the shadows box is in the Appearance card"
+    );
     assert!(h.get_by_label("Appearance Mode").rect().top() > card, "so are the theme settings");
 }
 

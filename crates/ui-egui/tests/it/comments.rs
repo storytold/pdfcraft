@@ -128,6 +128,14 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
     pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
 }
 
+/// Releases the button at `p` with the modifiers held now, as a real release carries them, and takes the
+/// cursor away. `Harness::drop_at` always sends none.
+fn release_at(h: &Harness<'static, PdfCraftApp>, p: Pos2) {
+    let modifiers = h.ctx.input(|i| i.modifiers);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.event(egui::Event::PointerGone);
+}
+
 fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
@@ -137,7 +145,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
         h.hover_at(from + (to - from) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(to);
+    release_at(h, to);
     h.run_steps(3);
 }
 
@@ -1556,7 +1564,7 @@ fn line_ends_are_dragged_to_change_length_and_angle() {
         h.hover_at(a + (b - a) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(b);
+    release_at(&h, b);
     h.run_steps(3);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(1);

@@ -1077,6 +1077,10 @@ impl PdfCraftApp {
                 self.fill_tool = tool;
                 self.quick_tool = crate::QuickTool::Fill(tool);
                 let initials = tool == crate::fill_sign::FillTool::Initials;
+                // A right click on the toolbar's button opens the flyout, which the pad would cover.
+                if self.hotbar.context_pick.take().as_deref() == Some(fill) {
+                    return Some(true);
+                }
                 if (tool == crate::fill_sign::FillTool::Signature && self.signature.is_none()) || (initials && self.initials.is_none()) {
                     crate::dialogs::signature::open(self, initials, false);
                 }

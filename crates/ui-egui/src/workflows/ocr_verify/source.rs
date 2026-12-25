@@ -231,7 +231,7 @@ impl CanvasTool for RegionTool {
                 draw.fill(&PaintShape::Polygon(quad.clone()), style.tone_fill(band_tone(band)));
             }
             let outline = if word.selected {
-                (StrokeWidth::Medium, style.color(style.tokens.color.accent.solid))
+                (StrokeWidth::Medium, style.color(style.tokens.color.accent.indicator))
             } else if word.corrected {
                 (StrokeWidth::Thin, style.color(style.tokens.color.text.normal))
             } else {
@@ -243,7 +243,7 @@ impl CanvasTool for RegionTool {
         // The chosen region and the one being drawn right now.
         let drawn = self.drag.map(|d| Rect::from_two_pos(space.view.to_screen(d.start), space.view.to_screen(d.at)));
         for rect in [self.outline(&space.view), drawn].into_iter().flatten() {
-            draw.stroke(&PaintShape::Rect(rect, egui::CornerRadius::ZERO), StrokeWidth::Medium, style.color(style.tokens.color.accent.solid));
+            draw.stroke(&PaintShape::Rect(rect, egui::CornerRadius::ZERO), StrokeWidth::Medium, style.color(style.tokens.color.accent.indicator));
         }
     }
 

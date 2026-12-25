@@ -2997,7 +2997,8 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
     let keeps_date: Row = |h| {
         fill_slot(h, "Fill & Sign: sign").click_secondary();
         h.run_steps(2);
-        fill_flyout_row(h, "Fill  Sign: date").click();
+        assert!(!pad_open(h), "a right click opens the flyout, not the pad over it");
+        fill_flyout_row(h, "Fill & Sign: date").click();
         h.run_steps(2);
         assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Date));
         h.key_press(egui::Key::V);

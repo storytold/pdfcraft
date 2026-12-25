@@ -520,7 +520,7 @@ impl Component for TablePreview<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: TablePreviewStyleKey) -> TablePreviewStyle {
-        TablePreviewStyle { metrics: Metrics::new(), cell: cx.color(cx.tokens.color.accent.solid), bad: cx.tone(Tone::Bad) }
+        TablePreviewStyle { metrics: Metrics::new(), cell: cx.color(cx.tokens.color.accent.indicator), bad: cx.tone(Tone::Bad) }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {

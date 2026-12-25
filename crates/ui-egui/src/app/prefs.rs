@@ -86,12 +86,13 @@ impl PdfCraftApp {
     }
 
     /// The suite as Preferences ▸ Appearance shows it: the app's own mode and motion over the
-    /// in-memory suite's themes.
-    pub(crate) fn suite_view(&self) -> craft::theme_store::SuiteView {
-        let mut view = self.suite.view();
+    /// in-memory suite's themes. `None` only if PdfCraft's id did not have the form of an app id.
+    pub(crate) fn suite_view(&self) -> Option<craft::theme_store::SuiteView> {
+        let app = craft::theme::AppId::parse(crate::APP_INFO.id).ok()?;
+        let mut view = self.suite.app_view(&app);
         view.shown.mode = Some(self.theme_preference);
         view.shown.motion = Some(self.animation_effects);
-        view
+        Some(view)
     }
 
     /// Applies what the Appearance page changed to the app's own settings.

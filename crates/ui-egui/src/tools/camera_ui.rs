@@ -97,7 +97,8 @@ pub(crate) fn show_quad(ui: &mut Ui, body: &PageBody<'_>, session: &mut PageSess
         .shield(shield)
         .bounds(page_bounds)
         .enabled(allowed)
-        .show_at(ui, body.rect);
+        // A drag outside the quadrilateral turns it: on its own page only, as a press on another page moves it there.
+        .show_at(ui, placed.rect.intersect(body.rect));
     if let Some(moved) = doc_quad {
         let to_page = |d: Point| {
             let p = placed.to_page(body.view.to_screen(d));

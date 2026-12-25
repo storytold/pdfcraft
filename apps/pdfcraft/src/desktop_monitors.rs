@@ -1,7 +1,7 @@
 //! Supply the real Windows desktop coordinates and work areas for menus and modal dialogs.
 
 use craft::behavior::{Monitor, MonitorKey};
-use craft::window::system::{HeldButtons, SystemWindows, WindowSystem};
+use craft::window::system::{DesktopPointer, HeldButtons, SystemWindows, WindowSystem};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use winit::window::Window;
@@ -23,6 +23,10 @@ impl WindowSystem for DesktopWindows {
         SystemWindows.desktop_pointer()
     }
 
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        SystemWindows.desktop_pointer_sample()
+    }
+
     fn buttons_held(&self) -> Option<HeldButtons> {
         SystemWindows.buttons_held()
     }
@@ -35,8 +39,16 @@ impl WindowSystem for DesktopWindows {
         SystemWindows.command_held()
     }
 
-    fn warp_pointer(&self, point: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(point)
+    fn key_held(&self, name: &str) -> Option<bool> {
+        SystemWindows.key_held(name)
+    }
+
+    fn app_active(&self) -> Option<bool> {
+        SystemWindows.app_active()
+    }
+
+    fn window_maximized(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_maximized(title)
     }
 
     fn monitors(&self) -> Vec<Monitor> {

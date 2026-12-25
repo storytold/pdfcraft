@@ -104,10 +104,10 @@ fn reading_colours_preference_round_trips() {
         pick_reading_colours(&mut h, preset);
         pick_reading_colours(&mut h, "Custom");
         let label = "Only change the colour of black text or line art";
-        h.get_by_label(label).scroll_to_me();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
         h.run_steps(2);
         let before = h.state().reading_colors.params.unwrap().only_black;
-        h.get_by_label(label).click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
         h.run_steps(3);
         assert_ne!(h.state().reading_colors.params.unwrap().only_black, before, "custom controls are editable starting from {preset}");
     }
@@ -160,9 +160,9 @@ fn custom_reading_colours_come_back_after_a_preset() {
     let mut h = preferences(crate::control::new_app());
     pick_reading_colours(&mut h, "Custom");
     let label = "Only change the colour of black text or line art";
-    h.get_by_label(label).scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
     h.run_steps(2);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
     h.run_steps(3);
     let custom = h.state().reading_colors;
     assert!(custom.params.is_some_and(|p| p.only_black), "the custom colours differ from every preset");
@@ -196,9 +196,9 @@ fn open_custom_reading_colours_do_not_apply_again() {
     let mut h = preferences(app);
     pick_reading_colours(&mut h, "Custom");
     let label = "Only change the colour of black text or line art";
-    h.get_by_label(label).scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
     h.run_steps(2);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
     h.run_steps(3);
     let id = h.state().views[0].id;
     let custom = h.state().reading_colors;

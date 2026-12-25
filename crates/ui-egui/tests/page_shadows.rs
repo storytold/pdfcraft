@@ -69,14 +69,14 @@ fn checkbox_and_multiple_documents_do_not_edit_pdf_state() {
     h.run_steps(3);
     assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(true));
     // Preferences is one scrolling page; the shadows are in the Appearance card.
-    h.get_by_label("Show Page Edge Shadows").scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").scroll_to_me();
     h.run_steps(3);
-    let checkbox = h.get_by_label("Show Page Edge Shadows");
+    let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows");
     checkbox.click();
     h.run_steps(2);
     // The preference applies as the row changes.
     assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(false), "a click turns it off");
-    h.get_by_label("Show Page Edge Shadows").focus();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").focus();
     h.key_press(egui::Key::Space);
     h.run_steps(2);
     assert_eq!(h.state().settings_snapshot().behavior.show_page_edge_shadows, Some(true), "Space turns it on");

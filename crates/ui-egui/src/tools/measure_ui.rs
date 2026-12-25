@@ -519,7 +519,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(style) = cx.style() else { return };
-        let accent = style.color(style.tokens.color.accent.solid);
+        let accent = style.color(style.tokens.color.accent.indicator);
         let good = style.color(style.tokens.color.status.good.solid);
         let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
         if let Some(page) = self.view.page
