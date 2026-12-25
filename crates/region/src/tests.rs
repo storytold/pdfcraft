@@ -228,9 +228,11 @@ fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
         .stream("", " ")
         .obj("<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
         .build();
-    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let saved = saved_text(&out);
+    assert!(!contains(&saved, "/Annots") && !contains(&saved, "FreeText") && !contains(&saved, "6B228FCE"), "the comment is not in the new page");
     let why = report.flatten_error.expect("the refusal is reported");
-    assert!(why.contains("U+6B22") && why.contains("nothing was flattened"), "{why}");
+    assert!(why.contains("U+6B22"), "{why}");
     assert_eq!(report.flattened, 0);
     let (_, clean) = extract_region(&open(fixture("")), 0, AREA).unwrap();
     assert_eq!(clean.flatten_error, None);

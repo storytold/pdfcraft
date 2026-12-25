@@ -87,7 +87,7 @@ fn prune_properties(doc: &mut Document, page: ObjRef) -> Result<(), String> {
     let Some(pd) = page_obj.as_dict() else { return Ok(()) };
     let mut content: Vec<u8> = Vec::new();
     // One allowance for all of the page's content streams, so a stream named many times or a
-    // bomb in each of many cannot grow the joined buffer past it.
+    // bomb in each of many cannot decode past it.
     if let Some(contents) = pd.get(b"Contents") {
         for part in DecodeBudget::page().decode_contents(doc, contents) {
             content.extend(part.map_err(|e| e.to_string())?);
