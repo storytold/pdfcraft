@@ -15763,6 +15763,53 @@ fn undoing_a_twin_page_move_does_not_revive_a_stale_paragraph_number() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The reviewer's steps: a line edit makes paragraph 2 stale; moving the listed page away puts its
+/// twin at the listed position, and undoing the move must not make the number live again, since the
+/// listed page is not where the listing is looked up.
+#[test]
+fn undoing_a_move_of_the_listed_page_does_not_revive_a_stale_paragraph_number() {
+    let dir = workdir("text-edit-listing-undo-listed-move");
+    std::fs::write(dir.join("p.pdf"), twin_pages_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert_eq!(listed["paragraphs"][1]["text"], "Other paragraph, a single row.", "{listed}");
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"line":3,"text":"Gamma."}));
+    let stale = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":2,"text":"Changed."}));
+    assert!(matches!(&stale, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{stale:?}");
+    ok(&mut a, "page_move", json!({"doc":doc,"pages":[1],"to":2}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let before = page_text(&mut a, doc);
+    assert!(before[0].contains("Gamma."), "{before:?}");
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":2,"text":"Changed."}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert_eq!(page_text(&mut a, doc), before, "no page was rewritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Redoing a move that lays two paragraphs over each other must not give both listed numbers the
+/// same key: after the next undo, paragraph 1 still names the first paragraph (or is refused), and
+/// never silently rewrites its twin.
+#[test]
+fn redo_onto_a_twin_does_not_give_two_numbers_one_key() {
+    let dir = workdir("text-edit-redo-twin-keys");
+    std::fs::write(dir.join("p.pdf"), identical_paragraphs_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"dy":-50.0}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+
+    let _ = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":1,"text":"Changed."}));
+    let after = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let texts: Vec<_> = after["paragraphs"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap().to_string()).collect();
+    assert!(texts.get(1).is_some_and(|t| t == "Total"), "the twin below must not be rewritten: {texts:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undoing an unrelated edit must not revive a number that was already stale: a line edit changed
 /// paragraph 1 without updating the listing, so undoing a later paragraph 2 edit keeps 1 refused.
 #[test]

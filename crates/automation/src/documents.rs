@@ -256,8 +256,9 @@ impl Automation {
     /// Which listed keys still name a paragraph of their page as it is now, per page: capture it
     /// before an undo or redo, so `refresh_listings_after_restore` can tell a number the restored
     /// operation changed from one that was already stale. A listing that does not name the page
-    /// (object and save epoch) now at its position has no live keys, even when that page, a twin
-    /// moved there, happens to hold the same paragraphs.
+    /// (object and save epoch, strictly: a stamp without a page object does not count) now at its
+    /// position has no live keys, even when that page, a twin moved there, happens to hold the
+    /// same paragraphs.
     pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<bool>> {
         let Some(current) = self.session.get(doc) else { return std::collections::HashMap::new() };
         let pages = current.page_objects();
@@ -267,7 +268,7 @@ impl Automation {
             .filter(|((d, _), _)| *d == doc)
             .map(|((_, page), l)| {
                 let page_object = pages.as_ref().and_then(|p| p.get(*page).copied());
-                if !l.names(page_object, save, true) {
+                if !l.names(page_object, save, false) {
                     return (*page, vec![false; l.keys.len()]);
                 }
                 let blocks = current.text_blocks(*page);
