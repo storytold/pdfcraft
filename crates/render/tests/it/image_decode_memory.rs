@@ -214,8 +214,9 @@ fn sixteen_bit_data_of_an_odd_length_is_drawn() {
 /// pixels to the next without skipping or repeating a sample. The image is 16-bit `/DeviceRGB`
 /// (48 bits a pixel, too many for the lookup table, so the lookup does not take it), 100 × 656
 /// pixels, with equal channels, drawn one page pixel to an image pixel with its bottom rows on the
-/// page. Its last row begins with pixel 65,500, so pixels 65,535 and 65,536 are the 36th and 37th
-/// of that row: mid grey, then white, after black.
+/// page. Its last row begins with pixel 65,500, so pixels 65,535, 65,536 and 65,537 are the 36th,
+/// 37th and 38th of that row: mid grey, white, then magenta, after black. The magenta one shows a
+/// sample lost or repeated at the start of the second band, where all the others are white.
 #[test]
 fn the_samples_run_on_across_a_band_boundary() {
     const WIDTH: usize = 100;
@@ -227,12 +228,13 @@ fn the_samples_run_on_across_a_band_boundary() {
         data[65_535 * PIXEL_BYTES + channel * 2] = 0x80;
     }
     data[65_536 * PIXEL_BYTES..].fill(0xFF); // pixel 65,536 on: 0xFFFF
+    data[65_537 * PIXEL_BYTES + 2..][..2].fill(0); // pixel 65,537: no green
     let image = image(WIDTH as u32, 656, "/BitsPerComponent 16 /ColorSpace /DeviceRGB", &data);
     let page = render(pdf_placed(image, &[], "q 100 0 0 656 0 0 cm /Im Do Q"));
     let at = |x| pixel(&page, x, 199);
     assert_eq!(at(34), BLACK);
     assert!(at(35).iter().all(|c| (120..=135).contains(c)), "{:?}", at(35));
-    assert_eq!(at(36), WHITE);
+    assert_eq!([at(36), at(37), at(38)], [WHITE, [255, 0, 255], WHITE]);
     assert_eq!(at(99), WHITE);
 }
 
