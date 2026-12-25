@@ -58,32 +58,50 @@ impl MiddleButtonAction {
 pub(crate) struct ZoomViewAnchor {
     offset: (f64, f64),
     zoom: f64,
-    /// `(page_index, fx, fy)` in that page's screen rect when a page covered the viewport centre.
-    page_center: Option<(usize, f64, f64)>,
+    /// `(page_index, fx, fy, gap_dx, gap_dy)`: normalized position clamped to a placed page's
+    /// screen rect plus the unscaled pixel offset from that point to the viewport centre (zero
+    /// when the centre is inside the page, non-zero in a page gap or pasteboard margin).
+    page_center: Option<(usize, f64, f64, f64, f64)>,
 }
 
 impl ZoomViewAnchor {
     pub(crate) fn capture(rect: Rect, view: &PageViewState, placed: &[PlacedPage]) -> Self {
+        Self::capture_pages(rect, view, placed.iter().map(|p| (p.page, p.rect)))
+    }
+
+    fn capture_pages(rect: Rect, view: &PageViewState, pages: impl IntoIterator<Item = (usize, Rect)>) -> Self {
         let center = rect.center();
-        let page_center = placed.iter().find(|p| p.rect.contains(center) && p.rect.width() > 0.0 && p.rect.height() > 0.0).map(|p| {
-            let fx = f64::from((center.x - p.rect.left()) / p.rect.width());
-            let fy = f64::from((center.y - p.rect.top()) / p.rect.height());
-            (p.page, fx, fy)
-        });
+        let page_center = pages
+            .into_iter()
+            .filter(|(_, r)| r.width() > 0.0 && r.height() > 0.0)
+            .min_by(|(_, a), (_, b)| a.distance_sq_to_pos(center).total_cmp(&b.distance_sq_to_pos(center)))
+            .map(|(page, r)| {
+                let clamped_x = center.x.clamp(r.left(), r.right());
+                let clamped_y = center.y.clamp(r.top(), r.bottom());
+                let fx = f64::from((clamped_x - r.left()) / r.width());
+                let fy = f64::from((clamped_y - r.top()) / r.height());
+                let gap_dx = f64::from(center.x - clamped_x);
+                let gap_dy = f64::from(center.y - clamped_y);
+                (page, fx, fy, gap_dx, gap_dy)
+            });
         Self { offset: view.offset, zoom: view.zoom, page_center }
     }
 
     pub(crate) fn restore(self, rect: Rect, view: &mut PageViewState, placed: &[PlacedPage]) {
+        self.restore_pages(rect, view, placed.iter().map(|p| (p.page, p.rect)));
+    }
+
+    fn restore_pages(self, rect: Rect, view: &mut PageViewState, pages: impl IntoIterator<Item = (usize, Rect)>) {
         if (view.zoom - self.zoom).abs() <= 1e-9 {
             view.offset = self.offset;
             return;
         }
         let center = rect.center();
-        if let Some((page, fx, fy)) = self.page_center
-            && let Some(p) = placed.iter().find(|p| p.page == page && p.rect.width() > 0.0 && p.rect.height() > 0.0)
+        if let Some((page, fx, fy, gap_dx, gap_dy)) = self.page_center
+            && let Some((_, r)) = pages.into_iter().find(|(p, r)| *p == page && r.width() > 0.0 && r.height() > 0.0)
         {
-            let target_x = f64::from(p.rect.left()) + fx * f64::from(p.rect.width());
-            let target_y = f64::from(p.rect.top()) + fy * f64::from(p.rect.height());
+            let target_x = f64::from(r.left()) + fx * f64::from(r.width()) + gap_dx;
+            let target_y = f64::from(r.top()) + fy * f64::from(r.height()) + gap_dy;
             view.offset = (view.offset.0 + (target_x - f64::from(center.x)), view.offset.1 + (target_y - f64::from(center.y)));
         }
     }
@@ -101,7 +119,6 @@ struct ActiveDrag {
     start_zoom: f64,
     start_fit: Fit,
     start_offset: (f64, f64),
-    started_frame: u64,
     dragged: bool,
 }
 
@@ -119,7 +136,6 @@ impl MiddleZoomDrag {
     /// Intercept middle-button pointer events inside `rect` when `MiddleButtonAction::Zoom` is
     /// active so the underlying `PageView` does not pan or auto-scroll during the drag.
     pub(crate) fn handle_input(&mut self, ctx: &Context, rect: Rect, unobstructed: bool, invert: bool, view: &mut PageViewState) {
-        let frame_nr = ctx.cumulative_frame_nr();
         let mut released = false;
         let mut cancelled = false;
         let mut latest_pos: Option<Pos2> = None;
@@ -137,14 +153,7 @@ impl MiddleZoomDrag {
                 Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, .. } => {
                     if self.active.is_none() && rect.contains(*pos) {
                         let start_zoom = if view.zoom.is_finite() { view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()) } else { 1.0 };
-                        self.active = Some(ActiveDrag {
-                            anchor: *pos,
-                            start_zoom,
-                            start_fit: view.fit,
-                            start_offset: view.offset,
-                            started_frame: frame_nr,
-                            dragged: false,
-                        });
+                        self.active = Some(ActiveDrag { anchor: *pos, start_zoom, start_fit: view.fit, start_offset: view.offset, dragged: false });
                         started_this_pass = true;
                         released = false;
                         cancelled = false;
@@ -184,8 +193,8 @@ impl MiddleZoomDrag {
 
         if !cancelled
             && !released
-            && let Some(drag) = self.active
-            && crate::canvas::escape_frame(ctx).is_some_and(|at| at > drag.started_frame && frame_nr.saturating_sub(at) <= 2)
+            && self.active.is_some()
+            && craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take_exact(&craft::behavior::Intent::Cancel))
         {
             cancelled = true;
         }
@@ -282,5 +291,34 @@ mod tests {
         assert_eq!(compute_zoom(1.0, 0.0, 50_000.0, false), *ZOOM_RANGE.start());
         assert_eq!(compute_zoom(f64::NAN, 0.0, 0.0, false), 1.0);
         assert_eq!(compute_zoom(1.5, 0.0, f32::NAN, false), 1.5);
+    }
+
+    #[test]
+    fn zoom_view_anchor_restores_centre_from_page_gap() {
+        let viewport = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
+        // Viewport centre (200, 200) sits in the 20px gap between page 0 (y: 0..190) and page 1 (y: 210..400).
+        let before_placed = [
+            (0, Rect::from_min_max(egui::pos2(50.0, 0.0), egui::pos2(350.0, 190.0))),
+            (1, Rect::from_min_max(egui::pos2(50.0, 210.0), egui::pos2(350.0, 400.0))),
+        ];
+        let mut view = PageViewState::default();
+        view.zoom = 1.0;
+        view.offset = (100.0, 300.0);
+
+        let anchor = ZoomViewAnchor::capture_pages(viewport, &view, before_placed);
+
+        // Simulate a 2x zoom plus an unwanted diagonal middle-button pan of (+40, -25).
+        view.zoom = 2.0;
+        view.offset = (140.0, 275.0);
+        let after_placed = [
+            (0, Rect::from_min_max(egui::pos2(-140.0, -165.0), egui::pos2(460.0, 215.0))),
+            (1, Rect::from_min_max(egui::pos2(-140.0, 235.0), egui::pos2(460.0, 615.0))),
+        ];
+
+        anchor.restore_pages(viewport, &mut view, after_placed);
+        // The gap anchor was 10px below page 0's bottom edge (215 + 10 = 225 vs centre 200 => dy = +25)
+        // and horizontally halfway along page 0 (160 vs centre 200 => dx = -40), cancelling the (+40, -25) pan.
+        assert!((view.offset.0 - 100.0).abs() < 1e-6, "horizontal gap pan not undone: {:?}", view.offset);
+        assert!((view.offset.1 - 300.0).abs() < 1e-6, "vertical gap pan not undone: {:?}", view.offset);
     }
 }

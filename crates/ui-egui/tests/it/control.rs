@@ -2350,11 +2350,12 @@ fn middle_button_drag_zooms_when_configured() {
     let start_offset = h.state().views[0].view.offset;
     let center = h.state().views[0].viewport_rect().center();
 
-    // Measure what a pure zoom round-trip (no middle button) produces so we distinguish
+    // Measure what a pure zoom and round-trip (no middle button) produce so we distinguish
     // PageView's own zoom re-centering from any unwanted middle-button panning.
     let zoomed_target = start_zoom * (100.0_f64 / 150.0).exp2();
     h.state_mut().views[0].view.zoom = zoomed_target;
     h.run_steps(2);
+    let pure_zoom_in_offset = h.state().views[0].view.offset;
     h.state_mut().views[0].view.zoom = start_zoom;
     h.run_steps(2);
     let pure_zoom_offset = h.state().views[0].view.offset;
@@ -2379,6 +2380,12 @@ fn middle_button_drag_zooms_when_configured() {
     let zoomed_in = h.state().views[0].zoom();
     assert!(zoomed_in > start_zoom, "dragging middle button up should zoom in: {start_zoom} -> {zoomed_in}");
     assert!(!h.state().views[0].auto_scrolling(), "zoom drag must not trigger auto-scroll");
+    assert!(
+        (h.state().views[0].view.offset.0 - pure_zoom_in_offset.0).abs() < 1.0
+            && (h.state().views[0].view.offset.1 - pure_zoom_in_offset.1).abs() < 1.0,
+        "diagonal zoom drag must keep view centre while zoomed: got {:?}, expected {pure_zoom_in_offset:?}",
+        h.state().views[0].view.offset
+    );
 
     // Drag back to the anchor Y (keeping X shifted): zoom returns to start_zoom and offset matches pure zoom.
     let back_to_anchor_y = egui::pos2(center.x + 80.0, center.y);
