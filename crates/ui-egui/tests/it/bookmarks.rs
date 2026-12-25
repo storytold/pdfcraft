@@ -124,6 +124,44 @@ fn number_pages_dialog_labels_the_selected_pages() {
 }
 
 #[test]
+fn reopening_restores_bookmark_expansion_without_editing_the_file() {
+    use pdfcraft_engine::Edit;
+    let mut h = harness();
+    for (parent, index, title) in [(vec![], 0, "One"), (vec![], 1, "Two"), (vec![0], 0, "First child"), (vec![1], 0, "Second child")] {
+        let ctx = h.ctx.clone();
+        h.state_mut().apply_edit(&ctx, Edit::AddBookmark { parent, index, title: title.into(), page: 0, left: None, top: None });
+    }
+    let id = h.state().views[0].id;
+    let bytes = h.state().session.save_full_bytes(id).unwrap();
+    let path = std::env::temp_dir().join("pdfcraft-last-outline.pdf").to_string_lossy().into_owned();
+    let reopen = |h: &mut Harness<'static, PdfCraftApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().close_tab(0);
+        h.state_mut().open_bytes(&ctx, "outline.pdf", Some(path.clone()), bytes.as_ref().clone()).unwrap();
+        h.set_option("panel", "bookmarks").unwrap();
+        h.run_steps(4);
+    };
+    reopen(&mut h);
+    let first = h.state().session.get(h.state().views[0].id).unwrap().info.outline[0].open;
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
+    h.run_steps(2);
+    h.get_by_label(if first { "Collapse all bookmarks" } else { "Expand all bookmarks" }).click();
+    h.run_steps(3);
+    assert_eq!(h.query_by_label("First child").is_some(), !first);
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
+    let saved = h.state().settings_snapshot();
+    reopen(&mut h);
+    assert_eq!(h.query_by_label("First child").is_some(), !first);
+    h.state_mut().apply_settings(&saved);
+    reopen(&mut h);
+    assert_eq!(h.query_by_label("First child").is_some(), !first);
+    assert_eq!(h.query_by_label("Second child").is_some(), !first);
+    h.state_mut().restore_last_view = false;
+    reopen(&mut h);
+    assert_eq!(h.query_by_label("First child").is_some(), first);
+}
+
+#[test]
 fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
     use pdfcraft_engine::Edit;
     let mut h = harness();

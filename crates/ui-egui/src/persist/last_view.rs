@@ -1,5 +1,5 @@
 //! Restore last view settings when reopening documents (Acrobat's Preferences ▸ Documents
-//! option; #1767): the page, zoom and page display (with the two-page cover setting) a file was
+//! option; #1767): the page, zoom, bookmark expansion and page display (with the two-page cover setting) a file was
 //! last shown with, remembered by its path when its tab is closed or settings are saved, and
 //! applied when the file is opened again. Desktop only: a document without a file has nothing to be found by.
 
@@ -7,9 +7,54 @@ use serde::Serialize;
 
 use crate::PdfCraftApp;
 use crate::canvas::{self, ViewDefaults};
+use crate::panels::bookmarks;
 
 /// How many files' views are remembered (the most recently closed or saved first).
 const MAX_REMEMBERED: usize = 100;
+/// Bound the settings for a large outline independently of the number of files remembered.
+const MAX_GROUPS: usize = 512;
+const MAX_PATH_DEPTH: usize = 64;
+
+/// Keep only changes from the PDF's own open flags. The paths carry no bookmark text.
+fn bookmark_overrides(view: &crate::DocView, outline: &[pdfcraft_render::OutlineItem]) -> Vec<(Vec<usize>, bool)> {
+    fn walk(view: &crate::DocView, items: &[pdfcraft_render::OutlineItem], path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, bool)>) {
+        if path.len() >= MAX_PATH_DEPTH {
+            return;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if out.len() >= MAX_GROUPS {
+                break;
+            }
+            if item.children.is_empty() {
+                continue;
+            }
+            path.push(index);
+            let open = view.bookmarks_open.is_open(path);
+            if open != item.open {
+                out.push((path.clone(), open));
+            }
+            walk(view, &item.children, path, out);
+            path.pop();
+        }
+    }
+    let mut overrides = Vec::new();
+    walk(view, outline, &mut Vec::new(), &mut overrides);
+    overrides
+}
+
+fn read_bookmark_overrides(value: &serde_json::Value) -> Vec<(Vec<usize>, bool)> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_GROUPS)
+        .filter_map(|entry| {
+            let path = entry[0].as_array().filter(|p| !p.is_empty() && p.len() <= MAX_PATH_DEPTH)?;
+            let path = path.iter().map(|n| usize::try_from(n.as_u64()?).ok()).collect::<Option<Vec<_>>>()?;
+            Some((path, entry[1].as_bool()?))
+        })
+        .collect()
+}
 
 /// How a file was last shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -25,6 +70,9 @@ pub struct LastView {
     pub display: String,
     /// Whether two-page view showed a cover page (the first page on its own).
     pub cover: bool,
+    /// Group paths and their open states, only where the reader changed the file's defaults.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_groups: Vec<(Vec<usize>, bool)>,
 }
 
 /// As `last_session` keys files (and the web has no paths to remember).
@@ -53,7 +101,8 @@ impl PdfCraftApp {
     /// screen, the display it will go back to, at the page reached.
     fn view_to_remember(&self, index: usize) -> Option<LastView> {
         let view = self.views.get(index)?;
-        let path = self.session.get(view.id)?.path.as_deref()?;
+        let doc = self.session.get(view.id)?;
+        let path = doc.path.as_deref()?;
         // PLAN: assumed `DocView::current() -> usize` and `SavedDisplay { display: PageDisplay, zoom: f64, .. }` (pdf-canvas-w8, pdf-canvas-w10); the remaining errors come from those sets not having landed.
         let shown = view.normal_display();
         Some(LastView {
@@ -62,6 +111,7 @@ impl PdfCraftApp {
             zoom: zoom_text(shown.fit, shown.zoom),
             display: canvas::display_token(shown.display, shown.continuous).to_string(),
             cover: shown.cover,
+            bookmark_groups: bookmark_overrides(view, &doc.info.outline),
         })
     }
 
@@ -100,7 +150,8 @@ impl PdfCraftApp {
                 let display = e["display"].as_str().filter(|d| canvas::parse_display_token(d).is_some())?.to_string();
                 let page = usize::try_from(e["page"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let cover = e["cover"].as_bool().unwrap_or(false);
-                Some(LastView { path, page, zoom, display, cover })
+                let bookmark_groups = read_bookmark_overrides(&e["bookmark_groups"]);
+                Some(LastView { path, page, zoom, display, cover, bookmark_groups })
             })
             .collect();
     }
@@ -118,6 +169,11 @@ impl PdfCraftApp {
         let pages = doc.info.pages.len();
         let Some(last) = self.last_views.iter().find(|l| l.path == path).cloned() else { return };
         let Some(view) = self.views.get_mut(index) else { return };
+        for (path, open) in &last.bookmark_groups {
+            if bookmarks::item_at(&doc.info.outline, path).is_some_and(|item| !item.children.is_empty()) {
+                view.bookmarks_open.set(path, *open);
+            }
+        }
         if !self.always_default_view {
             if let Some((display, continuous)) = canvas::parse_display_token(&last.display) {
                 view.view.display = display;

@@ -137,7 +137,7 @@ fn title_style(item: &OutlineItem, depth: usize) -> (bool, bool, Option<DataColo
     (item.bold || depth == 0, item.italic, color)
 }
 
-fn item_at<'a>(outline: &'a [OutlineItem], path: &[usize]) -> Option<&'a OutlineItem> {
+pub(crate) fn item_at<'a>(outline: &'a [OutlineItem], path: &[usize]) -> Option<&'a OutlineItem> {
     let (&first, rest) = path.split_first()?;
     let mut item = outline.get(first)?;
     for &i in rest {
