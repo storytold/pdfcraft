@@ -286,3 +286,34 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
     }
     out
 }
+
+/// Time() reads the current instant on both hosts. Unlike Date(), the origin
+/// of the FormCalc time scale is midnight GMT, independent of the local zone.
+pub(super) fn current_time() -> Option<i64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let millis = chrono::Utc::now().timestamp_millis();
+    #[cfg(target_arch = "wasm32")]
+    let millis = {
+        let now = js_sys::Date::now();
+        if !now.is_finite() {
+            return None;
+        }
+        now as i64
+    };
+    clock_value(millis)
+}
+
+/// One-based milliseconds since midnight (XFA 3.3, chapter 25).
+fn clock_value(millis: i64) -> Option<i64> {
+    let time = chrono::DateTime::from_timestamp_millis(millis)?.time();
+    Some(time.signed_duration_since(chrono::NaiveTime::MIN).num_milliseconds() + 1)
+}
+
+#[test]
+fn clock_wraps_to_one_at_gmt_midnight() {
+    let midnight = chrono::NaiveDate::from_ymd_opt(2024, 3, 1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis();
+    assert_eq!(clock_value(midnight), Some(1));
+    assert_eq!(clock_value(midnight - 1), Some(86_400_000));
+    assert_eq!(clock_value(midnight + 123), Some(124));
+    assert_eq!(clock_value(-1), clock_value(midnight - 1));
+}

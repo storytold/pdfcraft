@@ -400,15 +400,7 @@ impl Interp<'_> {
                 current_local_day().map(|day| Val::Num(day as f64)).ok_or_else(|| "Date(): the current local day is unavailable".to_string())?
             }
             "time" => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-                    Val::Num(ms.rem_euclid(86_400_000) as f64)
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    Val::Num(0.0)
-                }
+                super::dates::current_time().map(|ms| Val::Num(ms as f64)).ok_or_else(|| "Time(): the current time is unavailable".to_string())?
             }
             "date2num" | "isodate2num" => {
                 let s = string(0).unwrap_or_default();
