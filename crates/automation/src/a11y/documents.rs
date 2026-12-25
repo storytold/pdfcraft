@@ -51,8 +51,9 @@ impl Automation {
     pub(crate) fn pdfa_verify(&self, a: &Args) -> Result<Value> {
         let level = self.pdfa_verify_level(a)?;
         let doc = self.doc(a)?;
+        // A document that could not be read was not checked: an error, never `compliant`.
         let issues: Vec<Value> = doc
-            .pdfa_verify(level)
+            .pdfa_verify(level)?
             .iter()
             .map(|i| json!({ "clause": i.clause, "message": i.message, "page": i.page.map(|p| p + 1), "fixable": i.fixable }))
             .collect();
@@ -66,7 +67,8 @@ impl Automation {
     }
 
     pub(crate) fn print_readiness(&self, a: &Args) -> Result<Value> {
-        let report = self.doc(a)?.print_readiness();
+        // A document that could not be read was not checked: an error, never a clean report.
+        let report = self.doc(a)?.print_readiness()?;
         let findings: Vec<Value> =
             report.findings.iter().map(|f| json!({ "id": f.id, "severity": f.severity, "message": f.message, "page": f.page })).collect();
         let pages: Vec<Value> = report
@@ -112,14 +114,47 @@ impl Automation {
             "fonts_not_embedded": report.fonts_not_embedded,
             "pdfa_issues": pdfa,
             "resolution_unknown": report.resolution_unknown,
+            "overprint": {
+                "asks": report.overprint.asks(),
+                "proven": report.overprint.proven(),
+                "page": report.overprint.page,
+                "object": report.overprint.object,
+                "unwalked": report.overprint.unwalked,
+            },
         }))
+    }
+
+    pub(crate) fn print_inks(&self, a: &Args) -> Result<Value> {
+        let Some(list) = self.doc(a)?.inks() else {
+            return Err(ToolError::Failed("the document has no object graph to read inks from".into()));
+        };
+        let inks: Vec<Value> = list
+            .inks
+            .iter()
+            .map(|i| json!({ "name": i.name, "process": i.process, "alternates": i.alternates, "pages": i.pages.iter().map(|p| p + 1).collect::<Vec<_>>() }))
+            .collect();
+        Ok(json!({ "inks": inks, "dropped": list.dropped, "complete": list.complete }))
     }
 
     pub(crate) fn pdfa_convert(&mut self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let id = self.doc(a)?.id;
-        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::ConvertPdfA { level })?;
-        Ok(with_warnings(self.pdfa_verify(a)?, warnings))
+        let mut warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::ConvertPdfA { level })?;
+        let out = self.pdfa_verify(a)?;
+        // Problems conversion can't fix keep the file from gaining a new identification as PDF/A
+        // (#6845). One that already declared a PDF/A level keeps that identification, so the
+        // warning names what it kept rather than saying the file isn't identified.
+        if out["compliant"] == false {
+            warnings.push(if let Some(kept) = out["declared"]["pdfa"].as_str() {
+                format!("kept its earlier {kept} identification: the file still has problems conversion can't fix")
+            } else {
+                format!(
+                    "not identified as {}: the file still has problems conversion can't fix, so conversion added no PDF/A identification",
+                    level.label()
+                )
+            });
+        }
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn action_list(&self) -> Result<Value> {
@@ -237,18 +272,17 @@ impl Automation {
             .take(limit)
             .map(|ch| json!({ "kind": ch.kind.label().to_lowercase(), "old": side(&ch.old), "new": side(&ch.new) }))
             .collect();
-        let visual: Vec<Value> = if a.opt_bool("visual")?.unwrap_or(false) {
-            self.session
-                .compare_visual_on_pages(old, new, 72.0, &pages)
-                .map_err(failed)?
-                .iter()
-                .map(|(p, r)| json!({ "page": p + 1, "rect": r2(r) }))
-                .collect()
+        let shown = if a.opt_bool("visual")?.unwrap_or(false) {
+            self.session.compare_visual_pages(old, new, 72.0, &pages).map_err(failed)?
         } else {
             Vec::new()
         };
+        let visual: Vec<Value> = shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "rect": r2(r) }))).collect();
+        let similarity: Vec<Value> =
+            shown.iter().map(|p| json!({ "page": p.page + 1, "ssim": p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0) })).collect();
         Ok(json!({
             "visual": visual,
+            "similarity": similarity,
             "identical": c.identical(),
             "replaced": c.count(Kind::Replaced),
             "inserted": c.count(Kind::Inserted),
@@ -257,6 +291,57 @@ impl Automation {
             "new_words": c.new_words,
             "changes": list,
         }))
+    }
+
+    /// Compare ▸ Overlay: page `other_page` of the older document drawn over page `page` of the
+    /// newer, the old red and the new teal (or the colours given), so what both draw is black.
+    pub(crate) fn doc_compare_overlay(&self, a: &Args) -> Result<Vec<crate::Content>> {
+        use pdfcraft_engine::overlay::{OverlayStyle, PageOverlay, Placement};
+        let (old, new) = self.compare_ids(a)?;
+        let pages = |id| self.session.get(id).map_or(0, |d| d.info.pages.len());
+        let page_arg = |key: &str, default: i64, n: usize| -> Result<usize> {
+            let p = a.opt_int(key)?.unwrap_or(default);
+            usize::try_from(p)
+                .ok()
+                .filter(|p| (1..=n).contains(p))
+                .map(|p| p - 1)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("{key} {p} is out of range: the document has {n} pages")))
+        };
+        let new_page = page_arg("page", 1, pages(new))?;
+        let old_page = page_arg("other_page", new_page as i64 + 1, pages(old))?;
+        let dpi = a.opt_num("dpi")?.unwrap_or(96.0);
+        if !(18.0..=300.0).contains(&dpi) {
+            return Err(ToolError::InvalidArgs("dpi must be between 18 and 300".into()));
+        }
+        let colour = |key: &str, default: [u8; 3]| -> Result<[u8; 3]> {
+            let Some(v) = a.get(key) else { return Ok(default) };
+            let parts: Option<Vec<u8>> = v.as_array().map(|c| c.iter().filter_map(|x| x.as_u64().and_then(|x| u8::try_from(x).ok())).collect());
+            match parts.as_deref() {
+                Some(&[r, g, b]) if v.as_array().is_some_and(|c| c.len() == 3) => Ok([r, g, b]),
+                _ => Err(ToolError::InvalidArgs(format!("{key} must be [red, green, blue], each 0 to 255"))),
+            }
+        };
+        let defaults = OverlayStyle::default();
+        let solid_lines = a.opt_bool("solid_lines")?.unwrap_or(true);
+        let style = OverlayStyle { old: colour("old_colour", defaults.old)?, new: colour("new_colour", defaults.new)?, solid_lines, ..defaults };
+        let page = PageOverlay { old_page, new_page, dpi: dpi as f32, placement: Placement::default(), style };
+        let image = self.session.overlay_page(old, new, page).map_err(failed)?;
+        let data = crate::pages::encode_png(image.width, image.height, &image.rgba)?;
+        // What couldn't be drawn, then what the renderer met drawing each revision's page.
+        let mut warnings = image.errors.clone();
+        warnings.extend(image.warnings.iter().map(|w| {
+            let file = if w.old { "old file" } else { "new file" };
+            format!("{file}, page {}: {}", w.page.saturating_add(1), crate::pages::render_warning_text(w.warning))
+        }));
+        Ok(vec![
+            crate::Content::Png { data, width: image.width, height: image.height },
+            crate::Content::Json(json!({
+                "page": new_page + 1,
+                "other_page": old_page + 1,
+                "new_page_at": image.request.origin.map(|v| 0.0 - v),
+                "warnings": warnings,
+            })),
+        ])
     }
 
     pub(crate) fn doc_compare_report(&self, a: &Args) -> Result<Value> {

@@ -126,18 +126,102 @@ fn convert_fixes_all_but_fonts() {
     let r = convert(&mut doc, Level::A2b).unwrap();
     assert!(r.fixed.iter().any(|f| f.contains("output intent")), "{:?}", r.fixed);
     let left: Vec<&str> = r.remaining.iter().map(|i| i.message.as_str()).collect();
-    assert_eq!(left, ["The font Helvetica isn't embedded"], "{:#?}", r.remaining);
+    // The report lists the problems of the document as left, which has no XMP either.
+    assert_eq!(left, ["The document has no XMP metadata", "The font Helvetica isn't embedded"], "{:#?}", r.remaining);
     let d = declared(&doc);
-    assert_eq!(d.pdfa, Some((2, "B".into())));
+    // The font still isn't embedded, so the file isn't identified as PDF/A (#6845).
+    assert_eq!(d.pdfa, None);
+    assert!(!r.fixed.iter().any(|f| f.starts_with("Identified")), "{:?}", r.fixed);
     assert_eq!(d.output_intents, ["sRGB IEC61966-2.1"]);
-    // The metadata carries the document information.
+    // The other fixes survive a save; the font and the missing metadata remain.
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let left = messages(&verify(&back, Level::A2b)).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(left, ["The document has no XMP metadata", "The font Helvetica isn't embedded"]);
+}
+
+/// One page drawing with three Times faces, which `fonts` describes from object 5 on.
+fn times_page(fonts: &[&str], catalog_extra: &str) -> Document {
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R {catalog_extra} >>");
+    let content = "BT /F1 12 Tf 10 10 Td (a) Tj /F2 12 Tf (b) Tj /F3 12 Tf (c) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let mut objs = vec![
+        catalog.as_str(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>",
+        stream.as_str(),
+    ];
+    objs.extend_from_slice(fonts);
+    build(&objs, "/Info << /Title (Report) /CreationDate (D:20240105093000Z) >>")
+}
+
+const UNEMBEDDED_TIMES: [&str; 3] = [
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>",
+];
+
+/// Issue #6845: a conversion that leaves fonts unembedded doesn't identify the file as PDF/A, so
+/// saving it writes no `pdfaid` claim the file doesn't meet.
+#[test]
+fn convert_writes_no_pdfa_claim_while_fonts_are_not_embedded() {
+    let mut doc = times_page(&UNEMBEDDED_TIMES, "");
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    // Three unembedded fonts, and no XMP: the file as left is not identified.
+    let fonts: Vec<_> = r.remaining.iter().filter(|i| i.clause == "6.2.11.4").collect();
+    assert_eq!(fonts.len(), 3, "{:#?}", r.remaining);
+    assert!(fonts.iter().all(|i| !i.fixable), "{:#?}", r.remaining);
+    assert!(r.remaining.iter().any(|i| i.clause == "6.6.2.1"), "{:#?}", r.remaining);
+    assert_eq!(r.remaining.len(), 4, "{:#?}", r.remaining);
+    assert_eq!(declared(&doc).pdfa, None);
+    assert!(!r.fixed.iter().any(|f| f.starts_with("Identified")), "{:?}", r.fixed);
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"pdfaid:"), "the saved file declares PDF/A");
+    let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
+    assert_eq!(declared(&back).pdfa, None);
+    assert!(verify(&back, Level::A2b).iter().any(|i| i.clause == "6.6.2.1"));
+}
+
+/// Issue #6845: when problems remain, the catalog keeps the metadata it had (here without a
+/// claim), and a second conversion doesn't leave one either.
+#[test]
+fn convert_keeps_the_earlier_metadata_when_problems_remain() {
+    let packet = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/></x:xmpmeta>";
+    let metadata_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+    let mut fonts = UNEMBEDDED_TIMES.to_vec();
+    fonts.push(&metadata_obj);
+    let mut doc = times_page(&fonts, "/Metadata 8 0 R");
+    for _ in 0..2 {
+        convert(&mut doc, Level::A2b).unwrap();
+        let root = doc.root().unwrap();
+        assert_eq!(doc.get(root).as_dict().and_then(|c| c.get(b"Metadata")).cloned(), Some(Object::Ref(ObjRef::new(8, 0))));
+        assert_eq!(declared(&doc).pdfa, None);
+    }
+}
+
+/// Issue #6845, the control: with its fonts embedded the same page converts and is identified as
+/// PDF/A, its metadata carrying the document information, through a save.
+#[test]
+fn convert_identifies_a_file_whose_fonts_are_embedded() {
+    let fonts = [
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Serif /FontDescriptor 8 0 R >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Serif /FontDescriptor 8 0 R >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Serif /FontDescriptor 8 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Serif /FontFile2 9 0 R >>",
+        "<< /Length1 3 /Length 3 >>\nstream\nttf\nendstream",
+    ];
+    let mut doc = times_page(&fonts, "");
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    assert!(r.fixed.iter().any(|f| f == "Identified the file as PDF/A-2b in its XMP metadata"), "{:?}", r.fixed);
+    assert_eq!(declared(&doc).pdfa, Some((2, "B".into())));
     let x = metadata(&doc).unwrap();
     assert_eq!(xmp::value(&x, "dc:title").as_deref(), Some("Report"));
     assert_eq!(xmp::value(&x, "xmp:CreateDate").as_deref(), Some("2024-01-05T09:30:00Z"));
-    // It survives a save.
     let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
     let back = Document::open(std::sync::Arc::new(bytes)).unwrap();
-    assert_eq!(verify(&back, Level::A2b).len(), 1);
+    assert_eq!(declared(&back).pdfa, Some((2, "B".into())));
+    assert!(verify(&back, Level::A2b).is_empty());
 }
 
 #[test]
@@ -282,7 +366,8 @@ fn convert_does_not_give_cmyk_documents_an_srgb_output_intent() {
     let left = messages(&r.remaining);
     assert!(left.contains(&"Device colour is used, but there is no PDF/A output intent"), "{left:#?}");
     assert!(left.contains(&"DeviceCMYK is used: it needs a CMYK output intent (not added automatically)"), "{left:#?}");
-    assert!(r.remaining.iter().all(|i| !i.fixable));
+    // The only fixable problem is the identification the failed conversion didn't write.
+    assert!(r.remaining.iter().all(|i| !i.fixable || i.clause == "6.6.2.1"), "{:#?}", r.remaining);
 }
 
 /// Issue #667: verify checks the output intent's colour space against the device colour the
@@ -494,7 +579,7 @@ fn standards_identification_uses_namespace_not_prefix() {
         let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
         build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "")
     }
-    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="b" u:part="1"/></rdf:RDF>"#;
+    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="B" u:part="1"/></rdf:RDF>"#;
     let element = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description><part xmlns="http://www.aiim.org/pdfa/ns/id/">2</part><x:conformance xmlns:x="http://www.aiim.org/pdfa/ns/id/" >B</x:conformance></rdf:Description></rdf:RDF>"#;
     for xml in [attribute, element] {
         let doc = with_xmp(xml);
@@ -508,6 +593,35 @@ fn standards_identification_uses_namespace_not_prefix() {
     assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.6.4"));
     let nested = format!("{}{}", "<n>".repeat(1100), "</n>".repeat(1100));
     assert_eq!(declared(&with_xmp(&nested)).pdfa, None);
+}
+
+#[test]
+fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
+    fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
+        let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
+        let xmp = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>{part}</pdfaid:part>{conformance}</rdf:Description></rdf:RDF>"#
+        );
+        let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
+        !verify(&doc, level).iter().any(|i| i.clause == "6.6.4")
+    }
+    // ISO 19005-2/-3 §6.6.4: the conformance is A, B or U, and a level A or U file meets level B.
+    for (part, level) in [("2", Level::A2b), ("3", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(identifies(part, Some(conformance), level), "part {part}, conformance {conformance}");
+        }
+        // The value is a capital letter: lower case does not identify the file.
+        for conformance in [None, Some(""), Some("a"), Some("b"), Some("u"), Some("C"), Some("E"), Some("F"), Some("AU")] {
+            assert!(!identifies(part, conformance, level), "part {part}, conformance {conformance:?}");
+        }
+    }
+    // The part must still be the one checked.
+    for (part, level) in [("3", Level::A2b), ("2", Level::A3b), ("1", Level::A2b), ("4", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(!identifies(part, Some(conformance), level), "part {part} at {level:?}, conformance {conformance}");
+        }
+    }
 }
 
 #[test]
@@ -2503,7 +2617,8 @@ fn extended_graphics_states_are_checked() {
             ],
             "",
         );
-        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.5");
+        // 6.2.6 is the rendering intent's.
+        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| matches!(i.clause, "6.2.5" | "6.2.6"));
         issues.inspect(|i| assert!(!i.fixable, "{}", i.message)).map(|i| i.message).collect()
     };
     let tr = "A graphics state has a transfer function (TR)";
@@ -3325,4 +3440,180 @@ fn embedded_file_filters_are_copied_only_when_they_are_names() {
     assert_eq!(direct.dict.get(b"Filter"), Some(&Object::Array(vec![Object::name("FlateDecode"), Object::name("FlateDecode")])));
     // More filters than a decoder takes: left for the decoder to reject.
     assert!(matches!(part4::with_direct_filters(&doc, &stream(7)), std::borrow::Cow::Borrowed(_)));
+}
+
+/// 6.1.13 and ISO 32000-1 Table C.1: graphics states are nested at most 28 deep with `q` and `Q`.
+/// A page's `/Contents` streams count as one stream; each form counts from zero.
+#[test]
+fn graphics_state_nesting_is_limited_clause_6_1_13() {
+    let limits =
+        |doc: &Document| -> Vec<String> { verify(doc, Level::A2b).into_iter().filter(|i| i.clause == "6.1.13").map(|i| i.message).collect() };
+    let stream = |content: &str| format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let form =
+        |content: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let page = |parts: &[String], xobject: Option<String>| {
+        let mut objects =
+            vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned()];
+        let first = 4 + usize::from(xobject.is_some());
+        let refs: Vec<String> = (0..parts.len()).map(|i| format!("{} 0 R", first + i)).collect();
+        let resources = if xobject.is_some() { "/Resources << /XObject << /X 4 0 R >> >>" } else { "" };
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /Contents [{}] {resources} >>", refs.join(" ")));
+        objects.extend(xobject);
+        objects.extend(parts.iter().map(|p| stream(p)));
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        build(&refs, "")
+    };
+    let deep = |n: usize| format!("{}{}", "q ".repeat(n), "Q ".repeat(n));
+    let message = ["Content nests graphics states (q) more than 28 deep"];
+    assert!(limits(&page(&[deep(28)], None)).is_empty());
+    assert_eq!(limits(&page(&[deep(29)], None)), message);
+    // Closed states don't count, nor does a Q with none open, nor a q inside a string.
+    assert!(limits(&page(&[format!("Q Q {} {} BT (q q q q) Tj ET", deep(28), deep(28))], None)).is_empty());
+    // The parts of a page's contents are one stream: 15 and 14 deep.
+    let (a, b) = ("q ".repeat(15), format!("{}{}", "q ".repeat(14), "Q ".repeat(29)));
+    assert_eq!(limits(&page(&[a.clone(), b], None)), message);
+    assert!(limits(&page(&[a, "Q ".repeat(15), deep(28)], None)).is_empty());
+    // A form drawn 20 deep, nesting 20 itself, is two streams within the limit; 29 in the form isn't.
+    let drawn = format!("{} /X Do {}", "q ".repeat(20), "Q ".repeat(20));
+    assert!(limits(&page(std::slice::from_ref(&drawn), Some(form(&deep(20))))).is_empty());
+    assert_eq!(limits(&page(&[drawn], Some(form(&deep(29))))), message);
+}
+
+/// 6.2.6: a rendering intent is one of the four of ISO 32000-1 Table 70, wherever it is given: a
+/// graphics state's /RI, an image XObject's or an inline image's /Intent, and the ri operator.
+#[test]
+fn rendering_intents_are_standard_wherever_given_clause_6_2_6() {
+    let intents = |resources: &str, content: &str, image: &str| -> Vec<String> {
+        let page = format!("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Resources << /XObject << /Im 6 0 R >> {resources} >> >>");
+        let (first, second) = content.split_at(content.find('|').unwrap_or(content.len()));
+        let second = second.trim_start_matches('|');
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {image} /Length 1 >>\nstream\n\u{0}\nendstream"
+        );
+        let doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                &page,
+                &format!("<< /Length {} >>\nstream\n{first}\nendstream", first.len()),
+                &format!("<< /Length {} >>\nstream\n{second}\nendstream", second.len()),
+                &image,
+            ],
+            "",
+        );
+        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.6");
+        issues.inspect(|i| assert!(!i.fixable, "{}", i.message)).map(|i| i.message).collect()
+    };
+    let none: [&str; 0] = [];
+    // The four, wherever given.
+    for intent in ["AbsoluteColorimetric", "RelativeColorimetric", "Saturation", "Perceptual"] {
+        let gs = format!("/ExtGState << /G << /RI /{intent} >> >>");
+        let inline = format!("/{intent} ri BI /W 1 /H 1 /CS /G /BPC 8 /Intent /{intent} ID \u{0} EI");
+        assert_eq!(intents(&gs, &inline, &format!("/Intent /{intent}")), none, "{intent}");
+    }
+    // An image XObject's, an inline image's, the operator's, a graphics state's.
+    assert_eq!(intents("", "", "/Intent /Custom"), ["An image has the rendering intent Custom, which isn't a standard one"]);
+    assert_eq!(
+        intents("", "BI /W 1 /H 1 /CS /G /BPC 8 /Intent /Mine ID \u{0} EI", ""),
+        ["An image has the rendering intent Mine, which isn't a standard one"]
+    );
+    assert_eq!(intents("", "/Custom ri", ""), ["Content sets the rendering intent Custom, which isn't a standard one"]);
+    assert_eq!(
+        intents("/ExtGState << /G << /RI /Custom >> >>", "", ""),
+        ["A graphics state has the rendering intent Custom, which isn't a standard one"]
+    );
+    // Not names; a null /Intent is none.
+    assert_eq!(
+        intents("", "(Perceptual) ri", "/Intent 3"),
+        ["An image has a rendering intent that isn't a name", "Content sets a rendering intent that isn't a name"]
+    );
+    assert_eq!(intents("", "", "/Intent null"), none);
+    // A page's Contents parts are one stream: the operand ends one part, the operator starts the next.
+    assert_eq!(intents("", "/Custom|ri", ""), ["Content sets the rendering intent Custom, which isn't a standard one"]);
+    // Strings and image data aren't operators.
+    assert_eq!(intents("", "BT (/Custom ri) Tj ET", ""), none);
+}
+
+/// Content whose `/DecodeParms` is an object of its own is decoded with them: a PNG predictor left
+/// undone would hide the `ri` operator.
+#[test]
+fn rendering_intents_are_read_through_indirect_decode_parameters() {
+    use std::io::Write as _;
+    let raw = b"/Custom ri";
+    // PNG Sub predictor (ISO 32000-2 Table 10, PNG type 1), one row: each byte less the one before.
+    let mut row = vec![1u8];
+    row.extend(raw.iter().enumerate().map(|(i, b)| b.wrapping_sub(if i == 0 { 0 } else { raw[i - 1] })));
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&row).unwrap();
+    let data = z.finish().unwrap();
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+    ];
+    let mut content = format!("<< /Filter /FlateDecode /DecodeParms 5 0 R /Length {} >>\nstream\n", data.len()).into_bytes();
+    content.extend_from_slice(&data);
+    content.extend_from_slice(b"\nendstream");
+    objects.push(content);
+    objects.push(format!("<< /Predictor 12 /Columns {} >>", raw.len()).into_bytes());
+    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let doc = Document::open(std::sync::Arc::new(out)).unwrap();
+    let found: Vec<String> = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.6").map(|i| i.message).collect();
+    assert_eq!(found, ["Content sets the rendering intent Custom, which isn't a standard one"]);
+}
+
+#[test]
+fn xmp_packet_drops_xml_illegal_characters_from_info() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Title <410142> /Author <410142> /Subject <410142> /Keywords <410142> /Producer <410142> /Creator <410142> >>",
+        ],
+        "/Info 3 0 R",
+    );
+    let packet = xmp::packet(&doc, Level::A2b);
+    let bad: Vec<char> =
+        packet.chars().filter(|c| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')).collect();
+    assert!(bad.is_empty(), "XMP packet holds XML-illegal control chars {bad:?}");
+    assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
+}
+
+/// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
+/// read in time that grows with its length, not its square, and what follows the run is still
+/// read: here, a fill in DeviceRGB, found as device colour and not as content left unread.
+#[test]
+fn a_long_run_of_unclosed_brackets_does_not_stall_verification() {
+    let content = format!("{} 1 0 0 rg 0 0 10 10 re f", "[".repeat(40_000));
+    let page = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R >>",
+            &page,
+        ],
+        "",
+    );
+    let started = std::time::Instant::now();
+    let issues = verify(&doc, Level::A2b);
+    let took = started.elapsed();
+    // Release builds take well under a second; before the fix they took a minute, debug builds
+    // far longer.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    let said: Vec<&str> = issues.iter().filter(|i| i.clause == "6.2.3").map(|i| i.message.as_str()).collect();
+    assert_eq!(said, ["Device colour is used, but there is no PDF/A output intent"]);
 }
