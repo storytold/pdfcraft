@@ -164,7 +164,8 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     h.steps(3);
     assert!(is_open(&h));
     // The right footer box takes the page-number token.
-    h.get_by_label(BOX_LABELS[5]).click();
+    h.get_by_role_and_label(egui::accesskit::Role::Label, BOX_LABELS[5]);
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, BOX_LABELS[5]).click();
     h.steps(2);
     h.get_by_label("Insert Page Number").click();
     h.steps(2);
@@ -356,6 +357,30 @@ fn watermark_and_background_dialogs() {
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Add Background").get_by_label("OK").click();
     h.steps(3);
     assert_eq!(marks(&h).len(), 2);
+}
+
+#[test]
+fn multiline_watermark_keeps_dialog_controls_visible() {
+    let mut h = harness();
+    assert!(h.execute("edit.watermark"));
+    h.steps(2);
+    let text = "DRAFT\n".repeat(49) + "FINAL";
+    type_into(&mut h, WATERMARK_TEXT, &text);
+    h.key_press(egui::Key::Enter);
+    h.steps(2);
+    let text = text + "\n";
+    assert_eq!(fields(&h, MarkKind::Watermark).text("wm.text"), Some(text.as_str()));
+
+    let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Add Watermark");
+    let viewport = h.ctx.viewport_rect();
+    for label in ["Horizontal offset from centre", "OK", "Cancel"] {
+        let rect = dialog.get_by_label(label).rect();
+        assert!(viewport.contains_rect(rect), "{label} is outside the viewport: {rect:?}");
+    }
+    dialog.get_by_label("OK").click();
+    h.steps(3);
+    assert!(!is_open(&h));
+    assert_eq!(marks(&h), [MarkKind::Watermark]);
 }
 
 #[test]
@@ -715,6 +740,24 @@ fn the_preview_shows_the_page_the_range_selects_under_the_marks() {
     assert_eq!(tint, egui::Color32::from_rgb(red, green, blue), "the default background colour, opaque");
 }
 
+/// #9009: the page sample is large enough to inspect placement and keeps its page geometry.
+#[test]
+fn header_footer_preview_is_larger_and_keeps_its_overlay_and_pager() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    type_into(&mut h, BOX_LABELS[1], "TOP");
+    let Picture { at, rect: page, .. } = wait_for_preview(&mut h, "header page", |_| true);
+    assert!(page.height() >= 170.0, "the page is readable at the normal window size: {page:?}");
+    assert!((page.width() / page.height() - 0.75).abs() < 0.02, "the whole page keeps its aspect: {page:?}");
+    let (text_at, top) = painted(&h, "TOP", page);
+    assert!(at < text_at, "the header is drawn above the page picture");
+    near(top.center().x, page.center().x, "centre header, across");
+    near(top.center().y, page.top() + 36.0 * page.width() / 300.0, "centre header, down");
+    show_page(&mut h, 1);
+    assert_eq!(pager(&h).0, 2, "the enlarged preview still steps pages");
+}
+
 #[test]
 fn the_preview_steps_through_the_pages_and_starts_at_the_current_one() {
     let mut h = harness();
@@ -1047,5 +1090,6 @@ fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
     let (page, ()) = wait_for(&mut h, "the picture behind the page", |h, page| is_red(shown_at(h, on_page(page, 40.0, 320.0))).then_some(()));
     let blue = shown_at(&h, on_page(page, 150.0, 200.0));
     assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 380.0)), egui::Color32::WHITE, "above the picture, white paper");
     assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }

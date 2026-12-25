@@ -55,3 +55,26 @@ fn convert_keeps_the_other_annotations_on_the_page() {
     let kept: Vec<ObjRef> = annots.as_array().expect("the page's /Annots is an array").iter().filter_map(Object::as_ref).collect();
     assert_eq!(kept, vec![ObjRef::new(5, 0)]);
 }
+
+/// Conversion makes an annotation print and show without losing its other flags, `/F` given by
+/// reference too: NoRotate (16) and Locked (128) stay.
+#[test]
+fn convert_keeps_the_other_flags_of_an_annotation_given_by_reference() {
+    // Already printing, and hidden without the print flag.
+    for flags in [4 | 16 | 128, 2 | 16 | 128] {
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+                "<< /Type /Annot /Subtype /Link /Rect [40 40 60 60] /P 3 0 R /F 5 0 R /Border [0 0 0] >>",
+                &flags.to_string(),
+            ],
+            "",
+        );
+        convert(&mut doc, Level::A2b).unwrap();
+        let link = doc.get(ObjRef::new(4, 0));
+        let kept = link.as_dict().and_then(|d| d.get(b"F")).and_then(|f| doc.resolve(f).as_int());
+        assert_eq!(kept, Some(4 | 16 | 128), "from {flags}");
+    }
+}

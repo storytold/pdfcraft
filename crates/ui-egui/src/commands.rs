@@ -6,6 +6,7 @@
 //! one a key fired while it is disabled to [`PdfCraftApp::run_declined`].
 
 pub(crate) mod catalog;
+use craft::behavior::canvas::ZoomScheme;
 use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::Fired;
@@ -38,6 +39,11 @@ pub(crate) const LAST_PAGE: Shortcut = Shortcut::cmd_shift("↓");
 /// each command's chord by it.
 pub(crate) fn mac_shortcuts(ctx: &egui::Context) -> bool {
     ctx.os() == egui::os::OperatingSystem::Mac
+}
+
+/// Whether this is Windows, where File > Exit has no shortcut (#9227). Linux keeps Ctrl+Q and macOS ⌘Q.
+pub(crate) fn windows_shortcuts(ctx: &egui::Context) -> bool {
+    ctx.os() == egui::os::OperatingSystem::Windows
 }
 
 /// How a shortcut is written in the current interface language: `⇧⌘S` on macOS, and elsewhere the key names
@@ -112,13 +118,39 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        if let Some(panel) = crate::menus::panel(&fired.command) {
+            self.choose_right_panel(Some(panel));
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
+            return;
+        }
+        // The find bar's up and down arrows fire its Find Next / Find Previous commands from a click, and the click's
+        // command reaches the app rather than the bar, which only takes its keys (F3, Enter): step the active view's
+        // search here, or the arrows do nothing (#9529).
+        if matches!(id, "find.next" | "find.previous") {
+            // The pane whose bar was clicked (split view shows two), else the active one. A tab in the background keeps
+            // its bar's rect from when it last showed, so only the bars drawn in the latest pass count.
+            let at = ctx.input(|i| i.pointer.interact_pos());
+            let bars = || self.views.iter().filter_map(|v| v.find.as_ref().filter(|f| f.bar_rect.is_some()));
+            let latest = bars().map(|f| f.bar_pass).max();
+            let clicked = at.and_then(|p| {
+                self.views
+                    .iter()
+                    .position(|v| v.find.as_ref().is_some_and(|f| Some(f.bar_pass) == latest && f.bar_rect.is_some_and(|r| r.contains(p))))
+            });
+            if let Some(view) = clicked.or(self.active).and_then(|i| self.views.get_mut(i)) {
+                view.find_step(id == "find.next");
+            }
             return;
         }
         // In Organize the clipboard rows and keys are the picked pages' (the catalog enables them as
         // `page.copy`, `page.cut` and `page.paste`); the registry's text Copy itself stays off there.
         let organize = self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.organize);
-        if !organize
+        // Copied pages are on PdfCraft's own page clipboard, not the system's: in Organize, Paste
+        // asks the system only for a focused text field, and otherwise pastes the pages whatever
+        // the system clipboard holds (#5406).
+        if (!organize || ctx.text_edit_focused())
             && !self.is_preparing()
             && id == crate::menus::PASTE
             && fired.pasted.is_none()
@@ -134,7 +166,7 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && !self.is_preparing() && id == crate::menus::PASTE && fired.pasted.is_some() {
+        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
             if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
                 self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
             }
@@ -154,6 +186,19 @@ impl PdfCraftApp {
         if let Some(spec) = commands::command(id) {
             let why = self.disabled_reason(spec);
             self.notify(why);
+        }
+    }
+
+    fn move_rail_controls(&mut self, ctx: &egui::Context, active: Option<usize>, top: bool) {
+        if top != self.rail_controls_top {
+            self.set_live_rail_controls_top(top);
+            if let Some(view) = active.and_then(|i| self.views.get(i)) {
+                ctx.data_mut(|data| data.insert_temp(view.page_input_id().with("rail-placement-focus"), true));
+            }
+            let message = if top { tl!("Page navigation controls moved to the top bar") } else { tl!("Page navigation controls moved to the rail") };
+            use craft::ui::runtime::access::{Politeness, announce};
+            announce(ctx, message.to_string(), Politeness::Polite);
+            ctx.request_repaint();
         }
     }
 
@@ -214,6 +259,7 @@ impl PdfCraftApp {
                     self.notify(e);
                 }
             }
+            "view.rail.top" | "view.rail.in_rail" => self.move_rail_controls(ctx, active, id == "view.rail.top"),
             "home.unpin_tool" => {
                 // PLAN: assumed params `{ "tool": <group id> }` and `PdfCraftApp::unpin_tool(&mut self, &str)` (pdf-chrome-w9).
                 if let Some(tool) = fired.command.params.get("tool").and_then(|t| t.as_str()) {
@@ -265,7 +311,6 @@ impl PdfCraftApp {
                     }
                 }
             }
-            crate::menus::PANEL => self.choose_right_panel(crate::menus::panel(&fired.command)),
             crate::menus::DOCUMENT => {
                 if let Some(i) = crate::menus::param_index(&fired.command).filter(|&i| i < self.views.len()) {
                     self.active = Some(i);
@@ -316,7 +361,8 @@ impl PdfCraftApp {
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
                     // Selected text, or a picked picture, which Copy takes in its original format.
                     !v.organize
-                        && (v.session.all_text
+                        && (self.is_preparing() && v.session.prepare.selected.is_some()
+                            || v.session.all_text
                             || v.selection_waits_for_text().is_some()
                             || v.selected_text().is_some_and(|t| !t.is_empty())
                             || v.session.picked_image.is_some()
@@ -354,13 +400,24 @@ impl PdfCraftApp {
     }
 
     /// Why the command can't run right now, for the user.
-    fn disabled_reason(&self, spec: &CommandSpec) -> String {
+    pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
-            commands::Needs::FillForms if self.active.is_some() => tl!("This document has no form fields you can fill in").to_string(),
+            commands::Needs::FillForms | commands::Needs::ImportFields if self.active.is_some() => {
+                tl!("This document has no form fields you can fill in").to_string()
+            }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
             commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
+            // Exporting needs changes and copying allowed, then something to export (#9832).
+            commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
+                match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                    Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+                    Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
+                    _ if spec.needs == commands::Needs::HasCommentsCopying => tl!("This document has no comments to export").to_string(),
+                    _ => tl!("This document has no form fields to export").to_string(),
+                }
+            }
             commands::Needs::HasRedactions if self.active.is_some() => {
                 tl!("There are no redaction marks (mark text, areas or pages first)").to_string()
             }
@@ -382,14 +439,42 @@ impl PdfCraftApp {
                 }
             }
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
-            commands::Needs::Assembly | commands::Needs::PageExtraction | commands::Needs::Modification | commands::Needs::Annotate
+            commands::Needs::Assembly
+            | commands::Needs::PageExtraction
+            | commands::Needs::Modification
+            | commands::Needs::Annotate
+            | commands::Needs::ModifyAndAnnotate
+            | commands::Needs::Import
                 if self.active.is_some() =>
             {
                 tl!("The document's security settings don't allow this change").to_string()
             }
-            commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
+            // A document that allows copying disables Copy only while nothing is selected (#8557):
+            // its security is not why.
+            commands::Needs::Copying if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                // Preparing a form keeps Copy off a selected comment (#7123): something is selected.
+                Some(d)
+                    if d.allows_copying()
+                        && spec.id == "edit.copy"
+                        && self.is_preparing()
+                        && self
+                            .active
+                            .and_then(|i| self.views.get(i))
+                            .is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
+                {
+                    tl!("Copying isn't available while preparing a form").to_string()
+                }
+                Some(d) if d.allows_copying() => tl!("Select text, a picture or a comment to copy").to_string(),
+                _ => crate::copy_refused().to_string(),
+            },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "comment.copy" => tl!("Select a comment to copy").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
@@ -556,8 +641,8 @@ impl PdfCraftApp {
                         }
                         "view.zoom.page_level" => v.view.fit = Fit::Page,
                         "view.zoom.fit_width" => v.view.fit = Fit::Width,
-                        "view.zoom.in" => v.view.zoom_step(true),
-                        "view.zoom.out" => v.view.zoom_step(false),
+                        "view.zoom.in" => v.view.zoom_step(true, &ZoomScheme::PHOTOSHOP),
+                        "view.zoom.out" => v.view.zoom_step(false, &ZoomScheme::PHOTOSHOP),
                         "view.rotate.cw" => v.view.rotation = (v.view.rotation + 90) % 360,
                         _ => v.view.rotation = (v.view.rotation + 270) % 360,
                     }
@@ -613,6 +698,7 @@ impl PdfCraftApp {
                 let on = !self.full_screen();
                 self.set_full_screen(on);
             }
+            "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
             "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
@@ -696,6 +782,11 @@ impl PdfCraftApp {
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
+            "page.duplicate_before" => {
+                if let Some(at) = targets.iter().copied().min() {
+                    self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: Some(at) });
+                }
+            }
             "page.duplicate" => {
                 self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: None });
             }
@@ -713,6 +804,7 @@ impl PdfCraftApp {
                 self.notify_tr("Drag a rectangle on a page to crop it; double-click a page for Set Page Boxes");
             }
             "page.boxes" => self.open_page_boxes(ctx, false),
+            "page.scale" => self.open_page_scale(ctx),
             "page.extract" => self.open_extract(ctx),
             "page.rotate_dialog" => self.open_rotate(ctx),
             "page.split" => self.open_split(ctx, false),
@@ -728,7 +820,7 @@ impl PdfCraftApp {
             "edit.redo" => self.redo(ctx),
             "edit.find" => {
                 if let Some(i) = active {
-                    self.views[i].open_find();
+                    self.views[i].open_find_for_selection();
                 }
             }
             "comment.list" => self.choose_right_panel(Some(RightPanel::Comments)),
@@ -892,7 +984,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -911,8 +1003,8 @@ impl PdfCraftApp {
                 }
             }
             "form.clear" => {
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
+                    self.discard_form_typing(doc, None);
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -964,9 +1056,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
-                }
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
+                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],

@@ -156,11 +156,28 @@ mod tests {
         }
     }
 
+    // A successful prepare permanently installs the nightly profile for this process. Keep it
+    // out of the test process that also exercises the stable title, icon and launch identity.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn run_socket_test_in_child(name: &str) -> bool {
+        const CHILD: &str = "PDFCRAFT_TEST_NIGHTLY_SOCKET";
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            return false;
+        }
+        let status =
+            std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(CHILD, name).status().unwrap();
+        assert!(status.success(), "isolated nightly profile test exited with {status}");
+        true
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn linux_nightly_profile_accepts_existing_single_instance_socket() {
         use std::os::unix::net::UnixListener;
 
+        if run_socket_test_in_child("launch_profile::tests::linux_nightly_profile_accepts_existing_single_instance_socket") {
+            return;
+        }
         let tmp = TempProfileDir::new("si");
         let profile = tmp.0.join("p");
         let single_instance = profile.join("single-instance");
@@ -186,6 +203,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_nightly_profile_accepts_existing_single_instance_socket() {
+        if run_socket_test_in_child("launch_profile::tests::windows_nightly_profile_accepts_existing_single_instance_socket") {
+            return;
+        }
         let tmp = TempProfileDir::new("si");
         let profile = tmp.0.join("p");
         let single_instance = profile.join("single-instance");
