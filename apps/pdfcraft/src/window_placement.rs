@@ -39,6 +39,7 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
     }
     let previous = storage.and_then(|s| eframe::get_value::<NormalPlacement>(s, RESTORE_KEY));
     with_hwnd(window, |hwnd| {
+        let visible = hwnd.IsWindowVisible();
         if let Some(([left, top, right, bottom], maximized)) = previous
             && right > left
             && bottom > top
@@ -46,8 +47,14 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
             let mut p = WINDOWPLACEMENT::default();
             hwnd.GetWindowPlacement(&mut p)?;
             p.rcNormalPosition = RECT { left, top, right, bottom };
-            p.showCmd = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
+            let desired = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
+            p.showCmd = placement_show_cmd(visible, desired);
             hwnd.SetWindowPlacement(&p)?;
+            if !visible && maximized {
+                // winit defers `SW_MAXIMIZE` until eframe calls `set_visible(true)` after the
+                // first frame paints, so the window opens maximized without flashing unpainted.
+                window.set_maximized(true);
+            }
         } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
             // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
             // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
@@ -61,11 +68,20 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
                 let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
             }
         }
-        if hwnd.IsZoomed() && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
+        if (hwnd.IsZoomed() || window.is_maximized()) && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
             repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
         }
         fit_restore_bounds(hwnd)
     });
+}
+
+/// Keeps a hidden startup window hidden when applying placement before eframe's first paint.
+/// `GetWindowPlacement` returns `SW_SHOWNORMAL`/`SW_SHOWMAXIMIZED` even without `WS_VISIBLE`,
+/// and passing those values to `SetWindowPlacement` immediately shows the unpainted white HWND.
+/// Passing `SW_HIDE` moves/resizes `rcNormalPosition` while keeping the window hidden until
+/// eframe shows it after frame 1 paints.
+fn placement_show_cmd(visible: bool, desired: co::SW) -> co::SW {
+    if visible { desired } else { co::SW::HIDE }
 }
 
 fn normal_snapshot(placement: &WINDOWPLACEMENT, iconic: bool, zoomed: bool) -> Option<NormalPlacement> {
@@ -92,7 +108,8 @@ fn repair_maximized_floor(hwnd: &HWND, scale: f64) -> winsafe::SysResult<()> {
     let work = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?.rcWork;
     if let Some(normal) = repaired_normal_floor(placement.rcNormalPosition, frame, work, scale) {
         placement.rcNormalPosition = normal;
-        // Preserve the native show state; only the bounds used by Restore change.
+        // Preserve the native show state when visible; keep a hidden startup window hidden.
+        placement.showCmd = placement_show_cmd(hwnd.IsWindowVisible(), placement.showCmd);
         hwnd.SetWindowPlacement(&placement)?;
     }
     Ok(())
@@ -167,7 +184,8 @@ fn fit_restore_bounds(hwnd: &HWND) -> winsafe::SysResult<()> {
             return Ok(());
         }
         placement.rcNormalPosition = RECT { left: bounds.left - dx, right: bounds.right - dx, top: bounds.top - dy, bottom: bounds.bottom - dy };
-        // Keep showCmd: maximized windows stay maximized, but Restore gets usable bounds.
+        // Keep showCmd when visible, and keep a hidden startup window hidden until eframe's first paint.
+        placement.showCmd = placement_show_cmd(hwnd.IsWindowVisible(), placement.showCmd);
         hwnd.SetWindowPlacement(&placement)?;
     }
     Ok(())
@@ -196,6 +214,14 @@ fn fitted(rect: RECT, work: RECT) -> Option<RECT> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_startup_placement_keeps_window_hidden_until_first_paint() {
+        assert_eq!(placement_show_cmd(false, co::SW::SHOWNORMAL), co::SW::HIDE);
+        assert_eq!(placement_show_cmd(false, co::SW::SHOWMAXIMIZED), co::SW::HIDE);
+        assert_eq!(placement_show_cmd(true, co::SW::SHOWNORMAL), co::SW::SHOWNORMAL);
+        assert_eq!(placement_show_cmd(true, co::SW::SHOWMAXIMIZED), co::SW::SHOWMAXIMIZED);
+    }
 
     #[test]
     fn maximized_save_keeps_native_normal_geometry_after_relaunch() {
