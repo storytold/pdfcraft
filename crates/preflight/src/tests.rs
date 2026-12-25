@@ -2645,7 +2645,7 @@ fn unreadable_inline_images_and_content_parts_are_reported() {
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
             page.as_str(),
             first.as_str(),
-            "<< /Odd Key(x) >>",
+            "<< /A <zz> >>",
         ];
         build(&objs, "")
     };
