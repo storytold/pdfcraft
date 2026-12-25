@@ -1,7 +1,12 @@
-use super::document::{get_field, get_nth_field_name, noop, num_fields, page_num_get, page_num_set, print, reset_form, submit_form};
+use super::document::{
+    get_field, get_nth_field_name, get_template, noop, num_fields, page_num_get, page_num_set, print, reset_form, spawn_page_from_template,
+    submit_form, template_object,
+};
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
+use boa_engine::builtins::proxy::Proxy;
+
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
     Source, js_string,
@@ -75,33 +80,18 @@ pub(crate) fn message_box_message(args: &[JsValue], ctx: &mut Context) -> JsResu
 }
 
 /// `app.alert(cMsg, nIcon, nType, cTitle)`: records the message with its title, icon and buttons,
-/// given in that order or as one object with those keys, and returns 1 (the OK button).
+/// given in that order or as one object with those keys, and returns the button picked (1 OK,
+/// 2 Cancel, 3 No, 4 Yes). Where nobody can be asked (the web build, a script run outside a
+/// document's session), that is the buttons' safe default, as when the dialog is closed.
 fn alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let m = alert_message(args, ctx)?;
     host(ctx)?.borrow_mut().alert(m.clone());
     if !crate::interaction::has_host() {
-        return Ok(JsValue::from(1));
+        return Ok(JsValue::from(i32::from(m.buttons.safe_default())));
     }
     let answer = crate::interaction::ask(crate::interaction::Prompt::Alert(m.clone()))?;
-    let fallback = match m.buttons {
-        MessageButtons::Ok => "1",
-        MessageButtons::YesNo => "3",
-        _ => "2",
-    };
-    let answer = answer.as_deref().unwrap_or(fallback);
-    let accepted = match m.buttons {
-        MessageButtons::Ok => ["1"].as_slice(),
-        MessageButtons::OkCancel => ["1", "2"].as_slice(),
-        MessageButtons::YesNo => ["3", "4"].as_slice(),
-        MessageButtons::YesNoCancel => ["2", "3", "4"].as_slice(),
-    };
-    if answer == "1" && !accepted.contains(&"1") {
-        return Ok(JsValue::from(2));
-    }
-    if !accepted.contains(&answer) {
-        return Err(error("invalid alert response"));
-    }
-    Ok(JsValue::from(answer.parse::<i32>().unwrap_or(2)))
+    let reply = m.buttons.reply(answer.as_deref()).ok_or_else(|| error("invalid alert response"))?;
+    Ok(JsValue::from(i32::from(reply)))
 }
 
 /// `app.beep()`: queues a request to beep.
@@ -183,10 +173,30 @@ fn open_doc(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     Ok(JsValue::null())
 }
 
-/// The attached file `exportDataObject` names, and whether to open it: from an object
+/// Whether `o` or an object it inherits from holds `key`, looked up without running script code:
+/// a Proxy on the way (its traps could throw or have effects) ends the search with `false`, so an
+/// option that cannot be inspected safely is not reported and never fails the export.
+fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
+    let mut at = Some(o.clone());
+    while let Some(obj) = at {
+        if obj.is::<Proxy>() {
+            return false;
+        }
+        if obj.has_own_property(JsString::from(key), ctx).unwrap_or(false) {
+            return true;
+        }
+        at = obj.prototype();
+    }
+    false
+}
+
+/// The notice that `exportDataObject` ignored a path or authentication option.
+pub(crate) const IGNORED_OPTIONS: &str = "PdfCraft ignores cDIPath and bAllowAuth in exportDataObject().";
+
+/// The attached file, whether to open it and whether options were ignored: from an object
 /// (`{cName, nLaunch}`) or from the arguments (`cName, cDIPath, bAllowAuth, nLaunch`). `nLaunch`
 /// 1 and 2 open the file; 0 (the default) and any other value save it.
-pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool)> {
+pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool, bool)> {
     let first = arg(args, 0);
     // Any object of named parameters is read by key, one without `cName` too, so a missing name
     // is refused rather than read as the object's text.
@@ -203,12 +213,20 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
         None => arg(args, 3),
     };
     let launch = if launch.is_undefined() || launch.is_null() { 0.0 } else { launch.to_number(ctx)? };
-    Ok((name, launch == 1.0 || launch == 2.0))
+    // Check for named options without evaluating getters or logging paths.
+    let ignored = match named {
+        Some(o) => has_plain_key(&o, "cDIPath", ctx) || has_plain_key(&o, "bAllowAuth", ctx),
+        None => args.iter().skip(1).take(2).any(|v| !v.is_undefined() && !v.is_null()),
+    };
+    Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (name, open) = data_object(args, ctx)?;
+    let (name, open, ignored) = data_object(args, ctx)?;
+    if ignored {
+        host(ctx)?.borrow_mut().notice(IGNORED_OPTIONS);
+    }
     host(ctx)?.borrow_mut().request(Request::OpenAttachment { name, open });
     Ok(JsValue::undefined())
 }
@@ -295,18 +313,18 @@ fn console_clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// Recalculate fields in the document's `/CO` order against the writes already made by this
-/// script. A small depth cap stops calculate scripts from recursing forever.
+/// script. A call made while that pass is running (a calculate script that calls
+/// `calculateNow()`, which forms made in Acrobat do) does nothing: the pass already under way
+/// computes every field, and starting another would only recurse.
 fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    const MAX_CALCULATE_DEPTH: usize = 8;
     let calculations = {
         let shared = host(ctx)?;
         let mut h = shared.borrow_mut();
         if h.calculation_limit_exceeded {
             return Err(error("script calculation work limit exceeded"));
         }
-        if h.calculate_depth >= MAX_CALCULATE_DEPTH {
-            h.calculation_limit_exceeded = true;
-            return Err(error("calculateNow recursion limit exceeded"));
+        if h.calculate_depth > 0 {
+            return Ok(JsValue::undefined());
         }
         h.calculate_depth += 1;
         h.calculations.clone()
@@ -527,7 +545,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 13] = [
+    let globals: [(&str, usize, NativeFunction); 15] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -539,6 +557,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
+        ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
+        ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
     ];
@@ -578,6 +598,11 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    // `this.templates`: every page template, as Template objects (#1429).
+    let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
+    let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
+    let templates = JsArray::from_iter(templates, ctx);
+    ctx.register_global_property(js_string!("templates"), templates, rw)?;
     // XFA forms check both before they run: every document sees the XFA version, and only an
     // XFA form sees `xfa_installed`.
     ctx.register_global_property(js_string!("xfa_version"), JsValue::from(XFA_VERSION), rw)?;
@@ -663,16 +688,18 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .build();
     let value_get = function(ctx, NativeFunction::from_copy_closure_with_captures(get, store.clone()));
     let value_set = function(ctx, NativeFunction::from_copy_closure_with_captures(set, store.clone()));
-    // A link action's target is the document (#2081); other events without a field have none.
-    let link_document = e.target.is_none() && e.kind == "Link";
+    // Document, page and link events target the Doc; field events keep their Field target.
+    // Console input keeps none: the reference names no target for its console event.
+    let console = e.kind == "Doc" && e.name == "Console";
+    let document_target = e.target.is_none() && !console && matches!(e.kind.as_str(), "Doc" | "Page" | "Link");
     let target = match e.target.as_ref() {
         Some(t) if e.target_id.is_some() => crate::document::field_object_by_id(ctx, t, e.target_id).into(),
         Some(t) => crate::document::field_object(ctx, t).into(),
-        None if link_document => ctx.global_object().into(),
+        None if document_target => ctx.global_object().into(),
         None => JsValue::null(),
     };
     // Not enumerable there, so `JSON.stringify(event)` doesn't walk back into the document.
-    let target_attributes = if link_document { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
+    let target_attributes = if document_target { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
     let event = ObjectInitializer::new(ctx)
         .property(js_string!("name"), s(&e.name), Attribute::all())
         .property(js_string!("type"), s(&e.kind), Attribute::all())
