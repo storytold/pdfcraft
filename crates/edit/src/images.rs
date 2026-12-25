@@ -2422,7 +2422,7 @@ fn image_scopes_of(
                         if scope.local_clip {
                             private_clip.insert(first_paint);
                         }
-                        if !scope.inherited_path {
+                        if !scope.inherited_path && !path {
                             let found = (scope.start, index, scope.matrix);
                             if !scope.inherited_clip {
                                 isolated.entry(first_paint).or_insert(found);

@@ -44,6 +44,9 @@ pub(crate) struct ObjectSelection {
     /// The pages placed by the last Edit Text pass, kept in the cache while they remain in view.
     placed_pages: Vec<usize>,
     page: Option<usize>,
+    /// A graphic press refused at Down because the text draft held an undrawable character, so its
+    /// Release does nothing.
+    refused_graphic_press: bool,
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
@@ -812,10 +815,12 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
         PressPhase::Down { .. } => {
             // A press on an inline vector graphic selects it alone; a drag from there moves it.
             if let Owner::Graphic { index } = press.owner {
+                session.objects.refused_graphic_press = false;
                 // A paragraph or added-text box open for typing is applied before the graphic takes
                 // the press; simply dropping its editor would lose the passage typed so far.
                 // `take_paragraph_edit` keeps the draft for restoration if the engine refuses the edit.
                 if session.content.hold_blocked() {
+                    session.objects.refused_graphic_press = true;
                     return None;
                 }
                 let paragraph = if session.line_editor.as_ref().is_some_and(|ed| ed.has_changes()) {
@@ -890,7 +895,7 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 return None;
             }
             // The Down on a graphic was refused while the draft is blocked, so the earlier selection must not move.
-            if matches!(press.owner, Owner::Graphic { .. }) && session.content.hold_blocked() {
+            if matches!(press.owner, Owner::Graphic { .. }) && std::mem::take(&mut session.objects.refused_graphic_press) {
                 return None;
             }
             let xf = session.page_xform(page, geo)?;
@@ -1172,6 +1177,24 @@ mod tests {
         assert!(matches!(down, PressPhase::Down { .. }) && matches!(release, PressPhase::Release { click: false, .. }), "{down:?} {release:?}");
         assert!(objects_press(session, doc, &info, &press(down), geo).is_none());
         assert!(objects_press(session, doc, &info, &press(release), geo).is_none(), "the earlier selection stays put");
+        assert!(session.objects.pending.is_none());
+
+        // The draft becomes drawable again before the Release: the refused press still does nothing.
+        session.objects.refused_graphic_press = false;
+        session.content.draft = Some(crate::tools::content_ui::TextDraft::new(
+            0,
+            None,
+            [20.0, 200.0, 120.0, 230.0],
+            "\u{4e2d}".into(),
+            pdfcraft_engine::AddedText::default(),
+        ));
+        let down = machine.step(PassInput::new(&[PointerEvent::pressed(at, 0.0, 1)], 4.0, at, true), pick).phase.unwrap();
+        machine.step(PassInput::new(&[PointerEvent::moved(to, None)], 4.0, to, true), pick);
+        let release = machine.step(PassInput::new(&[PointerEvent::released(to)], 4.0, to, false), pick).phase.unwrap();
+        assert!(objects_press(session, doc, &info, &press(down), geo).is_none());
+        session.content.draft = None;
+        assert!(session.content.blocked().is_none(), "the draft is drawable again");
+        assert!(objects_press(session, doc, &info, &press(release), geo).is_none(), "the refused press's Release does nothing");
         assert!(session.objects.pending.is_none());
     }
 

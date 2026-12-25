@@ -6072,6 +6072,35 @@ fn moving_an_image_with_a_private_clip_under_an_open_path_is_refused() {
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
+/// The first point of the first `m` on the page in user space, after the `cm`s before it.
+fn first_move_point_in_user_space(doc: &Document) -> [f64; 2] {
+    let mut ctm = pdfcraft_content::Matrix::IDENTITY;
+    for op in pdfcraft_content::parse(&page_content_bytes(doc, 0)).ops {
+        if op.is("cm") {
+            ctm = pdfcraft_content::Matrix(op.nums::<6>().unwrap()).then(&ctm);
+        } else if op.is("m") {
+            let [x, y] = op.nums::<2>().unwrap();
+            let r = ctm.bbox([x, y, x, y]);
+            return [r[0], r[1]];
+        }
+    }
+    panic!("no move-to");
+}
+
+/// A scope holding only the image but leaving a path open past its `Q` is not folded into: the
+/// path's first point belongs to the stroke after it, not to the image.
+#[test]
+fn moving_an_image_does_not_move_a_path_that_continues_after_its_scope() {
+    let content = "0 0 500 500 re W n q 20 0 0 20 100 100 cm /Im0 Do 0 0 m Q 200 200 l S";
+    let mut doc = image_page_with(content);
+    let before = first_move_point_in_user_space(&doc);
+    let moved = images::translate_images(&mut doc, 0, &[0], [30.0, 0.0]);
+    if moved.is_ok() {
+        let after = first_move_point_in_user_space(&doc);
+        assert!(close([after[0], after[1], 0.0, 0.0], [before[0], before[1], 0.0, 0.0]), "{before:?} -> {after:?}");
+    }
+}
+
 /// Dark pixels of page 0 (an 800 pt page rendered at scale 1) inside user-space box `r`.
 fn ink_in(doc: &Document, r: [f64; 4]) -> usize {
     let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
