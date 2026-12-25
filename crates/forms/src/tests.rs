@@ -1122,10 +1122,10 @@ fn an_edit_keeps_whole_syllables_typed_as_jamo() {
         // A consonant before the caret is the start of the syllable that a paste completes: all of it or none.
         for before in 0..16 {
             let before = format!("{}\u{1100}", "A".repeat(before));
-            let (kept, _) = tb.fitted_edit(&before, &format!("{before}\u{1161}\u{11AB}{}", "A".repeat(40)));
-            let whole = format!("{before}\u{1161}\u{11AB}");
-            assert_eq!(kept.starts_with(&whole), tb.fits(&whole), "{held}: {kept:?}");
-            assert!(kept == before || kept.starts_with(&whole), "{held}: {kept:?}");
+            let whole = |more: usize| format!("{before}\u{1161}\u{11AB}{}", "A".repeat(more));
+            let (kept, _) = tb.fitted_edit(&before, &whole(40));
+            let longest = (0..40).rev().map(whole).find(|text| tb.fits(text));
+            assert_eq!(kept, longest.unwrap_or(before), "{held}");
         }
     }
 }
