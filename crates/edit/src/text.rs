@@ -48,7 +48,7 @@ pub use blocks::{
     BlockKey, BlockStyle, RangeStyle, ReadingBlocks, RunSources, TextBlock, block_overlapping, clear_block, reading_blocks, reading_blocks_checked,
     replace_block, text_blocks,
 };
-use blocks::{kept_words, paragraph_separator, row_break};
+use blocks::{kept_words, leans_right, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
 use editor::{builtin_thai_choice, layout_draft};
 use fallback::{
@@ -69,7 +69,7 @@ pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, splice,
 };
-pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, text_lines};
+pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
@@ -94,6 +94,9 @@ pub struct TextLine {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font's name or italic angle, not the descriptor's flag alone
+    /// ([`pdfcraft_fonts::pdf::Metrics::slanted`]): what reading counts as an italic face.
+    slanted: bool,
     /// The current fill colour as RGB.
     pub color: [f64; 3],
     /// Whether new text in this font can only be shown by substituting another font (no
@@ -128,13 +131,18 @@ pub struct TextLine {
     /// does not require one rendering mode, so a line that starts as ink can continue as a mask;
     /// [`refuse_clipping_text`] reads this rather than the origin's mode alone.
     clips: bool,
+    /// Whether any of the line's runs is invisible text (`3 Tr`). A visible run can continue as an
+    /// invisible one, so the origin's mode alone does not tell.
+    hides: bool,
     /// Why the line can't be edited: its font's writing mode (its CMap's `WMode`) couldn't be read,
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, and whether joining put a space before it. Empty when the line's text was put
-    /// into another order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool)>,
+    /// `ink`, whether joining put a space before it, and its font resource (a line may join
+    /// several resources of one font, #3661). The resource is for the edit's width calibration
+    /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
+    /// order (see [`TextLine::runs`]).
+    runs: Vec<(String, usize, bool, String)>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
@@ -152,6 +160,11 @@ impl TextLine {
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))
+    }
+
+    /// Whether any run of the line is invisible text (`3 Tr`), as an OCR layer over a scan is written.
+    pub fn hides(&self) -> bool {
+        self.hides
     }
 
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.
@@ -245,6 +258,7 @@ mod tests {
             reflow_text: text.into(),
             spans: Vec::new(),
             invisible: false,
+            clips: false,
         }
     }
 
@@ -392,7 +406,7 @@ mod tests {
         let jp = add_type3_font(&mut doc, &mut fonts, &face, false, vec![glyph(1, 'あ')]);
         assert_eq!([he.as_str(), he1.as_str(), jp.as_str()], ["PCHe", "PCHe1", "PCJp"]);
         for name in [&he, &he1, &jp] {
-            let font = fonts.get(name.as_bytes()).and_then(Object::as_dict).cloned().unwrap_or_default();
+            let font = fonts.get(name.as_bytes()).and_then(|f| doc.dict(f)).unwrap_or_default();
             assert!(is_type3_fallback(&font), "{name} isn't recognized as a generated fallback font");
         }
         // Someone else's Type 3 font is not ours.
@@ -400,5 +414,26 @@ mod tests {
         other.set(b"Subtype".to_vec(), Object::name("Type3"));
         other.set(b"Name".to_vec(), Object::name("PCHebrewX"));
         assert!(!is_type3_fallback(&other));
+    }
+
+    /// A line remembers a hidden run (`3 Tr`) whichever side of the join it is on, on both the
+    /// plain line reader and the reading-order one (#8880 review).
+    #[test]
+    fn a_line_hides_when_any_of_its_runs_is_hidden_text() {
+        use crate::paragraph_spacing_tests::page;
+        let cases = [
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj 3 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 3 Tr (Q ) Tj 0 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj (Q2) Tj ET", false),
+        ];
+        for (content, hidden) in cases {
+            let doc = page(content);
+            let plain = text_lines(&doc, 0).unwrap();
+            let (reading, _) = lines::reading_lines(&doc, 0).unwrap();
+            for (path, got) in [("text_lines", &plain), ("reading_lines", &reading)] {
+                assert_eq!(got.len(), 1, "{path}: {content}: one joined line expected, got {got:?}");
+                assert_eq!(got.first().map(TextLine::hides), Some(hidden), "{path}: {content}");
+            }
+        }
     }
 }

@@ -2,8 +2,10 @@
 //! `cs` + `sc`/`scn` through the space named. Device spaces, ICCBased by its component count (or
 //! its Alternate), CalRGB and CalGray as their device kin, Lab through CIE XYZ with the
 //! dictionary's white point, Indexed through its table, Separation and DeviceN through a Type 2
-//! (exponential) tint transform into the alternate space; a sampled or PostScript tint function,
-//! or a pattern, falls back to a plain darkness so nothing reads as the wrong hue.
+//! (exponential) tint transform into the alternate space. A sampled, stitching or PostScript tint
+//! function has no transform here: its colour is a gray of the strongest tint's darkness, which
+//! reads a light ink as black, so Convert colours can be told to leave such a colour as it is
+//! (`keep_unknown_spots`), as it does a pattern.
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, Stream};
 
@@ -23,13 +25,32 @@ pub(crate) enum Space {
         table: Vec<u8>,
     },
     /// Separation and DeviceN: the number of inputs, the alternate space, and the tint
-    /// transform when it is a Type 2 function (C0, C1, N).
+    /// transform when it is a Type 2 function.
     Tint {
         inputs: usize,
         alt: Box<Space>,
-        exp: Option<(Vec<f64>, Vec<f64>, f64)>,
+        exp: Option<Type2>,
     },
     Pattern,
+}
+
+/// Type 2 exponential interpolation parameters: `y_j = C0_j + t^N * (C1_j - C0_j)` on `Domain`,
+/// clamped to `Range` if declared.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Type2 {
+    c0: Vec<f64>,
+    c1: Vec<f64>,
+    n: f64,
+    domain: [f64; 2],
+    range: Vec<Option<[f64; 2]>>,
+}
+
+impl Type2 {
+    /// How many C0, C1 and Range entries were kept, for the tests of what a long array costs.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> (usize, usize, usize) {
+        (self.c0.len(), self.c1.len(), self.range.len())
+    }
 }
 
 impl Space {
@@ -49,7 +70,10 @@ impl Space {
 /// The first `max` numbers of an array: a space is read once for each resource name naming it,
 /// so it keeps only the numbers its colours read, however long the array in the file.
 fn nums_upto(doc: &Document, o: &Object, max: usize) -> Vec<f64> {
-    doc.resolve(o).as_array().map(|a| a.iter().filter_map(|v| doc.resolve(v).as_f64()).take(max).collect()).unwrap_or_default()
+    doc.resolve(o)
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| doc.resolve(v).as_f64()).filter(|v| v.is_finite()).take(max).collect())
+        .unwrap_or_default()
 }
 
 /// The most bytes one Indexed lookup table is decoded to when text colours are read. A table
@@ -148,7 +172,7 @@ pub(crate) fn readable_space(doc: &Document, operand: &Object, cs_res: &Dict, de
 fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookups: &mut Lookups, strict: bool) -> Option<Space> {
     // What a space that can't be read is, when not strict.
     let fallback = |space: Space| if strict { None } else { Some(space) };
-    if depth > 4 {
+    if depth > 8 {
         return fallback(Space::Gray);
     }
     let resolved = doc.resolve(operand);
@@ -159,17 +183,18 @@ fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookup
             b"DeviceCMYK" | b"CMYK" => Some(Space::Cmyk),
             b"Pattern" => Some(Space::Pattern),
             other => match cs_res.get(other) {
-                Some(o) => read_space(doc, o, &Dict::default(), depth + 1, lookups, strict),
+                Some(o) => read_space(doc, o, cs_res, depth + 1, lookups, strict),
                 None => fallback(Space::Gray),
             },
         },
         Object::Array(a) => {
-            let family = a.first().map(|f| doc.resolve(f)).and_then(|f| f.as_name().map(|n| n.to_vec())).unwrap_or_default();
-            match family.as_slice() {
+            let family_obj = a.first().map(|f| doc.resolve(f));
+            let family = family_obj.as_deref().and_then(Object::as_name).unwrap_or_default();
+            match family {
                 b"ICCBased" => {
                     // The stream's dictionary is read where it is, not copied for each name.
                     let stream = a.get(1).map(|s| doc.resolve(s));
-                    let dict = stream.as_ref().and_then(|s| match &**s {
+                    let dict = stream.as_deref().and_then(|s| match s {
                         Object::Stream(st) => Some(&st.dict),
                         _ => None,
                     });
@@ -182,7 +207,7 @@ fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookup
                         }
                     }
                     // ISO 32000-2 §8.6.5.5: `/N` is 1, 3 or 4.
-                    match dict.and_then(|d| d.int(b"N")) {
+                    match dict.and_then(|d| d.get(b"N").and_then(|n| doc.resolve(n).as_int())) {
                         Some(1) => Some(Space::Gray),
                         Some(3) => Some(Space::Rgb),
                         Some(4) => Some(Space::Cmyk),
@@ -194,8 +219,8 @@ fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookup
                 b"Lab" => {
                     // Only the numbers a white point and a range hold are read, however long the
                     // arrays are: the space is read once for each name naming it.
-                    let d = a.get(1).map(|d| doc.resolve(d));
-                    let d = d.as_ref().and_then(|d| d.as_dict());
+                    let dict_obj = a.get(1).map(|d| doc.resolve(d));
+                    let d = dict_obj.as_deref().and_then(Object::as_dict);
                     let wp = d.and_then(|d| d.get(b"WhitePoint")).map(|w| nums_upto(doc, w, 4)).unwrap_or_default();
                     let white = match wp.as_slice() {
                         &[x, y, z] => [x, y, z],
@@ -213,7 +238,7 @@ fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookup
                         Some(b) => read_space(doc, b, cs_res, depth + 1, lookups, strict)?,
                         None => fallback(Space::Rgb)?,
                     };
-                    let hival = a.get(2).and_then(|h| doc.resolve(h).as_f64()).unwrap_or(0.0).clamp(0.0, 255.0) as usize;
+                    let hival = a.get(2).and_then(|h| doc.resolve(h).as_f64()).filter(|h| h.is_finite()).unwrap_or(0.0).clamp(0.0, 255.0) as usize;
                     // The table holds `hival + 1` entries of the base's components (ISO 32000-2
                     // §8.6.6.3); bytes past them are never read, so they aren't kept.
                     let needed = hival.saturating_add(1).saturating_mul(base.components().max(1));
@@ -256,13 +281,51 @@ fn read_space(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, lookup
                             Object::Stream(s) => &s.dict,
                             _ => return None,
                         };
-                        if d.int(b"FunctionType") != Some(2) {
+                        if d.get(b"FunctionType").and_then(|t| doc.resolve(t).as_int()) != Some(2) {
                             return None;
                         }
-                        let c0 = d.get(b"C0").map(|v| nums_upto(doc, v, outputs)).unwrap_or_else(|| vec![0.0]);
-                        let c1 = d.get(b"C1").map(|v| nums_upto(doc, v, outputs)).unwrap_or_else(|| vec![1.0]);
-                        let n = d.get(b"N").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(1.0);
-                        Some((c0, c1, n))
+                        let mut c0 = d.get(b"C0").map(|v| nums_upto(doc, v, outputs)).unwrap_or_default();
+                        c0.resize(outputs, 0.0);
+                        let mut c1 = d.get(b"C1").map(|v| nums_upto(doc, v, outputs)).unwrap_or_default();
+                        c1.resize(outputs, 1.0);
+                        let domain = d
+                            .get(b"Domain")
+                            .and_then(|v| match &*doc.resolve(v) {
+                                Object::Array(a) => match a.as_slice() {
+                                    [lo, hi, ..] => {
+                                        let lo = doc.resolve(lo).as_f64().filter(|x| x.is_finite())?;
+                                        let hi = doc.resolve(hi).as_f64().filter(|x| x.is_finite())?;
+                                        (lo <= hi).then_some([lo, hi])
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            })
+                            .unwrap_or([0.0, 1.0]);
+                        let range: Vec<Option<[f64; 2]>> = d
+                            .get(b"Range")
+                            .and_then(|v| match &*doc.resolve(v) {
+                                Object::Array(a) => Some(
+                                    a.as_chunks::<2>()
+                                        .0
+                                        .iter()
+                                        .map(|[lo, hi]| {
+                                            let lo = doc.resolve(lo).as_f64().filter(|x| x.is_finite())?;
+                                            let hi = doc.resolve(hi).as_f64().filter(|x| x.is_finite())?;
+                                            Some(if lo <= hi { [lo, hi] } else { [hi, lo] })
+                                        })
+                                        .take(outputs)
+                                        .collect(),
+                                ),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        // ISO 32000-2 §7.10.3: N = 0 is always valid; N < 0 needs a Domain that excludes 0; fractional
+                        // N requires Domain >= 0.
+                        let domain_excludes_zero = domain[0] > 0.0 || domain[1] < 0.0;
+                        let valid_n = |n: f64| n.is_finite() && (n >= 0.0 || domain_excludes_zero) && (n.fract() == 0.0 || domain[0] >= 0.0);
+                        let n = d.get(b"N").and_then(|v| doc.resolve(v).as_f64()).filter(|&n| valid_n(n)).unwrap_or(1.0);
+                        Some(Type2 { c0, c1, n, domain, range })
                     });
                     Some(Space::Tint { inputs, alt: Box::new(alt), exp })
                 }
@@ -305,7 +368,7 @@ fn lab(white: [f64; 3], l: f64, a: f64, b: f64) -> [f64; 3] {
 
 /// The sRGB of `values` in `space` (missing values read as 0; a pattern reads as black).
 pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
-    let v = |i: usize| values.get(i).copied().unwrap_or(0.0);
+    let v = |i: usize| values.get(i).copied().filter(|x| x.is_finite()).unwrap_or(0.0);
     match space {
         Space::Gray => {
             let g = clamp01(v(0));
@@ -321,7 +384,7 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
         }
         Space::Indexed { base, hival, table } => {
             let n = base.components().max(1);
-            let i = (v(0).max(0.0).round() as usize).min(*hival);
+            let i = (v(0).clamp(0.0, *hival as f64).round() as usize).min(*hival);
             // A table without this entry (too short, or not decoded: see `Lookups`) gives black
             // whatever its base: zeros read in a CMYK base would be white.
             let Some(entry) = table.get(i.saturating_mul(n)..i.saturating_add(1).saturating_mul(n)) else {
@@ -332,7 +395,7 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
             match &**base {
                 Space::Lab { range, .. } => {
                     let scaled = [
-                        vals[0] * 100.0,
+                        vals.first().copied().unwrap_or(0.0) * 100.0,
                         range[0] + vals.get(1).copied().unwrap_or(0.0) * (range[1] - range[0]),
                         range[2] + vals.get(2).copied().unwrap_or(0.0) * (range[3] - range[2]),
                     ];
@@ -342,10 +405,22 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
             }
         }
         Space::Tint { inputs, alt, exp } => match exp {
-            Some((c0, c1, n)) => {
-                let t = clamp01(v(0));
-                let k = if *n == 1.0 { t } else { t.powf(*n) };
-                let out: Vec<f64> = c0.iter().zip(c1.iter()).map(|(a, b)| a + k * (b - a)).collect();
+            Some(f) => {
+                let t = v(0).clamp(f.domain[0], f.domain[1]);
+                let k = if f.n == 1.0 { t } else { t.powf(f.n) };
+                let out: Vec<f64> =
+                    f.c0.iter()
+                        .zip(&f.c1)
+                        .enumerate()
+                        .map(|(j, (a, b))| {
+                            let y = if k.is_finite() { a + k * (b - a) } else { *a };
+                            let y = if y.is_finite() { y } else { 0.0 };
+                            match f.range.get(j).and_then(|r| *r) {
+                                Some([lo, hi]) => y.clamp(lo, hi),
+                                None => y,
+                            }
+                        })
+                        .collect();
                 rgb(alt, &out)
             }
             // No usable transform: the darkness of the strongest tint, in the alternate space's ink.
@@ -358,5 +433,121 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
             }
         },
         Space::Pattern => [0.0, 0.0, 0.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    use super::{Space, rgb, space_of};
+
+    #[test]
+    fn preserves_negative_type2_exponent_when_domain_excludes_zero() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"Domain".to_vec(), Object::Array(vec![Object::Real(0.25), Object::Real(1.0)]));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(0.2), Object::Real(0.2), Object::Real(0.2)]));
+        tint.set(b"N".to_vec(), Object::Real(-1.0));
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint.clone())]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        let c = rgb(&space, &[0.5]);
+        assert!((c[0] - 0.4).abs() < 1e-6 && (c[1] - 0.4).abs() < 1e-6 && (c[2] - 0.4).abs() < 1e-6, "{c:?}");
+
+        tint.set(
+            b"Range".to_vec(),
+            Object::Array(vec![Object::Real(0.0), Object::Real(0.3), Object::Real(0.0), Object::Real(1.0), Object::Real(0.0), Object::Real(1.0)]),
+        );
+        let ranged = space_of(
+            &doc,
+            &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]),
+            &cs_res,
+            0,
+        );
+        let rc = rgb(&ranged, &[0.5]);
+        assert!((rc[0] - 0.3).abs() < 1e-6 && (rc[1] - 0.4).abs() < 1e-6 && (rc[2] - 0.4).abs() < 1e-6, "{rc:?}");
+    }
+
+    #[test]
+    fn zero_type2_exponent_over_default_domain_gives_c1() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"Domain".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(1.0)]));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(0.5), Object::Real(0.25)]));
+        tint.set(b"N".to_vec(), Object::Int(0));
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        for t in [0.0, 0.25, 1.0] {
+            let c = rgb(&space, &[t]);
+            assert!((c[0] - 1.0).abs() < 1e-6 && (c[1] - 0.5).abs() < 1e-6 && (c[2] - 0.25).abs() < 1e-6, "{t}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn resolves_nested_resource_colour_spaces_and_type2_tint_defaults() {
+        let doc = Document::new_empty();
+        let mut cs_res = Dict::new();
+        cs_res.set(b"CSBase".to_vec(), Object::name("DeviceRGB"));
+        cs_res.set(
+            b"CSIdx".to_vec(),
+            Object::Array(vec![
+                Object::name("Indexed"),
+                Object::name("CSBase"),
+                Object::Int(1),
+                Object::String(PdfString::literal(vec![0, 0, 0, 255, 0, 0])),
+            ]),
+        );
+        let space = space_of(&doc, &Object::name("CSIdx"), &cs_res, 0);
+        assert_eq!(rgb(&space, &[1.0]), [1.0, 0.0, 0.0]);
+
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(0.2), Object::Real(0.4), Object::Real(0.8)]));
+        tint.set(b"N".to_vec(), Object::Real(-2.0));
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("CSBase"), Object::Dict(tint)]);
+        let sep_space = space_of(&doc, &sep, &cs_res, 0);
+        let c = rgb(&sep_space, &[0.5]);
+        assert!((c[0] - 0.1).abs() < 1e-6 && (c[1] - 0.2).abs() < 1e-6 && (c[2] - 0.4).abs() < 1e-6, "{c:?}");
+
+        cs_res.set(b"CycleA".to_vec(), Object::name("CycleB"));
+        cs_res.set(b"CycleB".to_vec(), Object::name("CycleA"));
+        assert_eq!(space_of(&doc, &Object::name("CycleA"), &cs_res, 0), Space::Gray);
+
+        let lab = Space::Lab { white: [0.9505, 1.0, 1.089], range: [-100.0, 100.0, -100.0, 100.0] };
+        assert!(rgb(&lab, &[f64::NAN, f64::NAN, f64::NAN]).iter().all(|v| v.is_finite()));
+        assert!(rgb(&sep_space, &[f64::NAN]).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn type2_non_finite_range_entry_does_not_shift_later_channel_bounds() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(1.0), Object::Real(1.0)]));
+        tint.set(b"N".to_vec(), Object::Real(1.0));
+        tint.set(
+            b"Range".to_vec(),
+            Object::Array(vec![
+                Object::Real(0.0),
+                Object::Real(f64::INFINITY),
+                Object::Real(0.2),
+                Object::Real(0.3),
+                Object::Real(0.6),
+                Object::Real(0.7),
+            ]),
+        );
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        let c = rgb(&space, &[0.5]);
+        assert!((c[0] - 0.5).abs() < 1e-6 && (c[1] - 0.3).abs() < 1e-6 && (c[2] - 0.6).abs() < 1e-6, "{c:?}");
     }
 }

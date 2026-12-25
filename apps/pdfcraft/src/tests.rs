@@ -20,6 +20,81 @@ pub(crate) fn install_runtime(ctx: &egui::Context) {
 }
 
 #[test]
+fn the_desktop_monitor_service_installs_once_on_the_root_context() {
+    use craft::window::policy::{Backend, decide_for};
+    use pdfcraft_ui_egui::i18n::Lang;
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
+    super::install_runtime(&cc, frame.clone(), Lang::EN).expect("the desktop runtime installs before the first frame");
+    assert!(super::install_runtime(&cc, frame, Lang::EN).is_err(), "the same root cannot be initialized twice");
+}
+
+#[test]
+fn a_power_preference_without_an_explicit_renderer_retries_native_opengl_on_windows() {
+    use eframe::wgpu::Backends;
+    for power in [false, true] {
+        for renderer in [false, true] {
+            assert_eq!(super::automatic_windows_backends(false, false, power, renderer), None);
+            assert_eq!(super::automatic_windows_backends(true, true, power, renderer), None);
+            let expected = if power && !renderer { Backends::DX12 } else { Backends::DX12 | Backends::GL };
+            assert_eq!(super::automatic_windows_backends(true, false, power, renderer), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn on_windows_wgpu_leaves_an_opengl_only_gpu_to_eframes_opengl_renderer() {
+    use eframe::wgpu::Backend;
+    // Issues #4134 and #5553: an Intel HD 4000 has no Direct3D 12 driver, so wgpu picks its
+    // OpenGL backend, which fails a few seconds after the window opens.
+    assert!(!super::wgpu_draws_with(Backend::Gl, true, false), "declined, so the start-up retry uses glow");
+    // Everything else draws with wgpu as before.
+    assert!(super::wgpu_draws_with(Backend::Dx12, true, false));
+    assert!(super::wgpu_draws_with(Backend::Gl, true, true), "WGPU_BACKEND asked for it");
+    for backend in [Backend::Gl, Backend::Vulkan, Backend::Metal] {
+        assert!(super::wgpu_draws_with(backend, false, false), "{backend:?} off Windows");
+    }
+}
+
+#[test]
+fn pick_adapter_takes_a_gpus_opengl_adapter_last_and_an_opengl_only_gpu_over_software() {
+    use eframe::wgpu::{Backend, DeviceType};
+    // wgpu's OpenGL adapter has its vendor's id, no device id, and a kind guessed from its
+    // strings: every Intel GPU is integrated, and most others are "other" (wgpu-hal's gles
+    // `make_info`).
+    let gl = |vendor: u32, kind| (vendor, 0, kind, Backend::Gl);
+    // A GPU offered through OpenGL and through Direct3D 12 or Vulkan, in either order, with or
+    // without a known display: never OpenGL, which `wgpu_draws_with` declines on Windows.
+    const ARC: (u32, u32) = (0x8086, 0x56a0);
+    for other in [Backend::Dx12, Backend::Vulkan] {
+        for (gpu, kind, guessed) in [
+            (INTEL_IGPU, DeviceType::IntegratedGpu, DeviceType::IntegratedGpu),
+            // An Intel discrete GPU, which wgpu's OpenGL backend calls integrated (CodeRabbit).
+            (ARC, DeviceType::DiscreteGpu, DeviceType::IntegratedGpu),
+            (NVIDIA, DeviceType::DiscreteGpu, DeviceType::Other),
+        ] {
+            let gl_first = [gl(gpu.0, guessed), (gpu.0, gpu.1, kind, other)];
+            for displays in [&[panel(gpu)][..], &[]] {
+                assert_eq!(super::pick_adapter(&gl_first, displays, None), Some(1), "{gpu:x?} {other:?} {displays:?}");
+                assert_eq!(super::pick_adapter(&[gl_first[1], gl_first[0]], displays, None), Some(0), "{gpu:x?} {other:?} {displays:?}");
+            }
+        }
+    }
+    // Issue #4134: an Intel HD 4000 has only OpenGL, and the Microsoft Basic Render Driver (in
+    // software) has Direct3D 12. The GPU is still picked, by kind, with or without a known
+    // display, as over Remote Desktop; declining it then starts glow on that GPU.
+    const HD_4000: (u32, u32) = (0x8086, 0x0166);
+    let ivy_bridge = [(0x1414, 0x008c, DeviceType::Cpu, Backend::Dx12), gl(HD_4000.0, DeviceType::IntegratedGpu)];
+    assert_eq!(super::pick_adapter(&ivy_bridge, &[panel(HD_4000)], None), Some(1));
+    assert_eq!(super::pick_adapter(&ivy_bridge, &[], None), Some(1));
+    assert!(!super::wgpu_draws_with(Backend::Gl, true, false));
+    // Only OpenGL, or only software: that adapter.
+    assert_eq!(super::pick_adapter(&ivy_bridge[1..], &[], None), Some(0));
+    assert_eq!(super::pick_adapter(&ivy_bridge[..1], &[], None), Some(0));
+    assert_eq!(super::pick_adapter(&[], &[], None), None);
+}
+
+#[test]
 fn opengl_is_the_fallback_unless_a_renderer_was_chosen() {
     use super::{RendererChoice, native_options, renderer_choice, retry_with_gl};
     assert_eq!(renderer_choice(None), RendererChoice::Auto);
@@ -64,27 +139,28 @@ fn the_window_and_windows_taskbar_icons_load_from_the_bundled_png() {
     }
 }
 
+/// The notices the window shows after one frame of `app`.
+fn shown(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
+    let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
+        install_runtime(&cc.egui_ctx);
+        app
+    });
+    h.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
+    // A posted notice's text is the card's title; a message and bullet lines follow it.
+    cards
+        .iter()
+        .map(|card| {
+            let toast = &card.toast;
+            let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
+            parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
+}
+
 #[test]
 fn a_software_renderer_is_shown_to_the_user() {
     use eframe::wgpu::DeviceType;
-    // The notices the window shows after one frame of `app`.
-    fn shown(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
-        let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
-            install_runtime(&cc.egui_ctx);
-            app
-        });
-        h.run_steps(2);
-        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
-        // A posted notice's text is the card's title; a message and bullet lines follow it.
-        cards
-            .iter()
-            .map(|card| {
-                let toast = &card.toast;
-                let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
-                parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
-            })
-            .collect()
-    }
     // Issue #519: WARP or llvmpipe is announced in the app, not just in pdfcraft.log.
     let mut app = crate::startup::test_app();
     super::notify_software_renderer(&mut app, DeviceType::Cpu);
@@ -96,6 +172,48 @@ fn a_software_renderer_is_shown_to_the_user() {
         let notices = shown(app);
         assert!(notices.is_empty(), "{gpu:?}: {notices:?}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_update_says_why_at_the_next_start() {
+    // Issue #5546: the Windows update helper failed, started the old copy again, and left its
+    // reason where craft-update's `take_failure` reads it (`self-update-error.txt` in the logs).
+    let root = std::env::temp_dir().join(format!("pdfcraft-update-failure-{}", std::process::id()));
+    let paths = craft_update::Paths::under(&root);
+    std::fs::create_dir_all(paths.logs()).unwrap();
+    std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
+    let mut app = crate::startup::test_app();
+    super::notify_failed_update(&mut app, &paths);
+    let notice = shown(app).join("\n");
+    assert!(notice.contains("didn't install") && notice.contains("Access is denied"), "{notice:?}");
+    // Said once: the start after that, like one after an update that worked, says nothing.
+    let mut app = crate::startup::test_app();
+    super::notify_failed_update(&mut app, &paths);
+    let notices = shown(app);
+    assert!(notices.is_empty(), "{notices:?}");
+    // The file is outside PdfCraft's hands: a long one is cut, not shown whole. Its start and its
+    // end stay, and the end of a failed put-back says where the previous files are. (Past 4096
+    // bytes `take_failure` itself keeps only the start.)
+    let long = format!(
+        "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\PdfCraft\\update-recovery-1",
+        "é".repeat(1_000)
+    );
+    std::fs::write(paths.logs().join("self-update-error.txt"), long).unwrap();
+    let mut app = crate::startup::test_app();
+    super::notify_failed_update(&mut app, &paths);
+    let notice = shown(app).join("\n");
+    assert!(notice.chars().count() < 700, "{} chars", notice.chars().count());
+    assert!(notice.contains("couldn't replace pdfcraft.exe (éé") && notice.contains("é … é"), "{notice}");
+    assert!(notice.ends_with("The previous files are in C:\\PdfCraft\\update-recovery-1"), "{notice}");
+    // An earlier start-up notice is shown too, not replaced by the reason.
+    std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
+    let mut app = crate::startup::test_app();
+    super::notify_software_renderer(&mut app, eframe::wgpu::DeviceType::Cpu);
+    super::notify_failed_update(&mut app, &paths);
+    let notice = shown(app).join("\n");
+    assert!(notice.contains("without a graphics processor") && notice.contains("Access is denied"), "{notice:?}");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -322,9 +440,13 @@ const NVIDIA: (u32, u32) = (0x10de, 0x2684);
 const NVIDIA_3090: (u32, u32) = (0x10de, 0x2204);
 const AMD_IGPU: (u32, u32) = (0x1002, 0x164e);
 
-fn adapters() -> Vec<(u32, u32, eframe::wgpu::DeviceType)> {
-    use eframe::wgpu::DeviceType;
-    vec![(NVIDIA.0, NVIDIA.1, DeviceType::DiscreteGpu), (AMD_IGPU.0, AMD_IGPU.1, DeviceType::IntegratedGpu), (0, 0, DeviceType::Cpu)]
+fn adapters() -> Vec<(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)> {
+    use eframe::wgpu::{Backend, DeviceType};
+    vec![
+        (NVIDIA.0, NVIDIA.1, DeviceType::DiscreteGpu, Backend::Vulkan),
+        (AMD_IGPU.0, AMD_IGPU.1, DeviceType::IntegratedGpu, Backend::Vulkan),
+        (0, 0, DeviceType::Cpu, Backend::Vulkan),
+    ]
 }
 
 const INTEL_IGPU: (u32, u32) = (0x8086, 0xa780);
@@ -391,8 +513,12 @@ fn pick_adapter_keeps_the_integrated_gpu_on_hybrid_laptops() {
 #[test]
 fn pick_adapter_prefers_the_discrete_gpu_on_desktops_with_a_monitor_on_each() {
     // Issue #445: one monitor on the Intel iGPU, one on the NVIDIA card, no built-in panel.
-    use eframe::wgpu::DeviceType;
-    let desktop = [(INTEL_IGPU.0, INTEL_IGPU.1, DeviceType::IntegratedGpu), (NVIDIA.0, NVIDIA.1, DeviceType::DiscreteGpu), (0, 0, DeviceType::Cpu)];
+    use eframe::wgpu::{Backend, DeviceType};
+    let desktop = [
+        (INTEL_IGPU.0, INTEL_IGPU.1, DeviceType::IntegratedGpu, Backend::Vulkan),
+        (NVIDIA.0, NVIDIA.1, DeviceType::DiscreteGpu, Backend::Vulkan),
+        (0, 0, DeviceType::Cpu, Backend::Vulkan),
+    ];
     assert_eq!(super::pick_adapter(&desktop, &[monitor(INTEL_IGPU), monitor(NVIDIA)], None), Some(1));
     assert_eq!(super::pick_adapter(&desktop, &[monitor(NVIDIA), monitor(INTEL_IGPU)], None), Some(1));
     // A GPU driving no display still loses to one that does.
@@ -475,6 +601,19 @@ fn the_desktop_entry_names_the_window_class() {
     let entry = include_str!("../../../packaging/linux/ai.storyteller.pdfcraft.desktop");
     let class = entry.lines().find_map(|line| line.strip_prefix("StartupWMClass="));
     assert_eq!(class, Some(super::APP_ID));
+}
+
+/// The file manager's "Combine files" entry (#585): a desktop action that hands the selected
+/// files to `--combine`, URIs and all (`%U`, as the main entry).
+#[test]
+fn the_desktop_entry_offers_combine_files() {
+    let entry = include_str!("../../../packaging/linux/ai.storyteller.pdfcraft.desktop");
+    let actions = entry.lines().find_map(|line| line.strip_prefix("Actions=")).unwrap_or_default();
+    assert!(actions.split(';').any(|a| a == "Combine"), "Actions={actions}");
+    let section = entry.split("[Desktop Action Combine]").nth(1).expect("a [Desktop Action Combine] group");
+    let section = section.split("\n[").next().unwrap_or_default();
+    assert!(section.lines().any(|line| line.starts_with("Name=")), "{section}");
+    assert_eq!(section.lines().find_map(|line| line.strip_prefix("Exec=")), Some("pdfcraft --combine %U"));
 }
 
 /// Both flatpak manifests build with the craft-i18n commit `craft-i18n.rev` pins: CI and

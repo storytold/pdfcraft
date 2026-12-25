@@ -156,7 +156,7 @@ fn save_answer() -> String {
 
 /// The unsaved-changes question's "don't save" answer, in production's words on every platform.
 fn dont_save_answer() -> String {
-    "Don't save".to_string()
+    "Don't Save".to_string()
 }
 
 /// Presses the button called `label` of the dialog on top (the last such node drawn).
@@ -254,7 +254,7 @@ fn save_as_writes_on_a_later_frame_including_edits_made_meanwhile() {
     // The user keeps working while the panel is open.
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert_eq!(page_count(h.files.file(&out).unwrap()), 2, "the edit made while choosing is saved too");
     assert!(!dirty(h.state(), 0));
     assert!(matches!(h.files.requests().first().map(|r| r.kind), Some(PickKind::Save)));
@@ -273,7 +273,7 @@ fn save_on_close_closes_the_tab_only_once_the_file_is_written() {
     press(&mut h, &save_answer());
     assert_eq!(h.state().views.len(), 1, "the tab stays open until the save is written");
     assert_eq!(h.files.open(), 1, "the Save picker is open");
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert!(h.files.file(&out).is_some());
     assert!(h.state().views.is_empty(), "then it closes");
     let _ = std::fs::remove_dir_all(&dir);
@@ -304,7 +304,7 @@ fn close_all_saves_each_untitled_document_in_turn() {
     for (n, name) in ["first.pdf", "second.pdf"].iter().enumerate() {
         press(&mut h, &save_answer());
         assert_eq!(h.files.open(), 1, "one Save pick for document {n}");
-        h.answer(Picked::Paths(vec![dir.join(name)]));
+        h.answer(Picked::Saved { path: dir.join(name), file_type: None });
     }
     assert!(h.state().views.is_empty());
     let asked = h.files.requests();
@@ -441,6 +441,57 @@ fn texts_of(app: &PdfCraftApp, view: usize) -> Vec<String> {
         .collect()
 }
 
+/// A text box being typed on page `page` (0-based) of the first document.
+fn type_text_box(r: &mut Rig, page: usize) {
+    let draft = pdfcraft_ui_egui::TextDraft::new(page, None, [20.0, 200.0, 180.0, 220.0], "Typed".into(), Default::default());
+    r.state_mut().views[0].session.content.draft = Some(draft);
+}
+
+/// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
+/// can delete the pages it took, so there the text would be gone from both documents.
+#[test]
+fn split_extract_and_office_export_include_the_text_box_still_being_typed() {
+    let by_page = pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1));
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().split_active(&ctx, &by_page);
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    let part = h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).expect("the first part is written");
+    let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+    let text = PageRenderer::new(Arc::new(part), Default::default()).render(request).text.unwrap().plain_text();
+    assert!(text.contains("Typed"), "Split: {text}");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions { delete: true, ..Default::default() });
+    assert_eq!(pages(h.state(), 0), 1, "the extracted page is deleted");
+    assert!(texts_of(h.state(), 1)[0].contains("Typed"), "Extract");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    h.answer(Picked::Paths(vec!["/out/doc0.html".into()]));
+    let html = h.files.file(std::path::Path::new("/out/doc0.html")).expect("the HTML is written");
+    assert!(String::from_utf8_lossy(&html).contains("Typed"), "HTML");
+}
+
+/// Text the document refuses stops Split before it asks for a folder, and stays in its box.
+#[test]
+fn split_stops_over_refused_text_and_keeps_it() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    // The document has two pages, so text for a tenth page is refused.
+    type_text_box(&mut h, 9);
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+    assert_eq!(h.files.open(), 0, "no folder is asked for");
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+}
+
 /// #3593: Extract pages takes page ranges typed in its Pages field, in the order typed, each page
 /// once; left empty, it takes the selected pages as before. A range it can't use is refused, with
 /// the Extract button off.
@@ -470,6 +521,22 @@ fn extract_pages_takes_the_page_ranges_typed_in_the_dialog() {
     confirm_extract(&mut h);
     assert_eq!(texts_of(h.state(), 2), ["Page 6", "Page 1", "Page 2"]);
     assert_eq!(texts_of(h.state(), 0), ["Page 3", "Page 4", "Page 5"]);
+}
+
+/// Extract filters physical page numbers after the typed range is expanded.
+#[test]
+fn extract_pages_filters_the_typed_range_by_physical_page_number() {
+    let mut h = harness(&[6]);
+    open_extract(&mut h, Extract { pages: Some("2-4, 6"), ..Default::default() });
+    h.get_by_label("Subset");
+    let ctx = h.ctx.clone();
+    let dialog = craft::ui::dialog::dialog_id("page.extract");
+    h.state_mut().dialogs.set_json_field(&ctx, dialog, "subset", serde_json::json!("odd")).unwrap();
+    h.steps(2);
+    h.get_by_label("1 page selected.");
+    confirm_extract(&mut h);
+    assert_eq!(texts_of(h.state(), 1), ["Page 3"]);
+    assert_eq!(pages(h.state(), 0), 6);
 }
 
 #[test]
@@ -535,6 +602,35 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Text in a box opened while the folder picker is up is applied before the pages are deleted, so
+/// they are kept with it. Text the document refuses keeps them too, and stays in its box.
+#[test]
+fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_folder() {
+    // The document has three pages, so text for a tenth page is refused.
+    for (page, refused) in [(0, false), (9, true)] {
+        let mut h = harness(&[3]);
+        open_extract(&mut h, Extract { separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        type_text_box(&mut h, page);
+        h.answer(Picked::Paths(vec!["/out".into()]));
+        assert!(h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
+        assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
+        // "Wrote 1 file" and, if the text is refused, the refusal come before the message about
+        // the pages, so the newest card alone doesn't show that all of them are there.
+        let notices = support::shown_notices(&h);
+        let kept = |n: &&String| n.contains("extracted but not deleted");
+        assert_eq!(notices.iter().filter(kept).count(), 1, "the user is told the pages are kept: {notices:?}");
+        let others = notices.iter().filter(|n| !n.contains("Wrote 1 file") && !kept(n)).count();
+        assert_eq!(others, usize::from(refused), "the refusal is shown when the text is refused, and only then: {notices:?}");
+        if refused {
+            let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+            assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+        } else {
+            assert!(texts_of(h.state(), 0)[0].contains("Typed"), "the text is in the document");
+        }
+    }
+}
+
 #[test]
 fn a_close_prompt_still_means_its_own_document_after_a_pending_save_closes_another_tab() {
     let dir = scratch("close-shift");
@@ -554,7 +650,7 @@ fn a_close_prompt_still_means_its_own_document_after_a_pending_save_closes_anoth
     h.state_mut().active = Some(1);
     assert!(h.execute("file.close"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![dir.join("a.pdf")]));
+    h.answer(Picked::Saved { path: dir.join("a.pdf"), file_type: None });
     assert_eq!(h.state().views.len(), 2, "the first tab closed once saved");
     // Don't Save: the prompt was about the second document, which is now the first tab.
     press(&mut h, &dont_save_answer());
@@ -700,7 +796,7 @@ fn a_late_startup_url_preserves_the_current_edit_workspace_and_save_target() {
     let path = dir.join("saved.pdf");
     assert!(h.execute("file.save"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![path.clone()]));
+    h.answer(Picked::Saved { path: path.clone(), file_type: None });
     let saved = PageRenderer::new(std::sync::Arc::new(h.files.file(&path).unwrap()), Default::default());
     assert_eq!(saved.page_count(), 2, "the saved file contains the local deletion");
     assert!(!dirty(h.state(), 0), "the local document was saved, not the startup document");
@@ -926,9 +1022,15 @@ fn attachment_fixture() -> Vec<u8> {
 
 /// A one-page PDF with one embedded file whose /UF name is `name`.
 fn attachment_pdf(name: &str, data: &[u8]) -> Vec<u8> {
+    attachment_pdf_with("", name, data)
+}
+
+/// [`attachment_pdf`] with `catalog` (say a `/Collection`) added to its catalog; the embedded
+/// file's key in the name tree is `notes.txt`.
+fn attachment_pdf_with(catalog: &str, name: &str, data: &[u8]) -> Vec<u8> {
     let uf = std::iter::once(0xfeffu16).chain(name.encode_utf16()).map(|c| format!("{c:04X}")).collect::<String>();
     let objs: [Vec<u8>; 5] = [
-        b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(notes.txt) 5 0 R] >> >> >>".to_vec(),
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} /Names << /EmbeddedFiles << /Names [(notes.txt) 5 0 R] >> >> >>").into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>".to_vec(),
         [format!("<< /Type /EmbeddedFile /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat(),
@@ -1008,64 +1110,72 @@ fn attachment_save_preserves_bytes_metadata_and_selected_destination() {
     assert_eq!(doc.bytes.as_ref(), &original);
 }
 
+/// Holds the native picker at the host boundary but writes through the real filesystem, so the
+/// production callbacks can attach an actual NTFS alternate data stream.
+#[cfg(windows)]
+struct DiskWrites(Arc<ScriptedFiles>);
+
+#[cfg(windows)]
+impl craft::host::Files for DiskWrites {
+    fn pick(&self, request: craft::host::PickRequest) -> craft::host::PickId {
+        self.0.pick(request)
+    }
+
+    fn save(&self, request: craft::host::PickRequest, bytes: Vec<u8>) -> craft::host::PickId {
+        self.0.save(request, bytes)
+    }
+
+    fn can_pick(&self) -> bool {
+        self.0.can_pick()
+    }
+
+    fn browser_saves(&self) -> bool {
+        self.0.browser_saves()
+    }
+
+    fn take_answer(&self, id: craft::host::PickId) -> Option<Picked> {
+        self.0.take_answer(id)
+    }
+
+    fn forget(&self, id: craft::host::PickId) {
+        self.0.forget(id);
+    }
+
+    fn pending_pick(&self) -> Option<craft::host::PendingPick> {
+        self.0.pending_pick()
+    }
+
+    fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
+        craft::host::NoPickFiles::default().read(path)
+    }
+
+    fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft::host::WriteIntent) -> Result<bool, craft::host::FileError> {
+        craft::host::NoPickFiles::default().write(path, bytes, intent)
+    }
+
+    fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
+        self.0.last_folder(purpose)
+    }
+}
+
+/// Windows: `path`'s `Zone.Identifier` stream, when it has one.
+#[cfg(windows)]
+fn zone_of(path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(format!("{}:Zone.Identifier", path.display())).ok()
+}
+
 /// Windows: a saved attachment keeps the Mark-of-the-Web of the PDF it came from, and gets the
 /// Internet zone when that PDF has none or isn't a file (#3990).
 #[cfg(windows)]
 #[test]
 fn a_saved_attachment_carries_the_documents_zone() {
     let dir = AttachmentDir::new();
-    let zone_of = |p: &std::path::Path| std::fs::read(format!("{}:Zone.Identifier", p.display())).ok();
     let mail = dir.0.join("from mail.pdf");
     std::fs::write(&mail, attachment_fixture()).unwrap();
     let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/invoice.pdf\r\n";
     std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
     let local = dir.0.join("local.pdf");
     std::fs::write(&local, attachment_fixture()).unwrap();
-    // Hold the native picker at the host boundary but save through the real filesystem,
-    // so the production callback can attach an actual NTFS alternate data stream.
-    struct DiskWrites(Arc<ScriptedFiles>);
-    impl craft::host::Files for DiskWrites {
-        fn pick(&self, request: craft::host::PickRequest) -> craft::host::PickId {
-            self.0.pick(request)
-        }
-
-        fn save(&self, request: craft::host::PickRequest, bytes: Vec<u8>) -> craft::host::PickId {
-            self.0.save(request, bytes)
-        }
-
-        fn can_pick(&self) -> bool {
-            self.0.can_pick()
-        }
-
-        fn browser_saves(&self) -> bool {
-            self.0.browser_saves()
-        }
-
-        fn take_answer(&self, id: craft::host::PickId) -> Option<Picked> {
-            self.0.take_answer(id)
-        }
-
-        fn forget(&self, id: craft::host::PickId) {
-            self.0.forget(id);
-        }
-
-        fn pick_pending(&self) -> bool {
-            self.0.pick_pending()
-        }
-
-        fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
-            craft::host::NoPickFiles::default().read(path)
-        }
-
-        fn write(&self, path: &std::path::Path, bytes: &[u8], intent: craft::host::WriteIntent) -> Result<bool, craft::host::FileError> {
-            craft::host::NoPickFiles::default().write(path, bytes, intent)
-        }
-
-        fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
-            self.0.last_folder(purpose)
-        }
-    }
-
     let files = Arc::new(ScriptedFiles::held());
     let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
     let ctx = h.ctx.clone();
@@ -1079,6 +1189,140 @@ fn a_saved_attachment_carries_the_documents_zone() {
         h.answer(Picked::Paths(vec![chosen.clone()]));
         assert_eq!(std::fs::read(&chosen).unwrap(), b"hello notes");
         assert_eq!(zone_of(&chosen).as_deref(), Some(expected.as_bytes()), "document {i}");
+    }
+}
+
+/// Windows: a PDF attachment opened in a tab, by the reader or as the document a portfolio
+/// presents first, keeps the Mark-of-the-Web of the document it came from, so what Split, Extract
+/// and Save As write from that tab carries it, or the Internet zone when the document has none
+/// (#7888).
+#[cfg(windows)]
+#[test]
+fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
+    let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
+    let outer = attachment_pdf("inner.pdf", &fixture(2));
+    let mail = dir.0.join("from mail.pdf");
+    std::fs::write(&mail, &outer).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let local = dir.0.join("local.pdf");
+    std::fs::write(&local, &outer).unwrap();
+    // A portfolio opens the document its `/Collection /D` names in a tab on its own.
+    let portfolio = attachment_pdf_with("/Collection << /D (notes.txt) >>", "inner.pdf", &fixture(2));
+    let mailed_portfolio = dir.0.join("portfolio from mail.pdf");
+    std::fs::write(&mailed_portfolio, &portfolio).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mailed_portfolio.display()), zone).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let parents =
+        [(&mail, &outer, zone, false), (&local, &outer, pdfcraft_platform::zone::INTERNET_ZONE, false), (&mailed_portfolio, &portfolio, zone, true)];
+    for (i, (parent, bytes, expected, presents)) in parents.into_iter().enumerate() {
+        let ctx = h.ctx.clone();
+        let tabs = h.state().views.len();
+        h.state_mut().open_bytes(&ctx, &format!("outer{i}.pdf"), Some(parent.to_string_lossy().into_owned()), bytes.clone()).unwrap();
+        h.steps(4);
+        if !presents {
+            let parent_id = h.state().views.last().unwrap().id;
+            h.state_mut().attachment_action(&ctx, parent_id, 0, true);
+            h.steps(2);
+        }
+        assert_eq!(h.state().views.len(), tabs + 2, "parent {i}: the attachment opens as a tab");
+        assert_eq!(h.state().active, Some(tabs + 1), "parent {i}: the attachment's tab is in front");
+        let written_into = |folder: &std::path::Path| std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+
+        let split = dir.0.join(format!("split{i}"));
+        std::fs::create_dir(&split).unwrap();
+        h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+        h.answer(Picked::Paths(vec![split.clone()]));
+        let parts = written_into(&split);
+        assert_eq!(parts.len(), 2, "parent {i}: two split parts, got {parts:?}");
+        for part in &parts {
+            assert_eq!(zone_of(part).as_deref(), Some(expected.as_bytes()), "parent {i}: Split wrote {part:?}");
+        }
+
+        let extract = dir.0.join(format!("extract{i}"));
+        std::fs::create_dir(&extract).unwrap();
+        open_extract(&mut h, Extract { separate: true, ..Default::default() });
+        confirm_extract(&mut h);
+        h.answer(Picked::Paths(vec![extract.clone()]));
+        let pages = written_into(&extract);
+        assert!(!pages.is_empty(), "parent {i}: Extract wrote nothing");
+        for page in &pages {
+            assert_eq!(zone_of(page).as_deref(), Some(expected.as_bytes()), "parent {i}: Extract wrote {page:?}");
+        }
+
+        // The tab has no file of its own, so its first save asks where.
+        let saved = dir.0.join(format!("inner-saved{i}.pdf"));
+        assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
+        h.answer(Picked::Saved { path: saved.clone(), file_type: None });
+        assert!(saved.is_file(), "parent {i}: Save As wrote the tab");
+        assert_eq!(zone_of(&saved).as_deref(), Some(expected.as_bytes()), "parent {i}: Save As");
+    }
+}
+
+/// Windows: the zone an attachment's tab recorded goes when the tab closes its document, so the
+/// record doesn't outlive it (#7888).
+#[cfg(windows)]
+#[test]
+fn closing_an_attachments_tab_forgets_its_zone() {
+    let mut h = harness(&[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", None, attachment_pdf("inner.pdf", &fixture(1))).unwrap();
+    h.steps(4);
+    let parent = h.state().views.last().unwrap().id;
+    h.state_mut().attachment_action(&ctx, parent, 0, true);
+    h.steps(2);
+    let tab = h.state().views.len() - 1;
+    let inner = h.state().views[tab].id;
+    assert_ne!(inner, parent, "the attachment opens as a tab of its own");
+    assert!(h.state().attachment_zone(inner).is_some(), "the attachment's tab records a zone");
+
+    h.state_mut().close_tab(tab);
+    h.steps(1);
+    assert!(h.state().session.get(inner).is_none(), "closing the tab closes its document");
+    assert!(h.state().attachment_zone(inner).is_none(), "the closed document's zone is forgotten");
+}
+
+/// Windows: the folder picker doesn't stop the app, so an attachment's tab can close while Split
+/// or Extract waits for its folder; the files then written still carry the tab's zone (#7888).
+#[cfg(windows)]
+#[test]
+fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
+    let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/outer.pdf\r\n";
+    let outer = attachment_pdf("inner.pdf", &fixture(2));
+    let mail = dir.0.join("from mail.pdf");
+    std::fs::write(&mail, &outer).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", Some(mail.to_string_lossy().into_owned()), outer).unwrap();
+    h.steps(4);
+    let parent = h.state().views.last().unwrap().id;
+    for writer in ["split", "extract"] {
+        h.state_mut().attachment_action(&ctx, parent, 0, true);
+        h.steps(2);
+        let tab = h.state().active.unwrap();
+        assert_ne!(h.state().views[tab].id, parent, "{writer}: the attachment's tab is in front");
+        if writer == "split" {
+            h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+        } else {
+            open_extract(&mut h, Extract { separate: true, ..Default::default() });
+            confirm_extract(&mut h);
+        }
+        h.state_mut().close_tab(tab);
+        h.steps(1);
+        assert!(h.state().views.iter().all(|v| v.id == parent), "{writer}: only the parent's tab is left");
+
+        let folder = dir.0.join(writer);
+        std::fs::create_dir(&folder).unwrap();
+        h.answer(Picked::Paths(vec![folder.clone()]));
+        let written = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+        assert!(!written.is_empty(), "{writer}: the pick still writes once the tab is closed");
+        for file in &written {
+            assert_eq!(zone_of(file).as_deref(), Some(zone.as_bytes()), "{writer} wrote {file:?}");
+        }
     }
 }
 

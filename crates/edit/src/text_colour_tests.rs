@@ -112,6 +112,15 @@ fn an_indexed_operand_picks_its_table_entry() {
     assert!(near(colour_of(&doc, "Green"), [0.0, 1.0, 0.0]), "{:?}", colours(&doc));
 }
 
+/// An Indexed space whose base is another `/ColorSpace` resource's name reads that base: the
+/// index picks its table entry, not a gray level by count.
+#[test]
+fn an_indexed_base_named_in_the_resources_is_read_there() {
+    let spaces = "/Base /DeviceRGB /Idx [/Indexed /Base 1 <FF000000FF00>]";
+    let doc = page(&content(&[("/Idx cs 1 sc", "Green")]), spaces, "", "");
+    assert!(near(colour_of(&doc, "Green"), [0.0, 1.0, 0.0]), "{:?}", colours(&doc));
+}
+
 /// A DeviceN space of three colourants is not RGB: its tint transform maps them into DeviceCMYK.
 #[test]
 fn a_devicen_colour_goes_through_its_tint_transform() {
@@ -309,7 +318,7 @@ fn a_tint_transform_keeps_only_the_outputs_its_alternate_reads() {
     let shows: Vec<(&str, &str)> = shows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     let doc = page_with(&content(&shows), &spaces, "", "", &extra);
     match space_of(&doc, &Object::Ref(ObjRef { num: 9, generation: 0 }), &Dict::default(), 0) {
-        Space::Tint { exp: Some((c0, c1, _)), .. } => assert_eq!((c0.len(), c1.len()), (3, 3)),
+        Space::Tint { exp: Some(f), .. } => assert_eq!(f.kept(), (3, 3, 0)),
         other => panic!("not a Type 2 tint: {other:?}"),
     }
     assert!((0..NAMES).all(|i| near(colour_of(&doc, &format!("T{i}")), [1.0, 0.0, 0.0])), "{:?}", colours(&doc));
