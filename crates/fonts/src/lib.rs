@@ -125,7 +125,7 @@ pub fn wrap_with(text: &str, size: f64, width: f64, measure: impl Fn(&str, f64) 
                 lines.push(std::mem::take(&mut line));
             }
             line_width = 0.0;
-            // Broken between characters, but never before a Thai mark: it stays on its letter.
+            // Broken between characters, but never before a mark: it stays on its letter.
             let mut start = 0;
             let mut units = Vec::new();
             for (i, ch) in word.char_indices().skip(1) {
@@ -233,6 +233,15 @@ mod tests {
         assert_eq!(lines.concat(), "น้ำปั้นบุญฤทธิ์");
         assert_eq!(lines, ["น้ำ", "ปั้", "น", "บุ", "ญฤ", "ท", "ธิ์"]);
         assert!(lines.iter().all(|l| l.chars().next().is_some_and(|c| !shaped_text::joins_previous(c))), "{lines:?}");
+    }
+
+    #[test]
+    fn a_broken_word_keeps_combining_marks_on_their_letters() {
+        // Every letter one point wide and every mark none: each line is one letter with its mark.
+        let measure = |s: &str, _: f64| s.chars().filter(|c| *c != '\u{030C}').count() as f64;
+        assert_eq!(wrap_with("e\u{030C}r\u{030C}a", 1.0, 1.0, measure), ["e\u{030C}", "r\u{030C}", "a"]);
+        // The same when the marks are measured as wide as letters.
+        assert_eq!(wrap_with("e\u{030C}r\u{030C}a", 1.0, 1.0, |s, _| s.chars().count() as f64), ["e\u{030C}", "r\u{030C}", "a"]);
     }
 
     #[test]

@@ -287,6 +287,45 @@ fn extra_latin_letters_in_form_text_extract_back_to_the_same_unicode() {
     assert!(!got.contains('?'), "{got}");
 }
 
+/// In a box too narrow for its word, a decomposed letter (`e` + U+030C) breaks like the composed
+/// `ě`: the caron never wraps to a line of its own, the lines stand in the same places, and the
+/// page's text reads back as the same letters.
+#[test]
+fn a_decomposed_letter_in_a_very_narrow_box_keeps_its_mark_on_its_line() {
+    let (composed, decomposed) = ("něměř", "ne\u{030C}me\u{030C}r\u{030C}");
+    let compose = |s: &str| s.replace("e\u{030C}", "ě").replace("r\u{030C}", "ř");
+    let face = crate::text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
+    // From narrower than any letter (one letter a line) to room for two.
+    for w in [1.0, 6.0, 12.0] {
+        let lines = |text: &str| {
+            let rect = Rect { x: 0.0, y: 0.0, w, h: 100.0 };
+            crate::text::layout(&crate::text::plain(text), rect, &Para::default(), &face, &|_, _| String::new()).spans
+        };
+        let (want, got) = (lines(composed), lines(decomposed));
+        assert!(want.len() > 1, "the word is broken at {w}: {want:?}");
+        assert!(got.iter().all(|s| !s.text.starts_with('\u{030C}')), "no line starts with the mark at {w}: {got:?}");
+        assert_eq!(got.iter().map(|s| compose(&s.text)).collect::<Vec<_>>(), want.iter().map(|s| s.text.clone()).collect::<Vec<_>>());
+        for (g, c) in got.iter().zip(&want) {
+            assert!((g.x - c.x).abs() < 0.01 && (g.baseline - c.baseline).abs() < 0.01, "same place at {w}: {g:?} and {c:?}");
+        }
+    }
+
+    let read_back = |text: &str| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="6pt" h="2in"><font typeface="Arial" size="10pt"/><value><text>{text}</text></value></draw>
+</subform></template></xdp:xdp>"#
+        );
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        let report = render_into(&mut doc).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.contains("standard fonts")), "{:?}", report.warnings);
+        let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        first_page_text(&doc)
+    };
+    assert_eq!(read_back(composed), composed);
+    assert_eq!(compose(&read_back(decomposed)), composed);
+}
+
 /// The text of a document's first page as a viewer copies or searches it: each `(<string>) Tj` of
 /// its content decoded through the font it is shown in (`/ToUnicode`, else the encoding).
 fn first_page_text(doc: &Document) -> String {

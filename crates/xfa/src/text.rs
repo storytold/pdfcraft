@@ -1,7 +1,7 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
-//! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
-//! bundled here). Thai, and the letters WinAnsi lacks, are measured as the faces that draw them
-//! shape them ([`shaped_pieces`]).
+//! template's typefaces. The template's own font programs are not embedded in the page. Thai, and
+//! the letters WinAnsi lacks, are measured as the faces that draw them shape them
+//! ([`shaped_pieces`]); the outlines of those fallback glyphs are embedded, as Type 3 fonts.
 
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
 use pdfcraft_fonts::Std14;
@@ -307,9 +307,9 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
-                // A word longer than a line: break it by character, a Thai vowel or tone mark
-                // staying on its letter. The piece's advance grows by each character's (widths
-                // add up), so no prefix is measured again.
+                // A word longer than a line: break it by character, a combining mark or Thai
+                // vowel or tone mark staying on its letter. The piece's advance grows by each
+                // character's (widths add up), so no prefix is measured again.
                 let mut piece = String::new();
                 let mut advance = 0.0;
                 for ch in char_clusters(&w.text) {
@@ -416,9 +416,9 @@ fn widest_glyph(w: &Word) -> f64 {
     char_clusters(&w.text).filter(|c| *c != " ").map(|c| w.face.width(c)).fold(0.0, f64::max)
 }
 
-/// `s` split where a line may break inside a word: before each character but a Thai vowel or
-/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
-/// Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
+/// `s` split where a line may break inside a word: before each character but a combining mark or
+/// Thai vowel or tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and
+/// not after a Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
 fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
     let mut rest = s;
     std::iter::from_fn(move || {
