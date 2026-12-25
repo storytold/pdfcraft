@@ -4982,7 +4982,12 @@ fn consecutive_list_labels_keep_their_descriptions() {
     assert_eq!(text_lines(&layout(glyphs.clone())), missing);
     // The writer may draw the number column before any of the descriptions.
     glyphs.sort_by_key(|g| g.rect[0] >= 40.);
-    assert_eq!(text_lines(&layout(glyphs)), missing);
+    assert_eq!(text_lines(&layout(glyphs.clone())), missing);
+    // A separate mark to the left of the second number shares its baseline.
+    set(&mut glyphs, "X", 5., 44., 10.);
+    let text = layout(glyphs);
+    assert!(text.plain_text().contains('X'));
+    assert_eq!(text.plain_text().replace('X', ""), missing.join("\n"));
 }
 
 #[test]
@@ -5391,6 +5396,29 @@ fn a_local_gutter_stops_at_the_next_section() {
 }
 
 #[test]
+fn small_labels_beside_a_section_break_leave_the_gutter_intact() {
+    let mut glyphs = vec![em_box("Header", 77., -11., 113., -1.)];
+    for row in 0..5 {
+        let y = row as f32 * 12.;
+        glyphs.push(em_box("Left", 0., y, 90., y + 10.));
+        glyphs.push(em_box("Right", 100., y, 190., y + 10.));
+    }
+    // The ink-free band from 64 to 70 touches neither body section.
+    glyphs.push(em_box("x", 0., 59., 3., 64.));
+    glyphs.push(em_box("y", 0., 70., 3., 75.));
+    glyphs.push(em_box("Bottom section", 55., 76., 135., 86.));
+    let text = layout(glyphs);
+    let index = selection::SelectionLayout::new(&text);
+    for (label, x) in [("Left", 45.), ("Right", 145.)] {
+        for (start, end) in [(5., 53.), (53., 5.)] {
+            let anchor = index.press(&text, [x, start], f32::INFINITY).unwrap();
+            let (_, selected) = index.drag(&text, anchor, [x, end], None).unwrap();
+            assert_eq!(selected.text(&text), [label; 5].join("\n"));
+        }
+    }
+}
+
+#[test]
 fn a_drop_cap_keeps_the_body_flow_past_a_margin_note() {
     let mut t = PageText::default();
     t.glyphs.extend([
@@ -5538,6 +5566,116 @@ fn drawn_spaces_between_grid_cells_do_not_extend_a_column_drag() {
         let separator = " ".repeat(blanks.max(1));
         assert_eq!(drag([12.5, 15.], [92.5, 15.]).text(&text), format!("J 1{separator}K 1{separator}L 1"));
         assert_eq!(drag([47.5, 15.], [22.5, 29.]).text(&text), format!("K 1{separator}L 1\nJ 2"));
+    }
+}
+
+#[test]
+fn aligned_assignments_keep_their_values_and_comments() {
+    // Courier geometry from the #9325 review. A single show padded with
+    // spaces and three separately positioned shows have the same visible ink.
+    let rows = [
+        "let width    = 640;    // pixels",
+        "let height   = 480;    // pixels",
+        "let depth    = 24;     // bits",
+        "let frames   = 60;     // per second",
+        "let gamma    = 2.2;    // display",
+    ];
+    for positioned in [false, true] {
+        let mut glyphs = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let y = 92. + i as f32 * 14.;
+            if positioned {
+                word(&mut glyphs, row[..13].trim_end(), 60., y, 6.);
+                word(&mut glyphs, row[13..23].trim_end(), 138., y, 6.);
+                word(&mut glyphs, &row[23..], 198., y, 6.);
+            } else {
+                word(&mut glyphs, row, 60., y, 6.);
+            }
+        }
+        let text = layout(glyphs);
+        let index = selection::SelectionLayout::new(&text);
+        let start = [58., 97.];
+        for (end, whole, tail) in [([58., 153.], 4, "l"), ([99., 139.], 3, "let fra")] {
+            let mut expected = rows[..whole].join("\n");
+            if positioned {
+                expected = expected.lines().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
+            }
+            for (a, b) in [(start, end), (end, start)] {
+                let anchor = index.press(&text, a, f32::INFINITY).unwrap();
+                let (_, selected) = index.drag(&text, anchor, b, None).unwrap();
+                assert_eq!(selected.text(&text), format!("{expected}\n{tail}"), "positioned={positioned}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_report_column_survives_run_breaks_and_rounding_at_the_gutter() {
+    let rows = [
+        ["Item", "Qty", "Price", "Note"],
+        ["Alpha", "130", "28.50", "Fast"],
+        ["Beta", "7", "99.00", "Late"],
+        ["Delta", "508", "11.00", "Done"],
+        ["Pear", "249", "15.60", "Last"],
+    ];
+    for padding in [4, 2] {
+        let starts = [0, 5 + padding, 8 + 2 * padding, 13 + 3 * padding];
+        let x = |n: usize| 60. + 6.6 * n as f32;
+        for spaces in [0, 1, padding + 2] {
+            let mut glyphs = Vec::new();
+            for (r, row) in rows.iter().enumerate() {
+                let y = 91.2 + 16. * r as f32;
+                for (col, value) in row.iter().enumerate() {
+                    let blanks = starts.get(col + 1).map_or(0, |next| spaces.min(next - starts[col] - value.len()));
+                    for (n, c) in value.chars().chain(std::iter::repeat_n(' ', blanks)).enumerate() {
+                        let left = x(starts[col] + n);
+                        glyphs.push(em_box(&c.to_string(), left, y, left + 6.6, y + 11.));
+                    }
+                }
+            }
+            let text = layout(glyphs);
+            let index = selection::SelectionLayout::new(&text);
+            for (col, start) in starts.into_iter().enumerate() {
+                let a = [x(start) + 3., 97.];
+                let b = [x(start + rows[4][col].len()) - 3., 161.];
+                let expected = rows.map(|row| row[col]).join("\n");
+                for (from, to) in [(a, b), (b, a)] {
+                    let anchor = index.press(&text, from, f32::INFINITY).unwrap();
+                    let (_, selected) = index.drag(&text, anchor, to, None).unwrap();
+                    assert_eq!(selected.text(&text), expected, "{padding} padding, {spaces} spaces, column {col}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_word_spacing_keeps_justified_lines_in_reading_order() {
+    let first = "Today we close the shop early.";
+    let last = "Daily we stock the same goods.";
+    for (spacing, middle) in [
+        (6., ["Later we clean the area again.", "Every so often the door opens.", "Often we leave the room empty."]),
+        (10., ["A week ago we closed at noon on Friday.", "Every so often the door opens.", "At dawn it is still dark."]),
+    ] {
+        let rows = [first, middle[0], middle[1], middle[2], last];
+        let mut glyphs = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let mut x = 60.;
+            let y = 92. + 14. * i as f32;
+            for c in row.chars() {
+                glyphs.push(em_box(&c.to_string(), x, y, x + 6., y + 10.));
+                x += 6. + if c == ' ' { spacing } else { 0. };
+            }
+        }
+        let text = layout(glyphs);
+        assert_eq!(text.plain_text(), rows.join("\n"));
+        let index = selection::SelectionLayout::new(&text);
+        let (a, b) = ([63., 97.], [69., 153.]);
+        for (from, to) in [(a, b), (b, a)] {
+            let anchor = index.press(&text, from, f32::INFINITY).unwrap();
+            let (_, selected) = index.drag(&text, anchor, to, None).unwrap();
+            assert_eq!(selected.text(&text), format!("{}\nDa", rows[..4].join("\n")));
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use super::{
 
 // A row of unusually dense fragments keeps its unjoined fragments. They still
 // take part in the subsequent block order and no glyph is dropped.
-const FRAGMENT_NEIGHBORS: usize = 48;
+pub(super) const FRAGMENT_NEIGHBORS: usize = 48;
 const BLOCK_NEIGHBORS: usize = 96;
 const FRAGMENT_GAP: f32 = 1.2;
 
@@ -160,6 +160,7 @@ pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
         let mut remaining: Vec<_> = ids.iter().copied().filter(|&i| !used[i]).collect();
         let rows = grid_baselines(&segs, &mut remaining, false);
         collect_grid_rows(glyphs, &segs, &rows, GRID_ROWS, &mut used, &mut joined);
+        join_padded_rows(glyphs, &segs, &rows, &used, &mut joined);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for row in joined {
@@ -170,6 +171,44 @@ pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
         }
     }
     slots.into_iter().flatten().collect()
+}
+
+/// A short entry in fixed-pitch text can put just one gap over the run
+/// break threshold. Rejoin it only where the writer drew the row in order,
+/// leaving whole character positions blank, and an intact row agrees.
+fn join_padded_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], used: &[bool], joined: &mut Vec<Vec<usize>>) {
+    if !rows.iter().any(|row| row.len() > 1 && !used[row[0]]) {
+        return;
+    }
+    let lines = rows.iter().map(|row| {
+        let start = segs[row[0]].first.start;
+        let mut end = start;
+        for &i in row {
+            let s = &segs[i];
+            if used[i] || s.first.start != end || s.runs().nth(1).is_some() {
+                return 0..0;
+            }
+            end = s.first.end;
+        }
+        let x = glyphs[start].rect[0];
+        let pitch = glyphs[start].rect[2] - x;
+        let aligned = |g: &&TextGlyph| {
+            let offset = (g.rect[0] - x) / pitch;
+            (offset - offset.round()).abs() < 0.02 && ((g.rect[2] - g.rect[0]) / pitch - 1.).abs() < 0.02
+        };
+        if pitch > 0. && glyphs[start..end].iter().all(aligned) { start..end } else { 0..0 }
+    });
+    let (cells, split) = grid_cells(glyphs, lines, None);
+    let mut k = 0;
+    while k < split.len() {
+        let (end, _) = aligned_rows(&cells, &split, k);
+        if end - k >= GRID_ROWS && rows[k..end].iter().any(|row| row.len() == 1) && !running_text(glyphs, &cells, &split, k..end) {
+            joined.extend(rows[k..end].iter().filter(|row| row.len() > 1).cloned());
+            k = end;
+        } else {
+            k = (k + 1).max(end - 1);
+        }
+    }
 }
 
 fn grid_baselines(segs: &[Seg], ids: &mut [usize], separate_lanes: bool) -> Vec<Vec<usize>> {
@@ -215,27 +254,58 @@ pub(super) struct Grid {
     pub cells: Vec<std::ops::Range<usize>>,
 }
 
-/// The text layer has already joined table rows for reading. Recover their
-/// cells once for hit testing, using the same alignment and pitch as layout.
-pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Grid> {
+/// PDF word spacing advances the pen by the same extra distance after
+/// each single space in the line. A run of words set that way can line
+/// up across rows without any of the spaces being a column gutter.
+pub(super) fn spaced_words(glyphs: &[&TextGlyph]) -> bool {
+    let mut extra: Option<f32> = None;
+    let mut repeated = false;
+    let mut letters = false;
+    for pair in glyphs.windows(2) {
+        let (g, next) = (pair[0], pair[1]);
+        if g.text != " " {
+            letters |= g.text.chars().any(char::is_alphabetic);
+            continue;
+        }
+        let advance = next.rect[0] - g.rect[2];
+        if !letters || advance <= 0. || next.rect[0].next_up() < g.rect[0] + FRAGMENT_GAP * (g.rect[3] - g.rect[1]) {
+            return false;
+        }
+        if let Some(first) = extra {
+            if (advance - first).abs() > 0.02 * (g.rect[3] - g.rect[1]) {
+                return false;
+            }
+            repeated = true;
+        }
+        extra = Some(advance);
+        letters = false;
+    }
+    repeated && (letters || glyphs.last().is_some_and(|g| g.text.chars().any(char::is_alphabetic)))
+}
+
+/// Before layout, position alone separates adjacent ink. After layout,
+/// respect the word boundaries inferred when placing the glyphs.
+fn grid_cells(glyphs: &[&TextGlyph], lines: impl Iterator<Item = std::ops::Range<usize>>, spaces: Option<&[bool]>) -> (Vec<Seg>, Vec<Vec<usize>>) {
     let mut cells = Vec::new();
     let mut rows = Vec::new();
     for line in lines {
-        let g = &text.glyphs[line.start];
         let mut row = Vec::new();
-        let mut ink = line.filter(|&i| !text.glyphs[i].text.trim().is_empty());
-        if g.direction[0] > 0.
-            && g.direction[1].abs() <= WORD_GAP
-            && let Some(mut start) = ink.next()
+        let run = &glyphs[line.clone()];
+        let mut ink = line.filter(|&i| !glyphs[i].text.trim().is_empty());
+        if let Some(mut start) = ink.next()
+            && glyphs[start].direction[0] > 0.
+            && glyphs[start].direction[1].abs() <= WORD_GAP
         {
             let mut end = start + 1;
-            let mut bounds = text.glyphs[start].rect;
+            let mut bounds = glyphs[start].rect;
             for i in ink {
-                let next = text.glyphs[i].rect;
+                let next = glyphs[i].rect;
                 let h = bounds[3] - bounds[1];
                 // A gutter can be inferred or filled with drawn spaces. Measure it
                 // between ink edges; ordinary spaces inside a cell stay in its run.
-                if (i != end || text.space_before.get(i) == Some(&true)) && next[0] - bounds[2] >= FRAGMENT_GAP * h {
+                // At the exact threshold, separately positioned edges can
+                // round one float apart (two Courier spaces at 11 pt).
+                if next[0].next_up() >= bounds[2] + FRAGMENT_GAP * h && (i != end || spaces.is_none_or(|s| s.get(i) == Some(&true))) {
                     row.push(cells.len());
                     cells.push(Seg::new(Run { start, end }, bounds, h, bounds[2]));
                     start = i;
@@ -245,7 +315,7 @@ pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops
                 }
                 end = i + 1;
             }
-            if row.len() + 1 >= GRID_COLUMNS {
+            if row.len() + 1 >= GRID_COLUMNS && !spaced_words(run) {
                 row.push(cells.len());
                 cells.push(Seg::new(Run { start, end }, bounds, bounds[3] - bounds[1], bounds[2]));
             } else {
@@ -254,19 +324,34 @@ pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops
             }
         }
         if cells.len() > GRID_SEGMENTS {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         rows.push(row);
     }
+    (cells, rows)
+}
+
+/// The text layer has already joined table rows for reading. Recover their
+/// cells once for hit testing, using the same alignment and pitch as layout.
+pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Grid> {
+    let glyphs: Vec<_> = text.glyphs.iter().collect();
+    let (cells, rows) = grid_cells(&glyphs, lines, Some(&text.space_before));
     let mut grids = Vec::new();
     if cells.is_empty() {
         return grids;
     }
-    let glyphs: Vec<_> = text.glyphs.iter().collect();
     let mut k = 0;
     while k < rows.len() {
         let (end, _) = aligned_rows(&cells, &rows, k);
-        if end - k >= GRID_ROWS && !running_text(&glyphs, &cells, &rows, k..end) {
+        // Aligned operators and comment markers belong to the expression
+        // on their left. A column drag would discard the rest of each line.
+        let continuation = |&i: &usize| {
+            let run = cells[i].first;
+            let mut ink = (run.start..run.end).skip_while(|&j| text.glyphs[j].text.chars().all(|c| c.is_ascii_punctuation()));
+            ink.next().is_some_and(|j| j > run.start && (text.glyphs[j].text.trim().is_empty() || text.space_before.get(j) == Some(&true)))
+        };
+        if end - k >= GRID_ROWS && !rows[k..end].iter().all(|row| row[1..].iter().all(continuation)) && !running_text(&glyphs, &cells, &rows, k..end)
+        {
             let mut lanes = vec![[f32::INFINITY, f32::NEG_INFINITY]; rows[k].len()];
             let mut ranges = Vec::new();
             for row in &rows[k..end] {

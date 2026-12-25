@@ -578,6 +578,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it. `reach` is
         // the right edge of the piece's ink, `core` of its ink but punctuation hung into a gutter.
         let run = s.first;
+        let spaced = super::fragments::spaced_words(&glyphs[run.start..run.end]);
         let (mut start, mut reach, mut core, mut ink) = (run.start, f32::NEG_INFINITY, f32::NEG_INFINITY, Vec::new());
         let mut after_hyphen = false;
         for (i, g) in glyphs.iter().enumerate().take(run.end).skip(run.start) {
@@ -592,7 +593,8 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             // An explicit space can occupy exactly the minimum gutter width
             // in a fixed-pitch face. Keep it with its word at that boundary.
             let edge = reach + GUTTER * s.h;
-            let separated = g.rect[0] > edge || (g.rect[0] == edge && ink.last() == i.checked_sub(1).as_ref());
+            let adjacent = ink.last() == i.checked_sub(1).as_ref();
+            let separated = (g.rect[0] > edge && !spaced) || (g.rect[0] >= edge && adjacent);
             if !ink.is_empty() && (separated || hung_gutter) {
                 pieces.push((si, start));
                 items.push(piece(&items, s, &ink));
@@ -734,14 +736,22 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
                     let mut pairs = Vec::new();
                     for &(i, _, bottom, h, _) in numbers {
                         let at = baselines.partition_point(|&j| items[j].bbox[3] < bottom - 0.35 * h);
-                        let Some(&j) = baselines.get(at).filter(|&&j| items[j].bbox[3] <= bottom + 0.35 * h) else {
+                        let nearby = &baselines[at..];
+                        let count = nearby.partition_point(|&j| items[j].bbox[3] <= bottom + 0.35 * h);
+                        if count == 0 {
                             missing += 1;
                             continue;
-                        };
-                        // A number and its text may have been drawn in separate passes.
-                        // Use the full runs: margin numbers can overlap indentation spaces.
-                        let (a, b) = (&segs[pieces[i].0], &segs[pieces[j].0]);
-                        if from_left && (0.0..super::CELL_GAP * a.h.min(b.h)).contains(&(b.bbox[0] - a.bbox[2])) && same_line(a, b) {
+                        }
+                        // A mark on the left can precede the description on the
+                        // same baseline. Check the full runs for overlapping indents.
+                        let a = &segs[pieces[i].0];
+                        if from_left
+                            && let Some(b) = nearby[..count]
+                                .iter()
+                                .take(super::fragments::FRAGMENT_NEIGHBORS)
+                                .map(|&j| &segs[pieces[j].0])
+                                .find(|b| (0.0..super::CELL_GAP * a.h.min(b.h)).contains(&(b.bbox[0] - a.bbox[2])) && same_line(a, b))
+                        {
                             pairs.push((a.first.start, b.first.start));
                         }
                     }

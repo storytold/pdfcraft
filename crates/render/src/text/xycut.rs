@@ -677,7 +677,14 @@ impl Cutter<'_> {
                 return Some((0, gap));
             }
             let [_, top, _, bottom] = bounds(self.items, section)?;
-            if let Some(&band) = bands.iter().find(|&&(a, b)| b - a >= GRID_GAP * h && (b == top || a == bottom)) {
+            // Smaller labels can border both sides of the clear band.
+            // Stay between this section and the next body text on either side.
+            let above = body.iter().map(|&i| self.items[i].bbox[3]).filter(|&y| y <= top).max_by(f32::total_cmp);
+            let below = body.iter().map(|&i| self.items[i].bbox[1]).filter(|&y| y >= bottom).min_by(f32::total_cmp);
+            if let Some(&band) = bands.iter().find(|&&(a, b)| {
+                b - a >= GRID_GAP * h
+                    && (b == top || a == bottom || (b < top && above.is_some_and(|y| y <= a)) || (a > bottom && below.is_some_and(|y| y >= b)))
+            }) {
                 return Some((1, band));
             }
         }

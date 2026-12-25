@@ -132,7 +132,12 @@ impl<'a> AppText<'a> {
         let (mut hit, mut selected) = layout.drag(self.text, anchor, [x, y], active)?;
         if !self.text.glyphs[hit.glyph].above(self.bottom) {
             let flow = active.or_else(|| layout.flow_of(anchor))?;
-            let nearest = layout.last_above(self.text, flow, self.bottom).or_else(|| self.text.nearest_above(x, y, self.bottom))?;
+            // A footer can overlap an eligible body glyph. Prefer the same
+            // hit as a press there before falling back to the end of the flow.
+            let nearest = layout
+                .inside(self.text, [x, y], self.bottom)
+                .or_else(|| layout.last_above(self.text, flow, self.bottom))
+                .or_else(|| self.text.nearest_above(x, y, self.bottom))?;
             let [x0, y0, x1, y1] = self.text.glyphs[nearest].rect;
             (hit, selected) = layout.drag(self.text, anchor, [(x0 + x1) / 2.0, (y0 + y1) / 2.0], active)?;
         }
@@ -937,6 +942,25 @@ mod tests {
             layer.layout = index;
             assert_eq!(layer.glyph_box_at(Point::new(63., 84.)), Some(1));
             assert_eq!(layer.glyph_box_at(Point::new(63., 88.)), None);
+        }
+    }
+
+    #[test]
+    fn a_drag_ends_on_the_body_glyph_under_an_excluded_footer() {
+        let text =
+            lines(&[("Body line number 0", 33.), ("Body line number 1", 47.), ("Body line number 2", 61.), ("Body line number 3", 75.), ("F", 81.)]);
+        let layout = SelectionLayout::new(&text);
+        for rotation in [0, 90] {
+            let mut app = AppText::new(&text, rotation, (200., 100.), 15);
+            app.layout = Some(&layout);
+            let first = app.to_shown(63., 38.);
+            let last = app.to_shown(63., 84.);
+            for (from, to) in [(first, last), (last, first)] {
+                let anchor = app.glyph_at(from).unwrap();
+                let (head, _, selection) = app.focus(to, anchor, None).unwrap();
+                assert_eq!(Some(head), app.glyph_at(to));
+                assert_eq!(selection.unwrap().text(&text), "Body line number 0\nBody line number 1\nBody line number 2\nB");
+            }
         }
     }
 
