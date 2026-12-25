@@ -8,8 +8,10 @@ use craft::theme::selection::MotionChoice;
 use craft::theme::variant::Tone;
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
-use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::DialogHost;
+use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
@@ -247,6 +249,9 @@ struct PrefsDraft {
     custom_reading_colors: bool,
     /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
     custom_reading_params: Option<pdfcraft_render::ReadingParams>,
+    reading_presets: crate::settings::ReadingPresets,
+    preset_name: String,
+    confirm_preset_reset: bool,
     default_mode: Mode,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
@@ -288,8 +293,15 @@ impl PrefsDraft {
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
             show_page_edge_shadows: app.show_page_edge_shadows,
             reading_colors: app.reading_colors,
-            custom_reading_colors: app.reading_colors.mode_name() == "custom",
-            custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
+            custom_reading_colors: app.reading_presets.selected.is_none() && app.reading_colors.mode_name() == "custom",
+            reading_presets: app.reading_presets.clone(),
+            preset_name: String::new(),
+            confirm_preset_reset: false,
+            custom_reading_params: if app.reading_presets.selected.is_none() && app.reading_colors.mode_name() == "custom" {
+                app.reading_colors.params
+            } else {
+                app.custom_reading_colors
+            },
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
@@ -338,6 +350,9 @@ impl PrefsDraft {
             reading_colors: Default::default(),
             custom_reading_colors: false,
             custom_reading_params: None,
+            reading_presets: Default::default(),
+            preset_name: String::new(),
+            confirm_preset_reset: false,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
@@ -689,6 +704,8 @@ impl PreferencesModel for Prefs<'_> {
             ("view.form_reminder", PrefValue::Bool(v)) => d.show_form_field_reminder = v,
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
             ("appearance.reading.mode", PrefValue::Choice(id)) => {
+                d.confirm_preset_reset = false;
+                d.reading_presets.selected = None;
                 if id == "custom" {
                     // The custom colours chosen before come back; without any, Custom starts
                     // from the preset shown, or black on white from Off.
@@ -701,7 +718,15 @@ impl PreferencesModel for Prefs<'_> {
                     if d.reading_colors.params.is_none() {
                         d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
                     }
-                } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
+                } else {
+                    let colors = if let Some(params) = d.reading_presets.palettes.get(&id) {
+                        d.reading_presets.selected = Some(id);
+                        pdfcraft_render::ReadingColors { params: Some(*params) }
+                    } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
+                        colors
+                    } else {
+                        return;
+                    };
                     if d.custom_reading_colors {
                         d.custom_reading_params = d.reading_colors.params;
                     }
@@ -763,6 +788,9 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        if key == "appearance.reading.presets" {
+            return self.reading_preset_controls(ui);
+        }
         if key != "fill.date_pattern" {
             return false;
         }
@@ -843,6 +871,9 @@ impl PreferencesModel for Prefs<'_> {
                 d.reading_colors = fresh.reading_colors;
                 d.custom_reading_colors = fresh.custom_reading_colors;
                 d.custom_reading_params = fresh.custom_reading_params;
+                d.reading_presets.selected = None;
+                d.confirm_preset_reset = false;
+                d.preset_name.clear();
                 d.highlight_fields = fresh.highlight_fields;
             }
             "documents" => {
@@ -890,6 +921,8 @@ impl PreferencesModel for Prefs<'_> {
 impl PreferencesDraft for Prefs<'_> {
     fn differs(&self) -> bool {
         let mut saved = PrefsDraft::from_app(self.app);
+        saved.preset_name.clone_from(&self.draft.preset_name);
+        saved.confirm_preset_reset = self.draft.confirm_preset_reset;
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
         // While Custom is chosen the palette being edited is `reading_colors`; the remembered one follows it when it
@@ -953,7 +986,10 @@ impl PreferencesDraft for Prefs<'_> {
             self.app.applied_title_bar = Some(title_bar);
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
-        self.app.set_reading_colors(d.reading_colors);
+        if self.app.reading_colors != d.reading_colors {
+            self.app.set_reading_colors(d.reading_colors);
+        }
+        self.app.reading_presets = d.reading_presets;
         self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
@@ -1007,6 +1043,53 @@ impl PreferencesDraft for Prefs<'_> {
 }
 
 impl Prefs<'_> {
+    fn reading_preset_controls(&mut self, ui: &mut Ui) -> bool {
+        let d = &mut *self.draft;
+        let presets = &mut d.reading_presets;
+        let mut changed = false;
+        if d.confirm_preset_reset {
+            Row::new().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Remove all saved presets")).show(ui)) {
+                    d.custom_reading_colors = d.reading_colors.mode_name() == "custom";
+                    *presets = Default::default();
+                    changed = true;
+                    d.confirm_preset_reset = false;
+                }
+                if clicked(&Button::new(tl!("Keep presets")).show(ui)) {
+                    d.confirm_preset_reset = false;
+                }
+            });
+            return changed;
+        }
+        let limit = crate::settings::ReadingPresets::NAME_LIMIT;
+        TextField::new(tl!("Preset name"), Bind::bound(&mut d.preset_name)).limit(limit).show(ui);
+        let name = d.preset_name.trim();
+        let can_save = d.reading_colors.params.is_some()
+            && presets.can_save(name)
+            && name != tl!("Custom")
+            && !reading_presets().iter().any(|(_, label, _)| *label == name);
+        Row::new().show(ui, |ui, _| {
+            if clicked(&Button::new(tl!("Save preset")).enabled(can_save).show(ui)) && presets.save(&d.preset_name, d.reading_colors).is_ok() {
+                d.preset_name.clear();
+                if d.custom_reading_colors {
+                    d.custom_reading_params = d.reading_colors.params;
+                }
+                d.custom_reading_colors = false;
+                changed = true;
+            }
+            if clicked(&Button::new(tl!("Remove preset")).enabled(presets.selected.is_some()).show(ui))
+                && let Some(name) = presets.selected.take()
+            {
+                changed = presets.remove(&name);
+                d.custom_reading_colors = d.reading_colors.mode_name() == "custom";
+            }
+            if clicked(&Button::new(tl!("Reset presets")).enabled(!presets.palettes.is_empty()).show(ui)) {
+                d.confirm_preset_reset = true;
+            }
+        });
+        changed
+    }
+
     fn general_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
         let t = &self.texts;
@@ -1071,15 +1154,18 @@ impl Prefs<'_> {
 
     fn appearance_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
-        let mode = if d.custom_reading_colors { "custom" } else { d.reading_colors.mode_name() };
+        let mode =
+            if d.custom_reading_colors { "custom" } else { d.reading_presets.selected.as_deref().unwrap_or_else(|| d.reading_colors.mode_name()) };
         let presets = reading_presets();
         let mut modes: Vec<_> = presets.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
+        modes.extend(d.reading_presets.palettes.keys().map(|name| Entry::new(name.as_str(), name.clone())));
         modes.push(Entry::new("custom", tl!("Custom")));
         let custom = mode == "custom";
         let (text, background, only_black, line_art) =
             d.reading_colors.params.map_or(([0, 0, 0], [255, 255, 255], false, true), |p| (p.text, p.background, p.only_black, p.line_art));
         let reading = vec![
             RowSpec::new("appearance.reading.mode", tl!("Reading colours"), RowKind::choice(mode, modes)),
+            RowSpec::new("appearance.reading.presets", tl!("Preset name"), RowKind::CustomRows),
             RowSpec::new("appearance.reading.text", tl!("Text"), RowKind::Color(rgb(text))).enabled(custom),
             RowSpec::new("appearance.reading.background", tl!("Page background"), RowKind::Color(rgb(background))).enabled(custom),
             RowSpec::new("appearance.reading.only_black", tl!("Only change the colour of black text or line art"), RowKind::Bool(only_black))

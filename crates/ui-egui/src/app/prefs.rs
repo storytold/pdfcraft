@@ -120,6 +120,7 @@ impl PdfCraftApp {
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
     pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
+        self.reading_presets.selected = None;
         self.reading_colors = colors;
         for i in 0..self.views.len() {
             // Idempotent per document: the engine says whether anything changed.
@@ -215,6 +216,7 @@ impl PdfCraftApp {
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
             custom_reading_colors: self.custom_reading_colors,
+            reading_presets: Some(self.reading_presets.clone()),
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -581,6 +583,10 @@ impl PdfCraftApp {
     fn apply_view(&mut self, v: &settings::View) {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
+            self.reading_presets.selected = None;
+        }
+        if let Some(presets) = &v.reading_presets {
+            self.reading_presets = presets.restored(self.reading_colors);
         }
         if let Some(palette) = v.custom_reading_colors {
             self.custom_reading_colors = Some(palette);
