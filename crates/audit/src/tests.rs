@@ -2173,4 +2173,37 @@ fn nonblank_run_without_word_boxes_keeps_cover_between_runs() {
     assert_eq!(findings_after.len(), 1, "{findings_after:?}");
     assert_eq!(findings_between[0].kind, FindingKind::CoveredText);
     assert_eq!(findings_after[0].kind, FindingKind::CoveredText);
+
+    // A cover overlapping only the later run must not match the earlier boxless run via line.rect.
+    let later_only = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n0 0 0 rg 150 690 46 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings_later = audit_redactions(&open(make(later_only))).expect("audit must run");
+    assert_eq!(findings_later, [], "cover over only the later run must not flag earlier boxless run: {findings_later:?}");
+}
+
+#[test]
+fn mixed_inked_and_boxless_runs_check_cover_and_emit_covered_text() {
+    let make = |content: &[u8]| {
+        let mut doc_b = Builder::new();
+        doc_b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        doc_b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        doc_b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        doc_b.add_stream(content);
+        doc_b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [32 /A] >> >>");
+        doc_b.build()
+    };
+
+    // Cover over only the boxless run after an inked run must still be reported.
+    let content_boxless_hit =
+        b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n1 0 0 1 150 700 Tm (   ) Tj\n0 0 0 rg 150 690 30 34 re f\n1 0 0 1 200 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(make(content_boxless_hit))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
+
+    // Wide cover over both a boxless run and an inked run must emit both in run order.
+    let content_both = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n1 0 0 1 124 700 Tm (BBB) Tj\n0 0 0 rg 98 690 80 34 re f\n1 0 0 1 200 700 Tm (CCC) Tj ET\n";
+    let findings = audit_redactions(&open(make(content_both))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA BBB");
 }

@@ -588,7 +588,7 @@ fn line_nominal_width(
     // written in that face (`apply_range_styles`): it is measured whole in it, as before.
     let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
     if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
-        return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font, _)| {
+        return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font, _, _)| {
             let measure = |font: &str, text: &str| {
                 metrics.get(font).map(|m| {
                     source_width(
