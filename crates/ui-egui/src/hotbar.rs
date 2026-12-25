@@ -112,6 +112,7 @@ fn current_tool(app: &PdfCraftApp) -> String {
         QuickTool::Select => TOOL_SELECT.to_owned(),
         QuickTool::Hand => TOOL_HAND.to_owned(),
         QuickTool::Crop => TOOL_CROP.to_owned(),
+        QuickTool::Snapshot => "edit.snapshot".to_owned(),
         QuickTool::EditText => TOOL_EDIT_TEXT.to_owned(),
         QuickTool::Comment(tool) => tool.command().to_owned(),
         QuickTool::Fill(tool) => tool.command().to_owned(),
