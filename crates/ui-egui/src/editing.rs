@@ -1747,6 +1747,12 @@ impl PdfCraftApp {
 
     /// [`Self::commit_typing_in`] for one tab of the document.
     fn commit_typing_of_tab(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        // An earlier tab's commit may have moved this one's item or page. The box follows before anything
+        // here can refuse: this tab then stays the active one, which `sync_views` doesn't bring up to date.
+        if !self.follow_text_box(i, id) {
+            self.active = Some(i);
+            return false;
+        }
         // Added text the standard fonts can't draw can't be saved: show it rather than drop it.
         // Its page is brought into view, so the text, the warning and Discard are on screen.
         let blocked = self.views.get_mut(i).and_then(|v| {

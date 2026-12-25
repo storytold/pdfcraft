@@ -295,15 +295,26 @@ pub(crate) fn finish_apply(ctx: &egui::Context, app: &mut PdfCraftApp) {
     let before = generation(app);
     let committed = app.commit_typing_in(ctx, id);
     let changed = generation(app) != before;
-    for view in app.views.iter_mut().filter(|v| v.id == id) {
+    let active = app.active;
+    for (i, view) in app.views.iter_mut().enumerate().filter(|(_, v)| v.id == id) {
         if committed {
             // A paragraph still open has nothing typed in it, but holds its whole text as it was.
             view.session.line_editor = None;
         }
-        // Every view shows the page with the text on it, whichever one it was typed in.
-        if changed && let Some(doc) = app.session.get(id) {
+        // The text may have been typed in another view: this one shows it too. `sync_views` brings the
+        // others up to date, with what is still typed in them.
+        if changed
+            && active == Some(i)
+            && let Some(doc) = app.session.get(id)
+        {
             view.document_changed(ctx, &doc.info);
         }
+    }
+    if !committed && changed {
+        app.notify_tr(
+            "The redactions were not applied: some of what was typed has just been added to the document, and some could not be. Finish or discard the rest, check that the marks cover everything to remove, then apply them again.",
+        );
+        return;
     }
     if !committed {
         app.notify_tr(

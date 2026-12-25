@@ -979,19 +979,81 @@ fn applying_redactions_stops_when_typing_moved_the_text_under_a_mark() {
 }
 
 /// Typing that can't go in stops Apply redactions, which says so: the marks stay, and so does the text
-/// in its box.
+/// in its box. When the first view's typing did go in, the user is told to check the marks too, since
+/// once the refused text is discarded nothing stops the redactions.
 #[test]
 fn applying_redactions_waits_for_typing_that_was_not_applied() {
+    // No font here draws "\u{4e2d}", so a box holding it is refused.
+    for (theirs, mine, notice) in
+        [(Some("Theirs"), "Mine", "check that the marks cover"), (None, "\u{4e2d}", "something typed could not be added to the document")]
+    {
+        let ctx = egui::Context::default();
+        let (mut app, first, second) = three_texts_in_two_views(&ctx);
+        mark_b(&mut app, &ctx);
+        if let Some(theirs) = theirs {
+            retype(&mut app, first, 1, theirs);
+        }
+        retype(&mut app, second, 1, mine);
+        let id = app.views[second].id;
+        crate::redact_ui::finish_apply(&ctx, &mut app);
+        assert_eq!(app.session.get(id).unwrap().redaction_marks(), 1);
+        assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some(mine));
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains(notice)), "the user is told: {notices:?}");
+
+        app.settle_panes(&ctx);
+        app.views[second].session.content.draft = None;
+        crate::redact_ui::finish_apply(&ctx, &mut app);
+        assert_eq!(app.session.get(id).unwrap().redaction_marks(), 0);
+        assert_eq!(added_texts(&app), ["A", "C"]);
+    }
+}
+
+/// A box refused for a character no font draws still follows its item past what the other view's commit
+/// deleted: once corrected and clicked away from, its text goes in its own item, not in the next one.
+#[test]
+fn a_refused_text_box_follows_its_item_too() {
+    let ctx = egui::Context::default();
+    let (mut app, first, second) = three_texts_in_two_views(&ctx);
+    retype(&mut app, first, 0, "");
+    retype(&mut app, second, 1, "\u{4e2d}");
+    let id = app.views[first].id;
+    // As Save does.
+    assert!(!app.commit_typing_in(&ctx, id), "the character can't be drawn");
+    assert_eq!(added_texts(&app), ["B", "C"]);
+    assert_eq!(app.active, Some(second), "the box is shown");
+    app.settle_panes(&ctx);
+
+    let added = app.session.get(id).unwrap().added().to_vec();
+    let session = &mut app.views[second].session;
+    session.content.draft.as_mut().expect("the box stays open").text = "Typed".into();
+    // As a click away from the box does.
+    session.pending_edit = session.content.queue_draft(&added);
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(added_texts(&app), ["Typed", "C"]);
+}
+
+/// The other view's queued edit deletes the last page while a refused box is open on it: Apply redactions
+/// stops, and the text is still in its box.
+#[test]
+fn applying_redactions_keeps_a_refused_box_whose_page_is_deleted() {
+    use pdfcraft_engine::Edit;
     let ctx = egui::Context::default();
     let (mut app, first, second) = three_texts_in_two_views(&ctx);
     mark_b(&mut app, &ctx);
-    retype(&mut app, first, 1, "Theirs");
-    retype(&mut app, second, 1, "Mine");
+    assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+    app.settle_panes(&ctx);
+    let id = app.views[first].id;
+    let style = crate::content_ui::default_style();
+    let draft = crate::content_ui::TextDraft::new(1, None, [20.0, 50.0, 180.0, 70.0], "\u{4e2d}".into(), style);
+    app.views[second].session.content.draft = Some(draft.on_page_of(app.session.get(id).unwrap()));
+    app.views[first].session.pending_edit = Some(Edit::DeletePages { pages: vec![1] });
     crate::redact_ui::finish_apply(&ctx, &mut app);
-    assert_eq!(app.session.get(app.views[second].id).unwrap().redaction_marks(), 1);
-    assert_eq!(app.views[second].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"));
-    let notices = crate::notices::texts(&mut app, &ctx);
-    assert!(notices.iter().any(|n| n.contains("could not be added to the document")), "the user is told: {notices:?}");
+    app.settle_panes(&ctx);
+    let doc = app.session.get(id).unwrap();
+    assert_eq!((doc.info.pages.len(), doc.redaction_marks()), (1, 1));
+    let draft = app.views[second].session.content.draft.as_ref().expect("the box stays open");
+    assert_eq!((draft.page, draft.text.as_str()), (0, "\u{4e2d}"));
 }
 
 /// Redo of Apply redactions would leave out text typed in the other view since the Undo: it is refused,
