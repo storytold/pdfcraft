@@ -20,6 +20,17 @@
     <Property Id="ARPURLINFOABOUT" Value="https://getartcraft.com/apps/pdfcraft" />
     <Property Id="ARPURLUPDATEINFO" Value="https://getartcraft.com/apps/pdfcraft" />
     <Property Id="ARPHELPLINK" Value="https://discord.gg/artcraft" />
+    <!-- A managed deployment can suppress startup checks. Remember the choice in the selected
+         scope only, and let an explicit 0 or 1 take precedence on an upgrade. -->
+    <Property Id="DISABLEUPDATECHECK" Secure="yes" />
+    <Property Id="PDFCRAFT_UPDATE_POLICY_USER" Secure="yes">
+      <RegistrySearch Id="PdfcraftUpdatePolicyUser" Root="HKCU" Key="Software\PdfCraft" Name="DisableUpdateCheck" Type="raw" />
+    </Property>
+    <Property Id="PDFCRAFT_UPDATE_POLICY_MACHINE" Secure="yes">
+      <RegistrySearch Id="PdfcraftUpdatePolicyMachine" Root="HKLM" Key="Software\PdfCraft" Name="DisableUpdateCheck" Type="raw" />
+    </Property>
+    <SetProperty Id="DISABLEUPDATECHECK" Action="PdfcraftKeepUpdatePolicy" Value="1" After="CraftLoadOption2U" Sequence="both"
+      Condition="NOT DISABLEUPDATECHECK AND WIX_UPGRADE_DETECTED AND ((ALLUSERS = 1 AND PDFCRAFT_UPDATE_POLICY_MACHINE) OR (ALLUSERS &lt;&gt; 1 AND PDFCRAFT_UPDATE_POLICY_USER))" />
     <!-- Desktop shortcut (#143): on by default for a first install, a checkbox in the full-UI
          welcome dialog, and INSTALLDESKTOPSHORTCUT=0 on the msiexec command line for unattended
          installs. Secure, so the choice made in the (unelevated) UI reaches the elevated install.
@@ -96,6 +107,9 @@
     </ComponentGroup>
     <?endif?>
     <ComponentGroup Id="PdfcraftFiles" Directory="INSTALLFOLDER">
+      <Component Id="PdfcraftDisableUpdateCheck" Guid="04C062B2-8A52-4C8B-BB78-9EA877D9B448" Condition="DISABLEUPDATECHECK = 1">
+        <RegistryValue Root="HKMU" Key="Software\PdfCraft" Name="DisableUpdateCheck" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
       <Component Id="PdfcraftApp" Guid="E724C1C6-091F-4E21-A685-80D089FDBE21">
         <File Id="PdfcraftExe" Source="$(var.BinDir)\pdfcraft.exe" KeyPath="yes" />
 

@@ -174,6 +174,17 @@ fn a_software_renderer_is_shown_to_the_user() {
     }
 }
 
+#[test]
+fn an_msi_update_opt_out_applies_only_to_the_registered_copy() {
+    let exe = std::path::Path::new("Programs/ArtCraft/PdfCraft/pdfcraft.exe");
+    let disabled = |folder| super::installed_update_check_disabled(exe, folder);
+    assert!(disabled("Programs/ArtCraft/PdfCraft"));
+    assert!(disabled("programs/artcraft/pdfcraft/"));
+    assert!(!disabled("Programs/ArtCraft/PdfCraftPortable"));
+    assert!(!disabled("Programs/ArtCraft"));
+    assert!(!disabled(""));
+}
+
 #[cfg(windows)]
 #[test]
 fn a_failed_update_says_why_at_the_next_start() {
