@@ -839,7 +839,7 @@ pub(crate) fn form_call(
     }
     let form = doc.resolve(o);
     let Object::Stream(s) = &*form else { return None };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    if crate::optional_content::resolved_name(doc, &s.dict, b"Subtype", &mut None) != Some(b"Form") {
         return None;
     }
     // Only a form left unread loses content; an image at the limit is still read by its caller.

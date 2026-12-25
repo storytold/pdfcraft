@@ -51,9 +51,13 @@ pub(crate) fn resolve_in_place<'a>(doc: &Document, value: &'a Object, held: &'a 
     }
 }
 
+pub(crate) fn resolved_name<'a>(doc: &Document, dict: &'a Dict, key: &[u8], held: &'a mut Option<Arc<Object>>) -> Option<&'a [u8]> {
+    resolve_in_place(doc, dict.get(key)?, held).as_name()
+}
+
 fn name_is(doc: &Document, dict: &Dict, key: &[u8], name: &[u8]) -> bool {
     let mut held = None;
-    dict.get(key).is_some_and(|o| resolve_in_place(doc, o, &mut held).as_name() == Some(name))
+    resolved_name(doc, dict, key, &mut held) == Some(name)
 }
 
 /// Shared default group configuration and cache, with constant-space scope visibility.
@@ -328,7 +332,7 @@ impl Visibility {
         if states.peek().is_none() {
             return true;
         }
-        match dict.name(b"P") {
+        match resolved_name(doc, dict, b"P", &mut None) {
             Some(b"AllOn") => states.all(|v| v),
             Some(b"AnyOff") => states.any(|v| !v),
             Some(b"AllOff") => states.all(|v| !v),

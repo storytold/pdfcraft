@@ -118,7 +118,7 @@ fn fonts_shown(doc: &Document, page: &Dict, resources: &Dict) -> Option<std::col
                 return None;
             }
             let Object::Stream(s) = &*doc.get(r) else { continue };
-            if s.dict.name(b"Subtype") != Some(b"Form") {
+            if crate::optional_content::resolved_name(doc, &s.dict, b"Subtype", &mut None) != Some(b"Form") {
                 continue;
             }
             match s.dict.get(b"Resources").and_then(|r| doc.dict(r)) {

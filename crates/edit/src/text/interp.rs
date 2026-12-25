@@ -798,7 +798,11 @@ impl MarkedContent {
             op.name(0).and_then(|name| xobjects.and_then(|objects| objects.get(name))).map_or((false, false), |object| {
                 let mut held = None;
                 match crate::optional_content::resolve_in_place(doc, object, &mut held) {
-                    Object::Stream(stream) => (stream.dict.name(b"Subtype") == Some(b"Form"), stream.dict.name(b"Subtype") == Some(b"Image")),
+                    Object::Stream(stream) => {
+                        let mut subtype = None;
+                        let name = crate::optional_content::resolved_name(doc, &stream.dict, b"Subtype", &mut subtype);
+                        (name == Some(b"Form"), name == Some(b"Image"))
+                    }
                     _ => (false, false),
                 }
             })

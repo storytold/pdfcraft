@@ -3,8 +3,14 @@ use super::*;
 
 /// Build one original synthetic page with hidden/shown groups, an OCMD and a form.
 fn fixture(content: &str, form_oc: &str, config: &str) -> Document {
+    fixture_names(content, form_oc, config, "/Form", "/AllOn", FORM_TEXT)
+}
+
+const FORM_TEXT: &str = "BT /F1 12 Tf 40 500 Td (FORM_SECRET) Tj ET";
+
+fn fixture_names(content: &str, form_oc: &str, config: &str, subtype: &str, policy: &str, form_text: &str) -> Document {
     let page = stream("", content);
-    let form = stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] {form_oc}"), "BT /F1 12 Tf 40 500 Td (FORM_SECRET) Tj ET");
+    let form = stream(&format!("/Type /XObject /Subtype {subtype} /BBox [0 0 600 800] {form_oc}"), form_text);
     build(&[
         &format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << {config} >> >> >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -14,7 +20,9 @@ fn fixture(content: &str, form_oc: &str, config: &str) -> Document {
         "<< /Type /OCG /Name (Hidden) >>",
         "<< /Type /OCG /Name (Shown) >>",
         &form,
-        "<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AllOn >>",
+        &format!("<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P {policy} >>"),
+        "/Form",
+        "/AllOn",
     ])
 }
 
@@ -160,4 +168,27 @@ fn replacing_a_visible_line_in_a_mixed_font_wrapper_keeps_hidden_source() {
     let pages = pdfcraft_model::pages(&doc);
     let glyphs = text::glyph_text_lines(&doc, &pages[0]).unwrap();
     assert!(glyphs.iter().any(|line| line.text == "Retained"), "hidden source glyphs are still present");
+}
+
+#[test]
+fn indirect_membership_policy_requires_both_groups() {
+    let doc = fixture_names("BT /F1 12 Tf 40 700 Td (Visible) Tj /OC /Member BDC (Secret) Tj EMC ET", "", OFF, "/Form", "11 0 R", FORM_TEXT);
+    assert_eq!(texts(&doc), ["Visible"]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+}
+
+#[test]
+fn indirect_form_subtype_invalidates_replacement_over_hidden_glyphs() {
+    let content = "/Span <</ActualText (Logical secret)>> BDC BT /F1 12 Tf 40 700 Td (Visible) Tj ET /Fm Do EMC";
+    let doc = fixture_names(
+        content,
+        "/Resources << /Properties << /Hidden 6 0 R >> /Font << /F1 5 0 R >> >>",
+        OFF,
+        "10 0 R",
+        "/AllOn",
+        "/OC /Hidden BDC BT /F1 12 Tf 40 500 Td (Secret) Tj ET EMC",
+    );
+    assert_eq!(texts(&doc), ["Visible"]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+    assert_eq!(texts(&fixture_names("/Fm Do", "", OFF, "10 0 R", "/AllOn", FORM_TEXT)), ["FORM_SECRET"]);
 }
