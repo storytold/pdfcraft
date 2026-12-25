@@ -84,22 +84,23 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     let id = app.views[0].id;
     app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     assert!(app.session.get(id).unwrap().dirty);
-    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
     app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
-    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
+    assert!(!app.save_view(&ctx, 0, SaveTarget::InPlace));
     assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
     let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
     let sink = received.clone();
     app.host_save = Some(Box::new(move |name, bytes, as_copy| {
         sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
-        Ok(())
+        let receipt = crate::HostSaveReceipt::default();
+        receipt.confirm();
+        Ok(receipt)
     }));
-    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+    assert!(app.save_view(&ctx, 0, SaveTarget::InPlace));
     assert!(!app.session.get(id).unwrap().dirty);
     assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
-    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    assert!(app.save_view(&ctx, 0, SaveTarget::As));
     app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
-    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.save_view(&ctx, 0, SaveTarget::Copy));
     assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
     let saved = received.lock().unwrap();
     assert_eq!(saved.len(), 3);
@@ -107,6 +108,48 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     let mut reopened = pdfcraft_engine::Session::new();
     let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
+}
+
+#[test]
+fn host_save_only_closes_after_the_current_receipt_and_keeps_newer_edits() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "sample.pdf", None, one_page_pdf()).unwrap();
+    let id = app.views[0].id;
+    let rotate = || pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 };
+    app.apply_edit(&ctx, rotate());
+    let receipts = Rc::new(RefCell::new(Vec::new()));
+    let sent = receipts.clone();
+    app.host_save = Some(Box::new(move |_, _, _| {
+        let receipt = crate::HostSaveReceipt::default();
+        sent.borrow_mut().push(receipt.clone());
+        Ok(receipt)
+    }));
+    let failed = Rc::new(Cell::new(0));
+    let save = |app: &mut crate::PdfCraftApp| {
+        let failed = failed.clone();
+        app.save_then(&ctx, 0, SaveTarget::As, |app, _| app.close_tab(0), move |_, _| failed.set(failed.get() + 1))
+    };
+    assert!(!save(&mut app));
+    assert!(app.session.get(id).unwrap().dirty);
+    assert!(!app.host_save_pass(&ctx, web_time::Instant::now()));
+    assert!(!app.host_save_pass(&ctx, web_time::Instant::now() + std::time::Duration::from_secs(90)));
+    assert_eq!(failed.get(), 1);
+    assert!(!save(&mut app));
+    receipts.borrow()[0].confirm();
+    assert!(!app.host_save_pass(&ctx, web_time::Instant::now()));
+    app.apply_edit(&ctx, rotate());
+    receipts.borrow()[1].confirm();
+    assert!(!app.host_save_pass(&ctx, web_time::Instant::now()));
+    assert_eq!(failed.get(), 2);
+    assert!(app.session.get(id).unwrap().dirty);
+    assert!(!save(&mut app));
+    receipts.borrow()[2].confirm();
+    assert!(app.host_save_pass(&ctx, web_time::Instant::now()));
+    assert!(app.session.get(id).is_none());
+    assert!(!app.host_save_pass(&ctx, web_time::Instant::now()));
 }
 
 /// #10856: an attachment's tab asks the page where to save, even under the opened file's name.
@@ -124,17 +167,18 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     let sink = asked.clone();
     app.host_save = Some(Box::new(move |_, _, save_as| {
         sink.lock().unwrap().push(save_as);
-        Ok(())
+        let receipt = crate::HostSaveReceipt::default();
+        receipt.confirm();
+        Ok(receipt)
     }));
 
     app.attachment_action(&ctx, outer, 0, true);
     app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
     assert_eq!(app.views.len(), 3);
     for index in [1, 2] {
-        let id = app.views[index].id;
-        assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
+        assert!(app.save_view(&ctx, index, SaveTarget::InPlace));
     }
-    assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
+    assert!(app.save_view(&ctx, 0, SaveTarget::InPlace));
     assert_eq!(*asked.lock().unwrap(), [true, true, false]);
 }
 

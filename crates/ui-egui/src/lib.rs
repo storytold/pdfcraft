@@ -130,7 +130,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::{HostDirtyFn, HostSaveFn};
+pub use hooks::{HostDirtyFn, HostSaveFn, HostSaveReceipt};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
