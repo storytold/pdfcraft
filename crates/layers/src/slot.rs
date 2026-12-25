@@ -87,7 +87,7 @@ impl Shared {
         Self { all: !whole, objects: shared }
     }
 
-    fn holds(&self, object: ObjRef) -> bool {
+    pub(crate) fn holds(&self, object: ObjRef) -> bool {
         self.all || self.objects.contains(&object)
     }
 }

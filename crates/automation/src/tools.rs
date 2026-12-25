@@ -1182,6 +1182,28 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "name"],
             )),
+        t("layer_folder", "Layer folder", "Add, rename or remove a folder in the Layers panel's arrangement (the default configuration's /Order). Rows are numbered from 1 as doc_info's layer_order lists them. add puts a new empty folder at the end, or before the row `before`, or at the end of the folder `into`; rename and remove take the folder's `row`; removing a folder keeps what it held, one level up. A file with no arrangement first gets one listing every layer. Entries the panel shows no row for are kept. Edits to the file, undoable; a layer's state (visible, locked) is not touched.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "action": { "type": "string", "enum": ["add", "rename", "remove"] },
+                    "label": { "type": "string", "description": "The folder's name (add, rename); not empty, at most 256 characters." },
+                    "row": { "type": "integer", "description": "The folder's 1-based row (rename, remove)." },
+                    "before": { "type": "integer", "description": "add: put it before this 1-based row, at that row's level." },
+                    "into": { "type": "integer", "description": "add: put it at the end of this 1-based folder row." }
+                }),
+                &["doc", "action"],
+            )),
+        t("layer_move", "Move layer", "Move a layer (with its sublayers) or a folder (with what it holds) in the Layers panel's arrangement, reordering it or putting it into or out of a folder. Rows are numbered from 1 as doc_info's layer_order lists them. With neither before nor into it goes to the end of the list. A folder can't move into itself. A locked layer can be moved: the lock stops changing its visibility, and the move leaves its state as it is. Edits to the file, undoable.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "row": { "type": "integer", "description": "The 1-based row to move." },
+                    "before": { "type": "integer", "description": "Put it before this 1-based row, at that row's level." },
+                    "into": { "type": "integer", "description": "Put it at the end of this 1-based folder row." }
+                }),
+                &["doc", "row"],
+            )),
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),

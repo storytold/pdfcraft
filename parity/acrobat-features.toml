@@ -1385,6 +1385,18 @@ evidence = ["crates/layers/tests/it/main.rs::hiding_and_showing_by_default_follo
 notes = "layer_properties reads and changes a layer's name, default state (the default configuration's /BaseState, /ON and /OFF, ISO 32000-2 8.11.4.3), lock (/Locked), and print and export state (/Usage with a matching /AS usage application, 8.11.4.4); layer_add adds an empty layer. Edits to the file, undoable. Not yet: the Layers panel's properties dialog and New layer command in the GUI, the layer intent (View/Design), deleting, merging and nesting layers, and moving content onto a layer."
 
 [[feature]]
+id = "view.layers-order"
+title = "Layer folders and ordering"
+area = "B"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["layer_folder", "layer_move"]
+evidence = ["crates/layers/tests/it/order.rs::a_folder_is_added_renamed_and_removed", "crates/layers/tests/it/order.rs::reordering_a_layer_changes_only_its_place", "crates/layers/tests/it/order.rs::locked_layers_can_be_arranged_and_stay_locked", "crates/layers/tests/it/order.rs::entries_the_panel_shows_no_row_for_are_kept", "crates/layers/tests/it/order.rs::a_damaged_arrangement_is_refused_and_left_alone", "crates/automation/tests/it/layer_order.rs::folders_and_moves_are_saved_and_the_reopened_rows_agree"]
+notes = "layer_folder adds, renames and removes a folder, and layer_move reorders a layer or folder or puts it into or out of a folder, in the default configuration's /Order (ISO 32000-2 8.11.4.3, Table 99). Rows are numbered as doc_info's layer_order lists them. Each change is one undoable edit, is read back as the panel would read it before it is kept, keeps entries the panel shows no row for, and leaves a layer's state alone: a lock stops changing visibility, not arranging. A folder array that directly follows a layer is read by some viewers as that layer's sublayers (Table 99); the panel shows it as a folder. Damaged arrangements (cycles, shared arrays, more than 32 levels, more than 65536 entries) are refused. Not yet: drag and drop in the Layers panel, putting a layer under another layer as a sublayer, and /ListMode."
+
+[[feature]]
 id = "view.destinations-panel"
 title = "Named destinations panel"
 area = "B"

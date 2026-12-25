@@ -126,6 +126,26 @@ pub enum Edit {
         name: String,
         edit: pdfcraft_layers::LayerEdit,
     },
+    /// Add an empty folder to the Layers panel, named `label`, at `dest` (rows counted as the
+    /// panel lists them, `doc_info`'s `layer_order`).
+    AddLayerFolder {
+        label: String,
+        dest: pdfcraft_layers::Dest,
+    },
+    /// Rename the Layers panel's folder at row `row`.
+    RenameLayerFolder {
+        row: usize,
+        label: String,
+    },
+    /// Remove the Layers panel's folder at row `row`; what it held stays, one level up.
+    RemoveLayerFolder {
+        row: usize,
+    },
+    /// Move the layer (with its sublayers) or folder at row `row` to `dest`.
+    MoveLayerEntry {
+        row: usize,
+        dest: pdfcraft_layers::Dest,
+    },
     /// Delete a bookmark and the bookmarks under it.
     DeleteBookmark {
         path: Vec<usize>,

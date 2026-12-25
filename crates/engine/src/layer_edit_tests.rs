@@ -94,3 +94,27 @@ fn a_print_state_prints_the_layer_whatever_else_the_file_recommends() {
     assert!(prints(&format!("{off} {zoom}"), OutputState::Always));
     assert!(!prints(view, OutputState::Never));
 }
+
+/// Folder and move edits: each is one undoable step that the panel's rows follow, a refused one
+/// changes nothing, and a locked layer can be arranged.
+#[test]
+fn layer_folders_and_moves_are_single_undoable_edits() {
+    let (mut s, id) = open(two_layers("/Locked [5 0 R]", ""));
+    let original = s.get(id).unwrap().bytes.clone();
+    s.apply(id, Edit::AddLayerFolder { label: "Group".into(), dest: crate::LayerDest::End }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.layer_order.len(), 3);
+    s.apply(id, Edit::MoveLayerEntry { row: 1, dest: crate::LayerDest::EndOf(2) }).unwrap();
+    let rows = &s.get(id).unwrap().info.layer_order;
+    assert!(rows.iter().any(|r| r.depth == 1), "the locked layer is arranged into the folder: {rows:?}");
+    assert!(s.layer_properties(id, (5, 0)).unwrap().locked, "and stays locked");
+    let kept = s.get(id).unwrap().bytes.clone();
+    let err = s.apply(id, Edit::RenameLayerFolder { row: 0, label: "x".into() }).unwrap_err();
+    assert!(matches!(err, crate::EditError::LayerOrder(_)), "{err:?}");
+    assert_eq!(s.get(id).unwrap().bytes, kept, "a refused edit changes nothing");
+    s.apply(id, Edit::RemoveLayerFolder { row: 1 }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.layer_order.len(), 2);
+    for _ in 0..3 {
+        s.undo(id).unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().bytes, original, "one undo per edit takes it all back");
+}

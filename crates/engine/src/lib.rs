@@ -97,7 +97,7 @@ pub use pdfcraft_organize::{
     view_arity as outline_view_arity,
 };
 
-pub use pdfcraft_layers::{LayerEdit, LayerProperties, OutputState as LayerOutputState};
+pub use pdfcraft_layers::{Dest as LayerDest, LayerEdit, LayerProperties, OutputState as LayerOutputState};
 pub use pdfcraft_organize::LabelStyle;
 pub use pdfcraft_organize::Standard;
 pub use pdfcraft_organize::check_custom_key;

@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+mod order;
+
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
 use pdfcraft_layers::{LayerEdit, LayerError, OutputState, add_layer, properties, set_properties};
 
