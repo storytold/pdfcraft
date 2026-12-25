@@ -8,12 +8,12 @@
 //! On top of the glyph list: line grouping (baseline clustering), word gaps, plain-text output,
 //! case-insensitive search and reading-order selection.
 
-use hayro::hayro_interpret::font::Glyph;
-use hayro::hayro_interpret::hayro_syntax::Pdf;
-use hayro::hayro_interpret::{
+use craft_pdf::interpret::font::Glyph;
+use craft_pdf::interpret::{
     BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint, PathDrawMode,
     SoftMask, interpret_page,
 };
+use craft_pdf::syntax::Pdf;
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -73,6 +73,14 @@ pub struct TextGlyph {
     pub direction: [f32; 2],
 }
 
+impl TextGlyph {
+    /// Whether the glyph's centre lies above the selection's footer margin.
+    /// An infinite cutoff keeps the original unfiltered text layer.
+    pub fn above(&self, bottom: f32) -> bool {
+        bottom == f32::INFINITY || self.rect[1].midpoint(self.rect[3]) < bottom
+    }
+}
+
 /// `s` folded for case-insensitive search, one character for one character.
 ///
 /// The dotted and dotless i of Turkish and Azerbaijani (`İ` U+0130, `ı` U+0131) and the Latin
@@ -102,6 +110,13 @@ pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words:
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
+/// `text`'s lines and runs of white space as one line, a query for [`PageText::find`]: a line
+/// break is a single space, except where the page search reads none (between two Chinese or
+/// Japanese characters, after a soft hyphen), where a space would stop the query matching.
+pub fn query_of_lines(text: &str) -> String {
+    search::query_of_lines(text)
+}
+
 /// The text of one page, in content order, with line structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageText {
@@ -122,11 +137,20 @@ impl PageText {
 
     /// Text of glyphs `range` with spaces and line breaks reconstructed.
     pub fn text_of(&self, range: std::ops::Range<usize>) -> String {
+        self.text_above(range, f32::INFINITY)
+    }
+
+    /// Reading-order text above a horizontal cutoff in the page's top-left-origin view space.
+    /// Glyph indices continue to refer to the unfiltered text layer.
+    pub fn text_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
         let mut s = String::new();
         let mut prev_line = None;
-        for i in range.clone() {
+        for i in range {
             let Some(g) = self.glyphs.get(i) else { break };
-            if i != range.start {
+            if !g.above(bottom) {
+                continue;
+            }
+            if prev_line.is_some() {
                 if prev_line != Some(self.line_of[i]) {
                     s.push('\n');
                 } else if self.space_before[i] {
@@ -212,6 +236,11 @@ impl PageText {
     /// different baselines put level. Nor is a point beside a barcode drawn with a font taken by
     /// the code's row level with it.
     pub fn nearest(&self, x: f32, y: f32) -> Option<usize> {
+        self.nearest_above(x, y, f32::INFINITY)
+    }
+
+    /// The nearest selectable glyph, using the same hit testing as [`Self::nearest`].
+    pub fn nearest_above(&self, x: f32, y: f32, bottom: f32) -> Option<usize> {
         let centre_distance = |g: &TextGlyph| {
             let (cx, cy) = (g.quad.iter().map(|q| q[0]).sum::<f32>() / 4.0, g.quad.iter().map(|q| q[1]).sum::<f32>() / 4.0);
             (cx - x).powi(2) + (cy - y).powi(2)
@@ -220,7 +249,7 @@ impl PageText {
             .glyphs
             .iter()
             .enumerate()
-            .filter(|(_, g)| quad_contains(&g.quad, x, y))
+            .filter(|(_, g)| g.above(bottom) && quad_contains(&g.quad, x, y))
             .min_by(|a, b| centre_distance(a.1).total_cmp(&centre_distance(b.1)))
             .map(|(i, _)| i);
         if inside.is_some() {
@@ -231,7 +260,7 @@ impl PageText {
         let mut on_row: Option<(usize, f32, f32)> = None;
         let mut any: Option<(usize, f32, f32)> = None;
         let closer = |best: Option<(usize, f32, f32)>, d: f32, c: f32| best.is_none_or(|(_, b, bc)| d.total_cmp(&b).then(c.total_cmp(&bc)).is_lt());
-        for (i, g) in self.glyphs.iter().enumerate() {
+        for (i, g) in self.glyphs.iter().enumerate().filter(|(_, g)| g.above(bottom)) {
             let dx = if x < g.rect[0] {
                 g.rect[0] - x
             } else if x > g.rect[2] {
@@ -315,6 +344,15 @@ impl PageText {
     /// Merge the boxes of `range` into one rectangle per line (for highlighting).
     pub fn line_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
         self.merged_rects(range)
+    }
+
+    /// Highlight rectangles of the selected glyphs above the footer margin.
+    pub fn line_rects_above(&self, range: std::ops::Range<usize>, bottom: f32) -> Vec<[f32; 4]> {
+        if bottom == f32::INFINITY {
+            return self.line_rects(range);
+        }
+        let indices = range.start..range.end.min(self.glyphs.len());
+        self.merged_rects(indices.filter(|&i| self.glyphs[i].above(bottom)))
     }
 
     /// One rectangle per run of consecutive glyphs on one line, for glyph indices in ascending
@@ -766,7 +804,7 @@ const RUNNING_TEXT_RAG: f32 = 0.2;
 /// Lines a selection compares pairwise to tell a table from running text.
 const SIDE_BY_SIDE_LINES: usize = 256;
 
-use hayro::hayro_interpret::TransformExt;
+use craft_pdf::interpret::TransformExt;
 
 mod device;
 mod layout;
