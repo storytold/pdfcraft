@@ -50,11 +50,19 @@ impl std::ops::DerefMut for Rig {
 
 /// An app on a scripted host, prepared by `setup`.
 pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Rig {
+    rig_on_desktop(files, Arc::new(craft::window::system::NoWindows), setup)
+}
+
+fn rig_on_desktop(
+    files: ScriptedFiles,
+    windows: Arc<dyn craft::window::system::WindowSystem>,
+    setup: impl FnOnce(&mut PdfCraftApp) + 'static,
+) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
     let files = Arc::new(files);
     let (host_jobs, host_files) = (jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
+        crate::support::install_runtime_with(&cc.egui_ctx, windows);
         {
             let mut app = crate::support::test_app(crate::support::host_with(host_jobs, host_files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
@@ -275,6 +283,149 @@ fn record_spooler(h: &mut Rig) -> Arc<Mutex<Vec<spool::Job>>> {
     jobs
 }
 
+#[test]
+fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Other"]);
+    let jobs = record_spooler(&mut h);
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let selected = chosen.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 1 {
+            job.driver_settings = Some(selected.clone());
+            Ok(true)
+        } else {
+            // Even a buggy cancel callback cannot change the prior selection.
+            job.driver_settings = None;
+            Ok(false)
+        }
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(3);
+    }
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(Some("Office"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    h.ok();
+    h.run_print();
+    assert!(jobs.lock().unwrap()[0].driver_settings == Some(chosen));
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none(), "a new draft starts without private settings");
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings.is_none());
+}
+
+#[test]
+fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    h.state_mut().driver_dialog = Some(Arc::new(|_, _| Err("driver settings unavailable".into())));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    // Page Setup owns the ordinary driver error; clearing it must not erase this failure.
+    h.state_mut().print_draft.driver_error = None;
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.driver_settings_error.as_deref(), Some("driver settings unavailable"));
+    assert!(h.query_by_label_contains("driver settings unavailable").is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().print_now(&ctx).is_err());
+    h.run_print();
+    assert!(jobs.lock().unwrap().is_empty());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
+#[test]
+fn driver_properties_wait_while_a_job_is_still_being_sent() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    // The job is queued but not run, so it is still holding the spooler while it is being sent.
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.ok();
+    // Nothing from here runs the host's jobs (`settle` would), so the queued print still holds the spooler at the click.
+    h.open();
+    h.pick(Some("Office"));
+    assert!(h.jobs.waiting() > 0, "the print is still waiting to be sent");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the job is sent");
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("still being sent")));
+    assert!(h.state().print_draft.driver_settings_error.is_none(), "waiting must not stop the next print");
+    // Once the job has been sent, Properties opens as usual.
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
+#[test]
+fn driver_properties_wait_while_the_printer_papers_are_still_being_read() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Lab"]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    h.open();
+    h.settle();
+    // Choosing another printer starts reading its papers, which holds the spooler until that read is run.
+    h.pick(Some("Lab"));
+    assert!(h.jobs.waiting() > 0, "the papers are still being read");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the papers are read");
+    assert!(crate::support::shown_notice(&h).is_some());
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    // Once the papers have arrived, Properties opens as usual.
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A printer list of the named printers, the first the default, with no papers of their own.
 fn list_printers(h: &mut Rig, names: &[&str]) {
     let listed: Vec<spool::Printer> = names.iter().enumerate().map(|(i, n)| printer(n, i == 0)).collect();
@@ -333,6 +484,51 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
         let center = ((shot.height / 2 * shot.width + shot.width / 2) * 4) as usize;
         assert_eq!(&shot.rgba[center..center + 3], &expected, "saved the wrong physical page for {current}");
     }
+}
+
+#[test]
+fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
+    use craft::behavior::{Monitor, MonitorKey};
+    use craft::window::system::FakeSystem;
+
+    let windows = Arc::new(FakeSystem::new());
+    windows.set_monitors(vec![
+        Monitor::new(MonitorKey::new("laptop", [1920, 1080]), [0, 0], [1920, 1080], 1.0),
+        Monitor::new(MonitorKey::new("portrait", [1080, 1920]), [1920, -240], [1080, 1920], 1.0).with_work_px([1920, -240], [1080, 1872]),
+    ]);
+    let mut h = rig_on_desktop(saves(1), windows, |app| {
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    });
+    let size = egui::vec2(1040., 1100.);
+    h.set_size(size);
+    let viewport = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(1920., -240.), size));
+    viewport.monitor_size = Some(egui::vec2(1080., 1920.));
+    h.run_steps(4);
+
+    h.get_by_role_and_label(Role::Button, "Hand").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Hand);
+    h.get_by_role_and_label(Role::Button, "Select").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+
+    let file = crate::support::menu_row(&h, "File").rect();
+    crate::support::open_menu(&mut h, "File");
+    let print = crate::support::menu_row(&h, "Print…");
+    assert!(print.rect().left() <= file.right(), "File menu shifted away from its title: {:?} vs {file:?}", print.rect());
+    print.click();
+    h.run_steps(3);
+    assert!(h.is_open());
+    h.settle();
+    h.pick(None);
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Save as PDF").click();
+    h.run_steps(2);
+    h.settle();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
 }
 
 #[test]
@@ -396,6 +592,59 @@ fn invalid_ranges_are_explained_in_the_preview() {
     h.set("range", json!("7"));
     assert!(h.state().print_draft.settings(1, &[]).is_err(), "page 7 of a one-page document is out of range");
     assert!(h.preview_says_why(1), "the preview says why");
+}
+
+/// A range typed into the Pages field is what prints: the field takes the keyboard while All is chosen
+/// and typing in it chooses Pages (it was disabled then, so it took no typing and the whole document printed).
+#[test]
+fn a_range_typed_into_the_pages_field_is_what_prints() {
+    use pdfcraft_ui_egui::PrintWhich;
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 10).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "ten.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.pick(None);
+    assert_eq!(h.state().print_draft.which, PrintWhich::All);
+    h.get_by_role_and_label(Role::TextInput, "Pages").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Pages").type_text("5-6");
+    h.run_steps(3);
+    assert_eq!(h.state().print_draft.which, PrintWhich::Range);
+    assert_eq!(h.state().print_draft.range, "5-6");
+    h.ok();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+}
+
+/// Tabbing onto and past the Pages field is not choosing Pages: an empty range would print every
+/// page instead of the Selected pages or Current page that was picked.
+#[test]
+fn tabbing_past_the_pages_field_keeps_the_earlier_choice() {
+    use pdfcraft_ui_egui::PrintWhich;
+    for (start, id) in [(PrintWhich::Selected, "selected"), (PrintWhich::Current, "current")] {
+        let mut h = harness();
+        let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "five.pdf", None, bytes.as_ref().clone()).unwrap();
+        h.run_steps(3);
+        let tab = h.state().views.len() - 1;
+        h.state_mut().views[tab].select_pages(&[1, 3]);
+        h.open();
+        h.set("which", json!(id));
+        assert_eq!(h.state().print_draft.which, start);
+        let mut reached = false;
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            reached |= h.get_by_role_and_label(Role::TextInput, "Pages").accesskit_node().is_focused();
+            assert_eq!(h.state().print_draft.which, start);
+        }
+        assert!(reached, "Tab never reached the Pages field");
+        assert_eq!(h.state().print_draft.range, "");
+    }
 }
 
 #[test]
@@ -787,6 +1036,22 @@ fn print_as_image_is_an_advanced_choice_that_saves_pictures() {
     let pictures =
         doc.scan_objects().filter(|(_, o)| matches!(&**o, pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
     assert_eq!(pictures, 1, "the page is one picture");
+}
+
+/// Print colours as black is a choice in the dialog's Advanced section, and it keeps the resolution enabled.
+#[test]
+fn print_colours_as_black_is_an_advanced_choice() {
+    let mut h = harness();
+    // Print as image opens the Advanced section; turning it off leaves the section open.
+    h.state_mut().print_draft.as_image = true;
+    h.open();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Print colours as black").is_some(), "the choice is in the Advanced section");
+    h.set("as_image", json!(false));
+    let resolution = |h: &Rig| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Resolution")) && !n.is_disabled()).next().is_some();
+    assert!(!resolution(&h), "the resolution is off while nothing prints as pictures");
+    h.set("black_only", json!(true));
+    assert!(resolution(&h), "Print colours as black prints pictures at the chosen resolution");
 }
 
 /// The spooler answering with no printers at all says so (#160), and Save as PDF still works.
@@ -1200,21 +1465,139 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 
     // Switch printer via the printer change: the unoverridden custom paper resets and the old papers clear at once.
     h.pick(Some("Laser Printer"));
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    h.state_mut().print_draft.apply_printer_papers(Vec::new());
     assert_eq!(h.state().print_draft.paper_name(), "US Letter");
     assert!(
         !h.state().print_draft.papers.iter().any(|(n, _)| n == "Special Label 300x500"),
         "Custom label paper from previous printer cleared immediately"
     );
     assert!(h.state().print_draft.papers.iter().any(|(n, _)| n == "US Letter"), "Standard presets remain available");
+}
 
-    // Explicit override is preserved
-    h.state_mut().print_draft.papers.push(("User Custom 400x600".into(), (400.0, 600.0)));
-    h.state_mut().print_draft.paper = h.state().print_draft.papers.len() - 1;
-    h.state_mut().print_draft.paper_overridden = true;
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    assert_eq!(h.state().print_draft.paper_name(), "User Custom 400x600");
+#[test]
+fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = rig_on(saves(1), |app| {
+        let bytes = app.session.create_blank(300.0, 500.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "custom-page.pdf", None, bytes.as_ref().clone()).unwrap();
+    });
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source =
+        Some(Arc::new(|p| if p == "Printer A" { vec![("A form".into(), (300.0, 500.0))] } else { vec![("B form".into(), (350.0, 550.0))] }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.action("paper.match");
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    assert!(h.state().print_draft.paper_overridden);
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.driver_settings_error = Some("A driver error".into());
+    h.pick(Some("Printer B"));
+    assert_ne!(h.state().print_draft.paper_name(), "A form");
+    assert!(!h.state().print_draft.papers.iter().any(|(name, _)| name == "A form"));
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    assert!(h.state().print_draft.papers_loading());
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+
+    // A standard override survives a switch to an unremembered destination; app-added paper does too.
+    h.state_mut().print_draft.setups.clear();
+    h.set("paper", json!("A4"));
+    h.pick(Some("Printer A"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    h.action("custom");
+    let unit = h.state().print_draft.units.per_point();
+    h.add_custom("Shared custom", 320.0 * unit, 520.0 * unit);
+    h.pick(Some("Printer B"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "Shared custom");
+
+    // The user's later choice wins even while the remembered form's refresh is pending.
+    h.pick(Some("Printer A"));
+    h.settle();
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.pick(Some("Printer B"));
+    h.set("paper", json!("A4"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+
+    // Page Setup's nonstandard form belongs to its driver, including under Label stock.
+    h.state_mut().print_draft.apply_driver_paper("B setup form".into(), (330.0, 530.0));
+    h.set("handling", json!("label"));
+    h.pick(Some("Printer A"));
+    assert_eq!(h.state().print_draft.paper, pdfcraft_engine::print::LABEL_PAPER);
+    h.set("handling", json!("size"));
+    assert_ne!(h.state().print_draft.paper_name(), "B setup form");
+}
+
+#[test]
+fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = harness();
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|p| if p == "Printer B" { vec![("B form".into(), (350.0, 550.0))] } else { Vec::new() }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.set("paper", json!("A3"));
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true }));
+    h.pick(Some("Printer B"));
+    assert!(h.state().print_draft.papers_loading(), "the remembered form must wait for B's catalog despite A's override");
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+    assert!(h.state().print_draft.reverse, "main's per-printer Reverse pages choice is preserved");
+}
+
+#[test]
+fn automatic_destination_refresh_discards_private_driver_state() {
+    let mut h = harness();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    h.state_mut().printer_source = Some(Arc::new(move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            vec![printer("Office", true), printer("Other", false)]
+        } else {
+            vec![printer("Other", true)]
+        }
+    }));
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| None));
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        job.driver_settings = Some(chosen.clone());
+        Ok(true)
+    }));
+    h.open();
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert!(h.state().print_draft.driver_settings.is_some());
+    let d = &mut h.state_mut().print_draft;
+    d.driver_settings_error = Some("Office private error".into());
+    d.driver_error = Some("Office setup error".into());
+    d.show_driver_options = true;
+    h.hosted_mut().request_refresh();
+    h.run_steps(2);
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Other".into()));
+    let d = &h.state().print_draft;
+    assert!(d.driver_settings.is_none(), "Office's private settings must not follow the automatic destination change");
+    assert!(d.driver_settings_error.is_none());
+    assert!(d.driver_error.is_none());
+    assert!(!d.show_driver_options);
 }
 
 #[test]
@@ -1578,6 +1961,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     d.content = Content::Document;
     d.binding = Binding::Right;
     d.as_image = true;
+    d.black_only = true;
     d.dpi = 600.0;
     d.copies = 5;
     d.which = PrintWhich::Range;
@@ -1622,6 +2006,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     assert_eq!(d.binding, Binding::Right, "a booklet's binding side is kept (#2707)");
     assert!(d.as_image, "Print as image is kept, for a printer that needs pictures (#6392)");
     assert_eq!(d.dpi, 600.0, "and its resolution");
+    assert!(d.black_only, "and Print colours as black");
     assert_eq!(d.copies, 1, "copies are this job's");
     assert_eq!(d.which, PrintWhich::All, "the page choice is this job's");
     assert_eq!(d.range, "");
@@ -1745,6 +2130,42 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// #3377: Ctrl+P, Enter prints. The dialog opens on the default printer with its settings ready, and Enter (with
+/// nothing that takes it focused) presses Print, as the highlighted button promises, so a stack of documents goes out
+/// with Ctrl+P, Enter, Ctrl+W each.
+#[test]
+fn enter_right_after_opening_prints_to_the_default_printer() {
+    let mut h = harness();
+    let jobs = record_spooler(&mut h);
+    list_printers(&mut h, &["Office_Laser"]);
+    h.open();
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Office_Laser".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "Enter sent the job");
+    assert!(!h.is_open(), "the dialog closed once the job was sent");
+}
+
+/// #3377, from the keyboard alone: Ctrl+P (⌘P) opens the dialog, and the Enter right after it prints, rather than
+/// opening the printer list the dialog starts on.
+#[test]
+fn ctrl_p_then_enter_prints_without_the_mouse() {
+    let mut h = harness();
+    let jobs = record_spooler(&mut h);
+    list_printers(&mut h, &["Office_Laser"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    h.run_steps(3);
+    assert!(h.is_open(), "Ctrl+P opened the Print dialog");
+    h.settle();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "Enter sent the job");
+    assert!(!h.is_open(), "the dialog closed once the job was sent");
 }
 
 /// Reverse pages belongs to the printer, as a stack that comes out face up does: the printer

@@ -232,11 +232,14 @@ impl<'a> Inspector<'a> {
             *slot = d.get(b"Next").ok();
             // A bookmark goes to its `/Dest`, else does what its action `/A` does, as a link would.
             // Only a go-to's `/D` is a page here: a remote go-to's names a page of the other file.
-            // An action without a type is still read as the go-to its `/D` suggests.
+            // An action without a type is still read as the go-to its `/D` suggests: a remote one
+            // when it names a usable file (`/F`), as the page scaler reads it; with an unusable
+            // `/F` (empty, or no local file) it is a go-to of this file.
             let action = match d.get(b"Dest").ok().and_then(|dest| self.dest(dest, 0)) {
                 Some((page, view)) => Some(LinkTarget::Page(page, view)),
                 None => d.get(b"A").ok().and_then(|a| self.dict(a)).and_then(|a| match a.get(b"S") {
                     Ok(_) => self.action_target(a, text_budget),
+                    Err(_) if self.action_file(a).is_some() => self.remote_go_to(a),
                     Err(_) => a.get(b"D").ok().and_then(|dest| self.dest(dest, 0)).map(|(page, view)| LinkTarget::Page(page, view)),
                 }),
             };
