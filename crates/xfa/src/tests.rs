@@ -4020,6 +4020,10 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 </subform></subform></form>
 </xdp:xdp>"#;
     assert_eq!(caption(&template.replace("</xdp:xdp>", saved)), "Hide Bar");
+    let restore = |value: &str| caption(&template.replace("</xdp:xdp>", &saved.replace("<text>Hide Bar</text>", value)));
+    assert_eq!(restore("<text/>"), "", "the saved caption was cleared");
+    assert_eq!(restore("<text>Hide<!-- split --> Bar</text>"), "Hide Bar");
+    assert_eq!(restore(""), "Show Bar", "no saved text override");
 }
 
 #[test]

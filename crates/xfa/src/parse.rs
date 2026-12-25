@@ -1488,9 +1488,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                     f.access = a;
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
-                let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
+                let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text"));
                 if let (Some(caption), Some(text)) = (f.caption.as_mut(), text) {
-                    caption.value = Value::Text(text.to_string());
+                    caption.value = Value::Text(text_of(text));
                 }
             }
             Node::Draw(d) => {
