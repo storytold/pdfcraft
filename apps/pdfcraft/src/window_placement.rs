@@ -16,11 +16,12 @@ pub(super) fn save(window: &winit::window::Window, storage: &mut dyn eframe::Sto
             // preferable even if Windows cannot supply its placement during shutdown.
             storage.remove_string("window");
         }
-        if iconic || hwnd.IsZoomed() {
+        let zoomed = hwnd.IsZoomed();
+        if iconic || zoomed {
             // eframe can hold older normal geometry after we restore native placement.
             let mut placement = WINDOWPLACEMENT::default();
             hwnd.GetWindowPlacement(&mut placement)?;
-            if let Some(normal) = normal_snapshot(&placement, iconic) {
+            if let Some(normal) = normal_snapshot(&placement, iconic, zoomed) {
                 eframe::set_value(storage, RESTORE_KEY, &normal);
             }
         } else {
@@ -67,10 +68,12 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
     });
 }
 
-fn normal_snapshot(placement: &WINDOWPLACEMENT, iconic: bool) -> Option<NormalPlacement> {
+fn normal_snapshot(placement: &WINDOWPLACEMENT, iconic: bool, zoomed: bool) -> Option<NormalPlacement> {
     let r = placement.rcNormalPosition;
     (r.right > r.left && r.bottom > r.top).then(|| {
-        let maximized = if iconic { placement.flags.has(co::WPF::RESTORETOMAXIMIZED) } else { placement.showCmd == co::SW::SHOWMAXIMIZED };
+        // Hiding a maximized window before GPU teardown sets `showCmd` to `SW_HIDE`, while
+        // `WS_MAXIMIZE` (`IsZoomed`) still reflects the maximized state (#11065).
+        let maximized = if iconic { placement.flags.has(co::WPF::RESTORETOMAXIMIZED) } else { zoomed || placement.showCmd == co::SW::SHOWMAXIMIZED };
         ([r.left, r.top, r.right, r.bottom], maximized)
     })
 }
@@ -199,7 +202,10 @@ mod tests {
         let mut p = WINDOWPLACEMENT::default();
         p.showCmd = co::SW::SHOWMAXIMIZED;
         p.rcNormalPosition = RECT { left: 80, top: 90, right: 880, bottom: 690 };
-        assert_eq!(normal_snapshot(&p, false), Some(([80, 90, 880, 690], true)));
+        assert_eq!(normal_snapshot(&p, false, true), Some(([80, 90, 880, 690], true)));
+        // Hiding a maximized window before teardown sets `showCmd` to `SW_HIDE`, while `IsZoomed` stays true.
+        p.showCmd = co::SW::HIDE;
+        assert_eq!(normal_snapshot(&p, false, true), Some(([80, 90, 880, 690], true)));
     }
 
     #[test]
