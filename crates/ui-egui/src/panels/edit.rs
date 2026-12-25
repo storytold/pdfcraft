@@ -458,10 +458,19 @@ impl PdfCraftApp {
             None => false,
         };
         let style = ed.style();
+        let listed = ed.list.iter().any(|on| *on);
         // A format that changed nothing (the colour the text had) adds no step after the typing.
         let unchanged = typed && style == pdfcraft_engine::BlockStyle::default();
         let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
         if unchanged || self.apply_edit(ctx, edit) {
+            if let Some(doc) = self.session.get(self.views[index].id) {
+                let (blocks, lines) = (doc.text_blocks(ed.page), doc.text_lines(ed.page));
+                // A list set under the paragraph's first row may now be a box of its own: the
+                // editor follows the list.
+                if let Some(list) = ed.list_box(&blocks, &lines).filter(|_| listed) {
+                    ed.block = list;
+                }
+            }
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
                 && let Some(block) = doc.text_blocks(ed.page).get(ed.block)

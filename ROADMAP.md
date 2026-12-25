@@ -299,6 +299,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 - **2026-10-16 (M4, Insert from File):** Catalog attachments come along with inserted pages in the same undo step. Existing attachments and destination name trees stay; duplicate UTF-16 keys keep their encoding. Generated engine regressions cover save/undo/redo and failed-batch rollback. Estimates unchanged.
 
+- **2026-12-04 (M7, edit.lists):** Format text sets bulleted and numbered lists on the paragraph being edited, and text_list does it without the GUI: an item's wrapped rows start under its text, Enter goes on with the list and ends it in an empty item, Backspace after a marker takes it off, and numbers follow when items come or go. Items survive save and reopen through a private /PCItem marker. Partial: one level, no list structure tags, not in added text. Synthetic edit, engine, automation and UI regressions; estimates unchanged.
+
 - **2026-11-18 (M7, #7687):** PDF-page watermarks clip the source CropBox to MediaBox before sizing and rotating the imported form. Synthetic geometry and save/reopen render regressions cover oversized and partially overlapping crops; estimates unchanged.
 
 - **2026-11-23 (M12, #7459):** Tag listings read table Summary and header-cell Scope from direct attributes first, then from classes in their declared order. A headless regression covers both properties and direct-attribute precedence.

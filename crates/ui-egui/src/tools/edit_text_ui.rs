@@ -111,6 +111,62 @@ pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelect
     true
 }
 
+/// Format text ▸ Bulleted list or Numbered list on the paragraph being edited: the paragraphs the
+/// selection touches (the caret's; all of them with no selection) become items of `kind`, or plain
+/// paragraphs again when every one already is such an item ([`pdfcraft_engine::text_list::toggle`]).
+/// The rows a paragraph wraps onto stay its rows, without a marker. The selection keeps its place
+/// in the text after the markers. Whether the text changed.
+pub(crate) fn toggle_list(ed: &mut LineEditor, kind: pdfcraft_engine::text_list::ListKind) -> bool {
+    // The list counts lines at `\n`: any other row break in the draft is written as one first.
+    let normalised = pdfcraft_engine::text_list::list_text(&ed.text).into_owned();
+    if normalised != ed.text {
+        // The selection stays on the characters it was on: each `\r\n` became one `\n`.
+        let len = normalised.chars().count();
+        let at = |old: usize| normalised_at(&ed.text, old).min(len);
+        ed.selection = ed.selection.map(|s| TextSelection::new(at(s.anchor), at(s.caret)));
+        ed.text = normalised;
+    }
+    let (wraps, items) = ed.list_lines_of(&ed.text);
+    let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
+    let range = ed.selection.as_ref().map(|s| selected_bytes(&ed.text, s));
+    let Some((toggled, lines)) = pdfcraft_engine::text_list::toggle(&ed.text, page, range.as_ref(), kind) else { return false };
+    ed.selection =
+        ed.selection.map(|s| TextSelection::new(follow_line_starts(&ed.text, &toggled, s.anchor), follow_line_starts(&ed.text, &toggled, s.caret)));
+    ed.text = toggled;
+    // The lines this press set, with any an earlier press set since the paragraph was applied. A
+    // press that set none (it took markers off) leaves the style as it was.
+    if lines.iter().any(|on| *on) {
+        ed.list.resize(ed.list.len().max(lines.len()), false);
+        for (set, on) in ed.list.iter_mut().zip(lines) {
+            *set |= on;
+        }
+    }
+    true
+}
+
+/// Char `at` of `text` in [`pdfcraft_engine::text_list::list_text`]'s text, where each `\r\n` is
+/// one `\n` and every other row break stays one character: each pair before `at` moves it back by
+/// one, and between the two it is on the break, at the end of its line.
+fn normalised_at(text: &str, at: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    at.saturating_sub(chars.windows(2).take(at).filter(|pair| *pair == ['\r', '\n']).count())
+}
+
+/// Char `at` of `before` in `after`, which has the same lines with other starts (list markers put
+/// on or taken off): it keeps its distance from the end of its line, and stays in that line.
+fn follow_line_starts(before: &str, after: &str, at: usize) -> usize {
+    let (mut old_start, mut new_start) = (0, 0);
+    for (old, new) in before.split('\n').zip(after.split('\n')) {
+        let (old_len, new_len) = (old.chars().count(), new.chars().count());
+        if at <= old_start + old_len {
+            return new_start + new_len.saturating_sub(old_start + old_len - at);
+        }
+        old_start += old_len + 1;
+        new_start += new_len + 1;
+    }
+    after.chars().count()
+}
+
 /// What a paragraph box's text, selection and rows' alignments were at one point of its typing.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Typed {
@@ -323,6 +379,10 @@ pub struct LineEditor {
     rise: Vec<pdfcraft_engine::RangeStyle>,
     /// The box's own Undo and Redo, which starts from the text the page has.
     pub(crate) history: TypingHistory,
+    /// The lines a list button was pressed on since the paragraph was last applied, one entry per
+    /// line of `text`: such a line that opens with a list marker is set as a list item
+    /// ([`pdfcraft_engine::BlockStyle::list`]).
+    pub(crate) list: Vec<bool>,
 }
 
 /// Two editors are equal when they hold the same paragraph in the same state: the history is a
@@ -350,6 +410,7 @@ impl PartialEq for LineEditor {
             && self.extras == other.extras
             && self.extras0 == other.extras0
             && self.rise == other.rise
+            && self.list == other.list
     }
 }
 
@@ -447,6 +508,7 @@ impl LineEditor {
             paragraph_spacing: (self.extras.paragraph_spacing != self.extras0.paragraph_spacing).then_some(self.extras.paragraph_spacing),
             char_spacing: (self.extras.char_spacing != self.extras0.char_spacing).then_some(self.extras.char_spacing),
             scale: (self.extras.scale != self.extras0.scale).then_some(self.extras.scale),
+            list: self.list.clone(),
             ..Default::default()
         };
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
@@ -603,6 +665,7 @@ impl LineEditor {
         self.size_chosen = false;
         self.font_resource = None;
         self.family_chosen = false;
+        self.list.clear();
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
         self.rise.clear();
@@ -611,6 +674,31 @@ impl LineEditor {
         // text as it was, so a Redo from before can't put undone typing back on top of it.
         self.history.restart(self.typed());
         self.focus = true;
+    }
+
+    /// For each line of `text`, a draft of the paragraph, whether it continues the line above as a
+    /// wrap the page has, and whether it is a list item the rewrite writes without a press
+    /// ([`pdfcraft_engine::text_list::PageLines`]).
+    pub(crate) fn list_lines_of(&self, text: &str) -> (Vec<Option<usize>>, Vec<bool>) {
+        self.source.as_ref().map_or_else(Default::default, |(block, lines)| {
+            (pdfcraft_engine::text_list::draft_wraps(block, lines, text), pdfcraft_engine::text_list::list_items(block, lines, text))
+        })
+    }
+
+    /// After a list press was applied: the paragraph that holds the list. A list set on rows under
+    /// a paragraph's first row is read back as a box of its own (an item joins only a box with
+    /// items of its list, #2564), so the editor goes on with that box
+    /// ([`pdfcraft_engine::text_list::pressed_box`]). `None` when the paragraph it had still holds
+    /// the list, or no box does.
+    pub(crate) fn list_box(&self, blocks: &[pdfcraft_engine::TextBlock], lines: &[pdfcraft_engine::TextLine]) -> Option<usize> {
+        let rect = self.source_rect.map(f64::from);
+        pdfcraft_engine::text_list::pressed_box(blocks, lines, rect, &self.text, &self.list).filter(|index| *index != self.block)
+    }
+
+    /// Whether the page has the paragraph as a list the list buttons set, so Enter goes on with it and
+    /// Backspace takes an item's marker off. Text that only opens with `1.` keeps the ordinary keys.
+    fn in_list(&self) -> bool {
+        self.source.as_ref().is_some_and(|(block, lines)| pdfcraft_engine::text_list::has_list_items(block, lines))
     }
 
     /// Check whether the editor's source still matches the paragraph at its original position.
@@ -1025,6 +1113,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         extras: Extras::default(),
         extras0: Extras::default(),
         rise: Vec::new(),
+        list: Vec::new(),
     });
 }
 
@@ -1339,6 +1428,49 @@ impl ParagraphHost<'_> {
     }
 }
 
+impl ParagraphHost<'_> {
+    /// Enter in a list item, or Backspace right after an item's marker, in a paragraph the page has
+    /// as a list ([`pdfcraft_engine::text_list::enter`], [`pdfcraft_engine::text_list::backspace`]):
+    /// `before` with the chars `range` replaced by `text` as the list does it, and the char the caret
+    /// goes to. `None` for an ordinary edit.
+    fn list_key(&self, before: &str, range: &Range<usize>, text: &str, kind: EditKind) -> Option<(String, usize)> {
+        // A draft whose rows break at anything but `\n` is no list's: its keys stay ordinary.
+        if !self.ed.in_list() || pdfcraft_engine::text_list::list_text(before) != before {
+            return None;
+        }
+        let (wraps, items) = self.ed.list_lines_of(before);
+        let page = pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items };
+        let (start, end) = (byte_of(before, range.start), byte_of(before, range.end));
+        let (listed, caret) = match (kind, text) {
+            (EditKind::Typed, "\n") if start == end => pdfcraft_engine::text_list::enter(before, page, start)?,
+            // Backspace deletes the char before the caret; Delete, the one after it.
+            (EditKind::Deleted, "") if range.len() == 1 && self.ed.selection.is_some_and(|s| s.is_empty() && s.caret == range.end) => {
+                pdfcraft_engine::text_list::backspace(before, page, end)?
+            }
+            _ => return None,
+        };
+        let caret = char_of(&listed, caret);
+        Some((listed, caret))
+    }
+}
+
+impl ParagraphHost<'_> {
+    /// In a paragraph the page has as a list, its runs of numbered items numbered one after another
+    /// again ([`pdfcraft_engine::text_list::renumber`]); the char the caret at char `caret` is at
+    /// then, or `None` when no number changed. Lines that are no items never change.
+    fn renumbered(&mut self, caret: usize) -> Option<usize> {
+        let text = &self.ed.text;
+        if !self.ed.in_list() || pdfcraft_engine::text_list::list_text(text) != *text {
+            return None;
+        }
+        let (wraps, items) = self.ed.list_lines_of(text);
+        let renumbered = pdfcraft_engine::text_list::renumber(text, pdfcraft_engine::text_list::PageLines { wraps: &wraps, items: &items })?;
+        let caret = follow_line_starts(text, &renumbered, caret);
+        self.ed.text = renumbered;
+        Some(caret)
+    }
+}
+
 impl TextEditorHost for ParagraphHost<'_> {
     fn text(&self) -> &str {
         &self.ed.text
@@ -1346,10 +1478,22 @@ impl TextEditorHost for ParagraphHost<'_> {
 
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         let before = self.ed.text.clone();
-        let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
-        self.ed.text.replace_range(bytes, text);
+        let kept = text.chars().count();
+        let caret = match self.list_key(&before, &range, text, kind) {
+            Some((listed, caret)) => {
+                self.ed.text = listed;
+                caret
+            }
+            None => {
+                let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
+                self.ed.text.replace_range(bytes, text);
+                range.start + kept
+            }
+        };
         self.ed.drop_pending_rise();
-        let caret = range.start + text.chars().count();
+        // Every edit of a list leaves its numbers one after another (a deleted item, a cut, a paste,
+        // a joined row), as a word processor does.
+        let caret = self.renumbered(caret).unwrap_or(caret);
         // Rows aligned on their own keep their alignment; the caret, at the edit's end, says which of
         // two same rows changed.
         let caret_byte = byte_of(&self.ed.text, caret);
@@ -1360,7 +1504,9 @@ impl TextEditorHost for ParagraphHost<'_> {
         let now = self.ed.typed();
         self.ed.history.record(kind, now);
         self.galley = None;
-        Some(TextReplacement::new(range.start..caret, TextSelection::caret_at(caret)))
+        // A list key or renumbering can put the caret somewhere other than after the replaced chars:
+        // the editor takes it from here.
+        Some(TextReplacement::new(range.start.min(caret)..caret, TextSelection::caret_at(caret)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -1541,6 +1687,21 @@ mod tests {
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
     use pdfcraft_engine::TextAlign::{Center, Right};
+
+    /// A caret or selection end keeps its character when a list press writes `\r\n` as `\n`:
+    /// the end of `B` in `A\r\nB\nC` is the end of `B` in `A\nB\nC`, not the start of `C`.
+    #[test]
+    fn a_list_press_after_a_windows_line_break_keeps_the_selection_on_its_line() {
+        let text = "A\r\nB\nC";
+        let normalised = pdfcraft_engine::text_list::list_text(text);
+        assert_eq!(normalised, "A\nB\nC");
+        let end_of_b = text.chars().position(|c| c == 'B').unwrap() + 1;
+        assert_eq!(normalised_at(text, end_of_b), normalised.chars().position(|c| c == 'B').unwrap() + 1);
+        // Before the pair, between its two characters (on the break), after it, and past the end.
+        assert_eq!([0, 1, 2, 3, 6, 9].map(|at| normalised_at(text, at)), [0, 1, 1, 2, 5, 8]);
+        // Other row breaks are one character either way.
+        assert_eq!(normalised_at("A\u{2028}B", 2), 2);
+    }
 
     /// A box's text and its rows' alignments, as its history holds them.
     fn typed(text: &str, aligns: &[Option<pdfcraft_engine::TextAlign>]) -> Typed {
@@ -1741,6 +1902,7 @@ mod tests {
             extras0: Extras::default(),
             rise: Vec::new(),
             history: TypingHistory::new(Typed::of(block.text.clone(), None, vec![None, None])),
+            list: Vec::new(),
         };
         (app, ed)
     }
@@ -2207,6 +2369,7 @@ mod tests {
             extras0: Extras::default(),
             rise: Vec::new(),
             history: TypingHistory::new(Typed::of("Paragraph text".into(), None, Vec::new())),
+            list: Vec::new(),
         };
         let style = ed.style();
         assert_eq!(style.line_spacing, Some(1.33));
