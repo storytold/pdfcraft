@@ -157,7 +157,7 @@ pub(crate) fn as_saved(tpl: &mut Template, doc: &Document) {
     if by_container(doc) {
         number_by_container(&mut tpl.root);
         tpl.numbered_by_container = true;
-        tpl.embedded_paths = crate::parse::embedded_paths(tpl);
+        (tpl.embedded_paths, tpl.drawn_paths) = crate::parse::text_paths(tpl);
     }
 }
 
