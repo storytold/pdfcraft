@@ -5,16 +5,18 @@ use std::sync::Arc;
 use crate::{
     AddedContent, AddedText, Background, BorderShape, BoxSpec, EditError, FieldProps, FieldValue, FillMark, Hairlines, HeaderFooter, Hidden,
     ImageEdit, InitialView, Label, LineEnding, LinkAction, LinkStyle, MarkFile, MarkKind, Markup, NewAnnotation, NewField, NoteIcon, ObjectTarget,
-    PageBox, PrinterMarks, Protection, ReviewState, Rgb, Shape, Standard, Style, TabOrder, TransitionSpec, Watermark, a11y, copy_image,
+    PageBox, PrinterMarks, Protection, ReviewState, Rgb, ScaleRequest, Shape, Standard, Style, TabOrder, TransitionSpec, Watermark, a11y, copy_image,
     decode_data_file, embed_image, field_table, fit_picture, image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa,
     unrestricted, xfa, xfa_after_data_change,
 };
 
 mod labels;
 mod run;
+mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
-pub(crate) use run::{EditCtx, check_certification, check_permission, run_edit};
+pub(crate) use run::{EditCtx, check_certification, check_permission, comments_without_permission, keep_comments, run_edit};
+pub(crate) use scale::check_measures_rescale;
 
 /// Edits that can be applied to a document. Page indices are 0-based.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +74,11 @@ pub enum Edit {
         pages: Vec<usize>,
         which: PageBox,
         spec: BoxSpec,
+    },
+    /// Scale the content of `pages` to a new page size, to fit inside it or to fill it.
+    ScalePages {
+        pages: Vec<usize>,
+        request: ScaleRequest,
     },
     /// Set or remove the page transition and display time of pages (ISO 32000-2 §12.4.4),
     /// Organize ▸ Page Transitions.
@@ -168,6 +175,8 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Add, rename or delete a measurement group, or move measurements into one.
+    MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size
@@ -416,6 +425,12 @@ pub enum Edit {
         pages: Vec<usize>,
         settings: Hairlines,
     },
+    /// Print production ▸ Rename ink: every colour space naming spot ink `from` names `to`
+    /// instead; renaming onto an ink the file already names prints the two on one plate.
+    RenameInk {
+        from: String,
+        to: String,
+    },
     /// Edit ▸ Attach a file: a document-level attachment (`/Names /EmbeddedFiles`) under
     /// `name`, made unique; `mime` is the embedded file's `/Subtype` when known.
     AddAttachment {
@@ -432,6 +447,11 @@ pub enum Edit {
     ConvertColours {
         pages: Vec<usize>,
         settings: pdfcraft_edit::ConvertColours,
+    },
+    /// Print production ▸ Convert spots to process: the named spot inks (every spot ink when
+    /// `inks` is empty) become the CMYK their tint transforms give, across the whole document.
+    ConvertSpotsToProcess {
+        inks: Vec<String>,
     },
     /// Change or clear only `/Desc` on a document-level attachment's file specification.
     EditAttachmentDescription {
@@ -467,6 +487,11 @@ pub enum Edit {
     /// Tags panel ▸ Mark as artifact: retire a leaf tag and mark its content as an artifact.
     MarkTagArtifact {
         object: pdfcraft_cos::ObjRef,
+    },
+    /// Mark the untagged content of tagged pages as artifacts (0-based pages; empty is every
+    /// page). See [`a11y::mark_untagged_artifacts`].
+    MarkUntaggedArtifact {
+        pages: Vec<usize>,
     },
     /// A layout table as plain blocks: the table, its row groups and rows become Div tags and its
     /// cells P tags (Div when they hold tags), without their Table attributes.
@@ -604,6 +629,8 @@ pub enum Edit {
     RemoveMarks {
         kind: MarkKind,
     },
+    /// Remove every header and footer that draws Bates numbers from every page, leaving the rest.
+    RemoveBates,
     /// Edit a PDF ▸ Add content ▸ Text (`text.rect` in display space).
     AddText {
         page: usize,

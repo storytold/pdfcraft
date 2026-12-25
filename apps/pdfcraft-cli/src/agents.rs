@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 #[path = "../../../crates/ui-egui/src/agent_settings.rs"]
 mod agent_settings;
 
-pub use agent_settings::read_settings;
+pub use agent_settings::{read_prefs, read_settings};
 
 /// The id the ArtCraft Launcher's app list names PdfCraft by (its catalog id).
 pub const LAUNCHER_APP_ID: &str = "pdfcraft";
@@ -56,10 +56,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY_BYTES: u64 = MAX_RESPONSE_BYTES as u64 + 1024;
 
 /// Whether the person lets agents use PdfCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. PdfCraft had no agent consent of its own before the switch, so without the
-/// flag agents get a session without a window.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// launcher's switch; without it, PdfCraft's own consent `connect_agents` (*Let AI agents use this
+/// window* in Preferences › AI Integrations, `agent_settings::AgentPrefs`).
+pub fn allowed_now(connect_agents: bool) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), connect_agents)
 }
 
 /// The desktop app's settings folder, chosen the way the app chooses it (`PDFCRAFT_CONFIG_DIR`, a
@@ -200,7 +200,7 @@ fn tool_entries() -> Vec<Value> {
         json!({"name": FOLDERS_TOOL, "title": "Agent folders", "description": FOLDERS_TOOL_DESCRIPTION,
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Agent folders")}),
         json!({"name": "ui_state", "title": "Window state",
-            "description": "The open PdfCraft window: its documents (name, path, page count, dirty), the active document, page and zoom, mode, panels, open dialog and notices. Needs the open window (ArtCraft Launcher › Settings › AI agents).",
+            "description": "The open PdfCraft window: its documents (name, path, page count, dirty), the active document, page and zoom, mode, panels, open dialog and notices. Needs the open window, with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents).",
             "inputSchema": object(json!({}), vec![]), "annotations": read_only("Window state")}),
         json!({"name": "ui_inspect", "title": "Window controls",
             "description": "The controls of the open PdfCraft window in tree order: id, role, label, value, rect (points), enabled, toggled, focused. Filter by query (words in the label), role or focused; limit caps the list. Needs the open window.",
@@ -312,7 +312,7 @@ pub struct LiveConfig {
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
     /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    pub allowed: fn(bool) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
 }
@@ -352,7 +352,10 @@ pub struct LiveSessions {
 impl LiveSessions {
     pub fn new(cfg: LiveConfig, make: Maker) -> Self {
         let LiveConfig { config_dir, when_closed, read_root, write_root, launch, launch_timeout, allowed, default_folder } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+        let consent = move |dir: &Path| {
+            let prefs = read_prefs(dir);
+            Consent::new(allowed(prefs.connect_agents), prefs.settings)
+        };
         let connect = |w: &shared::Window| -> Result<SharedWindow, String> {
             let mut window = Window::new(w.port, w.token.clone());
             window.connect()?;
@@ -369,7 +372,8 @@ impl LiveSessions {
                 folders(wanted.read.first().cloned(), wanted.write.clone())
             };
             // Agents the person let in get only folders; a session for others keeps `mcp`'s old reach.
-            let confine = allowed() && read_settings(&settings_dir).allow_agent_control;
+            let prefs = read_prefs(&settings_dir);
+            let confine = allowed(prefs.connect_agents) && prefs.settings.allow_agent_control;
             let roots = roots_for(&folders, confine)?;
             Ok(Arc::new(Headless { folders, roots }))
         };
@@ -495,7 +499,7 @@ impl Sessions for LiveSessions {
             match self.live.resolve()? {
                 Route::Window(window) => window_content(window.lock().unwrap_or_else(PoisonError::into_inner).call(&method, params)?),
                 Route::Headless(_) => Err(format!(
-                    "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents on in ArtCraft Launcher › Settings › AI agents. The document tools work here."
+                    "{name} needs the open PdfCraft window, and this session works without one: open PdfCraft with AI agents let in (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents). The document tools work here."
                 )),
             }
         }))
@@ -503,7 +507,7 @@ impl Sessions for LiveSessions {
 
     fn instructions(&self) -> Option<&str> {
         Some(
-            "While PdfCraft's window is open and AI agents may use it (ArtCraft Launcher › Settings › AI agents), ui_state, ui_inspect, \
+            "While PdfCraft's window is open and AI agents may use it (Preferences › AI Integrations › Let AI agents use this window; with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents), ui_state, ui_inspect, \
              ui_screenshot, ui_open, ui_command and control_call drive that window. The document tools work on documents this session \
              opens itself, not on the window's tabs: open and save files in the folders agent_folders names, and show a saved result in \
              the window with ui_open.",
