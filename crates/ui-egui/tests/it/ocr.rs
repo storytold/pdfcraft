@@ -223,7 +223,10 @@ fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
     h.state_mut().undo();
     h.run_steps(2);
     let toast = h.state().toast.clone().unwrap().0;
-    assert!(toast.contains("Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again."), "{toast}");
+    assert_eq!(
+        toast,
+        "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again."
+    );
 }
 
 /// #6655: undoing any other step says only what it undid. This needs no OCR models.

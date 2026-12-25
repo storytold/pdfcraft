@@ -1258,8 +1258,7 @@ mod tests {
         let id = app.active_ids().unwrap().1;
         assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
         app.undo();
-        let said = toast(&mut app);
-        assert!(said.contains("Undid Recognize text") && said.contains(OCR_UNDO_RECOVERY), "{said}");
+        assert_eq!(toast(&mut app), OCR_UNDO_NOTICE);
         assert_eq!(found(&mut app), None, "Edit still doesn't read the page again by itself");
         app.redo();
         assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "Redo brings it back");
@@ -1283,8 +1282,8 @@ mod tests {
     }
 
     const OCR_UNDO_HINT: &str = "Scan & OCR ▸ Recognize text";
-    /// What the notice says about getting the text back, whole: its parts alone could say the opposite.
-    const OCR_UNDO_RECOVERY: &str = "Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.";
+    /// The whole notice, word for word: its parts alone could say the opposite.
+    const OCR_UNDO_NOTICE: &str = "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.";
 
     /// A finished recognition of page 0 with one made-up word (the `n`th, placed lower each time,
     /// so each run adds a word of its own), as Edit (`automatic`) or the user started it.
@@ -1329,8 +1328,7 @@ mod tests {
         assert!(!said.contains(OCR_UNDO_HINT), "{said}");
         assert_eq!(app.session.get(id).unwrap().undo_depth(), depth - 1, "the recognition moved down a place");
         app.undo();
-        let said = toast(&mut app);
-        assert!(said.contains("Undid Recognize text") && said.contains(OCR_UNDO_RECOVERY), "{said}");
+        assert_eq!(toast(&mut app), OCR_UNDO_NOTICE);
 
         // Two of Edit's recognitions while the history is full: both say so.
         app.redo();
@@ -1340,8 +1338,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
             app.undo();
-            let said = toast(&mut app);
-            assert!(said.contains(OCR_UNDO_RECOVERY), "{said}");
+            assert_eq!(toast(&mut app), OCR_UNDO_NOTICE);
         }
     }
 
@@ -1355,8 +1352,7 @@ mod tests {
         app.toggle_split();
         assert_eq!((app.views.len(), app.active), (2, Some(1)), "the second view is the active one");
         app.undo();
-        let said = app.toast.take().map(|t| t.0).unwrap_or_default();
-        assert!(said.contains("Undid Recognize text") && said.contains(OCR_UNDO_RECOVERY), "{said}");
+        assert_eq!(app.toast.take().map(|t| t.0).unwrap_or_default(), OCR_UNDO_NOTICE);
     }
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and
