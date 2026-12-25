@@ -10786,6 +10786,57 @@ fn a_range_italic_that_the_fallback_glyphs_cannot_draw_is_refused() {
     }
 }
 
+/// #7275 review: a paragraph refused after one of its spans has embedded a font leaves no trace of
+/// that font in the document, whether it is rewritten directly or committed by a session.
+#[test]
+fn a_rewrite_refused_after_embedding_a_font_leaves_the_document_as_it_was() {
+    let italic = BlockStyle {
+        ranges: vec![RangeStyle { range: 8..13, ..weight_range(None, Some(true), None) }],
+        sources: vec![(0..8, 0), (8..13, 1)],
+        ..Default::default()
+    };
+    // The Inter word embeds the whole Inter for its new letter; what follows is refused.
+    let cases = [("St\u{151}ble te\u{49b}t", italic, "italic can't be drawn"), ("St\u{151}ble te\u{fdfd}t", BlockStyle::default(), "FDFD")];
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Stable ) Tj /F4 12 Tf (text) Tj ET", "Inter-Regular");
+    let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let objects = doc.object_numbers();
+    for (draft, style, reason) in cases {
+        let session = text::TextSession::open(&doc, 0, 0).unwrap();
+        for refused in [text::rewrite_block(&mut doc, 0, 0, Some(draft), &style), session.commit(&mut doc, Some(draft), &style)] {
+            assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains(reason)), "{refused:?}");
+            assert_eq!(doc.object_numbers(), objects, "{reason}: no embedded font is left behind");
+            assert!(!doc.is_modified() && session.is_current(&doc), "{reason}");
+            assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before, "{reason}");
+        }
+    }
+    // The first word alone does embed the font, so the refusals above came after it.
+    text::rewrite_block(&mut doc, 0, 0, Some("St\u{151}ble text"), &BlockStyle::default()).unwrap();
+    assert!(doc.object_numbers().len() > objects.len());
+}
+
+/// #7275 review: a range that sets only bold keeps its text's slant, so a character the source's
+/// italic face draws and only upright fallback glyphs could draw in bold is refused as well.
+#[test]
+fn a_range_bold_does_not_drop_the_slant_of_text_its_source_could_draw() {
+    let page = |base: &str| {
+        let mut doc = styled_text_page(base);
+        let mut encoding = Dict::new();
+        encoding.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        // The source's `O` is a қ, which the standard faces don't encode.
+        encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(79), Object::name("uni049B")]));
+        let mut font = type1_font(base);
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        doc
+    };
+    let bold = |italic| BlockStyle { ranges: vec![weight_range(Some(true), italic, None)], ..Default::default() };
+    let refused = text::rewrite_block(&mut page("Helvetica-Oblique"), 0, 0, None, &bold(None));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("italic") && m.contains("U+049B")), "{refused:?}");
+    // Upright text has no slant to lose, and a range may ask for upright.
+    text::rewrite_block(&mut page("Helvetica"), 0, 0, None, &bold(None)).unwrap();
+    text::rewrite_block(&mut page("Helvetica-Oblique"), 0, 0, None, &bold(Some(false))).unwrap();
+}
+
 /// #7275 review: a page may already use the name a range's face would take for another font,
 /// which other text on the page may be drawn with: that entry is left as it is.
 #[test]

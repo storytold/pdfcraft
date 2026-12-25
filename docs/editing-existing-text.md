@@ -122,7 +122,8 @@ use additional fonts; a styled paragraph needing more than 15,360 distinct fallb
 refused with an error. Unsupported glyphs are refused before fallback objects are written.
 These generated glyphs are upright, and not every fallback face has a bold: a selected range that
 sets italic, or a bold its fallback face lacks, without naming a font is refused rather than drawn
-without it. A range that names a font draws its fallback glyphs as before.
+without it. So is one that sets only bold on italic text, or only italic on bold text, when the
+text's own font could draw the character. A range that names a font draws its fallback glyphs as before.
 This does not expand glyph coverage, shape mixed contextual runs or remove old unused fonts
 when editing again. The single-style Keep source fonts path above has its own fallback grouping.
 

@@ -269,7 +269,10 @@ impl CharacterPreparation<'_> {
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
                 } else if needs_type3(&text) {
-                    fallback.prepare(source, overrides.get(&index).copied(), ch, &text, chars.len())?
+                    // The run's own font, before a range changed it, could draw the character.
+                    let drawn = source.origin.state.font.as_ref().and_then(|(name, _)| resolver.metrics.get(name));
+                    let drawn = drawn.is_some_and(|metrics| source_encodes(metrics, &text));
+                    fallback.prepare(source, overrides.get(&index).copied(), drawn, ch, &text, chars.len())?
                 } else {
                     let name = resolver.substitute_font(source);
                     substituted = Some(source_family(&source.base_font).base_font(source.bold, source.italic).to_owned());
@@ -311,7 +314,15 @@ impl FallbackBuilder {
         }
     }
 
-    fn prepare(&mut self, source: &TextLine, range: Option<&RangeStyle>, ch: char, text: &str, position: usize) -> Result<String, EditError> {
+    fn prepare(
+        &mut self,
+        source: &TextLine,
+        range: Option<&RangeStyle>,
+        drawn: bool,
+        ch: char,
+        text: &str,
+        position: usize,
+    ) -> Result<String, EditError> {
         let key = (source.base_font.clone(), source.bold, ch);
         let group_index = if let Some(index) = self.names.get(&key) {
             *index
@@ -329,9 +340,11 @@ impl FallbackBuilder {
         let group = self.groups.get_mut(group_index).ok_or_else(|| EditError::Invalid("the fallback face is missing".into()))?;
         // The generated fonts are upright, and not every face has a bold: what a range that sets
         // bold or italic without a font asks of a visible character and they can't draw is
-        // refused, not dropped (#7275). A range that names a font draws as it always did.
+        // refused, not dropped (#7275). So is the weight or slant the range leaves alone, when the
+        // run's own font showed the character with it (`drawn`). A range that names a font draws as
+        // it always did.
         if let Some(range) = range.filter(|range| range.family.is_none() && !ch.is_whitespace()) {
-            let (bold, italic) = (range.bold == Some(true), range.italic == Some(true));
+            let (bold, italic) = (range.bold.unwrap_or(drawn && source.bold), range.italic.unwrap_or(drawn && source.italic));
             let lost = if italic { Some("italic") } else { (bold && !group.face.style.contains("Bold")).then_some("bold") };
             if let Some(lost) = lost {
                 return Err(EditError::Invalid(format!(
