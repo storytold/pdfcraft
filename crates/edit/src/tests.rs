@@ -11992,17 +11992,28 @@ fn a_range_bold_does_not_drop_the_slant_of_text_its_source_could_draw() {
 }
 
 /// #7275 review: a range that sets no weight or slant (a color, size, underline) over a character
-/// only upright fallback glyphs can draw is drawn as it always was, even when the paragraph's
-/// bold or the source's own slant would otherwise be refused for a range that sets bold.
+/// the source's own font draws and only upright fallback glyphs can draw in the paragraph's bold is
+/// drawn as it always was: the paragraph's bold and the source's slant are not the range's.
 #[test]
 fn a_range_without_bold_or_italic_still_draws_fallback_glyphs() {
-    let mut doc = styled_text_page("Helvetica-Oblique");
+    let page = || {
+        let mut doc = styled_text_page("Helvetica-Oblique");
+        let mut encoding = Dict::new();
+        encoding.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        // The source's `O` is a қ, which the standard faces don't encode.
+        encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(79), Object::name("uni049B")]));
+        let mut font = type1_font("Helvetica-Oblique");
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        doc
+    };
     let colored = RangeStyle { color: Some([1.0, 0.0, 0.0]), ..weight_range(None, None, None) };
-    let paragraph_bold = BlockStyle { bold: Some(true), ranges: vec![colored.clone()], ..Default::default() };
-    text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &paragraph_bold).unwrap();
-    let mut doc = styled_text_page("Helvetica-Oblique");
-    let plain = BlockStyle { ranges: vec![colored], ..Default::default() };
-    text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &plain).unwrap();
+    let paragraph_bold = BlockStyle { bold: Some(true), ranges: vec![colored], ..Default::default() };
+    text::rewrite_block(&mut page(), 0, 0, None, &paragraph_bold).unwrap();
+    // The same source under a range that does set bold is still refused: the character is drawn.
+    let bold_range = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    let refused = text::rewrite_block(&mut page(), 0, 0, None, &bold_range);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("italic") && m.contains("U+049B")), "{refused:?}");
 }
 
 /// #7275 review: a subset tag that spells "italic" does not make an upright face italic, so a
