@@ -12149,6 +12149,12 @@ fn xfa_forms_flatten_and_convert_to_static_through_tools() {
     let again = ok(&mut a, "doc_open", json!({ "path": "static.pdf" }))["doc"].as_u64().unwrap();
     assert!(ok(&mut a, "doc_info", json!({ "doc": again }))["xfa"].is_null());
     assert!(a.call("xfa_to_static", &json!({ "doc": again })).is_err(), "not an XFA form");
+    // The app's command, found with its tool and run by its id.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "fields.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "command_list", json!({ "doc": doc, "filter": "xfa_to_static" }));
+    assert_eq!((&listed["commands"][0]["id"], &listed["commands"][0]["tool"]), (&json!("form.xfa_to_static"), &json!("xfa_to_static")), "{listed}");
+    ok(&mut a, "command_run", json!({ "id": "form.xfa_to_static", "params": { "doc": doc } }));
+    assert!(ok(&mut a, "doc_info", json!({ "doc": doc }))["xfa"].is_null());
     // Flatten the fields: a plain PDF with the values as page content.
     let doc = ok(&mut a, "doc_open", json!({ "path": "fields.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "doc_flatten", json!({ "doc": doc, "comments": false, "fields": true }));

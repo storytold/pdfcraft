@@ -150,7 +150,7 @@ impl XfaDataLosses {
 
     /// The losses when the fields of `before` were flattened, which left `after` and drew the
     /// widgets `drawn`: a field that went without being drawn (it was on no page or of no size, or
-    /// its appearance drew nothing) holds its value no more.
+    /// its appearance drew nothing) holds its value no more, and neither does one drawn without it.
     pub(crate) fn of_flattened(
         before: &pdfcraft_cos::Document,
         after: &pdfcraft_cos::Document,
@@ -158,11 +158,23 @@ impl XfaDataLosses {
     ) -> Self {
         let stay: std::collections::HashSet<pdfcraft_cos::ObjRef> = pdfcraft_forms::fields(after).into_iter().map(|f| f.obj).collect();
         let shown = |f: &pdfcraft_forms::Field| {
+            use pdfcraft_forms::FieldKind as K;
             f.widgets.iter().any(|w| match f.value.first() {
-                // The page shows it empty or off, or an image field's picture beside it.
-                None => w.page.is_some(),
-                // Of a radio group, the button that is on.
-                Some(on) => drawn.contains(&w.obj) && (f.kind != pdfcraft_forms::FieldKind::Radio || w.on_state.as_ref() == Some(on)),
+                // Empty or off, its place on the page looks as it did, drawn or not; an image
+                // field's picture is on the page itself. That takes a place.
+                None => w.page.is_some() && w.rect[2] - w.rect[0] > 1e-9 && w.rect[3] - w.rect[1] > 1e-9,
+                Some(on) => {
+                    drawn.contains(&w.obj)
+                        && match f.kind {
+                            // Of its widgets, one drawn on. Buttons of a group can share the name
+                            // of their on state, so it is the state drawn that tells.
+                            K::CheckBox => w.state.as_deref() != Some("Off"),
+                            K::Radio => w.state.as_ref().or(w.on_state.as_ref()).is_none_or(|s| s == on),
+                            // Drawn as asterisks.
+                            K::Text => !f.has(pdfcraft_forms::flags::PASSWORD),
+                            _ => true,
+                        }
+                }
             })
         };
         let kept = pdfcraft_forms::fields(before).into_iter().filter(|f| stay.contains(&f.obj) || shown(f)).collect();

@@ -569,8 +569,9 @@ fn an_xfa_form_converts_to_a_static_form_from_the_app() {
         (pdf("/AcroForm << /Fields [] /XFA 42 >>", "", &[]), "This XFA form has no form fields to keep"),
         // Asks to be laid out in its configuration alone, and can't be.
         (pdfcraft_xfa::fixtures::unlayable_saved_with_pages_shell(), "This dynamic XFA form wasn't laid out, so there is no static form to keep"),
-        // Laid out, but only text.
+        // Laid out, but only text: on opening, and by a version that left no trace on the page.
         (pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::text_only_template()), "This XFA form has no form fields to keep"),
+        (pdfcraft_xfa::fixtures::text_only_layout_without_page_keys(), "This XFA form has no form fields to keep"),
     ] {
         let mut h = open(bytes);
         let before = h.state().session.get(h.state().views[0].id).unwrap().bytes.clone();

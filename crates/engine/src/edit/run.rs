@@ -1356,7 +1356,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Invalid("this document is not an XFA form".into()));
             };
             if !shape.convertible() {
-                let why = if shape.needs_rendering && !shape.layout_shown {
+                let why = if shape.unlaid() {
                     "this dynamic XFA form was not laid out, so there is no static form to keep"
                 } else {
                     "this XFA form has no form fields to keep; flattening its form fields takes the XFA out"

@@ -5561,7 +5561,7 @@ fn a_form_is_laid_out_only_when_its_pages_show_it() {
     let field = stale.add(Object::Dict(Dict::new()));
     set_acro(&mut stale, b"Fields", Object::Array(vec![Object::Ref(field)]));
     let shape = xfa_shape(&stale).unwrap();
-    assert!(shape.has_fields && !shape.layout_shown && !shape.convertible(), "{shape:?}");
+    assert!(shape.has_fields && !shape.layout_shown && !shape.convertible() && shape.unlaid(), "{shape:?}");
 
     // A form of text alone, its page area unnamed: the page says it was laid out, but there are no
     // fields for a static form to keep.
@@ -5582,7 +5582,7 @@ fn a_form_is_laid_out_only_when_its_pages_show_it() {
         (pages, kids)
     };
     unkeyed(&mut bare);
-    assert!(xfa_shape(&bare).is_some_and(|s| !s.layout_shown && s.strippable() && !s.convertible()));
+    assert!(xfa_shape(&bare).is_some_and(|s| !s.layout_shown && s.strippable() && !s.convertible() && !s.unlaid()));
     // A form with fields shows such a layout by its widgets, here down a page tree.
     let mut old = laid_out(&template(2));
     let (pages, kids) = unkeyed(&mut old);
@@ -5592,6 +5592,14 @@ fn a_form_is_laid_out_only_when_its_pages_show_it() {
     let inner = old.add(Object::Dict(inner));
     // The tree's own node among its kids, as a broken file may have it: looked at once.
     old.update_dict(pages, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(pages), Object::Ref(inner)]))).unwrap();
+    assert!(xfa_shape(&old).is_some_and(|s| s.convertible()));
+    // Behind more annotations than are looked at, its widgets aren't found: the mark is believed.
+    let note = old.add(Object::Dict(Dict::new()));
+    let mut before = Dict::new();
+    before.set(b"Type".to_vec(), Object::name("Page"));
+    before.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(note); 20_001]));
+    let before = old.add(Object::Dict(before));
+    old.update_dict(pages, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(before), Object::Ref(inner)]))).unwrap();
     assert!(xfa_shape(&old).is_some_and(|s| s.convertible()));
 }
 

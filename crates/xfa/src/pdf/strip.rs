@@ -129,7 +129,13 @@ impl XfaShape {
     /// Whether the form can be made a static one: it has fields to keep, on pages of its own or
     /// on those a page of the document shows PdfCraft laid out.
     pub fn convertible(self) -> bool {
-        self.has_fields && (self.layout_shown || !self.needs_rendering)
+        self.has_fields && !self.unlaid()
+    }
+
+    /// Whether the form is still to be laid out: it asks for that, and no page shows it was done.
+    /// Without fields the mark is taken at its word, as in [`Self::strippable`].
+    pub fn unlaid(self) -> bool {
+        self.needs_rendering && !self.layout_shown && (self.has_fields || !self.laid_out)
     }
 }
 
@@ -163,7 +169,8 @@ const MAX_LAYOUT_SEARCHED: usize = 20_000;
 
 /// Whether a page of the document is one laying the form out wrote: it names its page area
 /// ([`AREA_KEY`]), or, in a file laid out before pages did, holds a widget with a SOM path (its
-/// own, or its radio group's).
+/// own, or its radio group's). A document too large to look through says neither, so there the mark
+/// is believed.
 fn shows_layout(doc: &Document, catalog: &Dict) -> bool {
     let mut left = MAX_LAYOUT_SEARCHED;
     let mut seen = std::collections::HashSet::new();
@@ -171,7 +178,7 @@ fn shows_layout(doc: &Document, catalog: &Dict) -> bool {
     let has_som = |d: &Dict| d.contains(SOM_KEY) || d.get(b"Parent").is_some_and(|p| doc.resolve(p).as_dict().is_some_and(|p| p.contains(SOM_KEY)));
     while let Some(r) = todo.pop() {
         if left == 0 {
-            return false;
+            return true;
         }
         left -= 1;
         if !seen.insert(r) {
@@ -189,7 +196,7 @@ fn shows_layout(doc: &Document, catalog: &Dict) -> bool {
         };
         for a in list(b"Annots").unwrap_or_default() {
             if left == 0 {
-                return false;
+                return true;
             }
             left -= 1;
             if doc.get(a).as_dict().is_some_and(has_som) {

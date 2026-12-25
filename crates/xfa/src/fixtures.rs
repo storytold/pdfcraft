@@ -1020,6 +1020,21 @@ pub fn shell(xdp: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// A form of one line of text as PdfCraft saved it before each page it laid out carried its page
+/// area key: the layout mark alone says it was laid out.
+pub fn text_only_layout_without_page_keys() -> Vec<u8> {
+    let xdp = text_only_template();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA 5 0 R /Fields [] /PCXfaLayout << /Pages 1 /Fields 0 >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+            .to_vec(),
+        b"<< /Length 36 >>\nstream\nBT /F1 12 Tf 72 700 Td (Hello) Tj ET\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+    ];
+    assemble(objs)
+}
+
 /// [`shell`] with bookmarks and named destinations that name the placeholder page: a
 /// `/Outlines` item with a `/Dest`, one with a `GoTo` action, a `/Dests` entry, and a
 /// `/Names` tree entry, all at the page.
