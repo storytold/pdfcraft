@@ -292,6 +292,7 @@ pub(crate) fn run_in_context(
         xfa: false,
         layers_changed: BTreeSet::new(),
         ocg_filter_noticed: setup.ocg_filter_noticed,
+        document: None,
     }));
     let mut out = Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), ..Default::default() };
     let mut doc_errors: Vec<(usize, String)> = setup.skipped.iter().map(|(i, why)| (*i, doc_error(*i, why))).collect();

@@ -509,6 +509,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(get_field), js_string!("getField"), 1)
         .function(NativeFunction::from_fn_ptr(reset_form), js_string!("resetForm"), 1)
         .build();
+    // Field objects from `getField` name this document as their `doc` (Field.doc).
+    crate::host::host(ctx)?.borrow_mut().document = Some(acrobat_doc.clone());
     let event_object = |ctx: &mut Context, name: &str, kind: Option<&str>, target: JsValue| {
         let mut o = ObjectInitializer::new(ctx);
         o.property(js_string!("name"), s(name), Attribute::all())

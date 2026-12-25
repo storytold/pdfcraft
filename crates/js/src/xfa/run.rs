@@ -204,6 +204,9 @@ pub(crate) fn run_here(
         layers_changed: Default::default(),
         // `getOCGs` is not an XFA event target member: nothing to notice.
         ocg_filter_noticed: false,
+        // The event target's document, set when `install` makes it: field objects name it as
+        // their `doc`.
+        document: None,
     }));
     let mut out = XfaOutcome::default();
     let result = (|| -> JsResult<()> {

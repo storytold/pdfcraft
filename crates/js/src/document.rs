@@ -385,10 +385,11 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         let h = h.borrow();
         !h.xfa || h.fields.iter().any(|f| f.name == name && f.kind == FieldType::Signature)
     });
-    // The owning Doc is the realm itself, not a snapshot of its current metadata.
-    // Keep this back-reference non-enumerable so JSON.stringify(field) does not
-    // recurse through its document. See the Acrobat API Reference, Field.doc.
-    let document = ctx.global_object();
+    // The owning Doc is the realm itself (in an XFA form's scripts, the event target's
+    // document), not a snapshot of its current metadata. Keep this back-reference
+    // non-enumerable so JSON.stringify(field) does not recurse through its document. See
+    // the Acrobat API Reference, Field.doc.
+    let document = host(ctx).ok().and_then(|h| h.borrow().document.clone()).unwrap_or_else(|| ctx.global_object());
     let mut object = ObjectInitializer::new(ctx);
     object
         .property(js_string!("doc"), document, Attribute::READONLY)

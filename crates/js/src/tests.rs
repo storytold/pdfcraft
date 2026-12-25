@@ -624,6 +624,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         xfa: false,
         layers_changed: Default::default(),
         ocg_filter_noticed: false,
+        document: None,
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
@@ -1682,6 +1683,20 @@ mod xfa_model {
         // Without the document's fields, nothing is found (and nothing fails).
         let o = go("event.target.getField('form1[0].page1[0].qty[0]') === null", "form1[0].page1[0].go[0]", "click");
         assert_eq!((o.error, o.result.as_deref()), (None, Some("true")));
+    }
+
+    /// A field from `event.target.getField` names as its `doc` the same document object as
+    /// `event.target`, so `field.doc.getField(…)` and `field.doc.numPages` work as they do
+    /// through `event.target` (JavaScript for Acrobat API Reference, Field.doc).
+    #[test]
+    fn a_field_from_event_target_get_field_has_event_target_as_its_doc() {
+        let o = go_with_fields(
+            "var d = event.target, q = d.getField('form1[0].page1[0].qty[0]'), p = d.getField('form1[0].page1[0].price[0]'); \
+             [q.doc === d, p.doc === q.doc, q.doc.getField('form1[0].page1[0].price[0]').value, q.doc.numPages].join('|')",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("true|true|2.5|3"));
     }
 
     /// A signature field's `signatureInfo().status` and `signatureValidate()` give its state as a

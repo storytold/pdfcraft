@@ -42,6 +42,9 @@ pub(crate) struct Host {
     /// apart from the console, which a script may clear or fill, so the notice is tried once.
     /// The run that starts a realm carries it from the document scripts to its own script.
     pub(crate) ocg_filter_noticed: bool,
+    /// The Doc that field objects name as their `doc`: `None` for the realm itself (an AcroForm
+    /// script's global object), the XFA event target's document in an XFA form's scripts.
+    pub(crate) document: Option<super::JsObject>,
 }
 
 impl Host {
