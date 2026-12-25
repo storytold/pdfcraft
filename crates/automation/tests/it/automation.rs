@@ -1091,6 +1091,37 @@ fn range_bold_or_italic_without_font_keeps_the_family_and_survives_save() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #7275 review: a refused range names the character that can't be drawn, except when that is the
+/// text of a document that doesn't allow copying it. Text the caller gave is named either way.
+#[test]
+fn a_refused_range_does_not_name_a_character_of_text_that_may_not_be_copied() {
+    let dir = workdir("range-refused-no-copy");
+    // The `O` is a қ (U+049B), which only upright fallback glyphs draw once the range is italic.
+    let font = "Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [79 /uni049B] >>";
+    std::fs::write(dir.join("a.pdf"), pages_with_base_font(font, "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Original) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    let open = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_protect", json!({"doc":open,"open_password":"open","permissions_password":"boss","copy":false,"changes":"any-except-extract"}));
+    ok(&mut a, "doc_save", json!({"doc":open,"path":"locked.pdf"}));
+    let locked = ok(&mut a, "doc_open", json!({"path":"locked.pdf","password":"open"}))["doc"].as_u64().unwrap();
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for tool in ["text_edit", "text_edit_layout"] {
+        let mut refused = |doc: u64, text: Option<&str>| {
+            let mut args = json!({"doc":doc,"page":1,"paragraph":1,"ranges":[{"range":[0,2],"italic":true}]});
+            if let Some(text) = text {
+                args["text"] = json!(text);
+            }
+            err(&mut a, tool, args).to_string()
+        };
+        let message = refused(locked, None);
+        assert!(!message.contains('қ') && !message.contains("049B") && message.contains("doesn't allow copying"), "{tool}: {message}");
+        for message in [refused(plain, None), refused(locked, Some("қriginals"))] {
+            assert!(message.contains("U+049B"), "{tool}: {message}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #7275: a range's `bold` or `italic` without `font` keeps the source family, so a face that
 /// only hints at a standard one ("Georgia" for Times) is refused with an actionable message
 /// instead of saving the word in another typeface, and the page keeps its words.
