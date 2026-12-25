@@ -202,6 +202,8 @@ pub const WORDINGS: &[&str] = &[
     "The signature dictionary could not be read ({}), so the signature cannot be checked.",
     "PdfCraft can't check this signature yet: {}.",
     "The signature uses the legacy adbe.x509.rsa_sha1 format.",
+    "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
+    "The signature signs the document's SHA-1 digest (the legacy adbe.pkcs7.sha1 format), so only SHA-1 binds it to the document.",
     // What was read leniently on the way, each sentence worded where the reading happens.
     "The signature is BER-encoded (indefinite lengths) rather than DER; it was read leniently.",
     "The signed content is a constructed (segmented) OCTET STRING, as BER allows; it was read anyway.",
@@ -232,6 +234,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has been altered since this signature was applied in ways it does not permit ({}).",
     // Who signed, and when.
     "The signer's certificate was not valid at the time of signing.",
+    "The signing time could not be read, so the signer's certificate could not be checked against it.",
     "The signer's certificate does not allow digital signatures (its key usage has neither digital signature nor non-repudiation).",
     "The signer's certificate is not issued for signing documents (its extended key usage has no document-signing purpose).",
     "The signer's certificate has critical extensions PdfCraft does not recognize ({}).",

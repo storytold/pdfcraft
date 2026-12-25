@@ -466,3 +466,26 @@ fn a_malformed_value_many_fields_share_is_parsed_again_once() {
     assert_eq!(rows.len(), FIELDS);
     assert!(rows.iter().all(|r| r.signed && r.status == Status::Invalid), "{:?}", rows.first());
 }
+
+/// A signature widget that no page's `/Annots` lists is placed by its `/P`. That page is found in
+/// one walk of the page tree for the whole listing: the tree was walked again for every such
+/// field, so thousands of fields over a long `/Kids` array took minutes to list.
+#[test]
+fn widgets_placed_by_their_p_share_one_page_walk() {
+    const FIELDS: usize = 10_000;
+    const KIDS: usize = 200_000;
+    let fields: String = (0..FIELDS).map(|i| format!("<< /FT /Sig /T (s{i}) /Subtype /Widget /Rect [0 0 10 10] /P 4 0 R >> ")).collect();
+    let kids = "3 0 R ".repeat(KIDS);
+    let pdf = Pdf::new()
+        .obj(format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>"))
+        .obj(format!("<< /Type /Pages /Kids [{kids}4 0 R] /Count 2 >>"))
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>");
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let started = std::time::Instant::now();
+    let listed = list(&doc, doc.bytes(), &TrustStore::default());
+    let took = started.elapsed();
+    assert_eq!(listed.len(), FIELDS);
+    assert!(listed.iter().all(|s| s.page == Some(1)), "each widget is on the page its /P names");
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+}
