@@ -1,4 +1,4 @@
-use super::error::{Result, ToolError, failed};
+use super::error::{Result, ToolError, failed, unnamed_character};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
 use super::{Arc, Automation, BlockKey, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
@@ -697,7 +697,8 @@ impl Automation {
                     aligns: aligns.unwrap_or_default(),
                     ..Default::default()
                 };
-                let layout = doc.text_edit_layout(page, index, &text, &style).map_err(failed)?;
+                let own_text = a.get("text").is_none() && !doc.allows_copying();
+                let layout = doc.text_edit_layout(page, index, &text, &style).map_err(|e| unnamed_character(failed(e), own_text))?;
                 let info = &doc.info.pages[page];
                 let view_rect = |r: [f64; 4]| {
                     let a = info.user_to_view(r[0] as f32, r[1] as f32);
@@ -1050,7 +1051,9 @@ impl Automation {
         let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
         let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
         let wanted = comparable_paragraph_text(&text);
-        let mut out = self.apply(a, Edit::EditTextBlock { page, block: index, text, style })?;
+        let own_text = a.get("text").is_none() && !self.doc(a)?.allows_copying();
+        let edit = Edit::EditTextBlock { page, block: index, text, style };
+        let mut out = self.apply(a, edit).map_err(|e| unnamed_character(e, own_text))?;
         let doc = self.doc(a)?;
         let after = doc.text_blocks(page);
         // Without `text` the paragraph keeps the document's own words: not echoed when

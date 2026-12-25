@@ -2892,8 +2892,8 @@ milestone = "M4"
 status = "shipped"
 commands = ["page.extract"]
 tools = ["page_extract"]
-evidence = ["crates/ui-egui/tests/it/editing.rs::extract_button_copies_selected_pages_to_a_new_tab", "crates/automation/tests/it/automation.rs::combine_extract_and_split", "crates/organize/src/tests.rs::extract_and_split_keep_the_pdfx_output_intent_and_identification", "crates/ui-egui/tests/it/pickers.rs::extract_pages_takes_the_page_ranges_typed_in_the_dialog"]
-notes = "Carries the PDF/X output intent and identification (#263) in a new XMP packet; the source XMP (dates, other schemas) is not copied. The dialog's Pages field takes page ranges (\"1-5, 8, 11-13\", in the order typed, each page once) instead of the selection (#3593); page labels are not accepted there yet."
+evidence = ["crates/ui-egui/tests/it/editing.rs::extract_button_copies_selected_pages_to_a_new_tab", "crates/automation/tests/it/automation.rs::combine_extract_and_split", "crates/organize/src/tests.rs::extract_and_split_keep_the_pdfx_output_intent_and_identification", "crates/ui-egui/tests/it/pickers.rs::extract_pages_takes_the_page_ranges_typed_in_the_dialog", "crates/ui-egui/tests/it/pickers.rs::extract_pages_filters_the_typed_range_by_physical_page_number", "crates/automation/tests/it/automation.rs::extract_page_ranges_and_subsets_preserve_source_and_explicit_order"]
+notes = "Carries the PDF/X output intent and identification (#263) in a new XMP packet; the source XMP (dates, other schemas) is not copied. The dialog's Pages field takes page ranges (\"1-5, 8, 11-13\", in the order typed, each page once) instead of the selection (#3593); page labels are not accepted there yet. The dialog and page_extract can filter by physical odd or even pages (#3726)."
 
 [[feature]]
 id = "organize.extract-separate-files"
@@ -3276,8 +3276,8 @@ milestone = "M4"
 status = "shipped"
 commands = ["page.boxes"]
 tools = ["page_set_box", "doc_info"]
-evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set", "crates/automation/tests/it/automation.rs::doc_info_reports_the_five_page_boxes", "crates/automation/tests/it/doc_info_boxes.rs::doc_info_page_boxes_are_normalized_as_the_page_displays"]
-notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; doc_info reads the five boxes back for the pages named in box_pages (normalized and clipped as displayed; displayed-page coordinates as page_set_box takes them, and user space); no Remove white margins yet"
+evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set", "crates/automation/tests/it/automation.rs::doc_info_reports_the_five_page_boxes", "crates/automation/tests/it/doc_info_boxes.rs::doc_info_page_boxes_are_normalized_as_the_page_displays", "crates/automation/tests/it/automation.rs::shrinking_the_media_box_lists_the_boxes_left_outside", "crates/ui-egui/tests/it/pageboxes.rs::a_media_box_that_leaves_boxes_outside_says_which"]
+notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; doc_info reads the five boxes back for the pages named in box_pages (normalized and clipped as displayed; displayed-page coordinates as page_set_box takes them, and user space); a media box change lists, in page_set_box's boxes_outside, each crop, bleed, trim or art box it does not contain (left as stored); Set Page Boxes shows the same after OK, as a notice naming the boxes and the page count; no Remove white margins yet"
 
 [[feature]]
 id = "organize.crop-tool"

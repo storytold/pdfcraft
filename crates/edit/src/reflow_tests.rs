@@ -42,6 +42,8 @@ fn a_width_change_keeps_a_typed_break() {
             char_spacing: None,
             scale: None,
             rise: None,
+            bold: None,
+            italic: None,
         }],
         ..Default::default()
     };
@@ -134,6 +136,8 @@ fn a_style_only_change_with_the_paragraphs_own_text_keeps_its_rows() {
             char_spacing: None,
             scale: None,
             rise: None,
+            bold: None,
+            italic: None,
         }],
         ..Default::default()
     };
