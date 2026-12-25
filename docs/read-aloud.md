@@ -83,7 +83,8 @@ obeys the same permission as the existing export/copy tools.
 
 Start and control requests are asynchronous. Check status for eventual success or failure. Stop
 is accepted as a request, not a completion receipt; wait for `idle` rather than `stopping` to
-confirm cleanup.
+confirm cleanup. If the worker exits with a cleanup error, repeated Stop requests preserve
+that error. A new native playback request can start a fresh worker.
 The player stops when its session exits, so a CLI script must end with `read_aloud_wait` to allow
 audio to finish. For example, with `sample.pdf` inside the chosen root:
 

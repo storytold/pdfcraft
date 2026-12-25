@@ -246,9 +246,19 @@ impl Player {
                 std::thread::Builder::new()
                     .name("pdfcraft-speech".into())
                     .spawn(move || {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(rx, &status, backend, &gate, factory)));
-                        if result.is_err() {
-                            fail(&status, "the speech worker stopped unexpectedly".into());
+                        // Keep the receiver alive across unwinding. Retire it and publish
+                        // the terminal status under the same lock used to accept Start.
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&rx, &status, backend, &gate, factory)));
+                        let error = match result {
+                            Ok(Ok(())) => return,
+                            Ok(Err(message)) => message,
+                            Err(_) => "the speech worker stopped unexpectedly".into(),
+                        };
+                        if let Ok(mut snapshot) = status.lock() {
+                            drop(rx);
+                            snapshot.pending_start = false;
+                            snapshot.value.state = State::Error;
+                            snapshot.value.error = Some(error);
                         }
                     })
                     .map_err(|e| format!("could not start the speech worker: {e}"))?;
@@ -342,26 +352,21 @@ impl Player {
             }
             return Err("speech worker state is unavailable".into());
         };
-        status.pending_start = false;
-        status.value.state = State::Stopping;
-        status.value.error = None;
         if let Some(sender) = &self.sender {
             match sender.try_send(Request::Stop(next)) {
-                Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+                Ok(()) | Err(mpsc::TrySendError::Full(_)) => {
+                    status.pending_start = false;
+                    status.value.state = State::Stopping;
+                    status.value.error = None;
+                }
                 Err(mpsc::TrySendError::Disconnected(_)) => {
-                    // The worker has already dropped its backend and stopped audio. Never
-                    // report a successful document edit as failed just because speech ended.
+                    // A retired worker cannot confirm cleanup. Keep its terminal
+                    // error visible through retries, including implicit edit stops.
                     self.sender = None;
-                    status.value.state = State::Idle;
-                    status.value.page = None;
-                    status.value.chunk = 0;
-                    status.value.total_chunks = 0;
-                    Ok(())
                 }
             }
-        } else {
-            Ok(())
         }
+        Ok(())
     }
 }
 
@@ -374,31 +379,16 @@ impl Drop for Player {
     }
 }
 
-/// Publish a terminal worker error; the worker cannot progress a pending start.
-fn fail(status: &Mutex<SharedStatus>, message: String) {
-    if let Ok(mut s) = status.lock() {
-        s.pending_start = false;
-        s.value.state = State::Error;
-        s.value.error = Some(message);
-    }
-}
-
 /// Own the backend on one worker, sequence chunks and honor generation-based cancellation.
 /// Publish asynchronous state/errors and stop the backend when the command channel disconnects.
 fn run(
-    rx: mpsc::Receiver<Request>,
+    rx: &mpsc::Receiver<Request>,
     status: &Mutex<SharedStatus>,
     injected: Option<Box<dyn Backend + Send>>,
     gate: &PlaybackGate,
     factory: BackendFactory,
-) {
-    let mut backend = match injected.map(|b| Ok(b as Box<dyn Backend>)).unwrap_or_else(factory) {
-        Ok(b) => b,
-        Err(e) => {
-            fail(status, e);
-            return;
-        }
-    };
+) -> Result<(), String> {
+    let mut backend = injected.map(|b| Ok(b as Box<dyn Backend>)).unwrap_or_else(factory)?;
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut options = Options::default();
     let mut index: usize = 0;
@@ -537,8 +527,7 @@ fn run(
         }
         if stop_failed {
             // The queue is about to disconnect. No pending request can run.
-            fail(status, error.unwrap_or_else(|| "the speech backend stopped unexpectedly".into()));
-            return;
+            return Err(error.unwrap_or_else(|| "the speech backend stopped unexpectedly".into()));
         }
         if let Ok(mut s) = status.lock()
             && gate.requested() == accepted
@@ -561,7 +550,7 @@ fn run(
             }
         }
     }
-    let _ = backend.stop();
+    backend.stop()
 }
 
 /// Create the WinRT backend on the speech worker thread.
@@ -592,6 +581,7 @@ mod tests {
         log: Arc<Mutex<Vec<String>>>,
         done: Arc<AtomicBool>,
         fail_start: bool,
+        panic_on_start: bool,
     }
     impl Backend for Fake {
         /// Return the single synthetic voice used by worker-state tests.
@@ -600,6 +590,7 @@ mod tests {
         }
         /// Record a synthetic chunk, or return the injected start failure without producing audio.
         fn start(&mut self, text: &str, _: &Options) -> Result<(), String> {
+            assert!(!self.panic_on_start, "synthetic backend panic");
             if self.fail_start {
                 return Err("synthetic audio failure".into());
             }
@@ -638,7 +629,7 @@ mod tests {
     fn setup(fail_start: bool) -> (Player, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
         let log = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(AtomicBool::new(false));
-        (Player::with_backend(Box::new(Fake { log: log.clone(), done: done.clone(), fail_start })), log, done)
+        (Player::with_backend(Box::new(Fake { log: log.clone(), done: done.clone(), fail_start, panic_on_start: false })), log, done)
     }
     /// Create synthetic text associated with a 1-based source page.
     fn chunk(page: usize, text: &str) -> Chunk {
@@ -652,7 +643,7 @@ mod tests {
 
     /// Simulate an installed native engine with the same silent backend used by worker tests.
     fn restored_native_backend() -> Result<Box<dyn Backend>, String> {
-        Ok(Box::new(Fake { log: Default::default(), done: Default::default(), fail_start: false }))
+        Ok(Box::new(Fake { log: Default::default(), done: Default::default(), fail_start: false, panic_on_start: false }))
     }
 
     /// Wait for the failed constructor's worker to actually disconnect, rather than racing status.
@@ -697,10 +688,14 @@ mod tests {
     fn native_worker_recovers_after_a_panic_during_playback() {
         let mut player = Player::new();
         player.available = true;
+        player.backend = BackendSource::Native(|| {
+            Ok(Box::new(Fake { log: Default::default(), done: Default::default(), fail_start: false, panic_on_start: true }))
+        });
+        player.start(vec![chunk(1, "first")], Options::default()).unwrap();
+        wait(&player, State::Error);
+        assert_eq!(player.status().error.as_deref(), Some("the speech worker stopped unexpectedly"));
+        assert!(matches!(player.sender.as_ref().unwrap().try_send(Request::Voices), Err(mpsc::TrySendError::Disconnected(_))));
         player.backend = BackendSource::Native(restored_native_backend);
-        let gate = player.gate.clone();
-        let result = std::panic::catch_unwind(|| gate.with_current(0, || -> Result<(), String> { panic!("synthetic backend panic") }));
-        assert!(result.is_err());
         player.start(vec![chunk(1, "retry")], Options::default()).unwrap();
         wait(&player, State::Speaking);
         assert!(player.status().error.is_none());
@@ -886,7 +881,11 @@ mod tests {
         wait_for_disconnect(&player);
         let error = player.refresh_voices().unwrap_err();
         assert!(error.contains("injected"), "an injected worker must not become native: {error}");
-        player.stop().unwrap();
+        for _ in 0..2 {
+            player.stop().unwrap();
+            assert_eq!(player.status().state, State::Error);
+            assert!(player.status().error.unwrap().contains("Stop failure"));
+        }
         let error = player.refresh_voices().unwrap_err();
         assert!(error.contains("injected"), "Stop must preserve the backend origin: {error}");
     }
