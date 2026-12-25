@@ -351,10 +351,10 @@ impl PdfCraftApp {
             self.notify_tr("Scanned pages are already being enhanced");
             return;
         }
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         let settings = quality.settings();
         // What can't run says so now, before asking where to save.
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
