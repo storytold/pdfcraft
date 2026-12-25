@@ -87,6 +87,10 @@ pub struct RegionReport {
     pub forms_changed: usize,
     /// Comments and form fields drawn into page content before the cut.
     pub flattened: usize,
+    /// Why comments and form fields could not be drawn into the page, when flattening was
+    /// refused (nothing was drawn then). They were removed with the other annotations, so what
+    /// they showed is not in the new page.
+    pub flatten_error: Option<String>,
     /// Annotations that were not drawn into the page and were removed (links, pop-ups, anything
     /// without an appearance).
     pub annotations_dropped: usize,
@@ -139,7 +143,10 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
     }
     let mut report = RegionReport { area: kept, ..RegionReport::default() };
     let mut out = pdfcraft_organize::extract_pages(src, &[page]).map_err(|e| RegionError::Prepare(e.to_string()))?;
-    report.flattened = pdfcraft_edit::flatten(&mut out, &[0], true, true).unwrap_or(0);
+    match pdfcraft_edit::flatten(&mut out, &[0], true, true) {
+        Ok(n) => report.flattened = n,
+        Err(e) => report.flatten_error = Some(e.to_string()),
+    }
     report.annotations_dropped = tidy::annotation_count(&out);
     report.hidden_removed = match remove_hidden(&mut out, &REMOVED) {
         Ok(done) => done.into_iter().map(|(h, n)| (h.label(), n)).collect(),

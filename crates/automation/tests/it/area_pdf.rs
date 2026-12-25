@@ -184,3 +184,22 @@ fn a_rotated_page_is_cut_where_the_rectangle_lies_on_the_displayed_page() {
     assert!(!has(&saved, b"DROPMARK"), "the text elsewhere on the displayed page is gone");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_comment_that_could_not_be_flattened_is_named_in_the_result() {
+    let dir = workdir("unflattened");
+    let with_comment = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>")
+        .stream("", " ")
+        .obj("<< /Type /Annot /Subtype /FreeText /Rect [30 30 150 60] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
+        .build();
+    std::fs::write(dir.join("in.pdf"), with_comment).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
+    assert!(r["flatten_error"].as_str().is_some_and(|e| e.contains("U+6B22")), "{r}");
+    assert_eq!(r["comments_flattened"], 0, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

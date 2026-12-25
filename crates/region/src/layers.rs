@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use pdfcraft_cos::{Document, ObjRef, Object};
+use pdfcraft_cos::{DecodeBudget, Document, ObjRef, Object};
 
 /// Most objects the walk from the page visits before it gives up.
 const MAX_VISITED: usize = 500_000;
@@ -86,15 +86,11 @@ fn prune_properties(doc: &mut Document, page: ObjRef) -> Result<(), String> {
     let page_obj = doc.get(page);
     let Some(pd) = page_obj.as_dict() else { return Ok(()) };
     let mut content: Vec<u8> = Vec::new();
-    let contents = pd.get(b"Contents").map(|c| doc.resolve(c));
-    let parts: Vec<Object> = match contents.as_deref() {
-        Some(Object::Array(a)) => a.clone(),
-        Some(_) => pd.get(b"Contents").cloned().into_iter().collect(),
-        None => Vec::new(),
-    };
-    for p in parts {
-        if let Object::Stream(s) = &*doc.resolve(&p) {
-            content.extend(s.decoded().map_err(|e| e.to_string())?.iter().copied());
+    // One allowance for all of the page's content streams, so a stream named many times or a
+    // bomb in each of many cannot grow the joined buffer past it.
+    if let Some(contents) = pd.get(b"Contents") {
+        for part in DecodeBudget::page().decode_contents(doc, contents) {
+            content.extend(part.map_err(|e| e.to_string())?);
             content.push(b'\n');
         }
     }

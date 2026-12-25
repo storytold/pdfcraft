@@ -5,7 +5,7 @@
 
 //! The page and catalog entries that name anything but the kept area.
 
-use pdfcraft_cos::Document;
+use pdfcraft_cos::{DecodeBudget, Document};
 
 /// Page keys that point at other pages, other content or a picture of the whole page.
 const PAGE_KEYS: &[&[u8]] =
@@ -64,11 +64,20 @@ pub(crate) fn strip_catalog(doc: &mut Document) -> Result<(), String> {
     Ok(())
 }
 
+/// Decoded bytes the scan for [`LIMIT`] may spend on the whole file.
+const MAX_SCANNED: usize = 256 << 20;
+
 /// Numbers in content at or past this size sit where the cut strips do not reach.
 pub(crate) const LIMIT: f64 = 8.5e6;
 
-/// Whether any page or form content stream has a number of [`LIMIT`] or more.
+/// Whether any page or form content stream has a number of [`LIMIT`] or more. Content the
+/// decoding allowance ([`MAX_SCANNED`] bytes for the whole file) did not reach counts as having
+/// one, so it is refused, not kept uncut.
 pub(crate) fn has_huge_coordinates(doc: &Document) -> bool {
+    has_huge_within(doc, &mut DecodeBudget::new(MAX_SCANNED, 0))
+}
+
+fn has_huge_within(doc: &Document, budget: &mut DecodeBudget) -> bool {
     use pdfcraft_cos::Object;
     doc.scan_objects().any(|(_, obj)| {
         let Object::Stream(s) = &*obj else { return false };
@@ -77,7 +86,7 @@ pub(crate) fn has_huge_coordinates(doc: &Document) -> bool {
         if is_image || is_other {
             return false;
         }
-        let Ok(data) = s.decoded() else { return false };
+        let Ok(data) = budget.decode(s) else { return budget.remaining() == 0 };
         data.split(|b| b.is_ascii_whitespace() || matches!(b, b'[' | b']' | b'(' | b')' | b'<' | b'>'))
             .filter_map(|t| std::str::from_utf8(t).ok()?.parse::<f64>().ok())
             .any(|v| !v.is_finite() || v.abs() >= LIMIT)

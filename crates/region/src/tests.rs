@@ -186,3 +186,52 @@ fn content_too_far_away_to_cut_is_refused_not_kept() {
         .build();
     assert!(matches!(extract_region(&open(far), 0, AREA), Err(RegionError::TooLarge)));
 }
+
+/// `pairs` run-length pairs of `0x00`: 128 bytes each once decoded, a bomb of 64 to 1.
+fn zeros(pairs: usize) -> Vec<u8> {
+    [0x81u8, 0x00].repeat(pairs)
+}
+
+fn bomb_page(contents: &str, streams: usize, pairs: usize) -> Vec<u8> {
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents {contents} /Resources << >> >>"));
+    for _ in 0..streams {
+        pdf = pdf.stream("/Filter /RunLengthDecode", zeros(pairs));
+    }
+    pdf.build()
+}
+
+#[test]
+fn one_stream_named_many_times_cannot_outgrow_the_page_decode_allowance() {
+    // 70 MiB decoded, named four times: each fits the per-stream bound, together they do not.
+    let mut doc = open(bomb_page("[4 0 R 4 0 R 4 0 R 4 0 R]", 1, 70 << 13));
+    assert!(super::layers::drop_unused(&mut doc).is_err());
+}
+
+#[test]
+fn content_that_outgrows_the_decode_allowance_is_refused_not_passed_unchecked() {
+    // Five streams of 60 MiB: each is under the per-stream bound and holds no large number.
+    let doc = open(bomb_page("[4 0 R 5 0 R 6 0 R 7 0 R 8 0 R]", 5, 60 << 13));
+    assert!(super::tidy::has_huge_coordinates(&doc));
+    let small = open(bomb_page("[4 0 R]", 1, 1 << 13));
+    assert!(!super::tidy::has_huge_coordinates(&small));
+}
+
+#[test]
+fn a_refused_flatten_is_in_the_report_and_the_comment_is_not_in_the_page() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>")
+        .stream("", " ")
+        .obj("<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
+        .build();
+    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let why = report.flatten_error.expect("the refusal is reported");
+    assert!(why.contains("U+6B22") && why.contains("nothing was flattened"), "{why}");
+    assert_eq!(report.flattened, 0);
+    let (_, clean) = extract_region(&open(fixture("")), 0, AREA).unwrap();
+    assert_eq!(clean.flatten_error, None);
+}

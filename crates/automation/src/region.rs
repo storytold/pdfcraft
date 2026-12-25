@@ -29,6 +29,7 @@ impl Automation {
             "paths_cut": report.paths_changed,
             "forms_cut": report.forms_changed,
             "comments_flattened": report.flattened,
+            "flatten_error": report.flatten_error,
             "annotations_dropped": report.annotations_dropped,
             "layers_dropped": report.layers_dropped,
             "removed": hidden,
