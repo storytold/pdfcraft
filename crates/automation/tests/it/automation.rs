@@ -11438,7 +11438,8 @@ fn doc_compare_mark_rejects_an_empty_pages_array() {
     let dir = workdir("compare-mark-empty-pages");
     let mut a = auto(&dir);
     let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
-    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 950 per month." }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_replace", json!({ "doc": v2, "find": "900", "replace": "950" }));
     let refused = a.call("doc_compare_mark", &json!({ "doc": v2, "other": v1, "pages": [] }));
     assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "{refused:?}");
 }
@@ -18160,4 +18161,25 @@ fn form_fill_reports_formatting_it_could_not_keep() {
     let many = format!("{}x", "\n".repeat(75_000));
     let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": many } }));
     assert!(out.to_string().contains("rich text formatting could not be kept"), "{out}");
+}
+
+/// Compare ▸ Overlay through the tool: the two pages as one PNG, the shared ink black and each
+/// revision's own in its colour; the newer revision's change is an unsaved edit, which shows.
+#[test]
+fn overlaying_two_revisions_through_tools() {
+    let dir = workdir("overlay");
+    let mut a = auto(&dir);
+    let v1 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    let v2 = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Rent is 900 per month." }))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_replace", json!({ "doc": v2, "find": "900", "replace": "950" }));
+    let out = a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "dpi": 200 })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected an image") };
+    let (_, _, rgba) = decode_rgba(data);
+    let colours: std::collections::HashSet<[u8; 3]> = rgba.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
+    assert!(colours.iter().any(|c| c.iter().all(|&v| v < 60)), "shared text is black");
+    let red = colours.iter().any(|&[r, g, b]| r > 200 && g < 100 && b < 100);
+    let teal = colours.iter().any(|&[r, g, b]| r < 60 && (100..170).contains(&g) && g.abs_diff(b) < 8);
+    assert!(red && teal, "the changed figure keeps each revision's colour");
+    assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
+    assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
 }

@@ -762,6 +762,13 @@ impl DockPanels<PanelId> for Panels<'_> {
                     self.app.hotbar.layout_width = Some(rect.width());
                     ui.ctx().request_repaint();
                 }
+                // The floating frame rounds surfaces that reach its bottom edge. Put
+                // any spare height above the rail so its square fill cannot peek
+                // through the lower corners of the window (#10267).
+                if toolbar_rect(&self.app.dock).is_some() {
+                    let height = crate::hotbar::measure_rail(self.app, ui, rect.width());
+                    ui.add_space((rect.height() - height).max(0.0));
+                }
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
             }
