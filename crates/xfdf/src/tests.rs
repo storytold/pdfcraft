@@ -3391,3 +3391,41 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
 }
+
+/// A radio field `p` (NoToggleToOff) with a widget of its own and a named kid `p.c` that has no
+/// `/V`, so `p.c` inherits `p`'s value (ISO 32000-2 §12.7.4.1, Table 226). Data that turns `p`
+/// on and then clears `p.c` is filled as one value at a time fills it: the clear sees the value
+/// `p` just took and is refused, rather than checked against the form as read before the import.
+#[test]
+fn a_kid_sees_the_value_an_earlier_import_gave_its_parent() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R] >>",
+        "<< /FT /Btn /Ff 49152 /T (p) /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 100 36 116] /P 3 0 R /AS /Off /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>",
+        "<< /T (c) /Parent 4 0 R /Kids [7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [60 100 76 116] /P 3 0 R /AS /Off /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    let xfdf = "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"p\"><value>Yes</value>\
+                <field name=\"c\"><value>Off</value></field></field></fields></xfdf>";
+    let report = import(&mut doc, xfdf.as_bytes()).unwrap();
+    let all = fields(&doc);
+    let kid = all.iter().find(|f| f.name == "p.c").unwrap();
+    assert_eq!((report.fields, report.rejected.clone()), (1, vec!["p.c".to_string()]), "{report:?}");
+    assert_eq!(kid.value, ["Yes"], "the kid keeps the value it inherits");
+}

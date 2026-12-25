@@ -24,9 +24,10 @@ pub fn set_value_with(doc: &mut Document, name: &str, value: &FieldValue, script
     Ok(())
 }
 
-/// Fill several fields, as [`set_value`] fills each in turn, but reading the form once and
-/// recalculating once, after the last value. Filling fields one by one reads the whole form twice
-/// per field, which takes minutes on a form with thousands of fields.
+/// Fill several fields, as [`set_value`] fills each in turn, but reading the form once (and again
+/// only before a field that an earlier value wrote, or inherits from one) and recalculating once,
+/// after the last value. Filling fields one by one reads the whole form twice per field, which
+/// takes minutes on a form with thousands of fields.
 ///
 /// Returns each value's result, in order. The outer `Err` is the recalculation failing, after
 /// which, as with [`set_value`], no value counts as filled (though each was written).
@@ -42,9 +43,11 @@ pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result
             results.push(Err(FormError::NoForm));
             continue;
         }
-        // A field written earlier in the batch (named twice, or a twin's name) is read again,
-        // so this write starts from what the earlier one left, as it would one by one.
-        if form.objs(name).any(|o| written.contains(&o)) {
+        // A field written earlier in the batch (named twice, or a twin's name), or one that
+        // inherits from a field written earlier (a value up its `/Parent` chain, ISO 32000-2
+        // §12.7.4.1, Table 226), is read again, so this write starts from what the earlier one
+        // left, as it would one by one.
+        if form.objs(name).any(|o| written.contains(&o) || inherits_from(doc, o, &written)) {
             form = NamedFields::read(doc);
             written.clear();
         }
@@ -58,6 +61,26 @@ pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result
         recalculate_with(doc, &mut scripts)?;
     }
     Ok(results)
+}
+
+/// Whether a field up the `/Parent` chain of `field` (not `field` itself) is in `written`: an
+/// entry `field` lacks, such as `/V`, it inherits from there. At most 64 levels are followed.
+fn inherits_from(doc: &Document, field: ObjRef, written: &std::collections::HashSet<ObjRef>) -> bool {
+    if written.is_empty() {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::from([field]);
+    let mut cur = doc.get(field).as_dict().and_then(|d| d.reference(b"Parent"));
+    while let Some(p) = cur {
+        if written.contains(&p) {
+            return true;
+        }
+        if seen.len() > 64 || !seen.insert(p) {
+            return false;
+        }
+        cur = doc.get(p).as_dict().and_then(|d| d.reference(b"Parent"));
+    }
+    false
 }
 
 /// The form's fields, with the positions of each fully qualified name in them (in field order).
