@@ -464,7 +464,23 @@ fn rtf_escapes_and_sizes() {
 /// The RTF read back into the word model: each section's page size (points) and the text of its
 /// blocks, tables as `<table:first cell>`.
 fn rtf_sections(r: &str) -> Vec<([f32; 2], Vec<String>)> {
-    let doc = craft_rtf::doc::import(r.as_bytes()).unwrap();
+    document_sections(&craft_rtf::doc::import(r.as_bytes()).unwrap())
+}
+
+#[test]
+fn odt_reopens_with_editable_text_a_table_and_a_picture() {
+    let (bytes, omitted) = odt(&[page(), table_page()], "Annual report", Some("en-US")).unwrap();
+    assert!(omitted.is_empty());
+    let doc = craft_odf::text::import(&bytes).unwrap();
+    let sections = document_sections(&doc);
+    assert_eq!(sections.len(), 2, "{sections:?}");
+    assert!(sections[0].1.iter().any(|s| s == "Annual Report"));
+    assert!(sections[0].1.iter().any(|s| s.contains("Some <body> text & more")));
+    assert!(sections[0].1.iter().any(|s| s == "<picture>"), "{sections:?}");
+    assert!(sections[1].1.iter().any(|s| s == "<table:Meter>"), "{sections:?}");
+}
+
+fn document_sections(doc: &craft_wordmodel::Document) -> Vec<([f32; 2], Vec<String>)> {
     let mut out: Vec<([f32; 2], Vec<String>)> = Vec::new();
     let mut texts = Vec::new();
     for b in &doc.body {

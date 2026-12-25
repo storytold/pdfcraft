@@ -11732,7 +11732,7 @@ fn exporting_to_word_html_and_rtf() {
     let dir = workdir("office");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
-    for ext in ["docx", "pptx", "html", "rtf", "md"] {
+    for ext in ["docx", "pptx", "html", "rtf", "md", "odt"] {
         let r = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": format!("a.{ext}") }));
         assert_eq!(r["format"], ext);
     }
@@ -11808,7 +11808,7 @@ fn exporting_office_files_says_which_pages_left_form_text_out() {
     std::fs::write(dir.join("fine.pdf"), nested_forms_pdf(&[13])).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "deep.pdf" }))["doc"].as_u64().unwrap();
-    for ext in ["html", "docx"] {
+    for ext in ["html", "docx", "odt"] {
         let r = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": format!("deep.{ext}") }));
         assert_eq!((&r["truncated"], &r["truncated_pages"]), (&json!(true), &json!([2])), "{r}");
         let warning = r["warnings"][0].as_str().unwrap();

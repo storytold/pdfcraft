@@ -2020,7 +2020,17 @@ fn copy_restricted_documents_refuse_extraction_unless_opened_by_the_owner() {
     assert!(d.allows_printing() && d.allows_modification() && d.allows_assembly(), "only copying is withheld");
     assert_eq!(d.check_copying(), Err(EditError::NotPermitted("copying text and images")));
     assert!(d.page_image_file(0, 0).unwrap_err().contains("don't allow copying"));
-    let extracting = ["edit.snapshot", "export.image", "export.text", "export.docx", "export.pptx", "export.html", "export.rtf", "export.all_images"];
+    let extracting = [
+        "edit.snapshot",
+        "export.image",
+        "export.text",
+        "export.docx",
+        "export.odt",
+        "export.pptx",
+        "export.html",
+        "export.rtf",
+        "export.all_images",
+    ];
     let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
     for c in extracting {
         assert!(!enabled(&s, id, c), "{c} is disabled");
@@ -8660,17 +8670,17 @@ fn office_exports_take_the_documents_language() {
     let bg = s.open("lang.pdf", None, Arc::new(pdf("<< /Type /Catalog /Pages 2 0 R /Lang (bg-BG) >>")), None).unwrap();
     let plain = s.open("plain.pdf", None, Arc::new(pdf("<< /Type /Catalog /Pages 2 0 R >>")), None).unwrap();
     let d = s.get(bg).unwrap();
-    let docx = d.export_office(compare::OfficeFormat::Docx);
+    let docx = d.export_office(compare::OfficeFormat::Docx).unwrap();
     assert!(docx == pdfcraft_export::docx_with_language(&d.export_pages(), "lang", Some("bg-BG")), "Word names bg-BG");
     assert!(docx != pdfcraft_export::docx(&d.export_pages(), "lang"), "Word names a language");
     for format in [compare::OfficeFormat::Html, compare::OfficeFormat::HtmlSimple] {
-        let html = String::from_utf8(d.export_office(format)).unwrap();
+        let html = String::from_utf8(d.export_office(format).unwrap()).unwrap();
         assert!(html.contains("<html lang=\"bg-BG\">"), "{html}");
     }
     let d = s.get(plain).unwrap();
-    assert!(d.export_office(compare::OfficeFormat::Docx) == pdfcraft_export::docx(&d.export_pages(), "plain"), "no language, as before");
-    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap().contains("<html>\n"));
-    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::HtmlSimple)).unwrap().contains("<html>\n"));
+    assert!(d.export_office(compare::OfficeFormat::Docx).unwrap() == pdfcraft_export::docx(&d.export_pages(), "plain"), "no language, as before");
+    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html).unwrap()).unwrap().contains("<html>\n"));
+    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::HtmlSimple).unwrap()).unwrap().contains("<html>\n"));
 }
 
 #[test]
@@ -8683,14 +8693,14 @@ fn exporting_office_files_keeps_images() {
     let pid = s.open("p.pdf", None, pic, None).unwrap();
     let d = s.get(pid).unwrap();
     assert_eq!(d.export_pages()[0].images.len(), 1);
-    let docx = d.export_office(compare::OfficeFormat::Docx);
+    let docx = d.export_office(compare::OfficeFormat::Docx).unwrap();
     assert!(docx.windows(16).any(|w| w == b"word/media/image"));
-    let pptx = d.export_office(compare::OfficeFormat::Pptx);
+    let pptx = d.export_office(compare::OfficeFormat::Pptx).unwrap();
     assert!(pptx.windows(15).any(|w| w == b"ppt/media/image"));
     if let Ok(dir) = std::env::var("PDFCRAFT_EXPORT_DIR") {
         std::fs::write(format!("{dir}/pic.docx"), &docx).unwrap();
     }
-    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap().contains("data:image/png;base64,"));
+    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html).unwrap()).unwrap().contains("data:image/png;base64,"));
 }
 
 /// #314: a page whose content is drawn through a form XObject exports its text (the file from
@@ -8716,7 +8726,7 @@ trailer <</Root 1 0 R>>
     let d = s.get(id).unwrap();
     let blocks: Vec<String> = d.export_pages()[0].blocks.iter().map(|b| b.text.clone()).collect();
     assert_eq!(blocks, ["Hello from a test invoice"]);
-    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap().contains("Hello from a test invoice"));
+    assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html).unwrap()).unwrap().contains("Hello from a test invoice"));
     // Edit text still offers only what the page's own streams show.
     assert!(d.text_blocks(0).is_empty());
 }
@@ -8748,9 +8758,9 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
     let mut s = Session::new();
     let id = s.open("c.pdf", None, Arc::new(pdf), None).unwrap();
     let d = s.get(id).unwrap();
-    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html).unwrap()).unwrap();
     assert!(html.contains("style=\"color:#0D3B2E\">Annual Report"), "{html}");
-    let pptx = d.export_office(compare::OfficeFormat::Pptx);
+    let pptx = d.export_office(compare::OfficeFormat::Pptx).unwrap();
     assert!(pptx.starts_with(b"PK"));
     assert!(pptx.windows(b"ppt/slides/slide1.xml".len()).any(|w| w == b"ppt/slides/slide1.xml"));
     let blocks = &d.export_pages()[0].blocks;
@@ -8771,7 +8781,7 @@ fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
     let pages = d.export_pages();
     let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
     assert_eq!((italic("Upright words"), italic("Leaning words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
-    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html).unwrap()).unwrap();
     assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
 }
 
@@ -13508,7 +13518,7 @@ fn exporting_a_jpeg_logo_to_word_keeps_the_image() {
         assert_eq!((pages[0].images.len(), pages[0].images[0].ext), (1, "jpg"), "overlap {overlaps}");
         let jpeg = pages[0].images[0].bytes.clone();
         assert!(jpeg.starts_with(&[0xFF, 0xD8]));
-        let docx = d.export_office(compare::OfficeFormat::Docx);
+        let docx = d.export_office(compare::OfficeFormat::Docx).unwrap();
         assert!(docx.windows(21).any(|w| w == b"word/media/image1.jpg"), "overlap {overlaps}");
         assert!(docx.windows(jpeg.len()).any(|w| w == &jpeg[..]), "the JPEG is stored unchanged (overlap {overlaps})");
     }
@@ -14209,7 +14219,7 @@ fn exporting_to_word_keeps_the_page_background() {
     let page = &d.export_pages()[0];
     assert!(page.background.is_some_and(|c| c.iter().zip([0.0, 0.5, 0.5]).all(|(a, b)| (a - b).abs() < 1e-6)), "{:?}", page.background);
     assert!(page.blocks.iter().any(|b| b.text.contains("Blue text")), "the text is still there");
-    let docx = d.export_office(compare::OfficeFormat::Docx);
+    let docx = d.export_office(compare::OfficeFormat::Docx).unwrap();
     assert!(docx.windows(b"word/settings.xml".len()).any(|w| w == b"word/settings.xml"), "Word is told to show the page colour");
 }
 
@@ -14229,7 +14239,7 @@ fn exporting_office_keeps_dotted_leader_entries_as_paragraphs() {
     let mut session = Session::new();
     let id = session.open("contents.pdf", None, Arc::new(pdf), None).unwrap();
     let doc = session.get(id).unwrap();
-    let html = String::from_utf8(doc.export_office(compare::OfficeFormat::Html)).unwrap();
+    let html = String::from_utf8(doc.export_office(compare::OfficeFormat::Html).unwrap()).unwrap();
     assert!(!html.contains("<table>"), "contents entries are paragraphs: {html}");
     let entries = ["Art.1. Scope .................... 3", "Art.2. Eligibility .................... 7", "Art.3. Application .................... 12"];
     let positions: Vec<_> = entries.iter().map(|entry| html.find(&format!("<p>{entry}</p>")).expect("one paragraph per entry")).collect();
@@ -18374,7 +18384,7 @@ fn office_documents_convert_through_libreoffice_or_explain_why_not() {
     let mut s = Session::new();
     let text = s.create_from_text("t", "Quarterly report").unwrap();
     let id = s.open("t.pdf", None, text, None).unwrap();
-    let docx = Arc::new(s.get(id).unwrap().export_office(compare::OfficeFormat::Docx));
+    let docx = Arc::new(s.get(id).unwrap().export_office(compare::OfficeFormat::Docx).unwrap());
     assert_eq!(source_kind("Report.docx", &docx), Some(SourceKind::Office));
     match s.convert_to_pdf("Report.docx", &docx) {
         Ok((kind, pdf)) => {

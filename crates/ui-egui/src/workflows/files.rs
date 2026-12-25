@@ -844,7 +844,7 @@ impl PdfCraftApp {
         });
     }
 
-    /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
+    /// Export a PDF to an office format: ask where, then write.
     pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
         let Some((_, id)) = self.active_ids() else { return };
         // What's typed in a form field or open text box is part of the document (#166).
@@ -858,7 +858,13 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
-        let bytes = doc.export_office(format);
+        let bytes = match doc.export_office(format) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.notify_fmt("Couldn’t export the document: {e}", &[("e", &e.to_string())]);
+                return;
+            }
+        };
         let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));

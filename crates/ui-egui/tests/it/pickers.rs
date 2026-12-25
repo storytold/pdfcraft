@@ -1349,3 +1349,19 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
 }
+
+#[test]
+fn odt_export_offers_the_document_name_and_writes_an_opendocument() {
+    let mut h = harness(&[2]);
+    assert!(h.execute("export.odt"));
+    h.steps(2);
+    let requests = h.files.requests();
+    let request = requests.last().expect("a save request");
+    assert_eq!(request.kind, PickKind::Save);
+    assert_eq!(request.file_name.as_deref(), Some("doc0.odt"));
+    let path = std::path::PathBuf::from("/out/notes.odt");
+    h.answer(Picked::Saved { path: path.clone(), file_type: None });
+    let bytes = h.files.file(&path).expect("the ODT was written");
+    let mime = b"application/vnd.oasis.opendocument.text";
+    assert!(bytes.starts_with(b"PK") && bytes.windows(mime.len()).any(|w| w == mime));
+}
