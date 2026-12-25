@@ -7630,6 +7630,40 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn javascript_spell_check_flag_persists_only_for_fields_that_accept_text() {
+    use pdfcraft_forms::flags::{COMBO, DO_NOT_SPELL_CHECK, EDIT, REQUIRED};
+    let widget = |name: &str, kind: &str, flags: u32| format!("<< /Subtype /Widget /Rect [20 20 80 40] /T ({name}) /FT /{kind} /Ff {flags} >>");
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>")
+        .obj(widget("note", "Tx", REQUIRED))
+        .obj(widget("other", "Ch", COMBO | EDIT | DO_NOT_SPELL_CHECK))
+        .obj(widget("fixed", "Ch", COMBO))
+        .build();
+    let mut s = Session::new();
+    let id = s.open("spelling.pdf", None, Arc::new(pdf), None).unwrap();
+    let script = r#"
+        const note = getField("note"), other = getField("other"), fixed = getField("fixed");
+        note.doNotSpellCheck = other.doNotSpellCheck;
+        other.doNotSpellCheck = false;
+        console.println([note.doNotSpellCheck, other.doNotSpellCheck, typeof fixed.doNotSpellCheck].join(","));
+        try { fixed.doNotSpellCheck = true; } catch (e) { console.println("refused"); }
+    "#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.console, ["true,false,undefined", "refused"]);
+    let flags = |s: &Session| {
+        let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let fields = pdfcraft_forms::fields(&doc);
+        ["note", "other", "fixed"].map(|name| fields.iter().find(|f| f.name == name).unwrap().flags)
+    };
+    assert_eq!(flags(&s), [REQUIRED | DO_NOT_SPELL_CHECK, COMBO | EDIT, COMBO]);
+    s.undo(id).unwrap();
+    assert_eq!(flags(&s), [REQUIRED, COMBO | EDIT | DO_NOT_SPELL_CHECK, COMBO]);
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16382,6 +16416,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').doNotSpellCheck = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

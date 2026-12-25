@@ -45,6 +45,7 @@ pub struct FieldChange {
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
+    pub do_not_spell_check: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
@@ -324,7 +325,7 @@ pub(crate) fn apply_changes(
             }
         }
         let mut ff = f.flags;
-        for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
+        for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED), (c.do_not_spell_check, flags::DO_NOT_SPELL_CHECK)] {
             match on {
                 Some(true) => ff |= bit,
                 Some(false) => ff &= !bit,

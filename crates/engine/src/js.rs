@@ -310,6 +310,12 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Field.doNotSpellCheck applies to text and editable choices (JavaScript API Reference, Field.doNotSpellCheck).
+fn do_not_spell_check(f: &Field) -> Option<bool> {
+    (f.kind == FieldKind::Text || (f.kind == FieldKind::Combo && f.has(pdfcraft_forms::flags::EDIT)))
+        .then(|| f.has(pdfcraft_forms::flags::DO_NOT_SPELL_CHECK))
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -319,6 +325,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
+    s.do_not_spell_check = do_not_spell_check(f);
     s.display = display(doc, f);
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
@@ -415,6 +422,7 @@ fn changes(
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
+                do_not_spell_check: a.do_not_spell_check.filter(|_| a.do_not_spell_check != b.do_not_spell_check),
                 display: (a.display != b.display).then_some(a.display),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
@@ -432,6 +440,7 @@ fn changes(
             (c.value.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
+                || c.do_not_spell_check.is_some()
                 || c.display.is_some()
                 || c.caption.is_some()
                 || c.text_color.is_some()
@@ -496,6 +505,7 @@ impl JsRunner {
                     || state.value != field.value
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
+                    || state.do_not_spell_check != do_not_spell_check(field)
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -504,6 +514,7 @@ impl JsRunner {
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                        state.do_not_spell_check = do_not_spell_check(field);
                     }
                 }
             }
@@ -528,6 +539,7 @@ impl JsRunner {
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                state.do_not_spell_check = do_not_spell_check(field);
                 state
             })
             .collect();
@@ -1259,6 +1271,7 @@ impl Session {
                 formatted: _,
                 read_only,
                 required,
+                do_not_spell_check,
                 display,
                 rect,
                 stroke_color,
@@ -1275,6 +1288,7 @@ impl Session {
             } = c;
             read_only.is_some()
                 || required.is_some()
+                || do_not_spell_check.is_some()
                 || display.is_some()
                 || rect.is_some()
                 || stroke_color.is_some()
