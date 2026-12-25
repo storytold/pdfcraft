@@ -36,6 +36,8 @@ pub(crate) struct LayersUi {
     new: Option<(DialogId, NewOpen)>,
     /// The document and the layer (its object id) of the row the panel last selected.
     pub(crate) lead: Option<(DocId, (u32, u16))>,
+    /// The delete question and the merge dialog.
+    pub(crate) dm: super::layer_delete_merge::DeleteMergeUi,
 }
 
 fn state_id(state: OutputState) -> &'static str {
@@ -135,15 +137,19 @@ impl PdfCraftApp {
         doc.info.layers.iter().filter(|l| Some(l.id) != except).map(|l| l.name.trim().to_owned()).collect()
     }
 
+    /// The index of the layer the Layers panel last had the lead on, if it is still in the active document.
+    pub(crate) fn lead_layer_index(&self) -> Option<usize> {
+        let (_, doc) = self.active_ids()?;
+        let (lead_doc, id) = self.layers_ui.lead?;
+        if lead_doc != doc {
+            return None;
+        }
+        self.session.get(doc)?.info.layers.iter().position(|l| l.id == id)
+    }
+
     /// Opens the properties of the layer the Layers panel last had the lead on, if it is still in the active document.
     pub(crate) fn open_lead_layer_properties(&mut self, ctx: &egui::Context) {
-        let found = self.active_ids().and_then(|(_, doc)| {
-            let (lead_doc, id) = self.layers_ui.lead?;
-            if lead_doc != doc {
-                return None;
-            }
-            self.session.get(doc)?.info.layers.iter().position(|l| l.id == id)
-        });
+        let found = self.lead_layer_index();
         match found {
             Some(layer) => self.open_layer_properties(ctx, layer),
             None => self.notify_tr("Select a layer in the Layers panel first."),
@@ -188,8 +194,9 @@ impl PdfCraftApp {
         self.layers_ui.new = Some((dialog_id, NewOpen { doc, generation }));
     }
 
-    /// One pass over both dialogs: applies an answer, or cancels a dialog whose document changed or stopped being active.
+    /// One pass over the layer dialogs: applies an answer, or cancels a dialog whose document changed or stopped being active.
     pub(crate) fn layer_dialogs_pass(&mut self, ctx: &egui::Context) {
+        self.layer_delete_merge_pass(ctx);
         if let Some((dialog, open)) = self.layers_ui.props.clone() {
             match self.dialogs.take_by_id::<HostedParamDialog>(dialog) {
                 Some(DialogResult::Ok(result)) => {
@@ -222,7 +229,7 @@ impl PdfCraftApp {
         }
     }
 
-    fn layer_dialog_current(&self, doc: DocId, generation: u64) -> bool {
+    pub(super) fn layer_dialog_current(&self, doc: DocId, generation: u64) -> bool {
         let active = self.active_ids().is_some_and(|(_, active)| active == doc);
         active && self.session.get(doc).is_some_and(|d| d.edit_generation() == generation)
     }

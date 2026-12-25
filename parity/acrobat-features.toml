@@ -1391,10 +1391,10 @@ area = "B"
 tier = "P2"
 milestone = "M12"
 status = "partial"
-commands = []
+commands = ["layers.delete_keep", "layers.delete_content"]
 tools = ["layer_delete"]
-evidence = ["crates/layers/tests/it/delete_merge.rs::delete_keeps_the_drawing_and_drops_the_layer", "crates/layers/tests/it/delete_merge.rs::delete_removes_every_mention_in_the_catalog", "crates/layers/tests/it/delete_merge.rs::delete_removing_content_takes_the_drawing_with_it", "crates/layers/tests/it/delete_merge.rs::delete_refuses_a_rule_over_several_layers", "crates/automation/tests/it/layer_delete_merge.rs::deleting_a_layer_keeps_or_removes_what_it_drew"]
-notes = "layer_delete takes a layer out of /OCProperties (/OCGs and the default and alternate configurations: /ON, /OFF, /Locked, /Order, /RBGroups, /AS), drops the resource bindings, /OC entries and marked content sections that named it (ISO 32000-2 8.11.2, 8.11.3, 8.11.4), and keeps what it drew on the page or removes it. Refused, with the file unchanged, when a visibility rule names the layer with others, a form field widget sits on it (content removal), or removing text would move text that stays. Marked content that runs across several content streams is not rewritten (removal is refused; keeping leaves the markers in place, naming nothing). Edits to the file, undoable. Not yet: the Layers panel's delete command in the GUI."
+evidence = ["crates/layers/tests/it/delete_merge.rs::delete_keeps_the_drawing_and_drops_the_layer", "crates/layers/tests/it/delete_merge.rs::delete_removes_every_mention_in_the_catalog", "crates/layers/tests/it/delete_merge.rs::delete_removing_content_takes_the_drawing_with_it", "crates/layers/tests/it/delete_merge.rs::delete_refuses_a_rule_over_several_layers", "crates/automation/tests/it/layer_delete_merge.rs::deleting_a_layer_keeps_or_removes_what_it_drew", "crates/ui-egui/tests/it/layer_delete_merge.rs::delete_keeping_the_content_is_one_undo_step_and_asks_nothing", "crates/ui-egui/tests/it/layer_delete_merge.rs::delete_with_its_content_asks_first_and_cancel_changes_nothing", "crates/ui-egui/tests/it/layer_delete_merge.rs::a_locked_layer_is_confirmed_even_when_its_content_stays", "crates/ui-egui/tests/it/layer_delete_merge.rs::a_delete_the_engine_refuses_shows_its_reason_and_changes_nothing"]
+notes = "layer_delete takes a layer out of /OCProperties (/OCGs and the default and alternate configurations: /ON, /OFF, /Locked, /Order, /RBGroups, /AS), drops the resource bindings, /OC entries and marked content sections that named it (ISO 32000-2 8.11.2, 8.11.3, 8.11.4), and keeps what it drew on the page or removes it. Refused, with the file unchanged, when a visibility rule names the layer with others, a form field widget sits on it (content removal), or removing text would move text that stays. Marked content that runs across several content streams is not rewritten (removal is refused; keeping leaves the markers in place, naming nothing). Edits to the file, undoable. In the Layers panel (right-click menu and panel menu): Delete Layer, Keep Its Content, which acts at once, and Delete Layer and Its Content, which asks first; a locked layer is asked about either way. The engine's refusal is shown as the reason. Each is one undo step. Not yet: deleting several layers at once from the panel, and a delete that reaches layers nested under the deleted one."
 
 [[feature]]
 id = "view.layers-merge"
@@ -1403,10 +1403,10 @@ area = "B"
 tier = "P2"
 milestone = "M12"
 status = "partial"
-commands = []
+commands = ["layers.merge"]
 tools = ["layer_merge"]
-evidence = ["crates/layers/tests/it/delete_merge.rs::merge_points_everything_at_the_survivor", "crates/layers/tests/it/delete_merge.rs::merge_needs_another_layer_and_real_layers", "crates/automation/tests/it/layer_delete_merge.rs::merging_layers_leaves_one_and_content_follows_it"]
-notes = "layer_merge points the resource bindings, /OC entries and visibility rules (/OCGs, /VE) that named the merged layers at the surviving layer, and takes the merged layers out of /OCProperties. The result follows the surviving layer's own visibility, lock, print and export states. Edits to the file, undoable. Not yet: the Layers panel's merge command in the GUI."
+evidence = ["crates/layers/tests/it/delete_merge.rs::merge_points_everything_at_the_survivor", "crates/layers/tests/it/delete_merge.rs::merge_needs_another_layer_and_real_layers", "crates/automation/tests/it/layer_delete_merge.rs::merging_layers_leaves_one_and_content_follows_it", "crates/ui-egui/tests/it/layer_delete_merge.rs::merge_picks_the_layers_and_the_one_that_survives", "crates/ui-egui/tests/it/layer_delete_merge.rs::merge_cancel_and_the_kept_layers_own_box_change_nothing", "crates/ui-egui/tests/it/layer_delete_merge.rs::merging_and_deleting_wait_for_what_they_need"]
+notes = "layer_merge points the resource bindings, /OC entries and visibility rules (/OCGs, /VE) that named the merged layers at the surviving layer, and takes the merged layers out of /OCProperties. The result follows the surviving layer's own visibility, lock, print and export states. Edits to the file, undoable. In the Layers panel (right-click menu and panel menu): Merge Layers opens a list with a box per layer to merge and a choice of the layer kept; Merge stays off until a layer other than the kept one is ticked, and a locked layer is named in a warning. Undoable in one step. Not yet: dragging layers onto each other."
 
 [[feature]]
 id = "view.destinations-panel"

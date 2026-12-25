@@ -40,6 +40,9 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("layers.reset_visibility", "Reset to Initial Visibility", "layers"),
     ("layers.properties", "Layer Properties…", "layers"),
     ("layers.new", "New Layer…", "layers"),
+    ("layers.delete_keep", "Delete Layer, Keep Its Content", "layers"),
+    ("layers.delete_content", "Delete Layer and Its Content…", "layers"),
+    ("layers.merge", "Merge Layers…", "layers"),
     (PANEL, "Side panel", "panel-right"),
     (DOCUMENT, "Switch to document", "file"),
     ("tool.group", "Tool group", "wrench"),
@@ -261,6 +264,8 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         // ⌘V and the platform's delivered paste are this command.
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
+        "layers.delete_keep" | "layers.delete_content" => doc.is_some_and(|d| d.allows_modification() && !d.info.layers.is_empty()),
+        "layers.merge" => doc.is_some_and(|d| d.allows_modification() && d.info.layers.len() >= 2),
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
         id if menus::is_panel_command(id) => menus::panel(command).is_some(),
         id => enabled_id(id),

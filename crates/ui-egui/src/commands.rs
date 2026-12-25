@@ -305,6 +305,9 @@ impl PdfCraftApp {
             }
             "layers.properties" => self.open_lead_layer_properties(ctx),
             "layers.new" => self.open_new_layer(ctx),
+            "layers.delete_keep" => self.delete_lead_layer(ctx, false),
+            "layers.delete_content" => self.delete_lead_layer(ctx, true),
+            "layers.merge" => self.open_merge_layers(ctx, self.lead_layer_index()),
             "layers.reset_visibility" => {
                 if let Some(i) = active {
                     let doc = self.views[i].id;

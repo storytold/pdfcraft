@@ -25,6 +25,9 @@ const MAX_DEPTH: usize = 8;
 /// The row menu's entries.
 const MENU_PROPERTIES: u8 = 0;
 const MENU_NEW: u8 = 1;
+const MENU_DELETE_KEEP: u8 = 2;
+const MENU_DELETE_CONTENT: u8 = 3;
+const MENU_MERGE: u8 = 4;
 
 /// The `/Order` rows, keyed by their position in `info.layer_order`.
 struct Order<'a>(&'a DocInfo);
@@ -185,14 +188,34 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     }
     // The menu belongs to the row it was asked on, a layer (a label of `/Order` has none).
     if let Some(layer) = out.menu.as_ref().and_then(|request| order.layer(request.key)) {
-        let entries = [Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()), Entry::new(MENU_NEW, tl!("New Layer…").to_string())];
+        let entries = context_entries(info, doc.allows_modification());
         match Menu::context(tl!("Layer").to_string(), &out.response).pick(ui, &entries).picked {
             Some(MENU_PROPERTIES) => result.layer_properties = Some(layer),
             Some(MENU_NEW) => result.command = Some("layers.new"),
+            Some(MENU_DELETE_KEEP) => result.layer_delete = Some((layer, false)),
+            Some(MENU_DELETE_CONTENT) => result.layer_delete = Some((layer, true)),
+            Some(MENU_MERGE) => result.layer_merge = Some(layer),
             _ => {}
         }
     }
     result
+}
+
+/// The row menu: the properties and New Layer, then the commands that change what the file holds, which wait for a
+/// document that allows changes and, to merge, for a second layer.
+fn context_entries(info: &DocInfo, editable: bool) -> Vec<Entry<u8>> {
+    let edit = |entry: Entry<u8>| if editable { entry } else { entry.enabled(false).disabled_reason(tl!("This document does not allow changes.")) };
+    let merge = edit(Entry::new(MENU_MERGE, tl!("Merge Layers…").to_string()));
+    let merge =
+        if editable && info.layers.len() < 2 { merge.enabled(false).disabled_reason(tl!("Merging needs at least two layers.")) } else { merge };
+    vec![
+        Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()),
+        Entry::new(MENU_NEW, tl!("New Layer…").to_string()),
+        Entry::separator(),
+        edit(Entry::new(MENU_DELETE_KEEP, tl!("Delete Layer, Keep Its Content").to_string())),
+        edit(Entry::new(MENU_DELETE_CONTENT, tl!("Delete Layer and Its Content…").to_string())),
+        merge,
+    ]
 }
 
 /// A layer a row click just flipped, and whether it showed before.
@@ -229,6 +252,9 @@ pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
     let mut rows = vec![PanelRow::Command(CommandRef::new("layers.new"))];
     if !doc.info.layers.is_empty() {
         rows.push(PanelRow::Command(CommandRef::new("layers.properties")));
+        rows.push(PanelRow::Command(CommandRef::new("layers.delete_keep")));
+        rows.push(PanelRow::Command(CommandRef::new("layers.delete_content")));
+        rows.push(PanelRow::Command(CommandRef::new("layers.merge")));
         rows.push(PanelRow::Command(CommandRef::new("layers.reset_visibility")));
     }
     rows
