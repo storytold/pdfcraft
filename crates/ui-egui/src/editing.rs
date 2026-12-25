@@ -1304,7 +1304,6 @@ impl PdfCraftApp {
         let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
         if let Some(posted) = view.session.applied_composer.take()
             && view.session.comments.composer.is_none()
-            && !matches!(posted.composer.kind, crate::comments::ComposerKind::Edit(_))
         {
             // A page edit by the other pane can have moved the page: follow it by identity, and
             // drop the draft when the page is gone.
@@ -1312,8 +1311,22 @@ impl PdfCraftApp {
                 Some(object) => doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object)),
                 None => Some(posted.composer.page),
             };
-            if let Some(page) = page {
-                view.session.comments.composer = Some(crate::comments::Composer { page, ..posted.composer });
+            let mut composer = posted.composer;
+            let mut keep = page.is_some();
+            if let crate::comments::ComposerKind::Edit(_) = composer.kind {
+                // An edited comment comes back only if that very annotation is still on its page,
+                // at whatever position it has now.
+                let position = page
+                    .zip(posted.page_object)
+                    .zip(posted.annotation)
+                    .and_then(|((_, page_object), annotation)| doc.annotation_position(page_object, annotation));
+                match position {
+                    Some(index) => composer.kind = crate::comments::ComposerKind::Edit(index),
+                    None => keep = false,
+                }
+            }
+            if let (true, Some(page)) = (keep, page) {
+                view.session.comments.composer = Some(crate::comments::Composer { page, ..composer });
                 view.session.comments.replace = posted.replace;
             }
         }
@@ -2492,12 +2505,69 @@ mod revert_draft_tests {
             assert!(page_object.is_some());
             let composer =
                 crate::comments::Composer { page: 1, at: [10.0, 10.0], kind: crate::comments::ComposerKind::Note, text: "kept".into(), focus: true };
-            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object });
+            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object, annotation: None });
             let before = app.session.get(id).unwrap().edit_generation();
             app.session.apply(id, Edit::DeletePages { pages: vec![deleted] }).unwrap();
             assert!(app.discard_stale_split_edit(0, Some(before), None, None));
             let restored = app.views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
             assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
+        }
+    }
+
+    /// An existing comment's Post comes back with its text once the other pane has moved the comment's
+    /// `/Annots` position or its page, pointing at the same annotation; it is dropped when the comment
+    /// itself is deleted.
+    #[test]
+    fn a_stale_split_edit_restores_an_edited_comment_by_its_object() {
+        let ctx = egui::Context::default();
+        // The other pane deletes a page before it, the other comment, or the edited comment.
+        for (case, expected) in [(0, Some(0)), (1, Some(1)), (2, None)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            for at in [[10.0, 10.0], [100.0, 100.0]] {
+                let note = pdfcraft_engine::NewAnnotation {
+                    page: 1,
+                    shape: pdfcraft_engine::Shape::Note { at, icon: pdfcraft_engine::NoteIcon::Comment },
+                    style: Default::default(),
+                    contents: format!("{at:?}"),
+                    author: String::new(),
+                };
+                app.session.apply(id, Edit::AddAnnotation(note)).unwrap();
+            }
+            let doc = app.session.get(id).unwrap();
+            let listed: Vec<_> = doc.info.annotations.iter().filter(|a| a.page == 1).map(|a| (a.index, a.contents.clone())).collect();
+            assert!(listed.len() >= 2, "two notes on the page: {listed:?}");
+            // The comment being edited is the second one listed.
+            let (edited, edited_text) = listed[1].clone();
+            let other = listed[0].0;
+            let edit = match case {
+                0 => Edit::DeletePages { pages: vec![0] },
+                1 => Edit::DeleteAnnotation { page: 1, index: other },
+                _ => Edit::DeleteAnnotation { page: 1, index: edited },
+            };
+            let page_object = doc.page_objects().and_then(|objects| objects.get(1).copied());
+            let annotation = doc.annotation_object(1, edited);
+            assert!(page_object.is_some() && annotation.is_some());
+            let composer = crate::comments::Composer {
+                page: 1,
+                at: [10.0, 10.0],
+                kind: crate::comments::ComposerKind::Edit(edited),
+                text: "new text".into(),
+                focus: true,
+            };
+            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object, annotation });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, edit).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let doc = app.session.get(id).unwrap();
+            let restored = app.views[0].session.comments.composer.as_ref().map(|c| {
+                let crate::comments::ComposerKind::Edit(index) = c.kind else { panic!("an Edit composer") };
+                let still = doc.info.annotations.iter().find(|a| a.page == c.page && a.index == index).and_then(|a| a.contents.clone());
+                (c.page, c.text.clone(), still)
+            });
+            assert_eq!(restored, expected.map(|page| (page, "new text".to_string(), edited_text)));
         }
     }
 

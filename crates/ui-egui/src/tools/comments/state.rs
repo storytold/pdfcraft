@@ -67,6 +67,9 @@ pub(crate) struct PostedComposer {
     /// The composer's page object when it was posted, so a page edit between the post and its
     /// restore can't leave the draft on another page.
     pub page_object: Option<pdfcraft_cos::ObjRef>,
+    /// For an edited comment, its annotation object when posted: its `/Annots` position and `/NM`
+    /// can't identify it once another pane has changed the page.
+    pub annotation: Option<pdfcraft_cos::ObjRef>,
 }
 
 /// A released drawing gesture waiting for the page raster to show its annotation.

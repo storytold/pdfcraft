@@ -2210,7 +2210,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
         view.session.applied_composer = composer_before.map(|composer| {
             let page_object = doc.page_objects().and_then(|objects| objects.get(composer.page).copied());
-            crate::comments::PostedComposer { composer, replace: replace_before, page_object }
+            let annotation = match composer.kind {
+                crate::comments::ComposerKind::Edit(index) => doc.annotation_object(composer.page, index),
+                _ => None,
+            };
+            crate::comments::PostedComposer { composer, replace: replace_before, page_object, annotation }
         });
         view.session.pending_edit = Some(match view.session.pending_edit.take() {
             Some(first) => Edit::Batch { label: "Edit comment".into(), edits: vec![first, e] },

@@ -421,6 +421,19 @@ impl Document {
         crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
     }
 
+    /// The object of the annotation at `(page, index)` in the page's `/Annots`, to follow a comment
+    /// across edits that move its position. `None` when there is none or it is inline.
+    pub fn annotation_object(&self, page: usize, index: usize) -> Option<pdfcraft_cos::ObjRef> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::annotation_object(&editor.cos, page, index)).ok()?
+    }
+
+    /// Where `annotation` now sits in the `/Annots` of the page object `page`, if it is still there.
+    pub fn annotation_position(&self, page: pdfcraft_cos::ObjRef, annotation: pdfcraft_cos::ObjRef) -> Option<usize> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::annotation_position(&editor.cos, page, annotation)).ok()?
+    }
+
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
