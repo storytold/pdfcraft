@@ -18038,3 +18038,41 @@ fn overlaying_two_revisions_through_tools() {
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
 }
+#[test]
+fn doc_open_xdp_keeps_the_xml_source_and_saves_a_filled_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = auto(dir.path());
+    let xml = pdfcraft_xfa::fixtures::template_with_data(1, "<form><head><familyName>Lin</familyName></head></form>");
+    let path = dir.path().join("entry.XDP");
+    std::fs::write(&path, &xml).unwrap();
+    let opened = ok(&mut a, "doc_open", json!({"path":"entry.XDP"}));
+    assert_eq!(opened["save_in_place"], false, "{opened}");
+    let doc = opened["doc"].clone();
+    let family = |a: &mut Automation, doc: &Value| {
+        let form = ok(a, "form_fields", json!({"doc":doc}));
+        form["fields"].as_array().unwrap().iter().find(|f| f["name"] == "familyName").unwrap()["value"].clone()
+    };
+    assert_eq!(family(&mut a, &doc), "Lin");
+    ok(&mut a, "form_fill", json!({"doc":doc,"values":{"familyName":"Lee"}}));
+    assert!(a.call("doc_save", &json!({"doc":doc})).is_err());
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"filled.pdf"}));
+    let again = ok(&mut a, "doc_open", json!({"path":"filled.pdf"}));
+    assert_eq!(family(&mut a, &again["doc"]), "Lee");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
+}
+
+#[test]
+fn doc_open_xdp_refuses_foreign_envelopes_and_pdf_packets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = auto(dir.path());
+    let xml = pdfcraft_xfa::fixtures::template_with_data(1, "<form/>");
+    for invalid in [
+        xml.replace("http://ns.adobe.com/xdp/", "urn:other"),
+        xml.replace("</xdp:xdp>", r#"<pdf xmlns="http://ns.adobe.com/xdp/pdf/" href="other.pdf"/></xdp:xdp>"#),
+        xml.replace("</xdp:xdp>", "<pdf><document><chunk>AAAA</chunk></document></pdf></xdp:xdp>"),
+        r#"<xdp xmlns="http://ns.adobe.com/xdp/"><datasets/></xdp>"#.into(),
+    ] {
+        std::fs::write(dir.path().join("bad.xdp"), &invalid).unwrap();
+        assert!(a.call("doc_open", &json!({"path":"bad.xdp"})).is_err());
+    }
+}

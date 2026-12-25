@@ -1510,3 +1510,29 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
 #[cfg(test)]
 #[path = "props_tests.rs"]
 mod props_tests;
+
+/// Check a standalone form source before wrapping it in a new PDF. Only top-level
+/// packets count. A config packet can have its own nested `pdf` and `template`.
+pub fn validate_standalone_xdp(bytes: &[u8]) -> Result<(), XfaError> {
+    if bytes.len() > crate::packets::MAX_XDP {
+        return Err(XfaError::TooLarge("the XDP is larger than 64 MB".into()));
+    }
+    let (xml, _) = crate::decode_packet(bytes).ok_or_else(|| XfaError::Malformed("expected UTF-8 or UTF-16 XDP".into()))?;
+    if crate::xml_nesting_depth(&xml) > crate::MAX_XML_DEPTH {
+        return Err(XfaError::TooLarge("the XDP is too deeply nested".into()));
+    }
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = crate::xml::Document::parse_with_options(&xml, opts).map_err(XfaError::Malformed)?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "xdp" || root.tag_name().namespace() != Some("http://ns.adobe.com/xdp/") {
+        return Err(XfaError::Malformed("expected an XDP document".into()));
+    }
+    if child(root, "pdf").is_some() {
+        return Err(XfaError::Malformed("opening an XDP with an external or embedded PDF is not supported".into()));
+    }
+    let mut templates = children(root, "template");
+    if templates.next().is_none_or(|t| child(t, "subform").is_none()) || templates.next().is_some() {
+        return Err(XfaError::Malformed("expected one XDP template with a root subform".into()));
+    }
+    Ok(())
+}

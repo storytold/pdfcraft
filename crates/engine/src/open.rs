@@ -109,6 +109,34 @@ impl Session {
         id
     }
 
+    /// Open a standalone XDP template as a new document. The single blank page is
+    /// replaced by the normal dynamic form layout before the document is registered.
+    /// No source path is attached, so an implicit save cannot replace the XML.
+    pub fn open_xdp(&mut self, name: String, bytes: Vec<u8>) -> Result<DocId, crate::EditError> {
+        use crate::EditError;
+        use pdfcraft_cos::{Dict, Object, Stream};
+
+        pdfcraft_xfa::parse::validate_standalone_xdp(&bytes).map_err(|e| EditError::Source(e.to_string()))?;
+        let (width, height) = pdfcraft_create::LETTER;
+        let mut shell = pdfcraft_create::blank(width, height, 1)?;
+        let root = shell.root().ok_or_else(|| EditError::Source("missing PDF catalog".into()))?;
+        let xdp = shell.add(Object::Stream(Stream::from_raw(Dict::new(), bytes)));
+        let mut form = Dict::new();
+        form.set(b"XFA".to_vec(), Object::Ref(xdp));
+        form.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+        shell
+            .update_dict(root, |catalog| {
+                catalog.set(b"NeedsRendering".to_vec(), Object::Bool(true));
+                catalog.set(b"AcroForm".to_vec(), Object::Dict(form));
+            })
+            .map_err(|e| EditError::Source(e.to_string()))?;
+        let prepared = self.prepare_open(name, None, self.write_new(&shell)?, None).map_err(|e| EditError::Source(e.to_string()))?;
+        if prepared.document.xfa.is_none() {
+            return Err(EditError::Source("the XDP could not be laid out as a dynamic form".into()));
+        }
+        Ok(self.commit_open(prepared))
+    }
+
     /// Synchronous convenience API used by the CLI and automation.
     pub fn open(&mut self, name: impl Into<String>, path: Option<String>, bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocId, OpenError> {
         let prepared = self.prepare_open(name, path, bytes, password)?;
