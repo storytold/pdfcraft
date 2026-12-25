@@ -3936,7 +3936,8 @@ fn opening_a_paragraph_leaves_the_page_as_it_is() {
         egui::pos2(page.left() + block[2] as f32 * k, page.top() + (300.0 - block[1] as f32) * k),
     );
     // Click the text body: the width control owns the band around its edges.
-    let at = r.center();
+    // Click between the eighth and ninth Courier glyphs so the caret stays in the excluded band.
+    let at = egui::pos2(r.left() + r.width() * 8.0 / 17.0, r.center().y);
     h.hover_at(at);
     h.run_steps(2);
     let before = h.render().unwrap();
@@ -4374,6 +4375,23 @@ fn save_live_shot(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     if let Ok(image) = h.render() {
         let _ = image.save(dir.join(name));
     }
+}
+
+/// #10957: the first click opens the editor and places the caret on the clicked row.
+#[test]
+fn opening_click_places_the_caret_inside_the_first_row() {
+    let pdf = letter_text("BT /F1 12 Tf 14.4 TL 72 700 Td (Alpha first row.) Tj T* (Alpha next row.) Tj ET");
+    let mut h = open_letter("click.pdf", pdf);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    click_page(&mut h, 100.0, 704.0);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    assert!(original.contains("Alpha next row."));
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(3);
+    let text = &h.state().views[0].session.line_editor.as_ref().unwrap().text;
+    let at = text.find('X').unwrap();
+    assert!(at > 0 && at < "Alpha first row.".len(), "{text}");
 }
 
 /// Live editor: a repeated step with no TL opens as one paragraph, and adding a row
@@ -5715,7 +5733,8 @@ fn selected_text_formatting_keeps_the_rest_of_the_paragraph_and_reopens() {
     h.run_steps(1);
     h.drop_at(at);
     h.run_steps(4);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    // Move to the end of the line from the clicked word before selecting the final digit.
+    h.key_press(Key::End);
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
     h.run_steps(2);
