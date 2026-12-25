@@ -1770,9 +1770,17 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
-/// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
-/// pattern (the first of several alternatives); other kinds of picture, and values that aren't
-/// ISO dates, leave the raw value.
+#[test]
+fn formatted_values_follow_time_display_pictures() {
+    let shown = crate::formatted_value;
+    assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(shown("time{hh:MM:SS A}", "000501").as_deref(), Some("12:05:01 AM"));
+    assert_eq!(shown("time{HH:MM:SS}", "14:05:29"), None, "already in display form");
+    assert_eq!(shown("time{h:MM A}", "25:05:29"), None);
+    assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
+}
+
+/// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date{YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
