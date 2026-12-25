@@ -1251,6 +1251,9 @@ pub(crate) fn rewrite_block_from(
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
+        if style.family.is_some() && italic {
+            super::fallback::check_paragraph_italic(&missing, first)?;
+        }
         Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
     } else {
         None

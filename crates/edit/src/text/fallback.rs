@@ -36,6 +36,19 @@ pub(crate) fn needs_type3(text: &str) -> bool {
     text.chars().any(|c| !is_win_ansi_char(c))
 }
 
+/// Generated glyphs are upright. A slanted text matrix already supplies the requested slant.
+pub(super) fn check_paragraph_italic(text: &str, source: &TextLine) -> Result<(), EditError> {
+    if !super::leans_right(source.origin.tm, source.origin.ctm)
+        && let Some(ch) = text.chars().find(|&c| !is_win_ansi_char(c) && !c.is_whitespace() && !is_variation_selector(c))
+    {
+        return Err(EditError::Invalid(format!(
+            "The paragraph's italic can't be drawn on {ch} (U+{:04X}): the fallback glyph is upright. Choose an italic font that supports this character or turn off italic.",
+            u32::from(ch)
+        )));
+    }
+    Ok(())
+}
+
 /// The `/Name` of the Type 3 fonts generated for Japanese text.
 const JAPANESE_FONT_NAME: &str = "PCJapanese";
 
