@@ -1,3 +1,5 @@
+//! Adapted from pdfcer (MIT, same author).
+//!
 //! Unembed fonts: take the embedded program out of simple fonts a reader can substitute from the
 //! font dictionary alone (ISO 32000-2 §9.5, §9.8.1), to make the file smaller.
 //!
