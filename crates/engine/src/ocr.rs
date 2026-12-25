@@ -27,6 +27,7 @@ use crate::{DocId, Edit, EditError, Session};
 pub mod dictionary;
 pub mod engines;
 pub(crate) mod layer;
+pub mod remove;
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {

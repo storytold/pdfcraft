@@ -6889,6 +6889,18 @@ evidence = ["crates/engine/src/tests.rs::recognize_text_makes_a_scanned_page_sea
 notes = "Invisible text (Tr 3) fitted to each word box. The page's own image object is left untouched; the raster the engines read can be cleaned first (opt-in rotate/deskew/denoise/binarize), with word boxes mapped back to the original raster. Words beyond WinAnsi are written in Type3 fonts with empty character programs and a ToUnicode CMap, so extraction reads them back while nothing needs a display font (no craft-fonts input, and no character is ever substituted with '?'; those substitutions belong to the editable output). Missing: the downsampled Searchable Image variant (ocr.ocr-downsample)."
 
 [[feature]]
+id = "ocr.remove-recognized-text"
+title = "Remove recognized text (take an earlier recognition's invisible text off chosen pages)"
+area = "I"
+tier = "P1"
+milestone = "M10"
+status = "partial"
+commands = []
+tools = ["ocr_remove_text"]
+evidence = ["crates/engine/tests/it/ocr_remove.rs::the_chosen_pages_lose_their_text_and_keep_the_scan", "crates/engine/tests/it/ocr_remove.rs::a_page_that_cannot_be_cleared_is_named_and_left_as_it_was", "crates/engine/tests/it/ocr_remove.rs::the_whole_run_is_one_undo_step", "crates/automation/tests/it/ocr_remove_text.rs::the_chosen_pages_lose_their_layer_and_keep_the_scan_and_undo_restores_it", "crates/automation/tests/it/ocr_remove_text.rs::a_page_that_cannot_be_cleared_is_reported_while_the_others_are_done", "crates/automation/tests/it/ocr_remove_text.rs::a_document_that_forbids_changes_is_refused"]
+notes = "Our own design; Acrobat's behaviour was not observed. Headless only so far (ocr_remove_text; the menu command comes in a separate change). Takes the invisible text (Tr 3) of this app's recognition or another program's off the chosen pages, using the engine's invisible-text remover, and leaves the scan picture alone; one undoable step; refused on a document that forbids changes. Pages whose invisible text cannot all go (drawn with text that shows, marked with a replacement text, or in content that cannot be rewritten whole) are left as they were and listed with the reason, the others are still done; the call fails when every chosen page is refused. check:true reports without changing anything. Not covered: telling several recognitions on one page apart, and removing only the words in a region."
+
+[[feature]]
 id = "ocr.searchable-image-exact"
 title = "Searchable image (exact): leave the image untouched"
 area = "I"

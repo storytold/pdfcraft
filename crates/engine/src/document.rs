@@ -340,6 +340,12 @@ impl Document {
         self.editor.as_ref().map_or(pdfcraft_edit::InvisibleText::None, |e| pdfcraft_edit::invisible_text(&e.cos, page))
     }
 
+    /// Whether `page` carries the recognized-text layer this app writes ([`pdfcraft_edit::has_recognized_text_layer`]);
+    /// a document that can't be edited has none.
+    pub(crate) fn has_recognized_text_layer(&self, page: usize) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_edit::has_recognized_text_layer(&e.cos, page))
+    }
+
     /// Edit a PDF: the images `page` draws (0-based).
     pub fn page_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()

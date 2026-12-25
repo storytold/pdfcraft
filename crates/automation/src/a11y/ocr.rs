@@ -285,6 +285,51 @@ impl Automation {
         }
     }
 
+    /// Scan & OCR ▸ Remove recognized text. Every chosen page is reported with what became of it;
+    /// pages that could not be cleared are listed with the reason, never skipped quietly.
+    pub(crate) fn ocr_remove_text(&mut self, a: &Args) -> Result<Value> {
+        // Page numbers are checked against the document before anything runs.
+        let pages = if a.opt_ints("pages")?.is_some() { self.pages(a, "pages")? } else { Vec::new() };
+        let check = a.opt_bool("check")?.unwrap_or(false);
+        let id = self.doc(a)?.id;
+        let report = if check {
+            self.session.check_recognized_text(id, &pages)?
+        } else {
+            let (report, out) = self.session.with_own_js_output(id, |s| s.remove_recognized_text(id, &pages))?;
+            return Ok(with_warnings(Self::ocr_remove_json(&report, false)?, out.errors));
+        };
+        Self::ocr_remove_json(&report, true)
+    }
+
+    fn ocr_remove_json(report: &pdfcraft_engine::ocr::remove::RemoveReport, check: bool) -> Result<Value> {
+        use pdfcraft_engine::ocr::remove::{PageOutcome, REFUSED_WHY};
+        let done = if check { "would_remove" } else { "removed" };
+        let pages: Vec<Value> = report
+            .pages
+            .iter()
+            .map(|p| match p.outcome {
+                PageOutcome::Removed { this_app } => json!({
+                    "page": p.page + 1, "status": done, "layer": if this_app { "this app" } else { "another program" }
+                }),
+                PageOutcome::NoRecognizedText => json!({ "page": p.page + 1, "status": "no_recognized_text" }),
+                PageOutcome::Refused => json!({ "page": p.page + 1, "status": "refused", "reason": REFUSED_WHY }),
+            })
+            .collect();
+        if !check && report.removed() == 0 && report.refused() > 0 && report.refused() == report.pages.len() {
+            let list: Vec<String> = report.refused_pages().iter().map(|p| (p + 1).to_string()).collect();
+            return Err(failed(format!("nothing was removed: page {} could not be cleared, {REFUSED_WHY}", list.join(", "))));
+        }
+        let refused: Vec<usize> = report.refused_pages().iter().map(|p| p + 1).collect();
+        let mut out = json!({ done: report.removed(), "refused": refused, "pages": pages });
+        if !refused.is_empty() {
+            out["warnings"] = json!([format!(
+                "page(s) {} keep their invisible text: {REFUSED_WHY}",
+                refused.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+            )]);
+        }
+        Ok(out)
+    }
+
     /// The words of a recognition, for reviewing without the GUI: text, box (points from the
     /// top-left of the displayed page), confidence, band, and which words are suspects.
     /// Changes nothing; needs the engines (ocr_status).

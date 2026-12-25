@@ -1689,6 +1689,16 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc"],
             )),
+        t("ocr_remove_text", "Remove recognized text", "Scan & OCR ▸ Remove recognized text: take the invisible text of an earlier recognition (from this app or another program) off the chosen pages, and leave the scan and everything that shows as it is. Only text that shows nothing goes. A page with no invisible text is reported as having none. A page whose invisible text cannot all go (drawn together with text that shows, marked with a replacement text, or in content that cannot be rewritten whole) is left exactly as it is and is listed under refused with the reason; the other pages are still done, and the call fails when every page it was given is refused. With check true nothing is changed: each page says what would happen. Needs permission to change the document. One undoable step.")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "pages": pages("to clear (default: all)"),
+                    "check": { "type": "boolean", "description": "Only report what each page holds and what would happen; change nothing (default false)." }
+                }),
+                &["doc"],
+            )),
         t("ocr_words", "Words of a recognition (for review)", "The words a recognition finds, for inspection without the GUI: per page, each word's text, its box ([x, y, w, h] in points from the top-left of the displayed page), its confidence and band (high >= 90, medium 70–89, low < 70), which engine read it, and whether it is a suspect (low band). suspects counts the words a reviewer should look at first. Changes nothing on the document. retain_review returns a session-local handle for ocr_review_apply (one per document, at most eight; a new retained recognition replaces the old one). Needs the engines (ocr_status).")
             .ro()
             .with(schema(
