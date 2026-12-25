@@ -312,7 +312,7 @@ impl Edit {
             Edit::MarkTagArtifact { .. } => Label::of("Mark content as artifact"),
             Edit::MarkUntaggedArtifact { .. } => Label::of("Mark untagged content as artifacts"),
             Edit::LayoutTableToBlocks { .. } => Label::of("Change tag properties"),
-            Edit::AddOcrText { .. } => Label::of("Recognize text"),
+            Edit::AddOcrText { .. } | Edit::RemoveInvisibleText { .. } => Label::of("Recognize text"),
             Edit::EnhanceScan { .. } => Label::of("Enhance scanned file"),
             Edit::ApplyScriptChanges { .. } => Label::of("Run JavaScript"),
             Edit::XfaEvent { .. } => Label::of("Run form script"),

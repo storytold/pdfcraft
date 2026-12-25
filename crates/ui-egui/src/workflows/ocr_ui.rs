@@ -183,12 +183,13 @@ fn parse_strategy(id: &str) -> MergeStrategy {
 }
 
 /// A page Edit should read now (see [`PdfCraftApp::scan_to_read`]).
-struct ScanToRead {
-    view: usize,
-    doc: DocId,
-    page: usize,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScanToRead {
+    pub(crate) view: usize,
+    pub(crate) doc: DocId,
+    pub(crate) page: usize,
     /// The document's edit generation when it was judged.
-    generation: u64,
+    pub(crate) generation: u64,
 }
 
 /// Files to recognize, by name, and the settings they were chosen with.
@@ -588,6 +589,23 @@ impl PdfCraftApp {
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 
+    /// The answer to [`Self::ask_recognize_again`]'s Recognize again: read `scan` again, its
+    /// invisible text replaced by the new words in the same undoable step. A document changed
+    /// since the question (an edit behind it may have moved the page) is judged again instead.
+    pub(crate) fn recognize_again(&mut self, ctx: &egui::Context, scan: ScanToRead) {
+        if self.session.get(scan.doc).map(|d| d.edit_generation()) != Some(scan.generation) {
+            if let Some(view) = self.views.iter_mut().find(|v| v.id == scan.doc) {
+                view.auto_ocr_tried.remove(&scan.page);
+            }
+            return;
+        }
+        let mut settings = self.ocr_draft.settings();
+        settings.skip_text_pages = true;
+        settings.native_text_only = true;
+        settings.replace_invisible_text = true;
+        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
+    }
+
     /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
     /// than judged again every frame), and the web build starts downloading the models, as
     /// Recognize Text does. After a failed download it doesn't try again by itself: Recognize
@@ -664,7 +682,10 @@ impl PdfCraftApp {
         } else {
             None
         };
-        let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        let Some(mut job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        // Edit's own reading finds, in the background, a page whose only text is an earlier
+        // recognition by another program: it asks before reading that again (`land_ocr`).
+        job.offer_replacing = automatic && !settings.replace_invisible_text;
         let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
@@ -1021,8 +1042,8 @@ impl PdfCraftApp {
             }
             // The pages are as they were, but a save (which rewrites the file) or a change of how
             // they are shown may have happened meanwhile: the guard is taken again, so the words are
-            // kept.
-            if let Some(fresh) = self.session.ocr_guard(doc) {
+            // kept (and still replace the earlier recognition when the run was to).
+            if let Some(fresh) = self.session.renew_ocr_guard(&guard) {
                 guard = fresh;
             }
         }
@@ -1060,6 +1081,16 @@ impl PdfCraftApp {
                 return;
             }
         };
+        // A page whose only text is an earlier recognition by another program (an invisible layer
+        // over the scan, which Edit would otherwise open with its old words): ask before reading it
+        // again and putting the new words in that layer's place.
+        if let Some(a) = auto
+            && found.iter().any(|p| p.page == a.page && p.skipped.as_deref() == Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION))
+            && let Some(view) = self.views.iter().position(|v| v.id == doc)
+        {
+            self.ask_recognize_again(ScanToRead { view, doc, page: a.page, generation: a.generation });
+            return;
+        }
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.

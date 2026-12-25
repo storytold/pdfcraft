@@ -8867,7 +8867,7 @@ fn the_graphics_state_carries_over_between_content_streams() {
 
 /// zlib data that reads as `readable` and is then damaged, with more of the stream after the
 /// damage: a stored block, then a block of the reserved type (RFC 1951 §3.2.3), then `rest`.
-fn damaged_flate(readable: &[u8], rest: &[u8]) -> pdfcraft_cos::Stream {
+pub(crate) fn damaged_flate(readable: &[u8], rest: &[u8]) -> pdfcraft_cos::Stream {
     let len = u16::try_from(readable.len()).unwrap();
     let mut raw = vec![0x78, 0x01, 0x00];
     raw.extend_from_slice(&len.to_le_bytes());

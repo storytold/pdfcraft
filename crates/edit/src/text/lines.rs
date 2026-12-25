@@ -371,32 +371,7 @@ fn changes_text_open_into_damage(streams: &[ContentStream], new: &[Vec<u8>]) -> 
 /// damage hides can change the graphics state it draws in. A stream that doesn't decode hides its
 /// operators all the same.
 pub(crate) fn rewritten_contents(doc: &mut Document, streams: &[ContentStream], new: Vec<Vec<u8>>) -> Result<Object, EditError> {
-    // The last stream that changed: when it is drawn before the damage, so are the others.
-    if let Some(i) = streams.iter().zip(&new).rposition(|(s, data)| s.data != *data) {
-        drawn_before_damage(streams, i)?;
-    }
-    if changes_text_open_into_damage(streams, &new) {
-        return Err(EditError::Invalid(
-            "this change is in a text object that goes on in a content stream that is damaged or can't be decoded, whose text starts where this text ends"
-                .into(),
-        ));
-    }
-    for (s, data) in streams.iter().zip(&new) {
-        if s.data == *data {
-            continue;
-        }
-        match s.read {
-            Read::Whole => {}
-            Read::Damaged => {
-                return Err(EditError::Invalid(
-                    "this change is in a content stream that is damaged partway, and rewriting it would lose what follows the damage".into(),
-                ));
-            }
-            Read::Unread => {
-                return Err(EditError::Invalid("this change is in a content stream that can't be decoded, and rewriting it would lose it".into()));
-            }
-        }
-    }
+    can_rewrite(streams, &new)?;
     let mut contents: Vec<Object> = Vec::with_capacity(streams.len());
     for (s, data) in streams.iter().zip(new) {
         if s.data == data {
@@ -414,6 +389,38 @@ pub(crate) fn rewritten_contents(doc: &mut Document, streams: &[ContentStream], 
         Ok([one]) => one,
         Err(many) => Object::Array(many),
     })
+}
+
+/// Whether [`rewritten_contents`] would write `new` in place of `streams`, without writing
+/// anything: the error it would give.
+pub(crate) fn can_rewrite(streams: &[ContentStream], new: &[Vec<u8>]) -> Result<(), EditError> {
+    // The last stream that changed: when it is drawn before the damage, so are the others.
+    if let Some(i) = streams.iter().zip(new).rposition(|(s, data)| s.data != *data) {
+        drawn_before_damage(streams, i)?;
+    }
+    if changes_text_open_into_damage(streams, new) {
+        return Err(EditError::Invalid(
+            "this change is in a text object that goes on in a content stream that is damaged or can't be decoded, whose text starts where this text ends"
+                .into(),
+        ));
+    }
+    for (s, data) in streams.iter().zip(new) {
+        if s.data == *data {
+            continue;
+        }
+        match s.read {
+            Read::Whole => {}
+            Read::Damaged => {
+                return Err(EditError::Invalid(
+                    "this change is in a content stream that is damaged partway, and rewriting it would lose what follows the damage".into(),
+                ));
+            }
+            Read::Unread => {
+                return Err(EditError::Invalid("this change is in a content stream that can't be decoded, and rewriting it would lose it".into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn page_dict(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
