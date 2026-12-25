@@ -991,3 +991,23 @@ fn a_survivor_that_tied_once_is_not_claimed_by_a_later_graphic() {
     assert_eq!(mapped.len(), 1);
     assert_eq!(mapped[0].1, None, "{before:?} {mapped:?}");
 }
+
+/// Two cubic traversals that cancel under the winding rule leave only the small notch filled:
+/// the listed box is the painted region, not the path's bounds.
+#[test]
+fn a_curve_retraced_by_the_winding_rule_lists_only_what_is_painted() {
+    let doc = text_page("q 100 100 m 100 200 200 200 200 100 c 200 200 100 200 100 100 c 110 100 l 110 110 l 100 110 l h f Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    let rect = graphics[0].rect;
+    assert!(rect[3] < 150.0 && rect[2] < 150.0, "the cancelled arch is not painted: {rect:?}");
+}
+
+/// A path that fills and strokes keeps its dash pattern for the paint probe: a zero-area fill adds
+/// no ink, so a box in a gap of the dashes is not painted while a box on a dash is.
+#[test]
+fn the_paint_probe_honours_the_dashes_of_a_filled_and_stroked_path() {
+    let doc = text_page("q 2 w [10 90] 0 d 10 100 m 210 100 l B Q");
+    assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [50.0, 99.0, 60.0, 101.0]).unwrap(), Some(false));
+    assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [12.0, 99.0, 18.0, 101.0]).unwrap(), Some(true));
+}

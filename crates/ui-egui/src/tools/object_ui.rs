@@ -56,6 +56,9 @@ pub(crate) struct ObjectSelection {
     /// The pending graphic comes from a handoff around a text edit: find it again by its unchanged
     /// geometry, never by its old index.
     pending_by_geometry: bool,
+    /// The page object that handoff was made on: pages another pane deleted or reordered meanwhile
+    /// leave the stored page index on a different page, where the handoff must not apply.
+    pending_page_object: Option<pdfcraft_cos::ObjRef>,
     /// The pending graphic is found again by its place in the drawing order, not by its box: a
     /// resize past the crop box is listed clipped to it.
     pending_by_index: bool,
@@ -176,6 +179,7 @@ impl ObjectSelection {
         self.pending = None;
         self.pending_generation = None;
         self.pending_by_geometry = false;
+        self.pending_page_object = None;
         self.pending_by_index = false;
         self.pending_move = false;
         self.select_paragraph = None;
@@ -201,9 +205,13 @@ impl ObjectSelection {
             let expected = self.pending.take();
             let pending_generation = self.pending_generation.take();
             let pending_by_geometry = std::mem::take(&mut self.pending_by_geometry);
+            let pending_page_object = self.pending_page_object.take();
             let _ = std::mem::take(&mut self.pending_by_index);
             let _ = std::mem::take(&mut self.pending_move);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
+                if pending_by_geometry && doc.page_objects().and_then(|objects| objects.get(page).copied()) != pending_page_object {
+                    return None;
+                }
                 let inventory = doc.editable_objects(page).ok()?;
                 let moved_graphics = self.generation.and_then(|(source, source_visibility)| doc.moved_graphics(page, source, source_visibility));
                 let mut out = Vec::new();
@@ -253,6 +261,7 @@ impl ObjectSelection {
             self.pending = None;
             self.pending_generation = None;
             self.pending_by_geometry = false;
+            self.pending_page_object = None;
             self.pending_by_index = false;
             self.pending_move = false;
         }
@@ -868,6 +877,7 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                         session.objects.pending = Some(vec![object]);
                         session.objects.pending_generation = None;
                         session.objects.pending_by_geometry = true;
+                        session.objects.pending_page_object = doc.page_objects().and_then(|objects| objects.get(page).copied());
                     }
                     session.pending_page = Some((page, None));
                     return commit;
@@ -1202,5 +1212,43 @@ mod tests {
     fn one_object_deletes_with_its_own_edit_and_none_with_nothing() {
         assert!(matches!(Edit::delete_objects(2, vec![t(ObjectKind::Image, 4)]), Some(Edit::EditPageImage { page: 2, index: 4, .. })));
         assert!(Edit::delete_objects(0, Vec::new()).is_none());
+    }
+
+    /// A graphic handed off around a text edit is found again only on the page it was clicked on:
+    /// when pages were deleted meanwhile and the stored index now holds another page with the same
+    /// graphic, the handoff is dropped.
+    #[test]
+    fn a_handoff_does_not_move_to_another_page_with_the_same_graphic() {
+        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 300.0, 3).unwrap();
+        let mut cos = Cos::open(blank).unwrap();
+        for page in pdfcraft_model::pages(&cos) {
+            let stream = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), b"q 10 10 40 40 re f Q")));
+            cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+        }
+        let id = session.open_new("pages.pdf", std::sync::Arc::new(write_full(&cos, &SaveOptions::default()).unwrap())).unwrap();
+        let handoff = |session: &pdfcraft_engine::Session| {
+            let doc = session.get(id).unwrap();
+            let mut selection = ObjectSelection::default();
+            selection.prepare(doc, true);
+            selection.select_graphic(doc, 1, 0);
+            let object = selection.selected.clone();
+            selection.clear();
+            selection.page = Some(1);
+            selection.pending = Some(object);
+            selection.pending_by_geometry = true;
+            selection.pending_page_object = doc.page_objects().and_then(|objects| objects.get(1).copied());
+            assert!(selection.pending_page_object.is_some());
+            selection
+        };
+        let mut unchanged = handoff(&session);
+        unchanged.prepare(session.get(id).unwrap(), true);
+        assert_eq!(unchanged.count(), 1, "the handoff finds its graphic on the same page");
+
+        let mut moved = handoff(&session);
+        session.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+        moved.prepare(session.get(id).unwrap(), true);
+        assert_eq!(moved.count(), 0, "the page at the stored index is another page: {:?}", moved.selected);
     }
 }

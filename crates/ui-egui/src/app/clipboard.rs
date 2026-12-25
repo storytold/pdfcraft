@@ -638,7 +638,7 @@ impl PdfCraftApp {
             );
             return false;
         }
-        let (previous_system, previous_html, readable_before) = if snapshot {
+        let (mut previous_system, mut previous_html, readable_before) = if snapshot {
             let readable = self.clipboard.readable_any_time();
             let unreadable = if cut {
                 tl!("The clipboard can't be read right now; nothing was cut")
@@ -657,16 +657,7 @@ impl PdfCraftApp {
         } else {
             (None, None, false)
         };
-        if snapshot
-            && !self.clipboard_complete_restore
-            && previous_system.as_ref().is_some_and(|previous| !Self::snapshot_restorable_as_single(previous, previous_html.as_deref()))
-        {
-            let message = if cut {
-                tl!("The current clipboard can't be restored by this window; nothing was cut")
-            } else {
-                tl!("The current clipboard can't be restored by this window; nothing was copied")
-            };
-            self.notify_error(message.to_string());
+        if snapshot && !self.settle_unrestorable_snapshot(cut, has_graphics, &mut previous_system, &mut previous_html) {
             return false;
         }
         // An older whole-document text copy must not publish over this object transfer, even when
@@ -844,6 +835,36 @@ impl PdfCraftApp {
             self.cancel_text_copies();
         }
         true
+    }
+
+    /// Where the backend can't put back the saved clipboard, refuses a Cut or a graphics transfer,
+    /// whose rollback is essential, and drops the snapshot of any other Copy: without it a failed
+    /// write is refused and reported, and no compensating write is queued that this backend could
+    /// never perform. `false` when the operation was refused.
+    fn settle_unrestorable_snapshot(
+        &mut self,
+        cut: bool,
+        has_graphics: bool,
+        previous_system: &mut Option<CutClipboard>,
+        previous_html: &mut Option<String>,
+    ) -> bool {
+        let unrestorable = !self.clipboard_complete_restore
+            && previous_system.as_ref().is_some_and(|previous| !Self::snapshot_restorable_as_single(previous, previous_html.as_deref()));
+        if !unrestorable {
+            return true;
+        }
+        if !cut && !has_graphics {
+            *previous_system = None;
+            *previous_html = None;
+            return true;
+        }
+        let message = if cut {
+            tl!("The current clipboard can't be restored by this window; nothing was cut")
+        } else {
+            tl!("The current clipboard can't be restored by this window; nothing was copied")
+        };
+        self.notify_error(message.to_string());
+        false
     }
 
     /// A picture copied with objects: its image flavor plus, where the clipboard supports it, an
@@ -1151,7 +1172,10 @@ impl PdfCraftApp {
                         Ok(None) => false,
                         Err(_) => return None,
                     }),
-                    None => Some(self.clipboard.is_ours(&image)),
+                    // Pixel equality with this app's last write does not show who owns the
+                    // clipboard now: require the backend to confirm current ownership before a
+                    // compensating write, and refuse it when the backend cannot tell.
+                    None => Some(self.clipboard.backend_mut().owns() == Some(true) && self.clipboard.holds_ours()),
                 }
             }
             ObjectClipMark::Marker(marker) => match self.clipboard.read_text() {
@@ -1618,6 +1642,10 @@ mod review_tests {
         stale: Option<Vec<Flavor>>,
         lag: bool,
         refuse_html: bool,
+        /// The bitmap the clipboard answers to an image read.
+        image: Option<ClipboardImage>,
+        /// What the backend says about this process owning the clipboard.
+        owner: Option<bool>,
     }
 
     impl Probe {
@@ -1651,7 +1679,7 @@ mod review_tests {
         }
 
         fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, craft::platform::clipboard::ClipboardError> {
-            Ok(None)
+            Ok(self.state().image.clone())
         }
 
         fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, craft::platform::clipboard::ClipboardError> {
@@ -1660,6 +1688,10 @@ mod review_tests {
 
         fn has(&mut self, mimes: &[&str]) -> bool {
             self.state().held.iter().any(|f| mimes.contains(&f.mime.as_ref()))
+        }
+
+        fn owns(&mut self) -> Option<bool> {
+            self.state().owner
         }
     }
 
@@ -1732,5 +1764,45 @@ mod review_tests {
         assert_eq!(probe.text().as_deref(), Some("prior"));
         let writes = probe.state().writes.clone();
         assert!(writes.iter().all(|w| w.iter().any(|f| f.mime == HTML)), "a plain write displaced the clipboard: {writes:?}");
+    }
+
+    /// Where the backend can't restore a clipboard holding text and HTML, a Copy with nothing to
+    /// roll back (no vector graphics, not a Cut) still publishes; a Cut stays refused.
+    #[test]
+    fn an_unrestorable_clipboard_refuses_a_cut_but_not_a_plain_copy() {
+        let ctx = egui::Context::default();
+        let (mut app, probe) = app_on_icon("prior");
+        app.clipboard_complete_restore = false;
+        let previous = vec![Flavor::text("prior"), Flavor::new(HTML, b"<b>prior</b>".to_vec())];
+        probe.state().held = previous.clone();
+        select_icon(&mut app, false);
+        let kinds = |app: &PdfCraftApp| {
+            app.object_clipboard.as_ref().map(|c| c.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic))
+        };
+        assert!(!app.copy_objects(&ctx, 0, true), "{:?}", app.posted_notices);
+        assert_eq!(probe.state().held, previous, "a refused Cut leaves the clipboard alone");
+        assert!(app.object_clipboard.is_none());
+        assert!(app.copy_objects(&ctx, 0, false), "{:?}", app.posted_notices);
+        assert_eq!(kinds(&app), Some(false), "the fixture copy has no vector graphics");
+        assert_ne!(probe.state().held, previous, "the Copy published its transfer");
+        assert!(app.pending_cut_restore.is_none());
+    }
+
+    /// Without a preserved marker, pixels equal to this app's last write don't show it still owns
+    /// the clipboard: another application may have copied the same picture since.
+    #[test]
+    fn a_markerless_picture_needs_current_ownership_to_be_rolled_back() {
+        let (mut app, probe) = app_on_icon("prior");
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 255] };
+        assert!(matches!(app.clipboard.write(&[Flavor::rgba8(&image)]), Ok(Written::Written)));
+        probe.state().image = Some(image.clone());
+        let mark = ObjectClipMark::Picture { hash: picture_hash(1, 1, &image.rgba), marker: None };
+        probe.state().owner = Some(true);
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(true));
+        probe.state().owner = Some(false);
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(false));
+        // A backend that can't tell who owns the clipboard doesn't authorize it from the pixels.
+        probe.state().owner = None;
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(false));
     }
 }

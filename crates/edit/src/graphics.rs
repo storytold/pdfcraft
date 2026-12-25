@@ -36,6 +36,9 @@ const CURVE_TOLERANCE: f64 = 0.1;
 /// The tighter flattening tolerance used for bounds that visibility scanning and resize fitting
 /// rely on, so a flattened chord cannot set an inner edge of the painted extent.
 const BOUNDS_CURVE_TOLERANCE: f64 = 1e-5;
+/// The coarsest curve flattening whose fill bounds may stand for the finest when that one is too
+/// costly to evaluate: the box is then off by well under a thousandth of a point.
+const SETTLED_CURVE_TOLERANCE: f64 = 4e-4;
 /// The most pieces one curve may be split into: a bound on hostile input, far past
 /// [`CURVE_TOLERANCE`] for any curve inside [`MAX_COORDINATE`].
 const MAX_CURVE_DEPTH: u32 = 20;
@@ -119,6 +122,9 @@ pub struct PageGraphic {
     /// Each run's dash pattern, phase, stroke reach and paint-time transform, when it paints a
     /// dashed stroke only.
     run_dashes: Vec<Option<DashedRun>>,
+    /// Each run's dash state for paint queries, kept also when the run fills and strokes: the
+    /// resize fitter tells stroke-only bounds from combined fill-and-stroke bounds by `run_dashes`.
+    paint_dashes: Vec<Option<DashedRun>>,
     /// Each run's effective fill and stroke paint, aligned with `run_boxes`.
     run_fills: Vec<bool>,
     run_stroke_paints: Vec<bool>,
@@ -277,6 +283,8 @@ struct Run {
     clip_origin: Option<usize>,
     /// The dash pattern and phase of a dashed stroke-only path.
     dash: Option<(Arc<[f64]>, f64)>,
+    /// The dash pattern and phase of any stroked path, whether or not it also fills.
+    paint_dash: Option<(Arc<[f64]>, f64)>,
     /// The fill or stroke names a pattern, whose phase does not follow a moved transform.
     patterned: bool,
     /// The page-space stroke reach on each axis.
@@ -920,16 +928,49 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
     Some(false)
 }
 
-/// Twice the signed area of a closed polygon, zero for a retraced contour.
-fn polygon_signed_area(poly: &[P]) -> f64 {
-    let mut sum = 0.0;
-    for w in poly.windows(2) {
-        sum += w[0].0 * w[1].1 - w[1].0 * w[0].1;
+/// Whether the closed polygon `poly` is verified to be simple: no two edges touch except
+/// neighbours at their shared vertex, and no neighbour doubles back. Winding cancellation needs a
+/// crossing or retraced contour, so a simple polygon's fill is exactly its box. `false` when the
+/// check would take more than `MAX_SIMPLE_CHECK` edge pairs.
+fn polygon_is_simple(poly: &[P]) -> bool {
+    const MAX_SIMPLE_CHECK: usize = 4_000_000;
+    let n = poly.len();
+    if n < 3 {
+        return false;
     }
-    if let (Some(first), Some(last)) = (poly.first(), poly.last()) {
-        sum += last.0 * first.1 - first.0 * last.1;
+    let edge = |i: usize| (poly[i], poly[(i + 1) % n]);
+    let cross = |o: P, a: P, b: P| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    for i in 0..n {
+        let (a, b) = edge(i);
+        let (_, c) = edge((i + 1) % n);
+        // A neighbour that continues back along the edge retraces it.
+        if cross(a, b, c) == 0.0 && (b.0 - a.0) * (c.0 - b.0) + (b.1 - a.1) * (c.1 - b.1) < 0.0 {
+            return false;
+        }
     }
-    sum
+    let mut checked = 0usize;
+    for i in 0..n {
+        let (a, b) = edge(i);
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            checked += 1;
+            if checked > MAX_SIMPLE_CHECK {
+                return false;
+            }
+            let (c, d) = edge(j);
+            if a.0.max(b.0) < c.0.min(d.0) || c.0.max(d.0) < a.0.min(b.0) || a.1.max(b.1) < c.1.min(d.1) || c.1.max(d.1) < a.1.min(b.1) {
+                continue;
+            }
+            let (d1, d2, d3, d4) = (cross(a, b, c), cross(a, b, d), cross(c, d, a), cross(c, d, b));
+            // Opposite sides (or touching) on both edges: the edges meet.
+            if d1 * d2 <= 0.0 && d3 * d4 <= 0.0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Refine curved fill bounds until the flattened approximation is tight enough for a resize.
@@ -948,26 +989,41 @@ fn visible_fill_bounds_for(
         .ok_or_else(|| EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into()))?;
     if has_curves && head.is_none() && !even_odd && polys.len() == 1 {
         // A simple filled path whose full box lies inside the clip is bounded exactly by its curve
-        // extrema: no tightening pass or pairwise edge checks are needed. A retraced contour has
-        // a zero signed area and paints nothing, so it must still go through the fill-rule pass.
+        // extrema: no tightening pass or pairwise edge checks are needed. A path that crosses or
+        // retraces itself can cancel under the winding rule, so it goes through the fill-rule pass.
         let path_bounds = segments.bounds().rect();
-        let scale = path_bounds.map_or(0.0, |r| (r[2] - r[0]).max(r[3] - r[1]));
-        let area = polygon_signed_area(&polys[0]).abs();
-        if path_bounds.is_some() && path_bounds == Some(rect) && area > 1e-12 * scale * scale {
+        if path_bounds.is_some() && path_bounds == Some(rect) && polygon_is_simple(&polys[0]) {
             return Ok((path_bounds, polys));
         }
     }
+    // The last flattening whose bounds were settled finely enough to stand in for the finest one
+    // when that exceeds the work budget (a retraced or self-crossing curve has many edge pairs).
+    let mut settled: Option<FillBounds> = None;
     loop {
+        let before = *work;
         let Some(bounds) = visible_fill_bounds(&polys, even_odd, shapes, head, rect, !has_curves, work) else {
-            return Err(EditError::Invalid("a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into()));
+            *work = before;
+            return settled.ok_or_else(|| {
+                EditError::Invalid("a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into())
+            });
         };
         if !has_curves || tolerance <= BOUNDS_CURVE_TOLERANCE {
             return Ok((bounds, polys));
         }
-        tolerance /= 16.0;
-        polys = subpaths_with_tolerance(&segments.segs, points, tolerance).ok_or_else(|| {
-            EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
-        })?;
+        let finer = tolerance / 16.0;
+        let next = subpaths_with_tolerance(&segments.segs, points, finer);
+        if tolerance <= SETTLED_CURVE_TOLERANCE {
+            settled = Some((bounds, polys));
+        }
+        tolerance = finer;
+        polys = match next {
+            Some(next) => next,
+            None => {
+                return settled.ok_or_else(|| {
+                    EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
+                });
+            }
+        };
     }
 }
 
@@ -3420,6 +3476,7 @@ impl PageScan<'_> {
             clip_layers: gfx.clip_layers.clone(),
             clip_origin: gfx.clip_origin,
             dash: (info.stroking && !info.fill_paint && !gfx.dash.is_empty()).then_some((Arc::clone(&gfx.dash), gfx.dash_phase)),
+            paint_dash: (info.stroking && !gfx.dash.is_empty()).then_some((Arc::clone(&gfx.dash), gfx.dash_phase)),
             patterned: info.patterned,
             reach: info.reach,
             cap: gfx.line_cap,
@@ -3598,6 +3655,9 @@ fn collect_graphics(
                         run_clips: vec![runs[i].clip],
                         run_strokes: vec![runs[i].stroke],
                         run_dashes: vec![runs[i].dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach, runs[i].cap, runs[i].dash_matrix))],
+                        paint_dashes: vec![
+                            runs[i].paint_dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach, runs[i].cap, runs[i].dash_matrix)),
+                        ],
                         run_fills: vec![runs[i].fills],
                         run_stroke_paints: vec![runs[i].strokes],
                         run_dashed_painted: vec![runs[i].dashed_painted],
@@ -3621,6 +3681,10 @@ fn collect_graphics(
             let run_dashes = members
                 .iter()
                 .map(|i| runs[*i].dash.clone().map(|(dash, phase)| (dash, phase, runs[*i].reach, runs[*i].cap, runs[*i].dash_matrix)))
+                .collect();
+            let paint_dashes = members
+                .iter()
+                .map(|i| runs[*i].paint_dash.clone().map(|(dash, phase)| (dash, phase, runs[*i].reach, runs[*i].cap, runs[*i].dash_matrix)))
                 .collect();
             let run_fills = members.iter().map(|i| runs[*i].fills).collect();
             let run_stroke_paints = members.iter().map(|i| runs[*i].strokes).collect();
@@ -3671,6 +3735,7 @@ fn collect_graphics(
                 run_clips,
                 run_strokes,
                 run_dashes,
+                paint_dashes,
                 run_fills,
                 run_stroke_paints,
                 run_dashed_painted,
@@ -3706,6 +3771,7 @@ fn collect_graphics(
                 run_clips: vec![runs[i].clip],
                 run_strokes: vec![runs[i].stroke],
                 run_dashes: vec![runs[i].dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach, runs[i].cap, runs[i].dash_matrix))],
+                paint_dashes: vec![runs[i].paint_dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach, runs[i].cap, runs[i].dash_matrix))],
                 run_fills: vec![runs[i].fills],
                 run_stroke_paints: vec![runs[i].strokes],
                 run_dashed_painted: vec![runs[i].dashed_painted],
@@ -4592,7 +4658,7 @@ impl GraphicPaints {
             }
             if !member_painted && strokes {
                 let closed = matches!(keyword, b"s" | b"b" | b"b*");
-                let result = if let Some(Some((dash, phase, reach, cap, dash_matrix))) = graphic.run_dashes.get(i) {
+                let result = if let Some(Some((dash, phase, reach, cap, dash_matrix))) = graphic.paint_dashes.get(i) {
                     let geometry = StrokeGeometry { segs: &path.segs, closed, reach: *reach, matrix: dash_matrix, cap: *cap };
                     dashed_stroke_meets(&geometry, dash, *phase, &ClipRegion { rect: test, shapes, head }, &mut work)
                 } else if let Some(Some(stroke)) = graphic.run_strokes.get(i) {

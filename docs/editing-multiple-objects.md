@@ -48,13 +48,13 @@ The supported items are the existing paragraph boxes, raster Image XObjects, who
 inline vector graphics, and text/images added by PdfCraft. A Form remains one item, including its
 nested artwork and resources. A graphic is either a whole `q … Q` scope that paints only paths
 (its separate fills stay one icon), or one path painted in a scope shared with text or pictures.
-A pure `q … Q` scope whose combined bounds span the page is an exception: its non-background paths
-are listed separately so icons printed into full-page artwork stay selectable, while the page-sized
-background path is skipped. A pure `q … Q` scope containing hidden optional-content paint is also
+A pure `q … Q` scope whose combined bounds cover at least 90% of the page is an exception: its
+non-background paths are listed separately so icons printed into full-page artwork stay selectable,
+while the background path is skipped. A pure `q … Q` scope containing hidden optional-content paint is also
 not grouped: its visible paths stay separate, so selecting or deleting one can leave the others
-intact. A clip-only path and a single axis-aligned rectangular fill that covers the page are
-background, not selectable items; artwork covering most of the page is not enough, so large
-nonrectangular paths can remain selectable.
+intact. A clip-only path and a single axis-aligned rectangular fill that covers at least 90% of the page
+are background, not selectable items; a large path that is not an axis-aligned rectangle can remain
+selectable however much of the page its box covers.
 Added items appear once in the selection inventory. Selections stay on one page and contain at
 most 1,000 items. Pages with more than 10,000 recognised objects are refused for group selection
 when the overflow is among non-graphic objects; when the overflow is among graphics, the graphics
