@@ -50,6 +50,7 @@ pub mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
+pub(super) mod snapshot_pdf;
 mod xform;
 mod zoom;
 pub(super) mod zoom_snap;
@@ -934,6 +935,7 @@ fn finish_sign_requests(
         match choice {
             crate::zoom_snap::AreaChoice::Print => app.open_print_area(page, area),
             crate::zoom_snap::AreaChoice::Save => app.save_snapshot_image(ctx, index, page, area),
+            crate::zoom_snap::AreaChoice::SavePdf => app.save_area_pdf(index, page, area),
         }
     }
     // A signature rectangle was drawn, or an empty signature field clicked.

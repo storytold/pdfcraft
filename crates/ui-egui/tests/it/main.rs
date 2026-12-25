@@ -101,6 +101,7 @@ mod search_position;
 mod show_boxes;
 mod side_panels;
 mod signing;
+mod snapshot_pdf;
 mod snapshot_tabs;
 mod split_view;
 mod split_view_edits;
