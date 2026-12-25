@@ -6255,6 +6255,43 @@ fn summaries_list_only_usable_quads() {
     assert_eq!(summary.quads, vec![QUAD.map(|v| v as f32)]);
 }
 
+/// Two pages listing one `/Annots` array both lose Apple's copy of their markup when comments
+/// picked on each of them are deleted.
+#[test]
+fn deleting_comments_on_pages_that_share_a_list_drops_both_apple_copies() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R /AAPL:PPK (a) /AAPL:PPKHash (a) >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R /AAPL:PPK (b) /AAPL:PPKHash (b) >>",
+        b"[6 0 R 7 0 R 8 0 R]",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 400 420 420] /Contents (one) >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 300 420 320] /Contents (keep) >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 200 420 220] /Contents (two) >>",
+    ]);
+    delete_annotations(&mut doc, &[(0, 0), (1, 2)]).unwrap();
+    for (n, page) in page_refs(&doc).unwrap().into_iter().enumerate() {
+        assert_eq!(list(&doc, n).iter().map(|d| text(d, b"Contents")).collect::<Vec<_>>(), ["keep"]);
+        assert!([&b"AAPL:PPK"[..], b"AAPL:PPKHash"].iter().all(|k| !doc.get(page).as_dict().unwrap().contains(k)), "page {n}");
+    }
+}
+
+/// A locked comment written inside `/Annots` is refused like a referenced one, alone or with the
+/// comment it answers, and nothing is deleted.
+#[test]
+fn a_locked_inline_comment_is_not_deleted() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Text /Rect [0 0 20 20] /F 128 /IRT 4 0 R /Contents (reply) >>] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 400 420 420] /Contents (note) >>",
+    ]);
+    for targets in [&[(0, 1)][..], &[(0, 0), (0, 1)]] {
+        assert_eq!(delete_annotations(&mut doc, targets), Err(AnnotError::Invalid("the comment is locked".into())));
+        assert_eq!(annots(&doc, page_refs(&doc).unwrap()[0]).len(), 2);
+    }
+}
+
 /// A page as iOS Markup saves a signature: its private copy on the page and on the stamp, which
 /// also carries a normal appearance. A plain note follows the stamp, at index 1.
 fn apple_markup_page() -> Document {

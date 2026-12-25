@@ -11,7 +11,7 @@ use super::types::{
     ReviewState, Rgb, Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pdfcraft_fonts::Std14;
@@ -138,28 +138,41 @@ pub fn delete_annotation(doc: &mut Document, page: usize, index: usize) -> Resul
     delete_annotations(doc, &[(page, index)])
 }
 
+/// An `/Annots` list, the pages picked on that list it, and the entries picked.
+struct PickedList {
+    pages: BTreeSet<ObjRef>,
+    entries: Vec<Object>,
+    picked: HashSet<usize>,
+}
+
 /// [`delete_annotation`] for several comments, given by page and `/Annots` index. What goes is
 /// settled for all of them before anything does, so a reply or pop-up taken along moves no index
 /// still to be read. Refused, changing nothing, when one of them can't be deleted.
 pub fn delete_annotations(doc: &mut Document, targets: &[(usize, usize)]) -> Result<(), AnnotError> {
     let pages = page_refs(doc)?;
     // By the object `set_annots` writes the list to: pages can share one `/Annots` array.
-    let mut lists: BTreeMap<ObjRef, (ObjRef, Vec<Object>, HashSet<usize>)> = BTreeMap::new();
+    let mut lists: BTreeMap<ObjRef, PickedList> = BTreeMap::new();
     for &(page, index) in targets {
         let p = *pages.get(page).ok_or(AnnotError::NoSuchPage(page))?;
         let shared = doc.get(p).as_dict().and_then(|d| d.reference(b"Annots")).filter(|r| doc.get(*r).as_array().is_some());
-        let holder = shared.unwrap_or(p);
-        let (_, list, picked) = lists.entry(holder).or_insert_with(|| (p, annots(doc, p), HashSet::new()));
-        picked.insert(deleted_index(doc, list, page, index)?);
+        let list = lists.entry(shared.unwrap_or(p)).or_insert_with(|| PickedList {
+            pages: BTreeSet::new(),
+            entries: annots(doc, p),
+            picked: HashSet::new(),
+        });
+        list.pages.insert(p);
+        list.picked.insert(deleted_index(doc, &list.entries, page, index)?);
     }
     let settled = lists
         .into_values()
-        .map(|(p, list, picked)| doomed_unlocked(doc, &list, &picked).map(|going| (p, list, picked, going)))
+        .map(|list| doomed_unlocked(doc, &list.entries, &list.picked).map(|going| (list, going)))
         .collect::<Result<Vec<_>, _>>()?;
-    for (p, list, picked, going) in settled {
-        let kept = without(doc, &list, &picked, &going)?;
+    for (list, going) in settled {
+        let kept = without(doc, &list.entries, &list.picked, &going)?;
         // Not in lift_annotation: a drag preview lifts on a throwaway copy and must not log a repair.
-        change_annots(doc, p, kept)?;
+        for page in list.pages {
+            change_annots(doc, page, kept.clone())?;
+        }
     }
     Ok(())
 }
@@ -181,8 +194,8 @@ fn deleted_index(doc: &Document, list: &[Object], page: usize, index: usize) -> 
     if !target_obj.as_dict().is_some_and(super::lookup::is_comment_dict) {
         return Err(AnnotError::NoSuchAnnotation { page, index });
     }
-    if let Some(r) = target.as_ref() {
-        unlocked(doc, r)?;
+    if target_obj.as_dict().is_some_and(|d| annotation_flags(doc, d) & FLAG_LOCKED != 0) {
+        return Err(AnnotError::Invalid("the comment is locked".into()));
     }
     // Replace Text is one comment: its strikeout goes with its caret, the group's primary, and
     // the caret with it, as Acrobat deletes the pair from either.
