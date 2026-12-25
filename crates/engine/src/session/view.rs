@@ -357,6 +357,37 @@ impl Session {
         self.docs.retain(|d| d.id != id);
     }
 
+    /// Close a document at the user's request. Return just the final XFA event's output.
+    /// Internal operations that release a temporary document use `close` instead.
+    pub fn close_with_scripts(&mut self, id: DocId) -> crate::js::JsOutput {
+        let mut out = crate::js::JsOutput::default();
+        let highlight = self.field_highlight;
+        let time_scale = self.xfa_time_scale.unwrap_or(1);
+        if self.javascript()
+            && let Ok(doc) = self.doc_mut(id)
+            && !doc.xfa_validation_failed
+            && !doc.xfa_ran_away.load(std::sync::atomic::Ordering::Relaxed)
+            && let (Some(tpl), Some(editor)) = (&doc.xfa_template, &mut doc.editor)
+        {
+            let mut run = crate::xfa::XfaRun {
+                page_count: doc.info.pages.len(),
+                out: &mut out,
+                datasets: None,
+                ran_away: false,
+                highlight,
+                time_scale,
+                answers: Default::default(),
+                relaid: false,
+                instances_removed: &mut Vec::new(),
+            };
+            if let Err(e) = crate::doc_state::guard(|| crate::xfa::on_close(&mut editor.cos, tpl, &mut run)).and_then(|r| r) {
+                out.errors.push(e);
+            }
+        }
+        self.close(id);
+        out
+    }
+
     pub fn get(&self, id: DocId) -> Option<&Document> {
         self.docs.iter().find(|d| d.id == id)
     }

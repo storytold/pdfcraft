@@ -1526,6 +1526,20 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     r.finish()
 }
 
+/// The document is being discarded. Scripts can read the last values and report completion,
+/// but any changes they make stay in this document and are never saved.
+pub(crate) fn on_close(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<(), String> {
+    let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    let events = r.events_named("docClose");
+    if events.is_empty() {
+        return Ok(());
+    }
+    for ev in &events {
+        r.run(ev, "")?;
+    }
+    r.finish().map(|_| ())
+}
+
 /// What a click on a check box or radio button runs once it has set the value, in order: the
 /// change scripts, then the click scripts, each reading the new value. A radio group runs each
 /// activity's scripts, then the radio button now on runs its own; the button it turned off runs
@@ -1588,7 +1602,8 @@ pub(crate) fn on_changes(
     before: &HashMap<String, Vec<String>>,
     run: &mut XfaRun,
     exited: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut validation_failed = false;
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
@@ -1632,6 +1647,7 @@ pub(crate) fn on_changes(
         for ev in r.events_of(&som, "validate") {
             let Some(o) = r.run(&ev, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
+                validation_failed = true;
                 r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
             }
         }
@@ -1640,7 +1656,7 @@ pub(crate) fn on_changes(
         }
     }
     r.calculates()?;
-    r.finish().map(|_| ())
+    r.finish().map(|_| validation_failed)
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its

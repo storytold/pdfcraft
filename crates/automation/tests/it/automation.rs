@@ -13088,6 +13088,30 @@ fn measurement_snap_tool_covers_all_targets() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn xfa_close_reports_only_the_final_event_after_successful_validation() {
+    let dir = workdir("xfa-close");
+    let xml = pdfcraft_xfa::fixtures::scripted_template().replacen(
+        "</validate></field>",
+        r#"</validate><event activity="docClose" ref="$host"><script contentType="application/x-javascript">xfa.host.messageBox("Final " + this.rawValue);</script></event></field>"#,
+        1,
+    );
+    std::fs::write(dir.join("form.pdf"), pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+    let mut a = auto(&dir);
+    for qty in ["3", "500"] {
+        let doc = ok(&mut a, "doc_open", json!({"path":"form.pdf"}))["doc"].as_u64().unwrap();
+        ok(&mut a, "form_fill", json!({"doc":doc, "values":{"qty":qty}}));
+        assert!(matches!(err(&mut a, "doc_close", json!({"doc":doc})), ToolError::Failed(m) if m.contains("unsaved")));
+        let closed = ok(&mut a, "doc_close", json!({"doc":doc, "discard_changes":true}));
+        if qty == "3" {
+            assert_eq!(closed["doc_close"]["alerts"][0]["message"], "Final 3", "{closed}");
+        } else {
+            assert!(closed.get("doc_close").is_none(), "{closed}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// An XFA button click through js_run returns only what the click produced, not the
 /// alerts of an earlier fill.
 #[test]

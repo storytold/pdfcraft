@@ -384,6 +384,7 @@ impl Session {
         // every calculation (and a reset recalculates). They read the data, so it is brought up
         // to date first. The fields whose exit scripts ran are noted once the edit is kept.
         let mut exited: Vec<String> = Vec::new();
+        let mut validation_failed = false;
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
                 let datasets = &mut cx.xfa_datasets;
@@ -432,8 +433,12 @@ impl Session {
                 cx.pages = run.page_count;
                 let on = run.highlight;
                 cx.set_highlight(on);
-                if let Err(e) = ran {
-                    cx.xfa_out.errors.push(e);
+                match ran {
+                    Ok(failed) => validation_failed = failed,
+                    Err(e) => {
+                        validation_failed = true;
+                        cx.xfa_out.errors.push(e);
+                    }
                 }
             }
         }
@@ -550,6 +555,7 @@ impl Session {
         // no reason to skip a later one.
         doc.xfa_exited.clear();
         doc.xfa_exited.extend(exited);
+        doc.xfa_validation_failed |= validation_failed;
         if !cx.xfa_removed.is_empty() {
             let removed: Vec<String> = cx.xfa_removed.iter().map(|n| format!("{XFA_REMOVED_PREFIX}{n}")).collect();
             doc.xfa_warnings.retain(|w| w.starts_with(XFA_REMOVED_PREFIX));

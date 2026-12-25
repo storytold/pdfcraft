@@ -418,6 +418,7 @@ impl Session {
             xfa,
             xfa_template: None,
             xfa_scripts_off: false,
+            xfa_validation_failed: false,
             xfa_exited: Default::default(),
             xfa_ran_away: Default::default(),
             fonts_stale: false,
