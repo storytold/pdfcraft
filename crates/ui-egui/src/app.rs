@@ -319,6 +319,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
+            toolbar_tools_at_start: true,
             toolbar_margin: None,
             toolbar_restored: true,
             place_toolbar: false,
@@ -397,6 +398,8 @@ impl PdfCraftApp {
             save_window_placement: None,
             #[cfg(target_os = "windows")]
             window_frame: None,
+            #[cfg(target_os = "windows")]
+            raise_window: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
@@ -518,6 +521,7 @@ impl PdfCraftApp {
             autosave,
             recovered_paths: Default::default(),
             attachment_zones: Default::default(),
+            attachment_tabs: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
             window_title: String::new(),

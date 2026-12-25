@@ -84,6 +84,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "page_render" => return self.page_render(&a),
+            "doc_compare_overlay" => return self.doc_compare_overlay(&a),
             "model_render" => return self.model_render(&a),
             "comment_image_preview" => return self.comment_image_preview(&a),
             "print_output_preview" => return self.print_output_preview(&a),
