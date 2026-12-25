@@ -576,12 +576,31 @@ pub struct Area {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExclGroup {
     pub common: Common,
+    /// The group's own bind, independent of the buttons' binds.
+    pub data_unbound: bool,
     pub layout: Layout,
     pub fields: Vec<Field>,
     pub tooltip: Option<String>,
     pub scripts: Vec<Script>,
     /// One of the buttons must be chosen (`<validate nullTest="error">` on the group).
     pub required: bool,
+}
+
+impl ExclGroup {
+    /// The first button whose template value equals its on item, as for a reset.
+    pub(crate) fn default_selection(&self) -> Option<String> {
+        self.fields.iter().find_map(|f| {
+            let on = f.items.first().map(|s| s.trim()).filter(|s| !s.is_empty())?;
+            (f.value.plain()?.trim() == on).then(|| on.to_string())
+        })
+    }
+
+    pub(crate) fn selection(&self, data: Option<&crate::data::DataNode>, tpl: &Template, som: &str) -> Option<String> {
+        if self.data_unbound {
+            return self.default_selection();
+        }
+        data.and_then(|d| d.text_at(&crate::data::data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
