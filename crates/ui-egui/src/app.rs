@@ -527,6 +527,7 @@ impl PdfCraftApp {
             window_menu_bar: Default::default(),
             window_title: String::new(),
             page_title: String::new(),
+            auto_ocr_steps: Vec::new(),
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
