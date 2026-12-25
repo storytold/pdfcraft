@@ -5616,6 +5616,38 @@ fn widget_soms(xml: &str) -> Vec<String> {
     widgets(&form.pages[0]).iter().map(|w| w.som.trim_start_matches("form1[0].page[0].").to_string()).collect()
 }
 
+#[test]
+fn legacy_traversal_skips_inherited_next_but_keeps_direct_links() {
+    let order = |version: &str, flags: &str, config: &str| {
+        widget_soms(&format!(
+            r#"<xdp>
+<config><present><behaviorOverride>{config}</behaviorOverride></present></config>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+ <?originalXFAVersion http://www.xfa.org/schema/xfa-template/{version}/ {flags}?>
+ <subform name="form1" layout="tb"><subform name="page" layout="tb">
+  <subform name="group" layout="tb"><traversal><traverse ref="c[0]"/></traversal>
+   <field name="a" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+  </subform>
+  <field name="b" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="c" w="1in" h="0.3in"><ui><textEdit/></ui><traversal><traverse ref="e[0]"/></traversal></field>
+  <field name="d" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="e" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform></subform>
+</template></xdp>"#
+        ))
+    };
+    let modern = order("2.8", "", "");
+    let legacy = order("2.7", "", "");
+    assert_eq!(modern, ["group[0].a[0]", "c[0]", "e[0]", "b[0]", "d[0]"]);
+    assert_eq!(legacy, ["group[0].a[0]", "b[0]", "c[0]", "e[0]", "d[0]"]);
+    let on = "v2.7-traversalOrder:1";
+    let off = "v2.7-traversalOrder:0";
+    assert_eq!(order("3.3", on, ""), legacy);
+    assert_eq!(order("2.4", off, ""), modern);
+    assert_eq!(order("3.3", off, on), legacy);
+    assert_eq!(order("2.4", on, off), modern);
+}
+
 /// The widgets are written in the order another viewer tabs the probe form: rows without
 /// links, `next` links, a subform's `first` link through a draw, the stops the chain never
 /// reached at the end, and hidden, invisible and protected fields passed over (the protected
