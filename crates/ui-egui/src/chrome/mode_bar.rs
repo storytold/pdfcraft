@@ -6,10 +6,11 @@ use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row;
-use craft::ui::menu::HelpEntry;
+use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::runtime::env::Env;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
@@ -46,17 +47,19 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().show(ui, |ui, _| {
+    Row::new().fill().show(ui, |ui, _| {
         if menus {
-            app.menu_bar_ui(ui);
+            // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
+            Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
         let compact_search = ui.available_width() < 140.0 + 116.0;
         // Below room for the current mode, the search icon and the three document buttons, the buttons give way
         // (their commands stay in the menus and on their shortcuts) so the search never lands on the strip.
         let document_buttons = ui.available_width() >= 200.0;
-        // The document may hide the tools (`crate::viewer_prefs`): the mode strip, the buttons and the search.
-        let shown = MODES.iter().position(|(mode, _)| *mode == app.mode);
+        // A tab shows its tools panel. With the panel closed, no tab is selected, so the
+        // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -84,9 +87,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)));
+                let out = strip
+                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
                 for event in out.response.events {
-                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+                    if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                         && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
                     {
                         app.switch_mode(ui.ctx(), *mode, true);
@@ -97,7 +101,10 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if app.palette_open {
         let ctx = ui.ctx().clone();
         let entries = palette_entries(app, &ctx);
-        CommandPalette::new(tl!("Find tools and commands"), &entries, Bind::bound(&mut app.palette_open)).show(ui);
+        let env = Env::of(ui);
+        let view = env.view();
+        let index = SearchIndex::new(&view, &entries, &Synonyms::of(&view.words::<SearchWords>()));
+        CommandPalette::new(tl!("Find tools and commands"), &entries, &index, Bind::bound(&mut app.palette_open)).show(ui);
     }
 }
 

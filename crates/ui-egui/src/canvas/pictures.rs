@@ -125,6 +125,8 @@ impl RenderReports {
 /// One document's pages as a [`PageSource`] and the source of print previews. It owns what a render job reads, so
 /// jobs outlive the pass that made them.
 pub struct DocPages<'a> {
+    id: DocId,
+    generation: u64,
     info: Option<&'a DocInfo>,
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
@@ -138,6 +140,8 @@ impl<'a> DocPages<'a> {
     pub fn new(session: &'a Session, doc: DocId) -> Self {
         let document = session.get(doc);
         Self {
+            id: doc,
+            generation: document.map_or(0, |doc| doc.edit_generation()),
             info: document.map(|d| &d.info),
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
@@ -169,9 +173,9 @@ impl<'a> DocPages<'a> {
     }
 
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
-        let generation = self.revisions.map_or((0, 0), |r| r.of(page));
+        let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(generation, request.side, region, self.rotation, print))
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -250,8 +254,8 @@ impl PageSource for DocPages<'_> {
 
     fn page_size(&self, page: usize) -> Size {
         let Some(p) = self.info.and_then(|i| i.pages.get(page)) else { return Size::ZERO };
-        let (w, h) = (f64::from(p.width), f64::from(p.height));
-        if self.rotation % 180 == 90 { Size::new(h, w) } else { Size::new(w, h) }
+        let (w, h) = turned_size(f64::from(p.width), f64::from(p.height), self.rotation);
+        Size::new(w, h)
     }
 
     fn page_label(&self, page: usize) -> String {
@@ -277,6 +281,11 @@ impl ThumbSource<PrintPage> for DocPages<'_> {
     fn render(&self, key: &PrintPage, request: &ThumbRequest) -> ThumbRender {
         self.render_page(key.page, request, Some(key.grayscale))
     }
+}
+
+/// The size of a `width` x `height` page once it is turned `rotation` degrees: a quarter turn swaps the sides.
+fn turned_size(width: f64, height: f64, rotation: u16) -> (f64, f64) {
+    if rotation % 180 == 90 { (height, width) } else { (width, height) }
 }
 
 /// The part of the unturned page that shows as `region` (fractions) once the page is turned `rotation` degrees
@@ -341,6 +350,39 @@ mod tests {
             }
         }
         panic!("the pictures never settled");
+    }
+
+    /// The view rotation reaches the Pages panel's thumbnails: a quarter turn swaps a page's sides, a half turn keeps
+    /// them, and the picture is a new revision so a stale one is not shown.
+    #[test]
+    fn rotated_thumbnails_swap_the_page_sides_on_a_quarter_turn() {
+        assert_eq!(turned_size(200.0, 300.0, 0), (200.0, 300.0));
+        assert_eq!(turned_size(200.0, 300.0, 90), (300.0, 200.0));
+        assert_eq!(turned_size(200.0, 300.0, 180), (200.0, 300.0));
+        assert_eq!(turned_size(200.0, 300.0, 270), (300.0, 200.0));
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 1).expect("a blank page");
+        let id = session.open_new("a.pdf", blank).expect("document");
+        let plain = DocPages::new(&session, id);
+        let turned = DocPages::new(&session, id).rotated(90);
+        let (before, after) = (plain.page_size(0), turned.page_size(0));
+        assert_eq!((after.width, after.height), (before.height, before.width));
+        let request = ThumbRequest::for_cell(96.0, 1.0);
+        assert_ne!(plain.revision(&0usize, &request), turned.revision(&0usize, &request));
+    }
+
+    #[test]
+    fn organize_thumbnails_change_revision_on_rotation_and_document_switch() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 2).expect("two blank pages");
+        let first = session.open_new("first.pdf", blank.clone()).expect("first document");
+        let second = session.open_new("second.pdf", blank).expect("second document");
+        let request = ThumbRequest::for_cell(96.0, 1.0);
+        let revision = |session: &Session, id| DocPages::new(session, id).revision(&0usize, &request);
+        let initial = revision(&session, first);
+        assert_ne!(initial, revision(&session, second));
+        session.apply(first, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("rotate first page");
+        assert_ne!(initial, revision(&session, first));
     }
 
     /// A page edit must queue a render for that page only and a document change one for every page: a wrong bump

@@ -119,7 +119,7 @@ fn drawn_color(c: &[Object]) -> Option<[f32; 3]> {
 
 /// The bytes a listed annotation keeps.
 pub(super) fn retained(a: &Annotation) -> usize {
-    let text = [&a.author, &a.contents, &a.modified, &a.name, &a.in_reply_to, &a.state, &a.intent];
+    let text = [&a.author, &a.contents, &a.modified, &a.modified_pdf, &a.name, &a.in_reply_to, &a.state, &a.intent];
     text.into_iter()
         .map(|t| t.as_ref().map_or(0, String::len))
         .chain([
@@ -313,6 +313,7 @@ impl<'a> Inspector<'a> {
                     open: p.get(b"Open").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false),
                 })
             });
+            let modified_pdf = self.text(d, b"M");
             let annotation = Annotation {
                 page,
                 subtype,
@@ -320,7 +321,8 @@ impl<'a> Inspector<'a> {
                 // Acrobat ends lines with CR, which the interface would draw as nothing (keep
                 // in step with `pdfcraft_annot::summaries`).
                 contents: self.text(d, b"Contents").map(|s| s.replace("\r\n", "\n").replace('\r', "\n")),
-                modified: self.text(d, b"M").map(|m| pretty_date(&m)),
+                modified: modified_pdf.as_deref().map(pretty_date),
+                modified_pdf,
                 name: self.text(d, b"NM"),
                 in_reply_to,
                 parent,
@@ -538,7 +540,7 @@ impl<'a> Inspector<'a> {
         })
     }
 
-    fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
+    pub(super) fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
         let file = self.action_file(action)?;
         let destination = self.remote_destination(action)?;
         Some(LinkTarget::RemoteGoTo { launch: false, file, destination, new_window: self.new_window(action) })
@@ -669,7 +671,7 @@ impl<'a> Inspector<'a> {
 
     /// The non-empty local file an action's `/F` names (a string or a file specification), shared
     /// by GoToR and Launch. A URL file system (`/FS /URL`) names no local file.
-    fn action_file(&self, action: &Dictionary) -> Option<String> {
+    pub(super) fn action_file(&self, action: &Dictionary) -> Option<String> {
         if self.name(action, b"FS").as_deref() == Some("URL") {
             return None;
         }

@@ -166,12 +166,18 @@ fn xmp_metadata_is_required_clause_6_6_2_1() {
 }
 
 #[test]
-fn the_declared_part_and_conformance_must_be_the_level_clause_6_6_4() {
+fn the_declared_part_must_be_the_level_and_the_conformance_a_b_or_u_clause_6_6_4() {
     let page = "<< /Type /Page /Parent 2 0 R >>";
     let matching = a2b_packet(None);
     let doc = page_document(page, Some(matching.as_str()), "", &[], "");
     assert_not_reported(&doc, Level::A2b, "6.6.4");
-    for (part, conformance) in [(3, "B"), (2, "A")] {
+    // A level A or U file meets level B too.
+    for conformance in ["A", "U"] {
+        let packet = xmp(2, conformance, None);
+        let doc = page_document(page, Some(packet.as_str()), "", &[], "");
+        assert_not_reported(&doc, Level::A2b, "6.6.4");
+    }
+    for (part, conformance) in [(3, "B"), (3, "A"), (2, "C")] {
         let packet = xmp(part, conformance, None);
         let doc = page_document(page, Some(packet.as_str()), "", &[], "");
         assert_reported(&doc, Level::A2b, "6.6.4");
@@ -296,6 +302,9 @@ fn annotations_must_print_and_not_hide_clause_6_3_2() {
     let appearance = "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\n\nendstream";
     let printing = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 4 /AP << /N 6 0 R >> >>";
     let doc = page_document(page, Some(packet.as_str()), "", &[printing, appearance], "");
+    assert_not_reported(&doc, Level::A2b, "6.3.2");
+    let by_reference = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 7 0 R /AP << /N 6 0 R >> >>";
+    let doc = page_document(page, Some(packet.as_str()), "", &[by_reference, appearance, "4"], "");
     assert_not_reported(&doc, Level::A2b, "6.3.2");
     let unprinted = "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /P 4 0 R /F 0 /AP << /N 6 0 R >> >>";
     let doc = page_document(page, Some(packet.as_str()), "", &[unprinted, appearance], "");
