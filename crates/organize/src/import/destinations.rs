@@ -16,7 +16,8 @@ enum Table {
 }
 
 /// The two destination namespaces are independent: PDF names refer to the legacy dictionary,
-/// strings to the name tree. The first copied target wins within each table.
+/// strings to the name tree. A source's first binding wins within its own table;
+/// combining sources uses the first copied target across those sources.
 #[derive(Default)]
 pub(super) struct Destinations {
     tree: BTreeMap<Vec<u8>, Object>,
@@ -55,7 +56,7 @@ impl Destinations {
             return Ok(());
         }
         let mut result = Ok(());
-        visit(src, |table, key, value| {
+        let scan = visit(src, |table, key, value| {
             let previous = self.entries(table).get(key);
             if result.is_err() || (positions.is_none() && previous.is_some()) {
                 return;
@@ -75,7 +76,10 @@ impl Destinations {
                 result = self.insert(table, key, target.copied(page), MAX_NAMED_DESTINATION_KEY_BYTES);
             }
         });
-        result
+        if scan.is_err() {
+            self.over_limit = true;
+        }
+        scan.and(result)
     }
 
     fn entries(&self, table: Table) -> &BTreeMap<Vec<u8>, Object> {
@@ -134,19 +138,62 @@ impl Destinations {
     }
 }
 
-/// Visit each catalog table in its own traversal order.
-fn visit(src: &Document, mut entry: impl FnMut(Table, &[u8], &Object)) {
-    let Some(root) = src.root() else { return };
+/// Visit source bindings in lookup order, before a caller filters out pages or
+/// malformed targets. Remember the first raw modern key even if it is not copied.
+fn visit(src: &Document, entry: impl FnMut(Table, &[u8], &Object)) -> Result<(), OrganizeError> {
+    visit_with_limits(src, entry, MAX_NAMED_DESTINATION_KEY_BYTES, MAX_INDEX_BYTES)
+}
+
+fn visit_with_limits(
+    src: &Document,
+    mut entry: impl FnMut(Table, &[u8], &Object),
+    mut key_left: usize,
+    mut seen_left: usize,
+) -> Result<(), OrganizeError> {
+    let Some(root) = src.root() else { return Ok(()) };
     let catalog = src.get(root);
-    let Some(catalog) = catalog.as_dict() else { return };
+    let Some(catalog) = catalog.as_dict() else { return Ok(()) };
     if let Some(names) = catalog.get(b"Names").map(|v| src.resolve(v))
         && let Some(tree) = names.as_dict().and_then(|d| d.get(b"Dests"))
     {
+        let mut seen_names = HashSet::new();
+        // As in the renderer, charge raw key visits including duplicates. Also
+        // bound the transient set of unique keys independently of the page index.
+        let mut exhausted = false;
         visit_name_tree(src, tree, 0, &mut HashSet::new(), &mut |key, value| {
+            let (key, valid) = match key {
+                Object::String(s) => (s.bytes.as_slice(), true),
+                // The renderer tolerates a PDF name here. Reserve this binding
+                // without copying the non-string key to the new name tree.
+                Object::Name(n) => (n.as_slice(), false),
+                _ => return,
+            };
             #[cfg(test)]
             VISITS.with(|n| n.set(n.get() + 1));
-            entry(Table::Tree, key, value);
+            if exhausted {
+                return;
+            }
+            let Some(left) = key_left.checked_sub(key.len()) else {
+                exhausted = true;
+                return;
+            };
+            key_left = left;
+            if seen_names.contains(key) {
+                return;
+            }
+            let Some(left) = seen_left.checked_sub(key.len().saturating_add(size_of::<Vec<u8>>())) else {
+                exhausted = true;
+                return;
+            };
+            seen_left = left;
+            seen_names.insert(key.to_vec());
+            if valid {
+                entry(Table::Tree, key, value);
+            }
         });
+        if exhausted {
+            return Err(OrganizeError::Invalid("the source PDF’s named destinations exceed the lookup allowance".into()));
+        }
     }
     if let Some(legacy) = catalog.get(b"Dests").map(|v| src.resolve(v))
         && let Some(legacy) = legacy.as_dict()
@@ -157,6 +204,7 @@ fn visit(src: &Document, mut entry: impl FnMut(Table, &[u8], &Object)) {
             entry(Table::Legacy, key, value);
         }
     }
+    Ok(())
 }
 
 /// A source page and a resolved destination view; none of the operands contains a source reference.
@@ -243,7 +291,7 @@ impl SplitDestinations {
     }
 
     pub(super) fn with_budget(src: &Document, index_budget: usize, scans: usize) -> Result<Self, OrganizeError> {
-        let mode = if let Some(full) = DestinationIndex::build(src, index_budget, |_| true) {
+        let mode = if let Some(full) = DestinationIndex::build(src, index_budget, |_| true)? {
             SplitMode::Whole(full)
         } else {
             SplitMode::Windowed(Windowed::new(
@@ -316,7 +364,7 @@ impl Windowed {
             if window.contains(&hi) {
                 self.scan()?;
                 if let Some(index) =
-                    DestinationIndex::build(src, self.index_budget, |page| self.page_order.get(&page).is_some_and(|i| window.contains(i)))
+                    DestinationIndex::build(src, self.index_budget, |page| self.page_order.get(&page).is_some_and(|i| window.contains(i)))?
                 {
                     let result = index.copied(pages);
                     *cache = Some((window, index));
@@ -333,7 +381,7 @@ impl Windowed {
 }
 
 impl DestinationIndex {
-    fn build(src: &Document, budget: usize, keep: impl Fn(ObjRef) -> bool) -> Option<Self> {
+    fn build(src: &Document, budget: usize, keep: impl Fn(ObjRef) -> bool) -> Result<Option<Self>, OrganizeError> {
         let mut pages: HashMap<_, Vec<_>> = HashMap::new();
         let (mut order, mut left, mut exhausted) = (0, budget, false);
         visit(src, |table, key, value| {
@@ -347,8 +395,8 @@ impl DestinationIndex {
                 pages.entry(target.page).or_default().push(Indexed { order, table, key: key.to_vec(), target });
                 order += 1;
             }
-        });
-        (!exhausted).then_some(Self(pages))
+        })?;
+        Ok((!exhausted).then_some(Self(pages)))
     }
 
     pub(super) fn copied(&self, pages: &HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError> {
@@ -384,14 +432,16 @@ mod tests {
         let cover = src.add(Dict::new());
         let index = src.add(Dict::new());
         let make = |page, name: &[u8]| [Object::String(PdfString::literal(name)), Object::Array(vec![Object::Ref(page), Object::name("Fit")])];
-        set_name_tree(&mut src, b"Dests", [make(cover, b"cover"), make(index, b"index")].concat()).unwrap();
+        // The later repeated key must not gain a different binding when the
+        // earlier page is outside the current index window.
+        set_name_tree(&mut src, b"Dests", [make(cover, b"cover"), make(index, b"cover"), make(index, b"index")].concat()).unwrap();
 
         // For this ordinary two-page catalog, one retained entry fits but two do not.
-        let one = super::DestinationIndex::build(&src, usize::MAX, |page| page == cover).unwrap();
+        let one = super::DestinationIndex::build(&src, usize::MAX, |page| page == cover).unwrap().unwrap();
         assert_eq!(one.0.len(), 1);
         let indexed = &one.0[&cover][0];
         let budget = indexed.key.len() + size_of::<Indexed>() + indexed.target.view.capacity() * size_of::<Object>();
-        assert!(super::DestinationIndex::build(&src, budget, |_| true).is_none());
+        assert!(super::DestinationIndex::build(&src, budget, |_| true).unwrap().is_none());
 
         // Test the fallback using the source's physical page-order map; no on-disk fixture or large names are needed.
         let windowed = Windowed::new([cover, index], |page| vec![page], budget, 4);
@@ -422,10 +472,10 @@ mod tests {
         let entry = |key: &[u8], page| [Object::String(PdfString::literal(key)), Object::Array(vec![Object::Ref(page), Object::name("Fit")])];
         set_name_tree(&mut src, b"Dests", [entry(b"cover", cover_alias), entry(b"index", index)].concat()).unwrap();
 
-        let one = DestinationIndex::build(&src, usize::MAX, |page| page == cover_alias).unwrap();
+        let one = DestinationIndex::build(&src, usize::MAX, |page| page == cover_alias).unwrap().unwrap();
         let retained = &one.0[&cover_alias][0];
         let budget = retained.key.len() + size_of::<Indexed>() + retained.target.view.capacity() * size_of::<Object>();
-        assert!(DestinationIndex::build(&src, budget, |_| true).is_none());
+        assert!(DestinationIndex::build(&src, budget, |_| true).unwrap().is_none());
         let windows = Windowed::new([cover, cover_alias, index], |page| if page == cover { vec![cover, cover_alias] } else { vec![page] }, budget, 2);
         let dest = ObjRef::new(19, 0);
         let copies = [(cover, dest), (cover_alias, dest)].into();
@@ -436,6 +486,31 @@ mod tests {
         }
         assert_eq!(windows.scan_budget.get(), 1, "the alias and repeat neither add slots nor trigger another scan");
         assert_eq!(windows.page_count, 2);
+    }
+
+    #[test]
+    fn source_binding_lookup_refuses_exhausted_raw_key_or_tracking_allowance() {
+        let mut src = Document::new_empty();
+        let cover = src.add(Dict::new());
+        let index = src.add(Dict::new());
+        let make = |page, name: &[u8]| [Object::String(PdfString::literal(name)), Object::Array(vec![Object::Ref(page), Object::name("Fit")])];
+        set_name_tree(&mut src, b"Dests", [make(cover, b"one"), make(index, b"one"), make(index, b"two")].concat()).unwrap();
+        let one_key = size_of::<Vec<u8>>() + b"one".len();
+        let inspect = |key_budget, tracking_budget| {
+            let mut keys = Vec::new();
+            let result = visit_with_limits(&src, |_, key, _| keys.push(key.to_vec()), key_budget, tracking_budget);
+            (result, keys)
+        };
+        // Raw visits charge even duplicate keys; the first-binding set charges
+        // distinct keys. Refuse rather than proceeding with an incomplete index.
+        for (key_budget, tracking_budget) in [(6, 2 * one_key), (9, one_key)] {
+            let (result, keys) = inspect(key_budget, tracking_budget);
+            assert!(matches!(result, Err(OrganizeError::Invalid(_))));
+            assert_eq!(keys, [b"one".to_vec()]);
+        }
+        let (result, keys) = inspect(9, 2 * one_key);
+        assert!(result.is_ok());
+        assert_eq!(keys, [b"one".to_vec(), b"two".to_vec()]);
     }
 
     #[test]

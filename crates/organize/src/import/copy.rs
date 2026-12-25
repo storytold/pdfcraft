@@ -176,9 +176,9 @@ impl<'a> Copier<'a> {
                 out.set(k.clone(), v.clone());
                 continue;
             }
-            // Annotation additional actions need the same destination mapping as primary actions
-            // before an indirect action can enter the shared copy map.
-            if is_annot && k.as_slice() == b"AA" {
+            // Only page imports remap additional actions before they enter the shared
+            // copy map. Generic imports preserve ordinary referenced objects.
+            if is_annot && k.as_slice() == b"AA" && !self.pages.is_empty() {
                 let was_copying_action = std::mem::replace(&mut self.copying_action, true);
                 let copied = self.copy_value(dst, v, None);
                 self.copying_action = was_copying_action;

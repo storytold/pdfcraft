@@ -2031,6 +2031,31 @@ fn copied_additional_local_action_maps_named_destination() {
 }
 
 #[test]
+fn generic_import_keeps_local_additional_action_references() {
+    let mut source = Document::new_empty();
+    let mut target = Dict::new();
+    target.set(b"Type".to_vec(), Object::name("Page"));
+    let target = source.add(Object::Dict(target));
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("GoTo"));
+    action.set(b"D".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
+    let action = source.add(Object::Dict(action));
+    let mut additional = Dict::new();
+    additional.set(b"U".to_vec(), Object::Ref(action));
+    let mut annot = Dict::new();
+    annot.set(b"Type".to_vec(), Object::name("Annot"));
+    annot.set(b"AA".to_vec(), Object::Dict(additional));
+    // A generic object import has no page-remapping context.
+    let mut dst = Document::new_empty();
+    let copied = import_value(&mut dst, &source, &Object::Dict(annot)).unwrap();
+    let additional = dst.resolve(copied.as_dict().unwrap().get(b"AA").unwrap());
+    let action = dst.resolve(additional.as_dict().unwrap().get(b"U").unwrap());
+    let dest = action.as_dict().expect("generic import preserves the action").get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(dst.resolve(&dest[0]).as_dict().unwrap().name(b"Type"), Some(b"Page".as_slice()));
+    assert_eq!(dest[1].as_name(), Some(b"Fit".as_slice()));
+}
+
+#[test]
 fn copied_local_views_resolve_indirect_mode_and_coordinates() {
     let mut source = doc_c();
     let ps = pages(&source).unwrap();
@@ -2154,6 +2179,56 @@ fn extract_and_split_keep_catalog_destinations_for_the_copied_pages() {
     assert!(copied_destination(&second, b"first", true).is_none());
     assert_eq!(copied_destination(&first, b"first", true).unwrap()[0], Object::Ref(pages(&first).unwrap()[0].obj));
     assert_eq!(copied_destination(&second, b"chap2", false).unwrap()[0], Object::Ref(pages(&second).unwrap()[0].obj));
+}
+
+#[test]
+fn extract_and_split_keep_the_source_binding_of_repeated_destination_keys() {
+    let src = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Kids [6 0 R 7 0 R] >>".into(),
+            "<< /Names [(chapter) [3 0 R /Fit]] >>".into(),
+            "<< /Names [(chapter) [4 0 R /Fit] (appendix) [4 0 R /Fit]] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let alone = full_roundtrip(&extract_pages(&src, &[1]).unwrap());
+    assert!(copied_destination(&alone, b"chapter", false).is_none(), "a later binding cannot replace the omitted first binding");
+    assert_eq!(copied_destination(&alone, b"appendix", false).unwrap()[0], Object::Ref(pages(&alone).unwrap()[0].obj));
+    let both = full_roundtrip(&extract_pages(&src, &[1, 0]).unwrap());
+    assert_eq!(copied_destination(&both, b"chapter", false).unwrap()[0], Object::Ref(pages(&both).unwrap()[1].obj));
+    let parts = split(&src, &SplitBy::PageCount(1)).unwrap();
+    let first = full_roundtrip(&parts[0]);
+    let second = full_roundtrip(&parts[1]);
+    assert_eq!(copied_destination(&first, b"chapter", false).unwrap()[0], Object::Ref(pages(&first).unwrap()[0].obj));
+    assert!(copied_destination(&second, b"chapter", false).is_none(), "the index must not retarget a repeated name");
+    assert_eq!(copied_destination(&second, b"appendix", false).unwrap()[0], Object::Ref(pages(&second).unwrap()[0].obj));
+}
+
+#[test]
+fn a_malformed_modern_key_does_not_bind_a_later_string_of_the_same_spelling() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /Dest (chapter) >>] >>".into(),
+            "<< /Names [/chapter [3 0 R /Fit] (chapter) [4 0 R /Fit]] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let both = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    // Modern name trees require string keys. Do not repair a malformed first
+    // key by promoting a different later binding.
+    assert!(copied_destination(&both, b"chapter", false).is_none());
+    assert!(!annots(&both, 1)[0].contains(b"Dest"));
+    let parts = split(&source, &SplitBy::PageCount(1)).unwrap();
+    let later = full_roundtrip(&parts[1]);
+    assert!(copied_destination(&later, b"chapter", false).is_none());
+    assert!(!annots(&later, 0)[0].contains(b"Dest"));
 }
 
 #[test]

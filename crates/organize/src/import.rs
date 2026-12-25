@@ -504,10 +504,16 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
     let d = node.as_dict()?;
     if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
         for pair in names.chunks(2) {
-            if let [k, v] = pair
-                && src.resolve(k).as_string().is_some_and(|s| s.bytes == key)
-            {
-                return Some(src.resolve(v).as_ref().clone());
+            if let [k, v] = pair {
+                let key_object = src.resolve(k);
+                if key_object.as_string().is_some_and(|s| s.bytes == key) {
+                    return Some(src.resolve(v).as_ref().clone());
+                }
+                // The renderer tolerates a name in a string-keyed tree; do not bind
+                // a later string to that same raw key or publish the malformed key.
+                if key_object.as_name() == Some(key) {
+                    return Some(Object::Null);
+                }
             }
         }
     }
@@ -517,10 +523,14 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
-    visit_name_tree(src, node, depth, seen, &mut |key, value| out.push((key.to_vec(), value.clone())));
+    visit_name_tree(src, node, depth, seen, &mut |key, value| {
+        if let Some(key) = key.as_string() {
+            out.push((key.bytes.clone(), value.clone()));
+        }
+    });
 }
 
-fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, visit: &mut impl FnMut(&[u8], &Object)) {
+fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, visit: &mut impl FnMut(&Object, &Object)) {
     if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
         return;
     }
@@ -532,9 +542,7 @@ fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<
         && let Some(pairs) = names.as_array()
     {
         for [key, value] in pairs.as_chunks::<2>().0 {
-            if let Some(key) = src.resolve(key).as_string() {
-                visit(&key.bytes, value);
-            }
+            visit(&src.resolve(key), value);
         }
     }
     if let Some(kids) = d.get(b"Kids").map(|k| src.resolve(k))
