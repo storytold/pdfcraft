@@ -309,7 +309,10 @@ impl Automation {
                     let was_live = live.get(&page);
                     for (i, (key, block)) in listing.keys.iter_mut().zip(&blocks).enumerate() {
                         if was_live.and_then(|v| v.get(i)).copied().unwrap_or(false) {
-                            *key = BlockKey::of(block);
+                            let fresh = BlockKey::of(block);
+                            if fresh.find_unique(&blocks) == Some(i) {
+                                *key = fresh;
+                            }
                         }
                     }
                 }
