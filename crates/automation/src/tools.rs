@@ -1182,6 +1182,24 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "name"],
             )),
+        t("layer_delete", "Delete layer", "Delete layers (optional content groups): they leave the document's layer lists, the layer panel and every configuration. content is keep (default: what the layer drew stays on the page, on no layer) or remove (the layer's drawing, its annotations and the objects on it go too; refused for a form field on the layer, or when removing text would move text that stays). A visibility rule that names the layer with others also refuses the delete. layer picks layers as layer_set does. The file's edit can be undone.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "content": { "type": "string", "enum": ["keep", "remove"], "default": "keep" }
+                }),
+                &["doc", "layer"],
+            )),
+        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "The layers to merge: a name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "into": { "type": ["string", "integer"], "description": "The layer that stays: its name, or its 1-based position." }
+                }),
+                &["doc", "layer", "into"],
+            )),
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),

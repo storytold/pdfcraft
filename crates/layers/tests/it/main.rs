@@ -1,6 +1,8 @@
 //! Layer properties: each change is read back as the property it set, lands where readers look
 //! for it, and leaves the other layers alone.
 
+mod delete_merge;
+
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};

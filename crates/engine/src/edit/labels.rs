@@ -225,6 +225,8 @@ impl Edit {
             Edit::RenameBookmark { .. } => Label::of("Rename bookmark"),
             Edit::SetLayerProperties { .. } => Label::of("Layer properties"),
             Edit::AddLayer { .. } => Label::of("New layer"),
+            Edit::DeleteLayer { .. } => Label::of("Delete layer"),
+            Edit::MergeLayers { .. } => Label::of("Merge layers"),
             Edit::DeleteBookmark { .. } => Label::of("Delete bookmark"),
             Edit::MoveBookmark { .. } => Label::of("Move bookmark"),
             Edit::SetBookmarkPage { .. } => Label::of("Set bookmark destination"),

@@ -94,3 +94,17 @@ fn a_print_state_prints_the_layer_whatever_else_the_file_recommends() {
     assert!(prints(&format!("{off} {zoom}"), OutputState::Always));
     assert!(!prints(view, OutputState::Never));
 }
+
+/// Deleting a layer takes it out of the session's layer list, and undo brings it back; a merge
+/// leaves the one layer.
+#[test]
+fn deleting_and_merging_layers_change_the_session_layer_list_and_undo() {
+    let (mut s, id) = open(two_layers("", ""));
+    s.apply(id, Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.layers.len(), 1);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.layers.len(), 2);
+    s.apply(id, Edit::MergeLayers { target: (4, 0), merged: vec![(5, 0)] }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.layers.len(), 1);
+    assert!(s.apply(id, Edit::MergeLayers { target: (4, 0), merged: vec![(4, 0)] }).is_err(), "nothing to merge is refused");
+}

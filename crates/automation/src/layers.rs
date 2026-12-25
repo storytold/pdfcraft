@@ -16,7 +16,7 @@ impl Automation {
         let doc = self.doc(a)?;
         let id = doc.id;
         let visible = a.opt_bool("visible")?.ok_or_else(|| ToolError::InvalidArgs("missing argument visible".into()))?;
-        let targets = layer_targets(a, &doc.info.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>())?;
+        let targets = layer_targets(a, "layer", &doc.info.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>())?;
         let mut changed = false;
         for i in targets {
             changed |= self.session.set_layer_visible(id, i, visible);
@@ -35,7 +35,7 @@ impl Automation {
         let doc = self.doc(a)?;
         let id = doc.id;
         let names: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
-        let ids: Vec<(u32, u16)> = layer_targets(a, &names)?.into_iter().filter_map(|i| doc.info.layers.get(i).map(|l| l.id)).collect();
+        let ids: Vec<(u32, u16)> = layer_targets(a, "layer", &names)?.into_iter().filter_map(|i| doc.info.layers.get(i).map(|l| l.id)).collect();
         let edit = layer_edit(a)?;
         let mut out = if edit == LayerEdit::default() { json!({}) } else { self.apply(a, Edit::SetLayerProperties { layers: ids.clone(), edit })? };
         let props = ids.iter().map(|l| self.session.layer_properties(id, *l).map(|p| props_json(&p))).collect::<std::result::Result<Vec<_>, _>>();
@@ -49,19 +49,47 @@ impl Automation {
         let edit = LayerEdit { name: None, ..layer_edit(a)? };
         self.apply(a, Edit::AddLayer { name, edit })
     }
+
+    /// Delete the layers `layer` names; `content` says whether what they drew stays on the page
+    /// (`keep`, the default) or goes with them (`remove`).
+    pub(crate) fn layer_delete(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let names: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
+        let layers: Vec<(u32, u16)> = layer_targets(a, "layer", &names)?.into_iter().filter_map(|i| doc.info.layers.get(i).map(|l| l.id)).collect();
+        let remove_content = match a.opt_str("content")? {
+            None | Some("keep") => false,
+            Some("remove") => true,
+            Some(other) => return Err(ToolError::InvalidArgs(format!("content must be keep or remove, not {other}"))),
+        };
+        self.apply(a, Edit::DeleteLayer { layers, remove_content })
+    }
+
+    /// Merge the layers `layer` names into the one `into` names (a single layer).
+    pub(crate) fn layer_merge(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let names: Vec<&str> = doc.info.layers.iter().map(|l| l.name.as_str()).collect();
+        let id = |i: usize| doc.info.layers.get(i).map(|l| l.id);
+        let into = layer_targets(a, "into", &names)?;
+        let [target] = into.as_slice() else {
+            return Err(ToolError::InvalidArgs("into must name a single layer; use its 1-based position when several share a name".into()));
+        };
+        let target = id(*target).ok_or_else(|| ToolError::InvalidArgs("no such layer".into()))?;
+        let merged: Vec<(u32, u16)> = layer_targets(a, "layer", &names)?.into_iter().filter_map(id).collect();
+        self.apply(a, Edit::MergeLayers { target, merged })
+    }
 }
 
-/// The positions in `names` (doc_info's layer list) that the `layer` argument picks: every layer
+/// The positions in `names` (doc_info's layer list) that the argument `key` picks: every layer
 /// with that name, or the one at that 1-based position.
-fn layer_targets(a: &Args, names: &[&str]) -> Result<Vec<usize>> {
-    let targets: Vec<usize> = match a.get("layer") {
+fn layer_targets(a: &Args, key: &str, names: &[&str]) -> Result<Vec<usize>> {
+    let targets: Vec<usize> = match a.get(key) {
         Some(Value::String(name)) => names.iter().enumerate().filter(|(_, n)| **n == name.as_str()).map(|(i, _)| i).collect(),
         Some(v) => match v.as_u64() {
             Some(n) if n >= 1 && usize::try_from(n - 1).is_ok_and(|i| i < names.len()) => vec![(n - 1) as usize],
             Some(_) => Vec::new(),
-            None => return Err(ToolError::InvalidArgs("layer must be a layer name or its 1-based position in doc_info's layers".into())),
+            None => return Err(ToolError::InvalidArgs(format!("{key} must be a layer name or its 1-based position in doc_info's layers"))),
         },
-        None => return Err(ToolError::InvalidArgs("missing argument layer".into())),
+        None => return Err(ToolError::InvalidArgs(format!("missing argument {key}"))),
     };
     if targets.is_empty() {
         return Err(ToolError::InvalidArgs(if names.is_empty() {

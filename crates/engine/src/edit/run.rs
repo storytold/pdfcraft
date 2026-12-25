@@ -197,6 +197,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::FlattenFillSign
         | Edit::SetLayerProperties { .. }
         | Edit::AddLayer { .. }
+        | Edit::DeleteLayer { .. }
+        | Edit::MergeLayers { .. }
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
         | Edit::ScalePages { .. } => {
             if p.modify() {
@@ -736,6 +738,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RenameBookmark { path, title } => pdfcraft_organize::rename_bookmark(doc, path, title)?,
         Edit::SetLayerProperties { layers, edit } => set_layer_properties(doc, layers, edit)?,
         Edit::AddLayer { name, edit } => pdfcraft_layers::add_layer(doc, name, edit).map(drop)?,
+        Edit::DeleteLayer { layers, remove_content } => delete_layers(doc, layers, *remove_content)?,
+        Edit::MergeLayers { target, merged } => merge_layers(doc, *target, merged)?,
         Edit::DeleteBookmark { path } => pdfcraft_organize::delete_bookmark(doc, path)?,
         Edit::MoveBookmark { from, to_parent, index } => {
             pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
@@ -1430,4 +1434,14 @@ fn set_layer_properties(
     edit: &pdfcraft_layers::LayerEdit,
 ) -> Result<(), pdfcraft_layers::LayerError> {
     layers.iter().try_for_each(|&(num, generation)| pdfcraft_layers::set_properties(doc, pdfcraft_cos::ObjRef::new(num, generation), edit))
+}
+
+fn delete_layers(doc: &mut pdfcraft_cos::Document, layers: &[(u32, u16)], remove_content: bool) -> Result<(), pdfcraft_layers::LayerError> {
+    let policy = if remove_content { pdfcraft_layers::ContentPolicy::RemoveContent } else { pdfcraft_layers::ContentPolicy::KeepUnlayered };
+    layers.iter().try_for_each(|&(num, generation)| pdfcraft_layers::delete_layer(doc, pdfcraft_cos::ObjRef::new(num, generation), policy).map(drop))
+}
+
+fn merge_layers(doc: &mut pdfcraft_cos::Document, target: (u32, u16), merged: &[(u32, u16)]) -> Result<(), pdfcraft_layers::LayerError> {
+    let merged: Vec<pdfcraft_cos::ObjRef> = merged.iter().map(|&(n, g)| pdfcraft_cos::ObjRef::new(n, g)).collect();
+    pdfcraft_layers::merge_layers(doc, pdfcraft_cos::ObjRef::new(target.0, target.1), &merged).map(drop)
 }

@@ -6705,7 +6705,10 @@ dependencies = [
 name = "pdfcraft-layers"
 version = "0.23.1"
 dependencies = [
+ "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-model",
+ "pdfcraft-testkit",
  "thiserror 2.0.21",
 ]
 

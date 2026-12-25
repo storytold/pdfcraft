@@ -1,8 +1,9 @@
-//! Layer properties (optional content groups, ISO 32000-2 §8.11). Layer L4.
+//! Layer properties, deleting and merging (optional content groups, ISO 32000-2 §8.11). Layer L4.
 //!
 //! Reads and changes what a layer's Properties dialog shows: its name, its default state
 //! (shown or hidden when the file opens), whether it is locked, and when it prints and exports.
-//! Also adds a new, empty layer. Viewing choices (the eye icon) are not here: they live in the
+//! Also adds a new, empty layer, deletes a layer (keeping or removing what it drew) and merges layers
+//! into one. Viewing choices (the eye icon) are not here: they live in the
 //! session and never change the file.
 //!
 //! Where each property lives:
@@ -14,12 +15,19 @@
 //!   configuration (§8.11.4.4), so both are written together.
 
 mod auto;
+mod config;
+mod delete;
+mod merge;
 mod outputs;
+mod scan;
+mod scrub;
 mod slot;
 mod write;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
+pub use delete::{ContentPolicy, DeleteOutcome, delete_layer};
+pub use merge::{MergeOutcome, merge_layers};
 pub use write::{add_layer, set_properties};
 
 /// When a layer prints or exports.
@@ -89,6 +97,16 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
+    #[error(
+        "object {0} {1} is a visibility rule that does more than stand for this layer (it names other layers, has an expression, or shows on a state other than on), so deleting the layer would change what it shows; delete or merge the rule's layers another way first"
+    )]
+    InMembership(u32, u16),
+    #[error("annotation {0} {1} is a form field widget on the layer, which can't be removed with the layer's content")]
+    HasWidget(u32, u16),
+    #[error("what object {0} {1} draws on the layer can't be taken out: {2}")]
+    ContentNotRewritable(u32, u16, &'static str),
+    #[error("name at least one layer other than the one that stays")]
+    NothingToMerge,
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }

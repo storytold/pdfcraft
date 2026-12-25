@@ -17,6 +17,7 @@ mod find_text;
 mod form_bulk;
 mod hostile_args;
 mod image_opacity;
+mod layer_delete_merge;
 mod layer_properties;
 mod link_javascript;
 mod list_selection;

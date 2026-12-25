@@ -991,6 +991,8 @@ impl Automation {
             "layer_set" => self.layer_set(&a)?,
             "layer_properties" => self.layer_properties(&a)?,
             "layer_add" => self.layer_add(&a)?,
+            "layer_delete" => self.layer_delete(&a)?,
+            "layer_merge" => self.layer_merge(&a)?,
             "view_reading_colors" => self.view_reading_colors(&a)?,
             "comments_summarize" => self.comments_summarize(&a)?,
             "comment_edit" => self.comment_edit(&a)?,
