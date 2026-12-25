@@ -169,7 +169,10 @@ same contract applies to `text_edit`, except for a whole-paragraph `bold` or `fo
 without `width`, `ranges` or `font_resource`, and for turned, Hebrew or legacy visual-order Indic
 text: those also select the single-style rewrite path, which does not restore `editor_text` row
 breaks; pass the paragraph's `editor_text` as `text` to preserve its visual rows (including for
-a no-width colour edit of turned, Hebrew or visual-order Indic text). For a single-style
+a no-width colour edit of turned, Hebrew or visual-order Indic text). Some formatting of that
+text is refused rather than rewritten: Hebrew text with `ranges` or `font_resource`, turned text
+with `ranges`, and turned visual-order Indic text with `font_resource`; passing `editor_text` as
+`text` does not avoid these refusals. For a single-style
 paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `editor_text` unless
 `align` is given (then it selects the joined text), while `text_edit` selects the joined text
 unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
