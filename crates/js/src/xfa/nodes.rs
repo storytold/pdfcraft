@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -68,10 +68,62 @@ fn value_js(h: &HNode) -> JsValue {
     s(&h.value)
 }
 
-/// `(idx, name)` of the child of `parent` named `name`, first instance.
+/// Named design areas sit under their enclosing SOM path. Page masters have their own
+/// top-level paths and must keep their fields out of the body's lookup scope.
+pub(super) fn design_area(h: &XHost, index: usize) -> bool {
+    let Some(node) = h.nodes.get(index) else { return false };
+    node.kind == XfaKind::Area
+        && !node.name.starts_with('#')
+        && node
+            .parent
+            .and_then(|p| h.nodes.get(p))
+            .is_some_and(|parent| node.som.strip_prefix(&*parent.som).is_some_and(|tail| tail.starts_with('.')))
+}
+
+/// Visit children in document order, looking through named areas for name lookup only.
+/// The object itself remains reachable by its existing path.
+pub(super) fn named_children(h: &XHost, parent: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut children = h.nodes.get(parent).map_or(&[][..], |p| &*p.children);
+    let mut resume = Vec::new();
+    std::iter::from_fn(move || {
+        loop {
+            let Some((&child, rest)) = children.split_first() else {
+                children = resume.pop()?;
+                continue;
+            };
+            children = rest;
+            let Some(node) = h.nodes.get(child).filter(|n| !n.gone) else { continue };
+            if resume.len() < MAX_DEPTH && design_area(h, child) {
+                resume.push(rest);
+                children = &node.children;
+            }
+            return Some(child);
+        }
+    })
+}
+
+pub(crate) fn named_instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
+    named_children(h, parent).filter(|&c| &*h.nodes[c].name == name).collect()
+}
+
+/// A field's sibling set spans the design areas in the enclosing scope. Its actual
+/// parent, used for instance management and the parent property, stays as filed.
+pub(crate) fn named_siblings(h: &XHost, index: usize) -> Vec<usize> {
+    let Some(node) = h.nodes.get(index) else { return Vec::new() };
+    let mut scope = node.parent;
+    for _ in 0..MAX_DEPTH {
+        let Some(p) = scope else { return vec![index] };
+        if !design_area(h, p) {
+            return named_instances(h, p, &node.name);
+        }
+        scope = h.nodes.get(p).and_then(|n| n.parent);
+    }
+    Vec::new()
+}
+
+/// The first child reachable by name from this scope.
 pub(crate) fn child_named(h: &XHost, parent: usize, name: &str) -> Option<usize> {
-    let p = h.nodes.get(parent)?;
-    p.children.iter().copied().find(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name))
+    named_children(h, parent).find(|&c| &*h.nodes[c].name == name)
 }
 
 /// Every live instance named `name` under `parent`, in order.
@@ -149,7 +201,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name) } else { named_instances(h, c, name) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -159,7 +211,9 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         while let Some(p) = at
                             && guard < MAX_DEPTH
                         {
-                            found = instances(h, p, name);
+                            if !design_area(h, p) {
+                                found = named_instances(h, p, name);
+                            }
                             if !found.is_empty() {
                                 break;
                             }
@@ -192,25 +246,25 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
 }
 
 /// The sibling instances of the first matching live descendant, in document order.
-pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
-    if depth > MAX_DEPTH {
-        return Vec::new();
-    }
-    let Some(parent) = h.nodes.get(from) else { return Vec::new() };
-    for &child in parent.children.iter() {
-        if let Some(node) = h.nodes.get(child)
-            && !node.gone
-        {
+pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str) -> Vec<usize> {
+    // Keep an explicit search inside its starting node, even when that node is an area.
+    fn first_scope(h: &XHost, at: usize, scope: usize, name: &str, depth: usize) -> Option<usize> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        for &child in h.nodes.get(at)?.children.iter() {
+            let Some(node) = h.nodes.get(child).filter(|n| !n.gone) else { continue };
             if &*node.name == name {
-                return instances(h, from, name);
+                return Some(scope);
             }
-            let found = descendant_instances(h, child, name, depth + 1);
-            if !found.is_empty() {
-                return found;
+            let next_scope = if design_area(h, child) { scope } else { child };
+            if let Some(found) = first_scope(h, child, next_scope, name, depth + 1) {
+                return Some(found);
             }
         }
+        None
     }
-    Vec::new()
+    first_scope(h, from, from, name, 0).map_or_else(Vec::new, |scope| named_instances(h, scope, name))
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows
@@ -266,10 +320,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             list_object(ctx, &live)?
         }
         "all" => {
-            let live = match parent {
-                Some(p) => instances(&host(ctx)?.borrow(), p, &name),
-                None => vec![idx],
-            };
+            let live = named_siblings(&host(ctx)?.borrow(), idx);
             list_object(ctx, &live)?
         }
         "instanceManager" => match parent {
@@ -290,8 +341,11 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "length" => JsValue::undefined(),
         other => {
             if let Some(child) = other.strip_prefix('_') {
-                let exists = child_named(&host(ctx)?.borrow(), idx, child).is_some();
-                return if exists { instance_manager(ctx, idx, child) } else { Ok(JsValue::undefined()) };
+                let parent = {
+                    let h = host(ctx)?.borrow();
+                    child_named(&h, idx, child).and_then(|i| h.nodes.get(i)?.parent)
+                };
+                return if let Some(parent) = parent { instance_manager(ctx, parent, child) } else { Ok(JsValue::undefined()) };
             }
             // `#border`: the property, whatever the children are called.
             if let Some(prop) = other.strip_prefix('#').filter(|p| props::NODE_PROPS.contains(p)) {

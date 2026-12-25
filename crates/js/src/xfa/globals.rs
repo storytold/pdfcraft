@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
-use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::nodes::{design_area, named_children, node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
     printf, printx, s, scand, text,
@@ -360,7 +360,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         while let Some(p) = at
             && guard < MAX_DEPTH
         {
-            out.push(p);
+            if !design_area(&h, p) {
+                out.push(p);
+            }
             at = h.nodes.get(p).and_then(|n| n.parent);
             guard += 1;
         }
@@ -423,14 +425,16 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
-        let kids: Vec<(usize, String, bool)> = {
+        let kids: Vec<(usize, String, Option<usize>)> = {
             let h = host(ctx)?.borrow();
-            h.nodes
-                .get(scope)
-                .map(|n| n.children.iter().filter_map(|&c| h.nodes.get(c).map(|k| (c, k.name.to_string(), k.repeatable && !k.gone))).collect())
-                .unwrap_or_default()
+            named_children(&h, scope)
+                .map(|c| {
+                    let k = &h.nodes[c];
+                    (c, k.name.to_string(), k.parent.filter(|_| k.repeatable))
+                })
+                .collect()
         };
-        for (c, name, repeatable) in kids {
+        for (c, name, manager_parent) in kids {
             if !is_identifier(&name) || defined.contains(&name) {
                 continue;
             }
@@ -439,8 +443,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             // The instance manager's name is resolved nearest first too: a nearer `_name`
             // keeps it, and a farther one doesn't replace it.
             let alias = format!("_{name}");
-            if repeatable && !defined.contains(&alias) {
-                let im = instance_manager(ctx, scope, &name)?;
+            if let Some(parent) = manager_parent
+                && !defined.contains(&alias)
+            {
+                let im = instance_manager(ctx, parent, &name)?;
                 ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
                 defined.insert(alias);
             }
