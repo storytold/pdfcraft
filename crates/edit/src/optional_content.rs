@@ -75,6 +75,11 @@ impl Visibility {
         Self::with_limits(doc, Limits::DEFAULT)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_work(doc: &Document, work: usize) -> Self {
+        Self::with_limits(doc, Limits { work, ..Limits::DEFAULT })
+    }
+
     fn with_limits(doc: &Document, limits: Limits) -> Self {
         let inactive = Self::inactive(doc, limits);
         let exhausted = inactive.is_none();

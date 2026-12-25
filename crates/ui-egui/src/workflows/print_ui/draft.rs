@@ -13,68 +13,6 @@ pub enum Which {
     Area,
 }
 
-#[cfg(test)]
-mod private_driver_tests {
-    use super::*;
-
-    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
-        let mut bytes = vec![marker; 228];
-        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
-        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
-        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
-    }
-
-    #[test]
-    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
-        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
-        let accepted = settings("Office", 0x5a);
-        draft
-            .driver_dialog_with(|job| {
-                job.driver_settings = Some(accepted.clone());
-                Ok(true)
-            })
-            .unwrap();
-        draft
-            .driver_dialog_with(|job| {
-                assert!(job.driver_settings.is_some());
-                job.driver_settings = None;
-                Ok(false)
-            })
-            .unwrap();
-        let mut sent = None;
-        let mut fake_spooler = |job: spool::Job| sent = Some(job);
-        fake_spooler(draft.job("fixture"));
-        let job = sent.unwrap();
-        assert!(job.driver_settings == Some(accepted.clone()));
-        assert_eq!(job.copies, 3);
-        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
-        assert!(!job.options.is_empty());
-        assert!(!format!("{draft:?}").contains("90, 90"));
-        assert!(
-            draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = None;
-                    Ok(true)
-                })
-                .is_err()
-        );
-        assert!(
-            draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = Some(settings("Other", 1));
-                    Ok(true)
-                })
-                .is_err()
-        );
-        assert!(draft.job("fixture").driver_settings == Some(accepted));
-        draft.printer = Some("Other".into());
-        assert!(draft.job("fixture").driver_settings.is_none());
-        draft.printer = None;
-        assert!(draft.job("fixture").driver_settings.is_none());
-        assert!(PrintDraft::default().driver_settings.is_none());
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handling {
     Size,
@@ -705,5 +643,67 @@ impl PrintDraft {
             .collect(),
             driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod private_driver_tests {
+    use super::*;
+
+    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
+        let mut bytes = vec![marker; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        let accepted = settings("Office", 0x5a);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(accepted.clone());
+                Ok(true)
+            })
+            .unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                assert!(job.driver_settings.is_some());
+                job.driver_settings = None;
+                Ok(false)
+            })
+            .unwrap();
+        let mut sent = None;
+        let mut fake_spooler = |job: spool::Job| sent = Some(job);
+        fake_spooler(draft.job("fixture"));
+        let job = sent.unwrap();
+        assert!(job.driver_settings == Some(accepted.clone()));
+        assert_eq!(job.copies, 3);
+        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+        assert!(!job.options.is_empty());
+        assert!(!format!("{draft:?}").contains("90, 90"));
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = None;
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings("Other", 1));
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(draft.job("fixture").driver_settings == Some(accepted));
+        draft.printer = Some("Other".into());
+        assert!(draft.job("fixture").driver_settings.is_none());
+        draft.printer = None;
+        assert!(draft.job("fixture").driver_settings.is_none());
+        assert!(PrintDraft::default().driver_settings.is_none());
     }
 }

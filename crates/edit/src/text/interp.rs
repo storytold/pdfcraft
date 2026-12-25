@@ -777,6 +777,7 @@ struct MarkedContent {
     edited: Vec<Option<usize>>,
     actual_text: Vec<Option<(usize, usize, usize, String)>>,
     actual_text_generation: usize,
+    active_actual_text: usize,
 }
 
 impl MarkedContent {
@@ -792,17 +793,24 @@ impl MarkedContent {
     ) -> Result<bool, EditError> {
         let Some(visibility) = visibility else { return Ok(true) };
         let draw = op.is("Do");
-        let draws_form = reads_actual_text
-            && draw
-            && op
-                .name(0)
-                .and_then(|name| xobjects.and_then(|objects| objects.get(name)))
-                .is_some_and(|object| {
-                    let mut held = None;
-                    matches!(crate::optional_content::resolve_in_place(doc, object, &mut held), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form"))
-                });
+        let (draws_form, draws_image) = if draw {
+            op.name(0).and_then(|name| xobjects.and_then(|objects| objects.get(name))).map_or((false, false), |object| {
+                let mut held = None;
+                match crate::optional_content::resolve_in_place(doc, object, &mut held) {
+                    Object::Stream(stream) => (stream.dict.name(b"Subtype") == Some(b"Form"), stream.dict.name(b"Subtype") == Some(b"Image")),
+                    _ => (false, false),
+                }
+            })
+        } else {
+            (false, false)
+        };
+        // A confirmed image contributes no glyphs. Do not spend the text reader's
+        // membership allowance on it unless an active logical replacement can
+        // supply text for it. Forms and unknown XObjects retain visibility checks.
+        let skip_image = draws_image && self.active_actual_text == 0;
         visibility.apply(doc, resources, op);
-        let visible = visibility.visible() && (!draw || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
+        let visible =
+            visibility.visible() && (!draw || (!skip_image && op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name))));
         visibility.check_budget()?;
         let nonempty = |o: &Object| matches!(o, Object::String(s) if !s.bytes.is_empty());
         // A numeric-only TJ changes position, not the glyphs covered by ActualText.
@@ -813,7 +821,7 @@ impl MarkedContent {
                 _ => false,
             };
         // A form can contain hidden text that a logical replacement would otherwise restore.
-        if draws_form || (!visible && (shows_text || draw)) {
+        if (reads_actual_text && draws_form) || (!visible && (shows_text || draw)) {
             self.actual_text_generation += 1;
         }
         Ok(visible)
@@ -839,6 +847,9 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
+        if logical.is_some() {
+            self.active_actual_text += 1;
+        }
         self.actual_text.push(logical.map(|text| (shown_count, index, self.actual_text_generation, text)));
     }
 
@@ -846,7 +857,11 @@ impl MarkedContent {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, generation, logical))) = self.actual_text.pop()
+        let logical = self.actual_text.pop().flatten();
+        if logical.is_some() {
+            self.active_actual_text -= 1;
+        }
+        if let Some((start, open, generation, logical)) = logical
             && generation == self.actual_text_generation
         {
             let tail = shown.split_off(start.min(shown.len()));
@@ -1490,4 +1505,52 @@ fn runs_on(previous: &[f64; 4], next: &[f64; 4]) -> bool {
     let height = (previous[3] - previous[1]).max(next[3] - next[1]);
     let centre = |r: &[f64; 4]| (r[1] + r[3]) / 2.0;
     (centre(previous) - centre(next)).abs() < height / 2.0 && next[0] >= previous[0] && next[0] - previous[2] < height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Original one-pixel image and ordinary text, using a tiny injected work allowance.
+    /// Image membership cannot affect text outside an ActualText replacement.
+    #[test]
+    fn unrelated_image_membership_does_not_refuse_text_read() {
+        let mut doc = Document::new_empty();
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let group = doc.add(Object::Dict(group));
+        let mut image = Dict::new();
+        image.set(b"Type".to_vec(), Object::name("XObject"));
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(1));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        image.set(b"OC".to_vec(), Object::Ref(group));
+        let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        let mut objects = Dict::new();
+        objects.set(b"Im".to_vec(), Object::Ref(image));
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(font));
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        let properties = Dict::new();
+        let read = |content: &[u8]| {
+            let mut carry = Carry::new();
+            carry.visibility = Some(Visibility::with_test_work(&doc, 0));
+            let ops = pdfcraft_content::parse(content).ops;
+            interpret(&doc, &ops, &resources, &mut HashMap::new(), &mut carry, None, Some(&properties))
+        };
+        let shown = read(b"/Im Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // An image within ActualText may contribute logical text; retain the
+        // visibility requirement rather than silently reporting that span.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /Im Do BT /F1 12 Tf 40 700 Td (Visible) Tj ET EMC").is_err());
+    }
 }
