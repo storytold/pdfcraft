@@ -320,8 +320,13 @@ impl PdfCraftApp {
             && let Some(doc) = self.session.get(id)
         {
             let key = (id, doc.edit_generation());
-            if self.space_audit_of != Some(key) && !self.space_audit_jobs.contains(&key) {
+            // An outstanding job for this key still needs `measure_space_audit` to put "Measuring…" back up: it submits nothing then.
+            if self.space_audit_of != Some(key) {
+                let shown = self.space_audit_shown();
                 self.measure_space_audit();
+                if self.space_audit_shown() != shown {
+                    ctx.request_repaint();
+                }
             }
         }
         if self.prepare_properties(ctx) {

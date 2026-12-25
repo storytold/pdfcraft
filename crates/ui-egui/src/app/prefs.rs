@@ -309,6 +309,8 @@ impl PdfCraftApp {
             let dock = std::sync::Arc::make_mut(&mut self.dock);
             dock.replace(workspace);
             crate::side_panels::fit_restored(dock, self.rail_side);
+            // Restoring an existing layout is not an open/close action that should translate its saved toolbar.
+            self.toolbar_tools_open = dock.layout().contains(&crate::side_panels::PanelId::Tools);
             self.toolbar_restored = true;
         }
         if let Some(top) = s.rail_controls_top {
