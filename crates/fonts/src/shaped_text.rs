@@ -152,10 +152,74 @@ pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f6
     if !text.chars().any(is_thai) {
         return latin(text, size);
     }
-    match thai_pieces(text) {
-        Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
-        Err(_) => latin(text, size),
+    // As `pieces_width` sums `thai_pieces`: each run in order, a Thai run cluster by cluster. Its clusters' advances
+    // come from `thai_advances`, so a run measured before isn't shaped again.
+    let mut runs: Vec<(bool, &str)> = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        if at > start && is_thai(c) != runs_thai(text, start) {
+            runs.push((runs_thai(text, start), &text[start..at]));
+            start = at;
+        }
     }
+    runs.push((runs_thai(text, start), &text[start..]));
+    let mut width = 0.0;
+    for (thai, run) in runs {
+        width += if thai {
+            let Some(advances) = thai_advances(run) else { return latin(text, size) };
+            advances.iter().map(|a| a * size + 0.0).sum::<f64>()
+        } else {
+            latin(run, size)
+        };
+    }
+    width
+}
+
+/// Whether the character at byte `at` of `text` is Thai.
+fn runs_thai(text: &str, at: usize) -> bool {
+    text[at..].chars().next().is_some_and(is_thai)
+}
+
+/// Thai runs up to this many bytes have their advances remembered; a longer one is shaped each time it is measured.
+const MAX_REMEMBERED_RUN: usize = 64;
+/// At most this many runs are remembered per thread; past it the list starts again.
+const MAX_REMEMBERED_RUNS: usize = 4096;
+
+thread_local! {
+    /// The per-em advance of each shaped cluster of the Thai runs measured on this thread, `None` for a run the Thai
+    /// face can't shape. Layout measures the same letters again and again (each letter of a word to find its widest
+    /// glyph or where a long word breaks), and shaping one costs far more than a Latin letter's width (#10396).
+    static THAI_ADVANCES: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<[f64]>>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The per-em advances of the shaped clusters of Thai run `run`, in order; `None` when the Thai face can't shape it.
+fn thai_advances(run: &str) -> Option<std::rc::Rc<[f64]>> {
+    let shape = |run: &str| -> Option<std::rc::Rc<[f64]>> {
+        #[cfg(test)]
+        SHAPED_FOR_WIDTH.with(|n| n.set(n.get() + 1));
+        shape_thai(run).ok().map(|clusters| clusters.iter().map(|c| c.advance).collect())
+    };
+    if run.len() > MAX_REMEMBERED_RUN {
+        return shape(run);
+    }
+    THAI_ADVANCES.with(|cache| {
+        if let Some(known) = cache.borrow().get(run) {
+            return known.clone();
+        }
+        let advances = shape(run);
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_REMEMBERED_RUNS {
+            cache.clear();
+        }
+        cache.insert(run.to_string(), advances.clone());
+        advances
+    })
+}
+
+// Thai runs shaped by `thai_width` on this thread, for the test that it remembers them.
+#[cfg(test)]
+thread_local! {
+    static SHAPED_FOR_WIDTH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The width of `pieces` at `size`, with `spacing` after each shaped cluster (as `Tc` moves the
@@ -648,5 +712,25 @@ mod tests {
         let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
         assert_eq!(text, "ชื่อบุญฤทธิ์");
         assert!(thai_width("น้ำ", 10.0, |_, _| 0.0) > 0.0);
+    }
+
+    /// #10396: a Thai run measured again is not shaped again, and measures the same as `thai_pieces` and `pieces_width`
+    /// give, at any size.
+    #[test]
+    fn a_thai_run_measured_again_is_not_shaped_again() {
+        let latin = |s: &str, size: f64| s.chars().count() as f64 * size * 0.5;
+        let text = "ชื่อ: บุญฤทธิ์ 12";
+        let shaped = || SHAPED_FOR_WIDTH.with(std::cell::Cell::get);
+        let first = thai_width(text, 10.0, latin);
+        let after_first = shaped();
+        for size in [10.0, 7.5, 31.0] {
+            let expected = match thai_pieces(text) {
+                Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
+                Err(_) => latin(text, size),
+            };
+            assert_eq!(thai_width(text, size, latin).to_bits(), expected.to_bits(), "at {size}");
+        }
+        assert_eq!(shaped(), after_first, "the runs were shaped once, by the first measuring");
+        assert_eq!(thai_width(text, 10.0, latin).to_bits(), first.to_bits());
     }
 }
