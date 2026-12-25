@@ -3,8 +3,8 @@ use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family,
+    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -359,7 +359,14 @@ impl FallbackBuilder {
         // weight or slant itself: one that sets only a color, size or the like draws as it always
         // did. A range that names a font draws as it always did.
         if let Some(range) = range.filter(|range| range.family.is_none() && (range.bold.is_some() || range.italic.is_some()) && !ch.is_whitespace()) {
-            let (bold, italic) = (range.bold.unwrap_or(drawn && source.bold), range.italic.unwrap_or(drawn && source.italic));
+            // Text whose matrix leans right is slanted whatever its glyphs are, so an italic the
+            // range asks for is already there.
+            let leans = leans_right(source.origin.tm, source.origin.ctm);
+            let italic = match range.italic {
+                Some(italic) => italic && !leans,
+                None => drawn && source.italic,
+            };
+            let bold = range.bold.unwrap_or(drawn && source.bold);
             let lost = if italic { Some("italic") } else { (bold && !group.face.style.contains("Bold")).then_some("bold") };
             if let Some(lost) = lost {
                 return Err(EditError::Invalid(format!(
@@ -1041,6 +1048,27 @@ fn apply_range_styles<'a>(
                 };
                 let range = selected.unwrap_or(&default_range);
                 let original = lines.get(source).unwrap_or(first);
+                // Text can be slanted by its matrix in an upright font, which no face a range picks
+                // changes: a range's italic is already there when it asks for it, and can't be
+                // taken away by a face when it doesn't (#7275).
+                let leaning;
+                let range = if range.family.is_none() && leans_right(original.origin.tm, original.origin.ctm) {
+                    match range.italic {
+                        Some(false) => {
+                            return Err(EditError::Invalid(
+                                "a range's italic can't be turned off: the text is slanted by its text matrix, not by its font; leave italic off the range or remove the slant from the text matrix"
+                                    .into(),
+                            ));
+                        }
+                        Some(true) => {
+                            leaning = RangeStyle { italic: None, ..range.clone() };
+                            &leaning
+                        }
+                        None => range,
+                    }
+                } else {
+                    range
+                };
                 let original_style =
                     page.faces.get(&original.font).map_or(FontStyle { bold: original.bold, italic: original.italic }, |face| face.style);
                 let mut line = original.clone();

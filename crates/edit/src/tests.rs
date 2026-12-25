@@ -12016,6 +12016,32 @@ fn a_range_without_bold_or_italic_still_draws_fallback_glyphs() {
     assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("italic") && m.contains("U+049B")), "{refused:?}");
 }
 
+/// #7275 review: text an upright font draws slanted by its text matrix is italic already: a range's
+/// italic keeps its face (it would be slanted twice on the Oblique one), and a range's upright is
+/// refused, since no face takes the lean from the matrix.
+#[test]
+fn a_range_italic_on_text_slanted_by_its_matrix_keeps_the_face_or_is_refused() {
+    let page = || text_page("BT /F1 12 Tf 1 0 0.268 1 72 700 Tm (Original) Tj ET");
+    let style = |bold, italic| BlockStyle { ranges: vec![weight_range(bold, italic, None)], ..Default::default() };
+    let before = page_content_bytes(&page(), 0);
+    let mut doc = page();
+    let refused = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(None, Some(false)));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("text matrix")), "{refused:?}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    let mut doc = page();
+    let refused = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(Some(true), Some(false)));
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("text matrix")), "{refused:?}");
+    for (bold, face) in [(None, "Helvetica"), (Some(true), "Helvetica-Bold")] {
+        let mut doc = page();
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style(bold, Some(true))).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(lines.iter().any(|line| line.text.starts_with("Orig") && line.base_font == face), "{face}: {lines:?}");
+        assert!(lines.iter().all(|line| !line.base_font.contains("Oblique")), "{face}: {lines:?}");
+    }
+    // A range that leaves italic alone is not affected by the matrix.
+    text::rewrite_block(&mut page(), 0, 0, Some("Original"), &style(Some(true), None)).unwrap();
+}
+
 /// #7275 review: a subset tag that spells "italic" does not make an upright face italic, so a
 /// range's bold on it keeps the upright family.
 #[test]

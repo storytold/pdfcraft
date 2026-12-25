@@ -439,7 +439,7 @@ const ITALIC_LEAN: std::ops::RangeInclusive<f64> = 5.0..=45.0;
 /// Whether the text matrix `tm` and the CTM `ctm` lean letters to the right by [`ITALIC_LEAN`]:
 /// the angle between text space's y axis and the upright of its baseline on the page, whatever
 /// way the baseline turns. Text leaning left, mirrored text and a degenerate matrix are upright.
-fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
+pub(super) fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
     // Text space's x and y axes on the page.
     let x = (tm[0] * ctm[0] + tm[1] * ctm[2], tm[0] * ctm[1] + tm[1] * ctm[3]);
     let y = (tm[2] * ctm[0] + tm[3] * ctm[2], tm[2] * ctm[1] + tm[3] * ctm[3]);
