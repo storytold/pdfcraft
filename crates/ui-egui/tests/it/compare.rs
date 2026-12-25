@@ -326,6 +326,13 @@ fn pdfa_dialog_opens_on_the_declared_level_and_verifies_pdfa4_only() {
     let id = h.state().active_ids().unwrap().1;
     h.get_by_label("Save as PDF/A").click();
     h.run_steps(2);
+    // The Enter meant here is the dialog's own, not a press of whichever body button holds the
+    // focus (Remove PDF/A identification can), so nothing holds it.
+    h.ctx.memory_mut(|m| {
+        if let Some(focused) = m.focused() {
+            m.surrender_focus(focused);
+        }
+    });
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None);
