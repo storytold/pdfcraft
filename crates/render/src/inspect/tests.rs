@@ -1864,6 +1864,26 @@ fn links_read_embedded_go_to_actions_to_attached_pdfs() {
     );
 }
 
+#[test]
+fn embedded_go_to_decodes_utf16le_target_key_like_embedded_files() {
+    let pdf = "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [<FFFE4100> 5 0 R] >> >> >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >> endobj\n\
+        4 0 obj << /Type /Annot /Subtype /Link /Rect [10 10 50 50] /A << /S /GoToE /T << /R /C /N <FFFE4100> >> >> >> endobj\n\
+        5 0 obj << /Type /Filespec /F (a.pdf) /EF << /F 6 0 R >> >> endobj\n\
+        6 0 obj << /Length 0 >> stream\nendstream endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    let info = inspect(Arc::new(pdf.as_bytes().to_vec()), None).expect("opens");
+    assert_eq!(info.attachments.len(), 1);
+    let key = match &info.links[0].target {
+        LinkTarget::EmbeddedGoTo { source: AttachmentSource::Document { key }, .. } => key.as_str(),
+        other => panic!("expected EmbeddedGoTo document target, got {other:?}"),
+    };
+    assert_eq!(key, "A");
+    assert_eq!(info.attachments[0].source, AttachmentSource::Document { key: key.to_string() });
+}
+
 /// Many GoToE links naming a file attachment annotation by `/NM` read the page's annotations
 /// once, not once per link, and a repeated `/NM` is the first annotation that has it.
 #[test]
