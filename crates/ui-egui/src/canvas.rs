@@ -824,10 +824,10 @@ type ClickedLink = (LinkTarget, Vec<LinkTarget>, Option<(usize, usize)>, f64);
 
 /// Follows the link that was clicked: its action, then each one its `/Next` entries chain after
 /// it (ISO 32000-2 §12.6.2), in order. `script` is the page and index of a link whose own action
-/// is JavaScript: the script runs as that action does, before the actions chained after it. A
-/// link to another file, or to a PDF attached to this one, comes back, to be opened once the
-/// document is no longer borrowed ([`open_link`]). A click whose press committed typing the field
-/// refused is the field's (#166): the link is not followed, and its script does not run.
+/// is JavaScript: the chained actions wait until that script has ended ([`HeldChain`]). A link to
+/// another file, or to a PDF attached to this one, comes back, to be opened once the document is
+/// no longer borrowed ([`open_link`]). A click whose press committed typing the field refused is
+/// the field's (#166): the link is not followed, and its script does not run.
 fn follow_link(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -847,11 +847,35 @@ pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: u
     follow_actions(app, ctx, index, std::iter::once(target), None)
 }
 
+/// The actions chained after a link's own JavaScript, held while that script runs: they come
+/// after the action that chains them (ISO 32000-2 §12.6.2), so none starts until the script has
+/// completed, failed or been cancelled ([`PdfCraftApp::poll_script_dialog`]). The view is found
+/// again by its key, as indices shift.
+pub(crate) struct HeldChain {
+    view_key: u64,
+    targets: Vec<LinkTarget>,
+    /// An edit that was already waiting when the click came: it goes first in the chain's step.
+    edits: Vec<Edit>,
+}
+
+/// Runs a chain held by a script that has ended: its actions, then the edits they queued, applied
+/// together as one undoable step. Nothing runs when the view is gone. A link to another file is
+/// opened.
+pub(crate) fn run_held_chain(app: &mut PdfCraftApp, ctx: &egui::Context, chain: HeldChain) {
+    let Some(index) = app.tab_with_key(chain.view_key) else { return };
+    let open = run_chain(app, ctx, index, chain.targets, chain.edits);
+    app.apply_queued_edit(ctx, index);
+    if let Some(open) = open {
+        open_link(app, ctx, open);
+    }
+}
+
 /// Runs `targets` in order. The document edits among them (a hide, a form reset) are applied
 /// together as one undoable step. `script`, the page and index of the link whose JavaScript is
-/// the first of `targets`, runs where that action does: before the chained actions, unless edits
-/// are due (one waiting, or a hide or reset chained), which are applied first so the script starts
-/// on the document they leave.
+/// the first of `targets`, is started first: the actions chained after it are held until it has
+/// ended ([`HeldChain`]), so a page turn or a reset comes after the script, not before it. When no
+/// script starts (none given, another one running, or the platform runs it at once), they run
+/// now.
 fn follow_actions(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -866,27 +890,38 @@ fn follow_actions(
         return None;
     }
     let view = app.views.get_mut(index)?;
-    let doc_id = view.id;
-    // Another edit already waiting is applied first, in the same step.
-    let mut edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
+    let (doc_id, view_key) = (view.id, view.view_key());
+    // Another edit already waiting is applied first, in the same step. It is taken before the
+    // script starts: applied while the script runs, it would change the document under it, and
+    // the script's result would be dropped as stale.
+    let edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
     let targets: Vec<LinkTarget> = targets.into_iter().collect();
-    // A script that starts while an edit is waiting to be applied would find the document changed
-    // under it, and its result would be dropped as stale. So when edits are due, they are applied
-    // first and the script starts on the document they leave.
-    let edits_due = !edits.is_empty() || targets.iter().any(|t| matches!(t, LinkTarget::Hide { .. } | LinkTarget::ResetForm { .. }));
-    let mut link_open = None;
-    // Whether this click started a script: one already running is another click's.
-    let mut script_started = false;
-    let mut late_script = None;
     if let Some((page, link)) = script {
-        if edits_due {
-            late_script = Some((page, link));
-        } else {
+        // Whether this click started a script: one already running is another click's.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
             let busy = app.script_pending.is_some();
             app.run_link_script(ctx, doc_id, page, link);
-            script_started = !busy && app.script_pending.is_some();
+            if !busy && app.script_pending.is_some() {
+                app.hold_link_chain(HeldChain { view_key, targets, edits });
+                // The view as the click left it is the one the script is checked against.
+                app.script_follows_view(doc_id);
+                return None;
+            }
+        }
+        // The web build runs the script at once, so the chain follows it.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = view_key;
+            app.run_link_script(ctx, doc_id, page, link);
         }
     }
+    run_chain(app, ctx, index, targets, edits)
+}
+
+/// Runs `targets` in order and queues the edits they made, after `edits`, as one step.
+fn run_chain(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targets: Vec<LinkTarget>, mut edits: Vec<Edit>) -> Option<LinkOpen> {
+    let mut link_open = None;
     for target in targets {
         follow_link_action(app, ctx, index, target, &mut link_open);
         if let Some(e) = app.views.get_mut(index).and_then(|v| v.session.pending_edit.take()) {
@@ -899,17 +934,6 @@ fn follow_actions(
     };
     if let Some(view) = app.views.get_mut(index) {
         view.session.pending_edit = edit;
-    }
-    if let Some((page, link)) = late_script
-        && app.apply_queued_edit(ctx, index)
-    {
-        let busy = app.script_pending.is_some();
-        app.run_link_script(ctx, doc_id, page, link);
-        script_started = !busy && app.script_pending.is_some();
-    }
-    if script_started {
-        // The chain may have moved the page: the script started with it is still the click's.
-        app.script_follows_view(doc_id);
     }
     link_open
 }

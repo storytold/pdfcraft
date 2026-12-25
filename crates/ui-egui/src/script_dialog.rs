@@ -39,6 +39,8 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
+    /// The actions a link chains after this script, held until it has ended.
+    chain: Option<crate::canvas::HeldChain>,
 }
 
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
@@ -320,13 +322,26 @@ impl PdfCraftApp {
         self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
     }
     /// The page and zoom of document `id`'s view as the running script's own click left them: a
-    /// link's chained actions turn the page or jump, and that is not the reader moving away while
-    /// the script runs, which would discard what it did.
+    /// link's click is not the reader moving away while the script runs, which would discard what
+    /// it did.
     pub(crate) fn script_follows_view(&mut self, id: DocId) {
         let Some(pending) = self.script_pending.as_mut().filter(|p| p.run.id == id) else { return };
         if let Some(view) = self.views.iter().find(|v| v.id == id) {
             pending.zoom = view.zoom();
             pending.page = view.current();
+        }
+    }
+    /// Holds the actions a link chains after the script just started: they run when it has
+    /// completed, failed or been cancelled (`poll_script_dialog`).
+    pub(crate) fn hold_link_chain(&mut self, chain: crate::canvas::HeldChain) {
+        if let Some(pending) = self.script_pending.as_mut() {
+            pending.chain = Some(chain);
+        }
+    }
+    /// Runs the chain a link's script held, now that the script has ended.
+    fn release_link_chain(&mut self, ctx: &egui::Context, chain: Option<crate::canvas::HeldChain>) {
+        if let Some(chain) = chain {
+            crate::canvas::run_held_chain(self, ctx, chain);
         }
     }
     fn start_script_with(
@@ -343,7 +358,7 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, chain: None });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -405,6 +420,7 @@ impl PdfCraftApp {
             if xfa {
                 self.notify("The document changed while the form's script ran; what it did was not kept");
             }
+            self.release_link_chain(ctx, pending.chain.take());
             return;
         }
         // An XFA click is bounded by its own limits (the engine's start, the click's and the
@@ -417,6 +433,7 @@ impl PdfCraftApp {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
             self.notify("The form script timed out; its result was discarded");
+            self.release_link_chain(ctx, pending.chain.take());
             return;
         }
         if let (Some(id), Some(asked)) = (pending.dialog, pending.asked)
@@ -463,11 +480,13 @@ impl PdfCraftApp {
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
+                    self.release_link_chain(ctx, pending.chain.take());
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.session.discard_javascript(&pending.run);
                     self.notify("The form script stopped unexpectedly");
+                    self.release_link_chain(ctx, pending.chain.take());
                     return;
                 }
                 Err(TryRecvError::Empty) => {}

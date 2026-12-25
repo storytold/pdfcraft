@@ -747,7 +747,7 @@ fn script_link_pdf(script: &str) -> Vec<u8> {
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>".into(),
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (old) /DV () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (old) /DV (dflt) /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
     ];
@@ -766,9 +766,24 @@ fn script_link_pdf(script: &str) -> Vec<u8> {
     pdf
 }
 
-/// A link's script runs on the document its chained edits leave: a chained form reset is applied
-/// first, and the script's own result is kept, not dropped as stale because the edit changed the
-/// document after the script started.
+/// Runs the pending script to its end, as the frame passes would.
+fn finish_script(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.script_pending.is_some() && std::time::Instant::now() < deadline {
+        app.poll_script_dialog(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.script_pending.is_none(), "the script finished");
+}
+
+fn log_value(app: &PdfCraftApp, id: pdfcraft_engine::DocId) -> Vec<String> {
+    app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone()
+}
+
+/// A link's chained actions come after the link's own script (ISO 32000-2 §12.6.2): a chained form
+/// reset waits until the script has ended, then resets what the script set, in one step, and the
+/// script's result is not dropped as stale (the reset leaves the field at its default, not at the
+/// script's value).
 #[test]
 fn a_link_script_keeps_its_result_when_a_chained_reset_edits_the_document() {
     let ctx = &egui::Context::default();
@@ -777,14 +792,22 @@ fn a_link_script_keeps_its_result_when_a_chained_reset_edits_the_document() {
     let (index, id) = app.active_ids().unwrap();
     let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
     follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
-    // The reset is applied as the click's own pass applies it.
-    app.apply_queued_edit(ctx, index);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.script_pending.is_some() && std::time::Instant::now() < deadline {
-        app.poll_script_dialog(ctx);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(app.script_pending.is_none(), "the script finished");
-    let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
-    assert_eq!(log, ["ran"], "the script's result is kept after the chained reset");
+    assert!(app.script_pending.is_some(), "the script started");
+    assert!(app.views[index].session.pending_edit.is_none(), "the reset is held while the script runs");
+    assert_eq!(log_value(&app, id), ["old"], "nothing has reset the field yet");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"], "the reset came after the script's own change");
+}
+
+/// A script that fails does not hold its chain back: the chained reset still runs, once.
+#[test]
+fn a_chained_reset_runs_when_the_links_script_fails() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("throw 'x';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"]);
 }
