@@ -766,6 +766,9 @@ impl PdfCraftApp {
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
+        // Undo is about to take back Edit's own text recognition: the page won't be read again
+        // by itself, and the user never asked for it, so the notice says how to get it back.
+        let undoing_auto_ocr = undo && self.session.get(id).and_then(|d| d.undo_step()).is_some_and(|s| self.auto_ocr_steps.contains(&s));
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -800,7 +803,9 @@ impl PdfCraftApp {
                     self.share_redaction_state(i);
                 }
                 let label = crate::i18n::edit_label(&label);
-                if undo {
+                if undoing_auto_ocr {
+                    self.notify_tr("Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.");
+                } else if undo {
                     self.notify_fmt("Undid {label}", &[("label", &label)]);
                 } else {
                     self.notify_fmt("Redid {label}", &[("label", &label)]);
@@ -2113,7 +2118,7 @@ impl PdfCraftApp {
             || v.session.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
             || new_text_typed(v)
-            || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
+            || v.session.line_editor.as_ref().is_some_and(|ed| ed.has_unsaved_text())
     }
 }
 

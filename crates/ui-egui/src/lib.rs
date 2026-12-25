@@ -502,6 +502,11 @@ pub struct PdfCraftApp {
     /// integrated title bar). Called once per frame, before the frame's input is read.
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Brings the window forward for files from another launch, or flashes its taskbar button,
+    /// and says whether it found the window. If unavailable, request attention instead of
+    /// `ViewportCommand::Focus`, which presses Left Alt system-wide (#10340). Called on the UI thread.
+    #[cfg(target_os = "windows")]
+    pub raise_window: Option<Box<dyn FnMut() -> bool>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -767,6 +772,13 @@ pub struct PdfCraftApp {
     /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
     /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
     pub(crate) attachment_tabs: std::collections::HashSet<DocId>,
+    /// The "Recognize text" steps Edit ran by itself, in any open document. Undoing one says how
+    /// to get the text back, since Edit won't read the page again and the user never asked for it
+    /// (#6655). Kept by the step's identity, which stays the same while older steps are dropped
+    /// and in every view of the document. Marks of steps no open document holds any more are
+    /// let go when the next automatic recognition is recorded, not before (a step id is never
+    /// reused, so a stale mark matches nothing).
+    pub(crate) auto_ocr_steps: Vec<pdfcraft_engine::HistoryStep>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.

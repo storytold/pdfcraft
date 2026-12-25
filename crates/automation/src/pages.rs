@@ -553,7 +553,7 @@ pub(crate) fn rendered_content(out: &pdfcraft_render::RenderedPage, page: usize)
 }
 
 /// What a render warning means, in the words `pdfcraft-cli render` prints for it.
-fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
+pub(crate) fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
     use pdfcraft_render::RenderWarning;
     match warning {
         RenderWarning::ContentTruncated => {
