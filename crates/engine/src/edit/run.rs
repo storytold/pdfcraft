@@ -15,6 +15,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MovePages { .. }
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
+        | Edit::InsertSvgPage { .. }
         | Edit::DuplicatePages { .. }
         | Edit::SpawnTemplate { .. }
         | Edit::SetTemplateHidden { .. }
@@ -141,6 +142,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
+        | Edit::PlaceSvg { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
@@ -683,6 +685,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::InsertBlankPage { at, width, height } => {
             pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
         }
+        Edit::InsertSvgPage { at, name, bytes } => {
+            let svg = crate::pictures::import_svg(name, bytes)?;
+            let (w, h) = svg.natural_size_pt();
+            let at = (*at).min(pdfcraft_model::pages(doc).len());
+            pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
+            pdfcraft_svg_import::place_svg(doc, at, Some([0.0, 0.0, w, h]), &svg)?;
+        }
         Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
             // A copy of a page cannot be tied back to the marks an earlier redaction of this edit
@@ -1200,6 +1209,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 }
             };
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Image(pdfcraft_edit::AddedImage::new(rect, image)))?;
+        }
+        Edit::PlaceSvg { page, rect, name, bytes } => {
+            let svg = crate::pictures::import_svg(name, bytes)?;
+            pdfcraft_svg_import::place_svg(doc, *page, *rect, &svg)?;
         }
         Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
         Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,
