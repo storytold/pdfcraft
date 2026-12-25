@@ -1420,14 +1420,26 @@ impl PdfCraftApp {
         }
     }
 
-    /// A field tool keeps queued typing on the normal commit path, with no editor reopened on refusal.
-    pub(crate) fn settle_for_field_tool(&mut self, i: Option<usize>) {
-        let Some(i) = i else { return };
-        if let Some(forms) = self.views.get_mut(i).map(|v| &mut v.session.forms) {
-            forms.focus = None;
-            forms.refused_off_screen = None;
+    /// Finish the active editor through the frame's normal edit path before placing a field.
+    pub(crate) fn settle_for_field_tool(&mut self, i: Option<usize>) -> Result<(), &'static str> {
+        let Some(i) = i else { return Ok(()) };
+        if let Some(view) = self.views.get_mut(i) {
+            let session = &mut view.session;
+            if session.forms.focus.is_some() {
+                let doc = self.session.get(view.id).ok_or("The document is no longer open")?;
+                if session.forms.scroll_commit.is_none() {
+                    // Like scrolling away, leaving the editor must preserve the pass's own edit.
+                    crate::forms_ui::commit_off_screen(session, &doc.form);
+                } else if session.pending_edit.is_none() {
+                    crate::forms_ui::commit(session, &doc.form);
+                } else {
+                    return Err("Finish the pending edits before choosing a field tool");
+                }
+            }
+            session.forms.refused_off_screen = None;
         }
         self.settle_typing_quietly(i);
+        Ok(())
     }
 
     /// Choosing a form-field tool: the typing queued on tab `i` (its scroll commit or pending edit) and on the other
@@ -3654,6 +3666,41 @@ mod revert_draft_tests {
         assert_eq!(value_of(&app, "name"), ["Scrolled"]);
         app.settle_panes(&ctx);
         assert_eq!(app.views[other].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Still typing"));
+    }
+
+    #[test]
+    fn choosing_a_field_tool_commits_an_open_editor_without_overwriting_the_pass_edit() {
+        for control in [false, true] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            app.views[0].session.forms.focus = Some(focus("Typed"));
+            app.views[0].session.pending_edit = Some(Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Oslo".into()) });
+            if control {
+                app.set_option(&ctx, "quick", "field-text").unwrap();
+            } else {
+                assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(true));
+            }
+            assert!(app.process_pending_edits(&ctx));
+            assert_eq!(value_of(&app, "name"), ["Typed"]);
+            assert_eq!(value_of(&app, "city"), ["Oslo"]);
+            assert!(app.views[0].session.forms.focus.is_none());
+            assert!(matches!(app.quick_tool, crate::QuickTool::Field(_)));
+        }
+    }
+
+    #[test]
+    fn choosing_a_field_tool_with_both_edit_slots_full_keeps_the_open_editor() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        scroll_commit_and_edit(&mut app, "First");
+        app.views[0].session.forms.focus = Some(focus("Later"));
+        assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(false));
+        assert!(app.set_option(&ctx, "quick", "field-text").is_err());
+        assert!(!matches!(app.quick_tool, crate::QuickTool::Field(_)));
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "name"), ["First"]);
+        assert_eq!(value_of(&app, "city"), ["Oslo"]);
+        assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Later"));
     }
 
     /// Choosing a form-field tool applies a queued scroll commit: the user finished that typing.

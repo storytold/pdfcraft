@@ -425,7 +425,7 @@ impl PdfCraftApp {
                     field if field.starts_with("field-") => {
                         let tool =
                             prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?;
-                        self.settle_for_field_tool(self.active);
+                        self.settle_for_field_tool(self.active)?;
                         QuickTool::Field(tool)
                     }
                     fill if fill.starts_with("fill-") => {
