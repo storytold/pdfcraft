@@ -994,6 +994,8 @@ struct PageBodyCx<'a> {
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
     sizes: &'a [(f32, f32)],
+    /// The pages' paper: white, or the reading colours' background.
+    paper: Color32,
     /// The view's key ([`DocView::view_key`]), which keys what is drawn over the pages.
     view_key: u64,
     /// What the page tool reads besides the session; its `pages` is filled from the body each run.
@@ -1574,6 +1576,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     for (page, xf, page_tabs) in &tabs {
         let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
             .highlight_fields(session.highlight_fields)
+            .paper(cx.paper)
             .signature_badges(cx.signature_badges);
         if let Some(picked) = view_picked.filter(|p| p.page == *page) {
             overlays = overlays.picked(picked.rect);
@@ -1997,6 +2000,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         current: state.current,
         render_scale: scale,
         sizes: &page_sizes[..],
+        paper,
         view_key,
         tools,
         animates: !app.animation_effects.reduced(None),
