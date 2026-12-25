@@ -2010,6 +2010,27 @@ fn copied_goto_keeps_its_follow_up_uri() {
 }
 
 #[test]
+fn copied_additional_local_action_maps_named_destination() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let mut links = annots(&source, 0);
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("GoTo"));
+    action.set(b"D".to_vec(), links[0].get(b"Dest").unwrap().clone());
+    let action_ref = source.add(Object::Dict(action));
+    let mut additional = Dict::new();
+    additional.set(b"U".to_vec(), Object::Ref(action_ref));
+    links[0].set(b"AA".to_vec(), Object::Dict(additional));
+    source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    let link = &annots(&out, 0)[0];
+    let additional = out.resolve(link.get(b"AA").unwrap());
+    let action = out.resolve(additional.as_dict().unwrap().get(b"U").unwrap());
+    let dest = action.as_dict().unwrap().get(b"D").and_then(Object::as_array).unwrap();
+    assert_eq!(dest[0].as_ref(), Some(pages(&out).unwrap()[1].obj));
+}
+
+#[test]
 fn copied_local_views_resolve_indirect_mode_and_coordinates() {
     let mut source = doc_c();
     let ps = pages(&source).unwrap();

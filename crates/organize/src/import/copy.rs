@@ -163,7 +163,9 @@ impl<'a> Copier<'a> {
         let is_annot = d.name(b"Type") == Some(b"Annot") || (d.contains(b"Subtype") && d.contains(b"Rect") && !d.contains(b"Type"));
         let is_field = d.contains(b"FT") || (d.contains(b"T") && d.contains(b"Kids"));
         // A form action lists the fields it submits, resets or hides.
-        let lists_fields = matches!(d.name(b"S"), Some(b"SubmitForm" | b"ResetForm" | b"Hide"));
+        let lists_fields = d.get(b"S").is_some_and(
+            |s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if matches!(n.as_slice(), b"SubmitForm" | b"ResetForm" | b"Hide")),
+        );
         let mut out = Dict::new();
         for (k, v) in d.iter() {
             if is_annot && SKIP_ON_ANNOT.contains(&k.as_slice()) {
@@ -172,6 +174,15 @@ impl<'a> Copier<'a> {
             // Destinations are rewritten afterwards (they may target pages copied later).
             if is_annot && (k.as_slice() == b"Dest" || k.as_slice() == b"A") {
                 out.set(k.clone(), v.clone());
+                continue;
+            }
+            // Annotation additional actions need the same destination mapping as primary actions
+            // before an indirect action can enter the shared copy map.
+            if is_annot && k.as_slice() == b"AA" {
+                let was_copying_action = std::mem::replace(&mut self.copying_action, true);
+                let copied = self.copy_value(dst, v, None);
+                self.copying_action = was_copying_action;
+                out.set(k.clone(), copied?);
                 continue;
             }
             if is_field
@@ -233,7 +244,12 @@ impl<'a> Copier<'a> {
             Object::Dict(d) => Some(d),
             _ => None,
         };
-        let Some(a) = action.filter(|a| matches!(a.name(b"S"), Some(b"ResetForm" | b"SubmitForm"))) else { return false };
+        let Some(a) = action.filter(|a| {
+            a.get(b"S")
+                .is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if matches!(n.as_slice(), b"ResetForm" | b"SubmitForm")))
+        }) else {
+            return false;
+        };
         if a.get(b"Flags").and_then(|f| self.src.resolve(f).as_int()).is_some_and(|f| f & 1 != 0) {
             return false;
         }
