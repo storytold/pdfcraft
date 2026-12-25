@@ -543,9 +543,14 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
+/// The script snapshot cannot read or change the document's save state (#8692).
+fn unavailable_dirty(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(error("Doc.dirty is not supported"))
+}
+
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 14] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -556,7 +561,6 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
-        ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
         ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
@@ -588,6 +592,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let ps = function(ctx, NativeFunction::from_fn_ptr(page_num_set));
     let xfa = host(ctx)?.borrow().doc.xfa;
     use boa_engine::property::PropertyDescriptor;
+    let dirty = function(ctx, NativeFunction::from_fn_ptr(unavailable_dirty));
+    global.define_property_or_throw(js_string!("dirty"), PropertyDescriptor::builder().get(dirty.clone()).set(dirty).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("numFields"), PropertyDescriptor::builder().get(nf).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("pageNum"), PropertyDescriptor::builder().get(pg).set(ps).configurable(true), ctx)?;
     for (name, getter) in [
