@@ -1129,6 +1129,7 @@ pub fn tools() -> Vec<ToolDef> {
                             "reason": { "type": "boolean", "description": "Default false." },
                             "location": { "type": "boolean", "description": "Default false." },
                             "distinguished_name": { "type": "boolean", "description": "Default false." },
+                            "graphic_above": { "type": "boolean", "description": "Put the supplied graphic above the details. Default false (on the left)." },
                             "labels": { "type": "boolean", "description": "Default true." },
                         },
                         "additionalProperties": false,

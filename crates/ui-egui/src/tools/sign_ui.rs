@@ -1387,5 +1387,15 @@ mod tests {
             .collect();
         assert!(drawn.iter().any(|t| t.contains("PostSignum")), "the saved signature's name: {drawn:?}");
         assert!(drawn.iter().all(|t| !t.contains("Company A")), "the picker's label stayed out: {drawn:?}");
+
+        let draft = h.state_mut().sign_draft.as_mut().unwrap();
+        draft.graphic = SignGraphic::Image(SignatureImage::new(32, 16, [200, 0, 0, 255].repeat(32 * 16)));
+        h.run_steps(3);
+        h.get_by_label("Graphic above the details").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().appearance.graphic_above);
+        h.get_by_label("Graphic on the left").click();
+        h.run_steps(2);
+        assert!(!h.state().sign_draft.as_ref().unwrap().appearance.graphic_above);
     }
 }

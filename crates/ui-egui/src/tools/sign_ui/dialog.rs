@@ -424,15 +424,16 @@ pub(super) fn detail_lines(a: &Appearance, labels: &AppearanceLabels, name: &str
     lines
 }
 
-/// The signature as it will look: the graphic (or the name in the signature face) on white paper, left of
+/// The signature as it will look: the graphic (or the name in the signature face) on white paper, beside or above
 /// the details `lines`, from [`detail_lines`] with the labels signing will stamp.
 fn preview(ui: &mut egui::Ui, name: &str, a: &Appearance, lines: &[String], graphic: Option<SavedSignature>) {
+    let stacked = a.graphic_above && graphic.is_some();
     let shown = graphic.or_else(|| a.name.then(|| SavedSignature::Typed(name.to_string())));
     if shown.is_none() && lines.is_empty() {
         return;
     }
     let ctx = ui.ctx().clone();
-    Row::new().show(ui, |ui, _| {
+    let draw_preview = |ui: &mut egui::Ui| {
         if let Some(saved) = &shown {
             Picture::painter(tl!("Signature preview"), ThumbAspect::new(2, 1), |pcx, rect| {
                 // The page's paper, not a theme colour: the signature shows as it will print.
@@ -451,7 +452,12 @@ fn preview(ui: &mut egui::Ui, name: &str, a: &Appearance, lines: &[String], grap
                 }
             });
         }
-    });
+    };
+    if stacked {
+        Stack::new().show(ui, |ui, _| draw_preview(ui));
+    } else {
+        Row::new().show(ui, |ui, _| draw_preview(ui));
+    }
 }
 
 /// Sign as: appearance, graphic, permissions, reason, location and the ID's password.
@@ -474,6 +480,12 @@ fn sign_as(
     let in_os_key_store = entry.path.starts_with("keychain:") || entry.path.starts_with("windows:");
     if d.rect.is_some() || d.field.is_some() {
         let graphic = graphic_of(saved, &d.graphic);
+        if graphic.is_some() {
+            RadioGroup::new(tl!("Graphic placement"), Bind::bound(&mut d.appearance.graphic_above)).show(ui, |ui, _| {
+                Radio::new(false).label(tl!("Graphic on the left")).show(ui);
+                Radio::new(true).label(tl!("Graphic above the details")).show(ui);
+            });
+        }
         let (labels, in_english) = appearance_labels(crate::i18n::current());
         let lines = detail_lines(&d.appearance, &labels, sign_name, &d.reason, &d.location, date);
         preview(ui, sign_name, &d.appearance, &lines, graphic);
