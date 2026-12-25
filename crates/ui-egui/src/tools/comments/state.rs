@@ -64,6 +64,9 @@ pub struct Composer {
 pub(crate) struct PostedComposer {
     pub composer: Composer,
     pub replace: Option<Vec<[f64; 8]>>,
+    /// The composer's page object when it was posted, so a page edit between the post and its
+    /// restore can't leave the draft on another page.
+    pub page_object: Option<pdfcraft_cos::ObjRef>,
 }
 
 /// A released drawing gesture waiting for the page raster to show its annotation.

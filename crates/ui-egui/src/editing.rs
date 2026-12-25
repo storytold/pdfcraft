@@ -978,6 +978,7 @@ impl PdfCraftApp {
             system_clip_at_copy,
             clipboard_marker,
             superseded_by_clip: None,
+            superseded_by_objects: false,
         });
         if cut {
             self.apply_edit(ctx, Edit::DeletePages { pages: pages.clone() });
@@ -1303,8 +1304,16 @@ impl PdfCraftApp {
             && view.session.comments.composer.is_none()
             && !matches!(posted.composer.kind, crate::comments::ComposerKind::Edit(_))
         {
-            view.session.comments.composer = Some(posted.composer);
-            view.session.comments.replace = posted.replace;
+            // A page edit by the other pane can have moved the page: follow it by identity, and
+            // drop the draft when the page is gone.
+            let page = match posted.page_object {
+                Some(object) => doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object)),
+                None => Some(posted.composer.page),
+            };
+            if let Some(page) = page {
+                view.session.comments.composer = Some(crate::comments::Composer { page, ..posted.composer });
+                view.session.comments.replace = posted.replace;
+            }
         }
         view.session.pending_text_open = None;
         view.session.pending_edit = None;
@@ -2457,6 +2466,29 @@ mod revert_draft_tests {
         app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
         assert!(app.process_pending_edits(&ctx));
         assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
+    }
+
+    /// A Note composer posted on page 2 comes back on that page once a page before it is deleted, and
+    /// is dropped when its own page is the one deleted.
+    #[test]
+    fn a_stale_split_edit_restores_a_posted_composer_on_its_own_page() {
+        let ctx = egui::Context::default();
+        for (deleted, expected) in [(0, Some(0)), (1, None)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            let page_object = app.session.get(id).unwrap().page_objects().and_then(|objects| objects.get(1).copied());
+            assert!(page_object.is_some());
+            let composer =
+                crate::comments::Composer { page: 1, at: [10.0, 10.0], kind: crate::comments::ComposerKind::Note, text: "kept".into(), focus: true };
+            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, Edit::DeletePages { pages: vec![deleted] }).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let restored = app.views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+            assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
+        }
     }
 
     #[test]

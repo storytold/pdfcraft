@@ -147,6 +147,9 @@ pub struct PageClip {
     pub(crate) clipboard_marker: String,
     /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
     pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+    /// An object copy in Edit a PDF was made since these pages were copied, so Create ▸ Clipboard
+    /// no longer takes them; Organize's own Paste still does.
+    pub(crate) superseded_by_objects: bool,
 }
 
 impl std::fmt::Debug for PageClip {
@@ -160,6 +163,7 @@ impl std::fmt::Debug for PageClip {
             .field("system_clip_at_copy", &self.system_clip_at_copy)
             .field("clipboard_marker", &self.clipboard_marker)
             .field("superseded_by_clip", &self.superseded_by_clip)
+            .field("superseded_by_objects", &self.superseded_by_objects)
             .finish()
     }
 }

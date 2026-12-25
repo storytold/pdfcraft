@@ -91,6 +91,17 @@ impl ObjectSelection {
         self.selected.push(object);
     }
 
+    /// Select the objects of `page` that `keep` takes as the current selection, for a test of what
+    /// Copy and Cut do with it.
+    #[cfg(test)]
+    pub(crate) fn select_for_test(&mut self, doc: &Document, page: usize, keep: impl Fn(&EditableObject) -> bool) {
+        let Ok(objects) = self.inventory(doc, page) else { return };
+        self.clear();
+        self.page = Some(page);
+        self.selected = objects.into_iter().filter(|o| keep(o)).collect();
+        self.generation = Some(doc.object_inventory_generation());
+    }
+
     /// The page and references of the objects selected together, if any: what Copy and Cut take.
     pub(crate) fn selection(&self) -> Option<(usize, Vec<ObjectTarget>)> {
         self.page.filter(|_| !self.selected.is_empty()).map(|page| (page, self.selected.iter().map(|o| o.target).collect()))

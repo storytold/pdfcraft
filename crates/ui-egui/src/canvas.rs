@@ -2204,7 +2204,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let composer_before = view.session.comments.composer.clone();
     let replace_before = view.session.comments.replace.clone();
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
-        view.session.applied_composer = composer_before.map(|composer| crate::comments::PostedComposer { composer, replace: replace_before });
+        view.session.applied_composer = composer_before.map(|composer| {
+            let page_object = doc.page_objects().and_then(|objects| objects.get(composer.page).copied());
+            crate::comments::PostedComposer { composer, replace: replace_before, page_object }
+        });
         view.session.pending_edit = Some(match view.session.pending_edit.take() {
             Some(first) => Edit::Batch { label: "Edit comment".into(), edits: vec![first, e] },
             None => e,

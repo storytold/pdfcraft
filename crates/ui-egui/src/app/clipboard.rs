@@ -201,6 +201,15 @@ fn html_object_picture(width: u32, height: u32, rgba: &[u8], marker: &str) -> St
 /// A fresh nonempty hidden marker for one object copy: the fixed zero-width base keeps browser
 /// paste events arriving, and the per-copy suffix tells this app instance's copy apart from
 /// another tab's.
+/// Why a copy or cut of vector graphics is refused on a clipboard that can't carry their marker.
+fn graphics_refusal(cut: bool) -> String {
+    if cut {
+        tl!("This artwork includes vector graphics that can't be cut and pasted on this clipboard").to_string()
+    } else {
+        tl!("This artwork includes vector graphics that can't be copied and pasted on this clipboard").to_string()
+    }
+}
+
 fn unique_object_clip_marker() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -613,19 +622,16 @@ impl PdfCraftApp {
         // internal Paste refuses. Check before writing so a refused operation leaves the clipboard
         // untouched, including an event-backed clipboard that cannot be read back or restored.
         if !text.is_empty() && has_graphics && !(self.object_clip_markers && self.clipboard.readable_any_time()) {
-            let message = if cut {
-                tl!("This artwork includes vector graphics that can't be cut and pasted on this clipboard")
-            } else {
-                tl!("This artwork includes vector graphics that can't be copied and pasted on this clipboard")
-            };
-            self.notify_error(message.to_string());
+            let message = graphics_refusal(cut);
+            self.notify_error(message);
             return false;
         }
         let picture =
             clip.objects().iter().find(|o| o.target.kind == pdfcraft_engine::ObjectKind::Image && o.content_type == "image").map(|o| o.target.index);
-        // A rich picture write can reach the system clipboard before its fallback writes fail, so a
-        // picture copy needs the same rollback snapshot as a Cut or a graphic transfer.
-        let snapshot = cut || has_graphics || (text.is_empty() && picture.is_some());
+        // A rich picture write can reach the system clipboard before its fallback writes fail, and a
+        // hidden-marker write replaces the clipboard before it can be verified, so a picture or
+        // marker-only copy needs the same rollback snapshot as a Cut or a graphic transfer.
+        let snapshot = cut || has_graphics || text.is_empty();
         if snapshot && self.pending_cut_restore.is_some() {
             self.notify_error(
                 tl!("The clipboard couldn't be restored after the previous operation; try again once the clipboard can be read").to_string(),
@@ -672,7 +678,23 @@ impl PdfCraftApp {
                 let marker = unique_object_clip_marker();
                 let html = html_object_text(&text, &marker);
                 let flavors = [Flavor::text(text.as_str()), Flavor::new(HTML, html.into_bytes())];
-                if matches!(self.clipboard.write(&flavors), Ok(Written::Written)) {
+                let written = self.clipboard.write(&flavors);
+                // Graphics need the marker to survive: never fall back to plain text, which would
+                // displace the previous clipboard only to be refused below.
+                if has_graphics && !matches!(written, Ok(Written::Written)) {
+                    let message = graphics_refusal(cut);
+                    if written.is_err() {
+                        // Nothing was written: the clipboard is as it was.
+                        self.notify_error(message);
+                    } else {
+                        // Queued or fenced: the clipboard may change, so restore the old item
+                        // once its ownership can be observed.
+                        let attempted = ObjectClipMark::Text { text: normalized, marker: Some(marker) };
+                        self.refuse_unverified_transfer(&message, attempted, previous_system, previous_html, previous_mark, previous_bundle);
+                    }
+                    return false;
+                }
+                if matches!(written, Ok(Written::Written)) {
                     let preserved = self
                         .clipboard
                         .read(&[HTML])
@@ -772,17 +794,17 @@ impl PdfCraftApp {
         // hidden marker would break the external text contract. Restore the previous clipboard
         // and refuse the Cut before deleting anything.
         if has_graphics && matches!(&mark, ObjectClipMark::Text { marker: None, .. }) {
-            let message = if cut {
-                tl!("This artwork includes vector graphics that can't be cut and pasted on this clipboard")
-            } else {
-                tl!("This artwork includes vector graphics that can't be copied and pasted on this clipboard")
-            };
-            self.refuse_unverified_transfer(message, mark, previous_system, previous_html, previous_mark, previous_bundle);
+            let message = graphics_refusal(cut);
+            self.refuse_unverified_transfer(&message, mark, previous_system, previous_html, previous_mark, previous_bundle);
             return false;
         }
         self.object_clip_mark = mark;
         self.pending_cut_restore = None;
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
+        // Pages copied earlier in Organize are older than this copy now.
+        if let Some(pages) = self.page_clipboard.as_mut() {
+            pages.superseded_by_objects = true;
+        }
         if cut {
             let cut_mark = self.object_clip_mark.clone();
             let deleted = pdfcraft_engine::Edit::delete_objects(page, targets).is_some_and(|delete| self.apply_edit(ctx, delete));
@@ -1555,5 +1577,160 @@ mod review_tests {
         assert!(app.copy_from_canvas(ctx, 0));
         assert!(!app.text_copies.contains(&id), "the older text copy was dropped");
         assert_eq!(writes.lock().unwrap().len(), 1, "the field names reached the clipboard");
+    }
+
+    /// One page with an inline vector icon, a caption and a form XObject.
+    fn icon_and_caption() -> Vec<u8> {
+        let stream = |body: &str| format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Figure 6 0 R >> >> >>".to_string(),
+            stream("q 1 0 0 1 40 340 cm .2 .2 .2 rg 0 0 20 20 re f 30 0 20 20 re f Q BT /F1 12 Tf 40 100 Td (Keep here) Tj ET q 1 0 0 1 200 300 cm /Figure Do Q"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 60 30] /Length 27 >>\nstream\n1 0.2 0.1 rg 0 0 60 30 re f\nendstream".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        out
+    }
+
+    /// A memory clipboard that can lag behind a write or refuse a flavour, recording every write.
+    #[derive(Clone, Default)]
+    struct Probe(Arc<Mutex<ProbeState>>);
+
+    #[derive(Default)]
+    struct ProbeState {
+        held: Vec<Flavor>,
+        writes: Vec<Vec<Flavor>>,
+        /// The flavours the next read answers instead of the held ones (a read right after a
+        /// write that doesn't show it yet).
+        stale: Option<Vec<Flavor>>,
+        lag: bool,
+        refuse_html: bool,
+    }
+
+    impl Probe {
+        fn state(&self) -> std::sync::MutexGuard<'_, ProbeState> {
+            self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        fn text(&self) -> Option<String> {
+            self.state().held.iter().find(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned())
+        }
+    }
+
+    impl craft::platform::clipboard::ClipboardBackend for Probe {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, craft::platform::clipboard::ClipboardError> {
+            let mut state = self.state();
+            state.writes.push(flavors.to_vec());
+            if state.refuse_html && flavors.iter().any(|f| f.mime == HTML) {
+                return Err(craft::platform::clipboard::ClipboardError::NoFormat);
+            }
+            if state.lag {
+                state.stale = Some(state.held.clone());
+            }
+            state.held = flavors.to_vec();
+            Ok(0)
+        }
+
+        fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, craft::platform::clipboard::ClipboardError> {
+            let mut state = self.state();
+            let flavors = state.stale.take().unwrap_or_else(|| state.held.clone());
+            Ok(flavors.into_iter().find(|f| mimes.contains(&f.mime.as_ref())))
+        }
+
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, craft::platform::clipboard::ClipboardError> {
+            Ok(None)
+        }
+
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, craft::platform::clipboard::ClipboardError> {
+            Ok(None)
+        }
+
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.state().held.iter().any(|f| mimes.contains(&f.mime.as_ref()))
+        }
+    }
+
+    /// An app on the icon page whose clipboard holds `prior` text and is the returned probe.
+    fn app_on_icon(prior: &str) -> (PdfCraftApp, Probe) {
+        let ctx = egui::Context::default();
+        let probe = Probe::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(probe.clone());
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "icon.pdf", None, icon_and_caption()).unwrap();
+        let _ = app.clipboard.write_text(prior).unwrap();
+        probe.state().writes.clear();
+        (app, probe)
+    }
+
+    /// Select the page's form XObject alone, or its icon with the caption.
+    fn select_icon(app: &mut PdfCraftApp, with_caption: bool) {
+        let id = app.views[0].id;
+        let doc = app.session.get(id).unwrap();
+        app.views[0].session.objects.select_for_test(doc, 0, |o| {
+            if with_caption { o.target.kind == pdfcraft_engine::ObjectKind::Graphic || o.text.is_some() } else { o.content_type == "form" }
+        });
+        assert!(app.views[0].session.objects.count() > 0);
+    }
+
+    /// A copy of only a form XObject leaves a hidden marker on the clipboard, which Create ▸ Clipboard
+    /// doesn't read as content: the pages copied earlier are older than the copy and aren't taken.
+    #[test]
+    fn create_from_clipboard_ignores_pages_older_than_an_object_copy() {
+        let ctx = egui::Context::default();
+        let (mut app, _probe) = app_on_icon("prior");
+        app.views[0].select_pages(&[0]);
+        assert!(app.execute(&ctx, "page.copy"));
+        assert!(app.page_clipboard.is_some());
+        select_icon(&mut app, false);
+        assert!(app.copy_objects(&ctx, 0, false), "{:?}", app.posted_notices);
+        app.posted_notices.clear();
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 1, "no document was made from the older pages");
+        assert!(
+            app.posted_notices.contains(&craft::ui::notices::PostedNotice::new("The clipboard has no image or text")),
+            "{:?}",
+            app.posted_notices
+        );
+        assert!(app.page_clipboard.is_some(), "Organize's Paste keeps its pages");
+    }
+
+    /// A copy of only a form XObject whose marker can't be read back is refused; the clipboard the user had
+    /// comes back, though the marker write replaced it first.
+    #[test]
+    fn a_refused_marker_only_copy_restores_the_previous_clipboard() {
+        let ctx = egui::Context::default();
+        let (mut app, probe) = app_on_icon("prior");
+        select_icon(&mut app, false);
+        probe.state().lag = true;
+        assert!(!app.copy_objects(&ctx, 0, false));
+        assert_eq!(probe.text().as_deref(), Some("prior"));
+    }
+
+    /// An icon copied with its caption needs the marker the rich write carries. When that write is
+    /// refused, no plain-text write displaces the clipboard first.
+    #[test]
+    fn a_refused_rich_write_of_text_with_graphics_writes_nothing_plain() {
+        let ctx = egui::Context::default();
+        let (mut app, probe) = app_on_icon("prior");
+        select_icon(&mut app, true);
+        probe.state().refuse_html = true;
+        assert!(!app.copy_objects(&ctx, 0, false));
+        assert_eq!(probe.text().as_deref(), Some("prior"));
+        let writes = probe.state().writes.clone();
+        assert!(writes.iter().all(|w| w.iter().any(|f| f.mime == HTML)), "a plain write displaced the clipboard: {writes:?}");
     }
 }
