@@ -1232,6 +1232,37 @@ fn flattening_says_which_widgets_the_pages_show() {
     assert_eq!(flat.drawn, 4, "the count takes the comment and the field of no width too");
 }
 
+/// An appearance made in small units has a scale of many decimals. Written with three, it came
+/// out another size, or, below 0.0005, as nothing at all, with the field gone from the form.
+#[test]
+fn flattening_draws_an_appearance_made_in_small_units_at_its_size() {
+    let page = stream("", " ");
+    // The appearance's box, how far the page is turned, and the scale onto the 20 by 40 rectangle.
+    for (bbox, rotate, want) in [
+        ("0 0 100000 100000", 0, [0.0002, 0.0, 0.0, 0.0004, 10.0, 30.0]),
+        ("0 0 1600 1600", 0, [0.0125, 0.0, 0.0, 0.025, 10.0, 30.0]),
+        ("0 0 100000 100000", 90, [0.0, 0.0002, -0.0004, 0.0, 50.0, 70.0]),
+    ] {
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Rotate {rotate} /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>"),
+            &page,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (a) /Rect [10 30 30 70] /F 20 /AP << /N 6 0 R >> >>",
+            &format!("<< /Type /XObject /Subtype /Form /BBox [{bbox}] /Length 0 >>\nstream\n\nendstream"),
+        ]);
+        let flat = flatten_drawn(&mut doc, &[0], false, true).unwrap();
+        assert_eq!(flat.widgets, [(pdfcraft_cos::ObjRef::new(5, 0), false)].into(), "{bbox}: it shows");
+        let drawn = streams(&reopen(&doc), 0).pop().unwrap();
+        let parsed = pdfcraft_content::parse(drawn.as_bytes());
+        let cm = parsed.ops.iter().find(|op| op.is("cm")).unwrap();
+        assert!(!drawn[cm.span.clone()].contains(['e', 'E']), "PDF numbers have no exponents: {drawn}");
+        for (got, want) in cm.nums::<6>().unwrap().into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-9, "{bbox}, /Rotate {rotate}: {drawn}");
+        }
+    }
+}
+
 /// A form whose `/AcroForm` is null, its fields known only from the widgets on the page (viewers
 /// fill them all the same). Flattening draws the shown widget and leaves the one that is not
 /// shown (`/F 32`, NoView): that one stays a field of the form, listed in `/Fields`, and its tree

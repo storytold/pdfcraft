@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use crate::{EditError, check, n, page_list, place_tagged};
+use crate::{EditError, check, matrix_number, page_list, place_tagged};
 
 const HIDDEN: i64 = 2;
 const NO_ROTATE: i64 = 16;
@@ -538,7 +538,9 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<Flatt
                         added_properties.set(name.into_bytes(), membership.clone());
                     }
                     let name = xobject_name(&existing_xo, &xobjects, &mut name_n);
-                    content.push_str(&format!("q {} {} {} {} {} {} cm /{name} Do Q\n", n(m[0]), n(m[1]), n(m[2]), n(m[3]), n(m[4]), n(m[5])));
+                    // In full: an appearance made in small units has a scale that a few decimals
+                    // would change, or make 0, which draws nothing.
+                    content.push_str(&format!("q {} cm /{name} Do Q\n", m.map(matrix_number).join(" ")));
                     if d.contains(b"OC") {
                         content.push_str("EMC\n");
                     }
