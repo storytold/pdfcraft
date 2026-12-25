@@ -16,8 +16,8 @@ use crate::scrub::{Carry, Names, Refusal, Scrubbed, scrub};
 /// Most decoded content bytes read in one delete.
 const MAX_DECODED: usize = 256 << 20;
 
-/// Most saved graphics states kept, in all, between the streams of a page (each stream's copy
-/// counts).
+/// Most saved graphics states kept, in all, between the streams of the whole document (each
+/// stream's copy counts).
 const MAX_RETAINED: usize = 4 << 20;
 
 /// What becomes of what the layer drew.
@@ -135,7 +135,7 @@ fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usi
                         return Err(LayerError::ContentNotRewritable(
                             stream.num,
                             stream.generation,
-                            "the graphics states its page's streams leave for each other are too many to keep",
+                            "the graphics states its streams leave for each other are too many to keep",
                         ));
                     }
                     after.insert(*stream, (before, carry.clone()));
