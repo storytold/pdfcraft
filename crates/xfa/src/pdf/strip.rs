@@ -97,7 +97,8 @@ impl Stripped {
 /// What a document's XFA entry says, from its dictionaries alone (no packet decoded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct XfaShape {
-    /// `/NeedsRendering true`: the form expects to be laid out from the template.
+    /// `/NeedsRendering true`: the form expects to be laid out from the template. Its configuration
+    /// may ask for that too, which [`Self::opened_as`] adds.
     pub needs_rendering: bool,
     /// The AcroForm has fields of its own.
     pub has_fields: bool,
@@ -108,6 +109,14 @@ pub struct XfaShape {
 }
 
 impl XfaShape {
+    /// The shape of a form that opened as a dynamic one or not. A form with fields can ask to be
+    /// laid out in its configuration packet, which takes decoding to read, so [`xfa_shape`] doesn't
+    /// tell; opening does.
+    pub fn opened_as(mut self, dynamic: bool) -> Self {
+        self.needs_rendering |= dynamic && self.has_fields;
+        self
+    }
+
     /// Whether taking the XFA out leaves the pages every viewer shows: those PdfCraft laid out, or
     /// a static form's own. A dynamic form that was never laid out has only placeholder pages:
     /// stripping it would leave nothing. The mark alone says that a form was laid out, as it does

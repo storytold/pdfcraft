@@ -281,11 +281,12 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
 }
 
 /// Whether check box `f` holds what the data value `text` says: it is the box's on or off item, or
-/// one of the usual words for off. Any other text reads as off ([`is_on`]), and only the data has it.
+/// one of the usual words for off. Any other text reads as off ([`is_on`], which takes the on item
+/// as written, spaces included), and only the data has it.
 pub fn is_check_item(doc: &Document, f: &FieldDatum, text: &str) -> bool {
     let (on, off) = items_of(doc, f);
     let t = text.trim();
-    t == on.trim() || t == off.trim() || means_off(t)
+    t == on || t == off.trim() || means_off(t)
 }
 
 /// The words for "not checked" that data may hold in place of a check box's off item.

@@ -308,10 +308,11 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::check(&e.cos, options))
     }
 
-    /// The XFA entry as `Edit::XfaToStatic` reads it, from the dictionaries the editor holds (no
-    /// packet decoded); `None` without XFA, or when the document can't be read for editing.
+    /// The XFA entry as `Edit::XfaToStatic` reads it, from the dictionaries the editor holds and
+    /// how the form opened (no packet decoded); `None` without XFA, or when the document can't be
+    /// read for editing.
     pub fn xfa_shape(&self) -> Option<pdfcraft_xfa::XfaShape> {
-        self.editor.as_ref().and_then(|e| pdfcraft_xfa::xfa_shape(&e.cos))
+        self.editor.as_ref().and_then(|e| pdfcraft_xfa::xfa_shape(&e.cos)).map(|s| s.opened_as(self.info.xfa == Some(pdfcraft_render::Xfa::Dynamic)))
     }
 
     /// A script of this XFA form ran past its time limit and was abandoned, so the form's

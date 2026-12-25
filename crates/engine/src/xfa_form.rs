@@ -34,8 +34,13 @@ pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String
 
 /// The form's fields as the XFA data layer wants them.
 fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
+    field_data(pdfcraft_forms::fields(doc))
+}
+
+/// `fields` as the XFA data layer wants them.
+fn field_data(fields: Vec<pdfcraft_forms::Field>) -> Vec<pdfcraft_xfa::FieldDatum> {
     use pdfcraft_forms::FieldKind as K;
-    pdfcraft_forms::fields(doc)
+    fields
         .into_iter()
         .map(|f| {
             let data = match f.kind {
@@ -130,7 +135,7 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 }
 
 /// What a form's XFA data holds that taking the XFA out loses. It compares the data with the
-/// fields, so it is found before either goes: flattening takes the fields away first.
+/// fields, so it takes the form as it was before either went.
 pub(crate) struct XfaDataLosses {
     /// Values no field holds ([`pdfcraft_xfa::unheld_values`]); `None` when that can't be told.
     unheld: Option<usize>,
@@ -140,8 +145,33 @@ pub(crate) struct XfaDataLosses {
 
 impl XfaDataLosses {
     pub(crate) fn of(doc: &pdfcraft_cos::Document) -> Self {
-        let data = xfa_field_data(doc);
-        Self { unheld: pdfcraft_xfa::unheld_values(doc, &data), differ: differing_fields(doc, &data) }
+        Self::with(doc, &xfa_field_data(doc))
+    }
+
+    /// The losses when the fields of `before` were flattened, which left `after` and drew the
+    /// widgets `drawn`: a field that went without being drawn (it was on no page or of no size, or
+    /// its appearance drew nothing) holds its value no more.
+    pub(crate) fn of_flattened(
+        before: &pdfcraft_cos::Document,
+        after: &pdfcraft_cos::Document,
+        drawn: &std::collections::HashSet<pdfcraft_cos::ObjRef>,
+    ) -> Self {
+        let stay: std::collections::HashSet<pdfcraft_cos::ObjRef> = pdfcraft_forms::fields(after).into_iter().map(|f| f.obj).collect();
+        let shown = |f: &pdfcraft_forms::Field| {
+            f.widgets.iter().any(|w| match f.value.first() {
+                // The page shows it empty or off, or an image field's picture beside it.
+                None => w.page.is_some(),
+                // Of a radio group, the button that is on.
+                Some(on) => drawn.contains(&w.obj) && (f.kind != pdfcraft_forms::FieldKind::Radio || w.on_state.as_ref() == Some(on)),
+            })
+        };
+        let kept = pdfcraft_forms::fields(before).into_iter().filter(|f| stay.contains(&f.obj) || shown(f)).collect();
+        Self::with(before, &field_data(kept))
+    }
+
+    /// The losses when the fields of `data` hold their values.
+    fn with(doc: &pdfcraft_cos::Document, data: &[pdfcraft_xfa::FieldDatum]) -> Self {
+        Self { unheld: pdfcraft_xfa::unheld_values(doc, data), differ: differing_fields(doc, data) }
     }
 
     /// The losses, as lines for the user (empty when there are none).

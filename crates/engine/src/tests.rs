@@ -11012,6 +11012,8 @@ fn taking_the_xfa_out_counts_the_data_values_no_field_holds() {
         ("a choice the field doesn't have", shell("<name>Peru</name>", name, country), differs),
         ("a check box's word for off", shell("<agree>0</agree>", name, name), ""),
         ("neither of a check box's items", shell("<agree>maybe</agree>", name, name), differs),
+        // The box reads its on item with its spaces, so this data leaves it off.
+        ("a check box's on item without its spaces", shell("<agree>yes</agree>", "/T (agree[0])", "/T (agree[0]) /PCItems [( yes ) (no)]"), differs),
     ] {
         for edit in [Edit::XfaToStatic, Edit::Flatten { comments: false, fields: true }] {
             let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -11026,6 +11028,54 @@ fn taking_the_xfa_out_counts_the_data_values_no_field_holds() {
                 assert!(d.info.warnings.iter().any(|w| w.ends_with(note.as_str())), "{what}: also among the warnings");
             }
         }
+    }
+}
+
+/// Flattening keeps the values of the fields it draws and of those it leaves in the form. A field
+/// on no page, of no size, or whose appearance draws nothing goes with its value: that is said.
+#[test]
+fn flattening_an_xfa_form_reports_the_values_of_fields_it_drops() {
+    let gone = "1 value(s) the form's XFA data held that no field showed";
+    let name = "/T (name[0]) /Parent 7 0 R /Rect [72 700 300 720]";
+    for (what, from, to, lost, fields) in [
+        ("drawn", name, name, "", 0),
+        ("on no page", "/Annots [8 0 R 9 0 R]", "/Annots [9 0 R]", gone, 0),
+        ("of no size", name, "/T (name[0]) /Parent 7 0 R /Rect [72 700 72 700]", gone, 0),
+        ("hidden", name, "/F 2 /T (name[0]) /Parent 7 0 R /Rect [72 700 300 720]", "", 1),
+    ] {
+        let file = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>0</agree></page1></form1>");
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(from), "{from}");
+        let file = Arc::new(file.replacen(from, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>());
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("static.pdf", None, file, None).expect("opens");
+        assert!(s.get(id).unwrap().form.iter().any(|f| f.value == ["Ada"]), "{what}: the field holds its value");
+        s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!((d.info.xfa, d.form.len()), (None, fields), "{what}");
+        let said: Vec<&String> = d.xfa_lost.iter().filter(|n| n.contains("XFA data")).collect();
+        assert_eq!(said.len(), usize::from(!lost.is_empty()), "{what}: {said:?}");
+        assert!(said.iter().all(|n| n.starts_with(lost)), "{what}: {said:?}");
+    }
+}
+
+/// A form with fields can ask to be laid out in its configuration alone. When that fails it has
+/// only the pages it was saved with: opening calls it dynamic, and converting it is refused.
+#[test]
+fn a_form_whose_configuration_requires_rendering_is_converted_only_once_laid_out() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("saved.pdf", None, Arc::new(pdfcraft_xfa::fixtures::unlayable_saved_with_pages_shell()), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!(d.info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+    assert!(d.xfa.is_none(), "not laid out");
+    assert!(d.xfa_shape().is_some_and(|x| x.has_fields && !x.convertible()));
+    let refused = s.apply(id, Edit::XfaToStatic).unwrap_err().to_string();
+    assert!(refused.contains("was not laid out"), "{refused}");
+    // Laid out, or signed and so opened as saved, there is a form to keep.
+    for signed in [false, true] {
+        let file = Arc::new(pdfcraft_xfa::fixtures::saved_with_pages_shell("required", signed));
+        let id = s.open("saved.pdf", None, file, None).expect("opens");
+        assert!(s.get(id).unwrap().xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::convertible), "signed: {signed}");
     }
 }
 

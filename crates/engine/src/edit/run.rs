@@ -361,6 +361,8 @@ pub(crate) struct EditCtx {
     /// The form's scripts or new data laid it out again: its pages and widgets were replaced.
     pub(crate) xfa_relaid: bool,
     pub(crate) xfa_instances_removed: Vec<String>,
+    /// The document is an XFA form that opened as a dynamic one ([`pdfcraft_render::DocInfo::xfa`]).
+    pub(crate) xfa_dynamic: bool,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
     /// The part of `xfa_removed` the form doesn't show it lost: its data's values
@@ -441,6 +443,7 @@ impl EditCtx {
             xfa_answers: Default::default(),
             xfa_relaid: false,
             xfa_instances_removed: Vec::new(),
+            xfa_dynamic: false,
             xfa_removed: Vec::new(),
             xfa_lost: Vec::new(),
             pages: 0,
@@ -1332,12 +1335,16 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             // would lay the form out again from its template over the baked pages. A dynamic
             // form that was never laid out keeps its XFA: without it only placeholders remain.
             let shape = (*fields).then(|| pdfcraft_xfa::xfa_shape(doc)).flatten();
-            // Compared with the fields while they are there.
-            let lost = shape.filter(|s| s.strippable()).map(|_| XfaDataLosses::of(doc));
+            // The fields as they were: the data is compared with them once it is known which of
+            // them the pages or the form still show.
+            let before = shape.filter(|s| s.strippable()).map(|_| doc.clone());
             let n = pdfcraft_model::pages(doc).len();
-            pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
-            match (shape, lost) {
-                (Some(_), Some(lost)) => strip_xfa(doc, cx, &lost)?,
+            let flat = pdfcraft_edit::flatten_drawn(doc, &(0..n).collect::<Vec<_>>(), *comments, *fields)?;
+            match (shape, before) {
+                (Some(_), Some(before)) => {
+                    let lost = XfaDataLosses::of_flattened(&before, doc, &flat.widgets);
+                    strip_xfa(doc, cx, &lost)?;
+                }
                 (Some(_), None) => {
                     cx.xfa_removed.push("The XFA was kept: this dynamic form was not laid out, so its fields were not baked in".into())
                 }
@@ -1345,7 +1352,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::XfaToStatic => {
-            let Some(shape) = pdfcraft_xfa::xfa_shape(doc) else {
+            let Some(shape) = pdfcraft_xfa::xfa_shape(doc).map(|s| s.opened_as(cx.xfa_dynamic)) else {
                 return Err(EditError::Invalid("this document is not an XFA form".into()));
             };
             if !shape.convertible() {

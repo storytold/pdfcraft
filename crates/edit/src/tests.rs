@@ -1206,6 +1206,30 @@ fn flattening_fields_drops_the_ones_on_no_page() {
     assert_eq!(left, [pdfcraft_cos::ObjRef::new(7, 0)], "only the hidden field on the page stays");
 }
 
+/// Which fields the pages show after flattening: one on no page, of no size or with an empty
+/// appearance box leaves nothing to see, and a hidden one stays in the form.
+#[test]
+fn flattening_says_which_widgets_the_pages_show() {
+    let page = stream("", " ");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [5 0 R 7 0 R 8 0 R 9 0 R 12 0 R] >>",
+        &page,
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (shown) /V (a) /Rect [150 40 10 10] /F 4 /AP << /N 10 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (orphan) /V (a) /Rect [10 50 150 80] /F 4 /AP << /N 10 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (hidden) /V (a) /Rect [10 90 150 120] /F 2 /AP << /N 10 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (no_width) /V (a) /Rect [10 90 10 120] /F 4 /AP << /N 10 0 R >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (no_box) /V (a) /Rect [10 130 150 160] /F 4 /AP << /N 11 0 R >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /F 4 /AP << /N 10 0 R >> >>",
+    ]);
+    let flat = flatten_drawn(&mut doc, &[0], true, true).unwrap();
+    assert_eq!(flat.widgets, [pdfcraft_cos::ObjRef::new(5, 0)].into(), "neither the others nor the comment");
+    assert_eq!(flat.drawn, 3, "the count takes the comment and the field of no width too");
+}
+
 /// A form whose `/AcroForm` is null, its fields known only from the widgets on the page (viewers
 /// fill them all the same). Flattening draws the shown widget and leaves the one that is not
 /// shown (`/F 32`, NoView): that one stays a field of the form, listed in `/Fields`, and its tree

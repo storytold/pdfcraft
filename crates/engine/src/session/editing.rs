@@ -262,6 +262,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.xfa_dynamic = doc.info.xfa == Some(pdfcraft_render::Xfa::Dynamic);
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }

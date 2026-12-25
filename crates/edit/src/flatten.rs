@@ -310,14 +310,29 @@ fn property_name(existing: &Dict, pending: &Dict, n: &mut u64) -> Option<String>
 /// Flatten comments and/or form fields on `pages`. Returns how many annotations were merged
 /// into page content.
 pub fn flatten(doc: &mut Document, pages: &[usize], comments: bool, fields: bool) -> Result<usize, EditError> {
+    flatten_drawn(doc, pages, comments, fields).map(|f| f.drawn)
+}
+
+/// [`flatten`], saying which widgets the pages show now: a field can also go with nothing in its
+/// place, when its widgets are on no page or of no size, or its appearance draws nothing.
+pub fn flatten_drawn(doc: &mut Document, pages: &[usize], comments: bool, fields: bool) -> Result<Flattened, EditError> {
     flatten_which(doc, pages, Which::Comments { comments, fields })
+}
+
+/// What [`flatten_drawn`] merged into page content.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flattened {
+    /// How many annotations, widgets included.
+    pub drawn: usize,
+    /// The form fields' widgets among them, but for those of no size: they don't show.
+    pub widgets: HashSet<ObjRef>,
 }
 
 /// Bake Fill & Sign text, marks and signatures into `pages` and remove those annotations.
 /// Other comments, links and form fields stay. Returns how many appearances were drawn.
 /// Does not modify the document when nothing matches.
 pub fn flatten_fill_sign(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
-    flatten_which(doc, pages, Which::FillSign)
+    flatten_which(doc, pages, Which::FillSign).map(|f| f.drawn)
 }
 
 /// The first annotation flattening would turn into page content with `?` in it, before anything
@@ -420,7 +435,7 @@ fn take_threads(
 
 /// Runs [`flatten_in`] on a copy of `doc` (unchanged objects are shared) and keeps it only on
 /// success, so a page refused part way leaves the pages before it as they were.
-fn flatten_which(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize, EditError> {
+fn flatten_which(doc: &mut Document, pages: &[usize], which: Which) -> Result<Flattened, EditError> {
     let mut work = doc.clone();
     let drawn = flatten_in(&mut work, pages, which)?;
     *doc = work;
@@ -440,7 +455,7 @@ fn refreshed(doc: &Document, page: &pdfcraft_model::Page) -> pdfcraft_model::Pag
     pdfcraft_model::Page { obj: page.obj, dict }
 }
 
-fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize, EditError> {
+fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<Flattened, EditError> {
     let all = page_list(doc);
     check(pages, all.len())?;
     // `?` in an appearance can still be fixed (a field's value, a comment's text are stored as
@@ -454,7 +469,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
             u32::from(c)
         )));
     }
-    let mut drawn = 0;
+    let mut out = Flattened::default();
     let mut removed_widgets: HashSet<ObjRef> = HashSet::new();
     for &i in pages {
         let page = all[i].clone();
@@ -521,7 +536,15 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
                         content.push_str("EMC\n");
                     }
                     xobjects.set(name.into_bytes(), Object::Ref(ap));
-                    drawn += 1;
+                    out.drawn += 1;
+                    // Drawn onto no area, it doesn't show.
+                    let shows = rect[2] - rect[0] > 1e-9 && rect[3] - rect[1] > 1e-9;
+                    if widget
+                        && shows
+                        && let Some(r) = entry.as_ref()
+                    {
+                        out.widgets.insert(r);
+                    }
                     drew = true;
                 }
             }
@@ -611,7 +634,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
             .collect();
         prune_fields(doc, &removed_widgets, orphans.then_some(&on_page))?;
     }
-    Ok(drawn)
+    Ok(out)
 }
 
 #[cfg(test)]

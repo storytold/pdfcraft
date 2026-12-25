@@ -1106,6 +1106,22 @@ pub fn saved_with_pages_shell(render: &str, signed: bool) -> Vec<u8> {
     assemble(saved_with_pages_objects(render, signed))
 }
 
+/// [`saved_with_pages_shell`]`("required", false)` whose template is empty: it asks to be laid out,
+/// has a field of its own, and can't be laid out.
+pub fn unlayable_saved_with_pages_shell() -> Vec<u8> {
+    let mut objs = saved_with_pages_objects("required", false);
+    if let Some(xdp) = objs.get_mut(4) {
+        let text = String::from_utf8_lossy(xdp).into_owned();
+        if let Some((before, rest)) = text.split_once("<subform")
+            && let Some((form, after)) = rest.split_once("</subform>")
+        {
+            // Spaces in its place keep the stream's length.
+            *xdp = format!("{before}{}{after}", " ".repeat("<subform".len() + form.len() + "</subform>".len())).into_bytes();
+        }
+    }
+    assemble(objs)
+}
+
 /// [`saved_with_pages_shell`]`("required", false)` whose signature box sits under `depth` nested
 /// fields of its own (none of them a signature, none with a value).
 pub fn deep_saved_with_pages_shell(depth: usize) -> Vec<u8> {
