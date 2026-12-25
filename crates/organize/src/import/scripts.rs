@@ -129,8 +129,8 @@ fn is_script(src: &Document, action: &Object) -> bool {
     let typed = d.get(b"S").is_none_or(|s| src.resolve(s).as_name() == Some(b"JavaScript"));
     let held;
     let js = match d.get(b"JS") {
-        Some(Object::Ref(r)) => {
-            held = src.get(*r);
+        Some(js @ Object::Ref(_)) => {
+            held = src.resolve(js);
             Some(&*held)
         }
         direct => direct,

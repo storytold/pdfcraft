@@ -232,6 +232,32 @@ fn a_script_stream_brings_nothing_but_its_script() {
     }
 }
 
+/// An object can be nothing but a reference to another. The app follows those to a script and runs
+/// it, so it comes along, and the result holds the script itself.
+#[test]
+fn a_script_reached_through_several_references_comes_along() {
+    let more = [
+        "5 0 R".to_string(),
+        "<< /S /JavaScript /JS 6 0 R >>".to_string(),
+        "7 0 R".to_string(),
+        "8 0 R".to_string(),
+        stream_text("lib();"),
+        "<< /S /JavaScript /JS 10 0 R >>".to_string(),
+        "11 0 R".to_string(),
+        "(text\\(\\);)".to_string(),
+    ];
+    let src = with_names("/JavaScript << /Names [(a) 4 0 R (b) 9 0 R] >>", &more);
+    let expected = [("a", "lib();"), ("b", "text();")].map(|(name, js)| (name.to_string(), js.to_string()));
+    assert_eq!(scripts(&src), expected, "the app runs them in the file itself");
+    let mut dst = with_names("", &[]);
+    let said = insert(&mut dst, &src);
+    assert_eq!((said.carried, said.left_behind), (2, 0));
+    let dst = full_roundtrip(&dst);
+    assert_eq!(scripts(&dst), expected);
+    let chained = dst.object_numbers().into_iter().any(|num| matches!(&*dst.get(ObjRef::new(num, 0)), Object::Ref(_)));
+    assert!(!chained, "no reference to a reference is left");
+}
+
 /// A script the app can't read isn't copied as something else, nor dropped without a word.
 #[test]
 fn a_file_with_a_script_that_cannot_be_read_keeps_its_scripts() {
