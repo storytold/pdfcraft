@@ -681,6 +681,10 @@ pub struct PdfCraftApp {
     pub js_console: js_ui::JsConsole,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) script_pending: Option<script_dialog::Pending>,
+    /// The rest of a text field's Mouse Up scripts while they wait for the Print dialog to close, or for a Reload that was
+    /// pressed: the document, the field's name and identity, the scripts in order, and the document in front (#8685). A
+    /// reload or Revert of the document drops them, and so does any other document that is in front afterwards.
+    pub(crate) mouse_up_waiting: Option<(DocId, String, u64, Vec<String>, DocId)>,
     /// The JavaScript dialog open (the console, the document's scripts), if any.
     pub js_dialog: Option<js_dialogs::JsDialog>,
     pub a11y: a11y_ui::A11yState,

@@ -57,8 +57,8 @@ fn remap_choice_indices(before: &[(String, String)], after: &[(String, String)],
     picked.iter().map(|&index| remapped.get(index).copied().flatten()).collect()
 }
 
-/// A commit or reset can change a field in any view, including one updated by a calculation.
-fn refresh_open_form_drafts(
+/// A commit, a reset or a script can change a field in any view, including one updated by a calculation.
+pub(crate) fn refresh_open_form_drafts(
     views: &mut [crate::DocView],
     id: pdfcraft_engine::DocId,
     before: &[pdfcraft_engine::FormField],

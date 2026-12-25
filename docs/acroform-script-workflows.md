@@ -194,7 +194,11 @@ the app's Save and Print and the `doc_save` and `doc_print` tools call it first.
 action is reported and never stops the save or print. `Session::field_trigger` runs a
 widget's Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur JavaScript; the app
 queues them from the pointer and the focus, and `js_event` runs them headlessly. A check
-box's or radio button's Mouse Up runs after its click has stored the new value (#247).
+box's or radio button's Mouse Up runs after its click has stored the new value (#247). A
+click on a text field runs the scripts `field_trigger` runs for its Mouse Up, one after another,
+each as a push button's script runs, also behind another document that one of them opened; the
+rest wait while the Print dialog is open, and a reload, a Revert or any other document that
+comes to the front drops them (#8685).
 Scripts that run unasked (open, Will Save, Will Print, pointer over, focus) may only ask for
 highlighting, zoom, focus or a page.
 

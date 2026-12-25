@@ -2554,6 +2554,15 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some((name, identity, action)) = app.views[index].session.forms.button.take() {
         run_button(app, ctx, index, &name, identity, action);
     }
+    // With JavaScript off, the click only opened the field, for typing.
+    if let Some((name, identity, scripts)) = app.views[index].session.forms.mouse_up.take()
+        && app.session.javascript()
+    {
+        // Close the editor so the scripts can replace its value without a stale draft.
+        crate::forms_ui::commit(&mut app.views[index].session, &form);
+        let id = app.views[index].id;
+        app.run_mouse_up_scripts(ctx, id, &name, identity, scripts, id);
+    }
     if copy_selected {
         app.execute(ctx, "edit.copy");
     }

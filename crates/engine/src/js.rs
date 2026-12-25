@@ -819,6 +819,12 @@ impl crate::Document {
     pub fn document_scripts(&self) -> Vec<(String, String)> {
         self.editor.as_ref().map(|e| document_scripts(&e.cos)).unwrap_or_default()
     }
+
+    /// The JavaScript widget `widget` runs for `trigger`, in the order it runs: the scripts
+    /// [`Session::field_trigger`] runs for it, so a click in the app runs the same (#8685).
+    pub fn widget_scripts(&self, widget: pdfcraft_cos::ObjRef, trigger: pdfcraft_forms::Trigger) -> Vec<String> {
+        self.editor.as_ref().map(|e| pdfcraft_forms::widget_scripts(&e.cos, widget, trigger)).unwrap_or_default()
+    }
 }
 
 /// When a signature field's XFA signing scripts run ([`Session::run_sign_event`]).
@@ -2419,7 +2425,6 @@ mod widget_budget_review_tests {
             read_only: false,
             rotation: 0,
             caption: None,
-            mouse_up_script: None,
             mouse_down: false,
             list: None,
             round: false,

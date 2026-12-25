@@ -92,6 +92,9 @@ pub struct FormView {
     pub notice: Option<FormNotice>,
     /// A push button was clicked: (its field name, exact PDF identity, what it does).
     pub button: Option<(String, u64, pdfcraft_engine::form_scripts::ButtonAction)>,
+    /// A text field with Mouse Up JavaScript was clicked: (its field name, exact PDF identity, the
+    /// scripts in the order they run).
+    pub mouse_up: Option<(String, u64, Vec<String>)>,
     /// The field and widget that had focus when it was last looked at: when the focus moves, the
     /// one it left runs its XFA exit scripts and the one it reached its enter scripts
     /// (`PdfCraftApp::run_focus_scripts`).
@@ -576,15 +579,6 @@ fn clicked(
             session.forms.refocus = true;
             press_button(session, f, w);
         }
-        FormFieldKind::Text if let Some(script) = &w.mouse_up_script => {
-            // Close the editor so the script can replace its value without a stale draft.
-            commit(session, form);
-            session.forms.button = Some((
-                f.name.clone(),
-                pdfcraft_engine::js::field_object_id(f.obj),
-                pdfcraft_engine::form_scripts::ButtonAction::Script(script.clone()),
-            ));
-        }
         FormFieldKind::Signature => session.sign.field = Some(f.name.clone()),
         FormFieldKind::CheckBox | FormFieldKind::Radio => {
             // The box takes the focus, as in Acrobat, so Tab goes on from it (#2223).
@@ -603,8 +597,15 @@ fn clicked(
             // The click's Mouse Up JavaScript runs once the toggle is stored, so it reads the new value (#247).
             session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
         }
-        // The press already committed the previous field and opened this one.
-        FormFieldKind::Text => {}
+        // The press already committed the previous field and opened this one. The click runs the
+        // widget's Mouse Up JavaScript as its Mouse Up event does (#8685): `/A`, or else `/AA /U`,
+        // then the scripts chained after it.
+        FormFieldKind::Text => {
+            let scripts = doc.widget_scripts(w.obj, pdfcraft_engine::FieldTrigger::MouseUp);
+            if !scripts.is_empty() {
+                session.forms.mouse_up = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), scripts));
+            }
+        }
         FormFieldKind::Combo => {
             if session.forms.focus.as_ref().is_none_or(|x| !x.is_on(f, wi)) {
                 commit(session, form);
@@ -1132,7 +1133,6 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: vec![pdfcraft_engine::FormWidget {
-                mouse_up_script: None,
                 mouse_down: false,
                 obj,
                 page: Some(0),

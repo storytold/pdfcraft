@@ -117,6 +117,9 @@ impl PdfCraftApp {
                 // A signature placed since the last save is gone with the rest: the next save
                 // doesn't ask to lock it (#2149).
                 self.placed_signatures.remove(&id);
+                // So are the scripts of a click that wait for the Print dialog: they would only
+                // make the document unsaved again (#8685).
+                let _ = self.mouse_up_waiting.take_if(|(waiting, ..)| *waiting == id);
                 self.notify_tr("Reverted to the last saved version");
             }
             Err(e) => self.notify_error(e),

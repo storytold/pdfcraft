@@ -476,7 +476,6 @@ mod tests {
             quadding: 0,
             tooltip: None,
             widgets: vec![FormWidget {
-                mouse_up_script: None,
                 mouse_down: false,
                 obj,
                 page: Some(0),
