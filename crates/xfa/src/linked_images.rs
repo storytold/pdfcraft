@@ -325,6 +325,7 @@ mod tests {
         let mut tpl = Template {
             root: Subform {
                 children: vec![Node::Draw(Box::new(Draw {
+                    caption: None,
                     common: Common::default(),
                     value: Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("logo.png".into()) },
                 }))],
@@ -338,6 +339,7 @@ mod tests {
         assert_eq!(
             tpl.root.children.first(),
             Some(&Node::Draw(Box::new(Draw {
+                caption: None,
                 common: Common::default(),
                 value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("logo.png".into()) },
             })))
@@ -381,6 +383,7 @@ mod tests {
         let mut tpl = Template {
             root: Subform {
                 children: vec![Node::Draw(Box::new(Draw {
+                    caption: None,
                     common: Common::default(),
                     value: Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("deep.png".into()) },
                 }))],
@@ -394,6 +397,7 @@ mod tests {
         assert_eq!(
             tpl.root.children.first(),
             Some(&Node::Draw(Box::new(Draw {
+                caption: None,
                 common: Common::default(),
                 value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("deep.png".into()) },
             })))

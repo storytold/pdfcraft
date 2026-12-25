@@ -4,6 +4,7 @@ use super::{
     Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
     Subform, Ui, Value, data_path, text,
 };
+use crate::model::Caption;
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
 /// its place in the packed container's box.
@@ -73,7 +74,17 @@ impl Layouter<'_> {
                 }
                 Node::Draw(d) => match &d.value {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
-                    _ => self.natural_width(&d.value, &ctx.font, &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
+                    _ => {
+                        let mut width = self.natural_width(&d.value, &ctx.font, &ctx.para).unwrap_or(avail_w);
+                        if let Some(cap) = &d.caption {
+                            let label = self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)).unwrap_or_default();
+                            width = match cap.placement {
+                                Placement::Top | Placement::Bottom => width.max(label),
+                                _ => width + cap.reserve.unwrap_or(label + 2.0),
+                            };
+                        }
+                        (width + c.margin.horizontal()).min(avail_w)
+                    }
                 },
                 // A button keeps its caption's width even where less is available (a table
                 // column narrower than the cell holding it), as other viewers draw it: squeezed,
@@ -121,7 +132,14 @@ impl Layouter<'_> {
     /// `outer_para` the paragraph around it, which a field's caption takes.
     fn content_height(&self, node: &Node, inner_w: f64, ctx: &Ctx, som: &str, outer_para: &Para, depth: usize) -> f64 {
         match node {
-            Node::Draw(d) => self.value_height(&d.value, inner_w, ctx),
+            Node::Draw(d) => {
+                let Some(cap) = &d.caption else { return self.value_height(&d.value, inner_w, ctx) };
+                let (label, reserve) = self.draw_caption_size(cap, inner_w, ctx, outer_para);
+                match cap.placement {
+                    Placement::Top | Placement::Bottom => reserve + self.value_height(&d.value, inner_w, ctx),
+                    _ => self.value_height(&cap.value, reserve, &label).max(self.value_height(&d.value, (inner_w - reserve).max(0.0), ctx)),
+                }
+            }
             Node::Field(f) => self.field_height(f, inner_w, ctx, outer_para),
             Node::ExclGroup(g) => self.group_height(g, inner_w, ctx, depth),
             Node::Area(a) => self.positioned_height(&a.children, inner_w, ctx, depth),
@@ -238,6 +256,16 @@ impl Layouter<'_> {
             Value::Image { data, .. } => crate::image::size(data).map_or(w, |(iw, ih)| if iw > 0 { w * ih as f64 / iw as f64 } else { w }),
             Value::Line { .. } | Value::Rectangle(_) | Value::Empty => 0.0,
         }
+    }
+
+    /// The same caption strip is reserved for measuring and painting the draw.
+    pub(super) fn draw_caption_size(&self, cap: &Caption, w: f64, ctx: &Ctx, outer: &Para) -> (Ctx, f64) {
+        let label = Ctx { font: ctx.font.apply(&cap.font), para: outer.apply(&cap.para), som: ctx.som.clone() };
+        let reserve = match cap.placement {
+            Placement::Top | Placement::Bottom => cap.reserve.unwrap_or_else(|| self.value_height(&cap.value, w, &label)),
+            _ => cap.reserve.unwrap_or_else(|| self.natural_width(&cap.value, &label.font, &label.para).unwrap_or_default() + 2.0).min(w),
+        };
+        (label, reserve)
     }
 
     /// Where field `f`'s caption goes and how much room it takes from the field's box, or `None`

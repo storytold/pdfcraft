@@ -1101,7 +1101,13 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
         })),
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
-        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
+        "draw" => Node::Draw(Box::new(Draw {
+            caption: parse_caption(child(c, "caption"), warnings)
+                .filter(|cap| cap.presence.occupies() && cap.placement != Placement::Inline && matches!(cap.value, Value::Text(_) | Value::Rich(_)))
+                .map(Box::new),
+            common: parse_common(c, warnings),
+            value: parse_value(child(c, "value"), warnings),
+        })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
             common: parse_common(c, warnings),
             layout: Layout::parse(c.attribute("layout")),
@@ -1165,7 +1171,12 @@ fn collect_embedded(nodes: &[Node], out: &mut std::collections::BTreeSet<String>
     }
     for n in nodes {
         match n {
-            Node::Draw(d) => of(&d.value, out),
+            Node::Draw(d) => {
+                of(&d.value, out);
+                if let Some(cap) = &d.caption {
+                    of(&cap.value, out);
+                }
+            }
             Node::Field(f) => field(f, out),
             Node::ExclGroup(g) => g.fields.iter().for_each(|f| field(f, out)),
             Node::Subform(s) => {

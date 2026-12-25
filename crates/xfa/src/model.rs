@@ -755,6 +755,7 @@ impl Field {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draw {
+    pub caption: Option<Box<Caption>>,
     pub common: Common,
     pub value: Value,
 }
