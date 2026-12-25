@@ -5,6 +5,8 @@ use super::edit::{EditCtx, check_permission, run_edit};
 use super::*;
 use pdfcraft_render::{Layer, LayerOp, OpenError, ReadingColors};
 
+mod print_marks;
+
 /// A minimal `n`-page document; page `i` shows "Page i+1".
 pub(crate) fn fixture(n: usize) -> Vec<u8> {
     let mut objs: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()];
@@ -632,6 +634,28 @@ fn a_3d_model_needs_the_comments_permission_and_changes_the_comments() {
     assert_eq!(crate::history::scope_of(&edit), crate::history::Scope::Comments);
 }
 
+#[test]
+fn remove_bates_needs_modify_permission_and_re_inspects_content_only() {
+    let p = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Err(EditError::NotPermitted("changes to the document")));
+    let p = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Ok(()));
+    assert_eq!(crate::history::scope_of(&Edit::RemoveBates), crate::history::Scope::Content);
+}
+
+/// Converting spots changes the appearances of comments and form fields, so it needs the
+/// comments permission as well as the content one.
+#[test]
+fn converting_spots_needs_the_comments_permission() {
+    let edit = Edit::ConvertSpotsToProcess { inks: Vec::new() };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &both), Ok(()));
+    let neither = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &neither), Err(EditError::NotPermitted("changes to the document")));
+}
+
 pub(crate) fn page_texts(s: &Session, id: DocId) -> Vec<String> {
     let doc = s.get(id).unwrap();
     let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
@@ -699,7 +723,7 @@ fn edits_update_view_data_and_mark_dirty() {
 
 /// A font of an Adobe CJK collection that a PDF does not embed is drawn with an installed face on
 /// the viewer's pool only. An export of the same page, which can be saved, has nothing drawn with
-/// an installed font (AGENTS.md §1.2, §1.4). Skipped where no such face is installed.
+/// an installed font (licences.md; docs/development.md "Fonts and attribution"). Skipped where no such face is installed.
 #[test]
 fn installed_cjk_fonts_draw_in_the_viewer_but_not_in_an_export() {
     let content = "BT /F1 40 Tf 5 15 Td <7E419AD45B57> Tj ET";
@@ -923,6 +947,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         let id = s.open("broken.pdf", Some("/tmp/broken.pdf".into()), Arc::new(damaged.clone()), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{name}: {:?}", doc.repair_log());
+        assert!(doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         assert!(!doc.dirty, "{name}: a repair is not an edit");
         let saved = s.save_bytes(id).unwrap();
@@ -933,6 +958,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         s.mark_saved(id, saved.clone(), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().is_empty(), "{name}: {:?}", doc.repair_log());
+        assert!(!doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         // Sound now: saving again without edits writes the same bytes.
         assert_eq!(s.save_bytes(id).unwrap(), saved, "{name}");
@@ -986,7 +1012,7 @@ fn undo_to_the_opened_file_is_not_dirty() {
     let opened = Arc::new(fixture(2));
     let id = session.open("existing.pdf", None, opened.clone(), None).unwrap();
     assert!(!session.get(id).unwrap().dirty);
-    assert!(session.autosave_snapshots().is_empty());
+    assert!(session.recovery_snapshot(id).is_none());
 
     session.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
     assert_eq!(session.get(id).unwrap().info.pages.len(), 1);
@@ -995,7 +1021,7 @@ fn undo_to_the_opened_file_is_not_dirty() {
     assert!(!document.dirty, "the opened bytes are the saved version");
     assert_eq!(document.bytes, opened);
     assert_eq!(document.info.pages.len(), 2);
-    assert!(session.autosave_snapshots().is_empty(), "nothing unsaved to recover");
+    assert!(session.recovery_snapshot(id).is_none(), "nothing unsaved to recover");
 
     session.redo(id).unwrap();
     assert!(session.get(id).unwrap().dirty);
@@ -1199,6 +1225,98 @@ fn reset_layers_returns_to_the_files_visibility() {
     // What the eye sees is not an edit: Undo still undoes the insert.
     assert_eq!(s.get(id).unwrap().can_undo(), Some("Insert pages from b.pdf"));
     assert!(!s.reset_layers(DocId(999)));
+}
+
+/// #7411: a full Save As renumbers the objects (the layer groups move from 9 and 10 to the lowest
+/// free numbers); the open document keeps the layer the user hid hidden, and the other shown.
+#[test]
+fn a_full_save_as_keeps_the_layer_choices_of_the_open_document() {
+    let content = b"/OC /R BDC 1 0 0 rg 10 10 40 80 re f EMC /OC /B BDC 0 0 1 rg 110 10 40 80 re f EMC";
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R 10 0 R] /D << /BaseState /ON /Order [9 0 R 10 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Properties << /R 9 0 R /B 10 0 R >> >> >>".to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+    ];
+    // Objects 5 to 8 are not used, so a rewrite closes the gap.
+    objs.extend((5..=8).map(|_| b"null".to_vec()));
+    objs.push(b"<< /Type /OCG /Name (Red rectangle) >>".to_vec());
+    objs.push(b"<< /Type /OCG /Name (Blue rectangle) >>".to_vec());
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+    let colours = |s: &Session| {
+        let page = render_page(s, id);
+        let px = page.rgba.as_chunks::<4>().0;
+        let red = px.iter().filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count();
+        let blue = px.iter().filter(|p| p[2] > 200 && p[0] < 60 && p[1] < 60).count();
+        (red, blue)
+    };
+    let hidden = |s: &Session| s.get(id).unwrap().info.layers.iter().map(|l| (l.name.clone(), l.visible)).collect::<Vec<_>>();
+    let (red, blue) = colours(&s);
+    assert!(red > 100 && blue > 100, "both layers show as the file opens: {red} red, {blue} blue");
+    assert!(s.set_layer_visible(id, 0, false));
+    assert_eq!(colours(&s).0, 0, "the red rectangle is hidden");
+    let before = s.get(id).unwrap().info.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+
+    let saved = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, saved, Some("/tmp/out/layers.pdf".into())).unwrap();
+
+    let after = s.get(id).unwrap().info.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+    assert_ne!(before, after, "the rewrite renumbered the layer groups");
+    assert_eq!(hidden(&s), [("Red rectangle".to_string(), false), ("Blue rectangle".to_string(), true)]);
+    let (red, blue) = colours(&s);
+    assert_eq!(red, 0, "the page is still drawn without the red rectangle");
+    assert!(blue > 100, "and with the blue one: {blue}");
+}
+
+/// #7411: undo history survives the full Save As, whose renumbering the restored graph does not
+/// share. Undo and redo carry the user's layer choices over by name, so the layer hidden before the
+/// save stays hidden in the layer list and in the pixels, and the renderer's overrides name the
+/// numbers the restored graph has.
+#[test]
+fn undo_and_redo_after_a_full_save_as_keep_the_hidden_layer_hidden() {
+    let content = b"/OC /R BDC 1 0 0 rg 10 10 40 80 re f EMC /OC /B BDC 0 0 1 rg 110 10 40 80 re f EMC";
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R 10 0 R] /D << /BaseState /ON /Order [9 0 R 10 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Properties << /R 9 0 R /B 10 0 R >> >> >>".to_vec(),
+        [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content, b"\nendstream"].concat(),
+    ];
+    objs.extend((5..=8).map(|_| b"null".to_vec()));
+    objs.push(b"<< /Type /OCG /Name (Red rectangle) >>".to_vec());
+    objs.push(b"<< /Type /OCG /Name (Blue rectangle) >>".to_vec());
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+    let colours = |s: &Session| {
+        let page = render_page(s, id);
+        let px = page.rgba.as_chunks::<4>().0;
+        let red = px.iter().filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60).count();
+        let blue = px.iter().filter(|p| p[2] > 200 && p[0] < 60 && p[1] < 60).count();
+        (red, blue)
+    };
+    let layers = |s: &Session| s.get(id).unwrap().info.layers.iter().map(|l| (l.name.clone(), l.visible)).collect::<Vec<_>>();
+    let ids = |s: &Session| s.get(id).unwrap().info.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 180 }).unwrap();
+    assert!(s.set_layer_visible(id, 0, false));
+    let saved = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, saved, Some("/tmp/out/layers.pdf".into())).unwrap();
+    let saved_ids = ids(&s);
+    let expect_red_hidden = |s: &Session, step: &str| {
+        assert_eq!(layers(s), [("Red rectangle".to_string(), false), ("Blue rectangle".to_string(), true)], "{step}: the layer list");
+        let (red, blue) = colours(s);
+        assert_eq!((red, blue > 100), (0, true), "{step}: the pixels show the blue rectangle only");
+    };
+    expect_red_hidden(&s, "after the save");
+
+    s.undo(id).unwrap();
+    assert_ne!(ids(&s), saved_ids, "undo brings back the numbers from before the save");
+    expect_red_hidden(&s, "after undo");
+    s.redo(id).unwrap();
+    assert_eq!(ids(&s), saved_ids, "redo brings back the numbers the save wrote");
+    expect_red_hidden(&s, "after redo");
+    // Choices made after the trip still apply to the numbers now in use.
+    assert!(s.set_layer_visible(id, 0, true));
+    assert!(colours(&s).0 > 100, "the red rectangle shows again when asked for");
 }
 
 #[test]
@@ -1608,7 +1726,7 @@ fn files_for_combine_are_made_into_pdfs_and_pdfs_pass_through() {
 
 fn protected(user: &str, owner: &str, permissions: i32) -> Arc<Vec<u8>> {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: user,
         owner_password: owner,
@@ -1631,7 +1749,7 @@ fn protected_with_changes(algorithm: pdfcraft_cos::Algorithm, changes: Changes) 
 fn protected_pages(pages: usize, algorithm: pdfcraft_cos::Algorithm, changes: Changes, seed: u8) -> Arc<Vec<u8>> {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(pages))).unwrap();
     let protection = Protection { permissions_password: Some("boss".into()), changes, algorithm, ..Protection::default() };
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm,
         user_password: "",
         owner_password: "boss",
@@ -1796,7 +1914,7 @@ fn pages_under_the_same_protection_are_inserted_without_page_extraction() {
 fn page_extraction_needs_the_copy_permission_on_every_revision() {
     for algorithm in [pdfcraft_cos::Algorithm::Rc4_40, pdfcraft_cos::Algorithm::Aes256] {
         let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
-        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
             algorithm,
             user_password: "",
             owner_password: "boss",
@@ -1907,6 +2025,38 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not measured for print, so
+/// print readiness says so instead of "every referenced font is embedded" and "no problems found".
+#[test]
+fn print_readiness_of_a_document_without_an_editor_is_not_a_clean_report() {
+    let (mut s, id) = session_with(1);
+    // Read normally, the fixture has a page to measure and no XMP metadata (PDF/A-2b 6.6.2.1).
+    let report = s.get(id).unwrap().print_readiness().unwrap();
+    assert_eq!(report.pages.len(), 1, "{report:?}");
+    assert!(report.pdfa_issues.iter().any(|i| i.clause == "6.6.2.1"), "{report:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().print_readiness().unwrap_err().to_string();
+    assert!(err.contains("fonts and PDF/A-2b were not checked") && err.contains("syntax error at byte 9"), "{err}");
+}
+
+/// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
+/// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
+#[test]
+fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let (mut s, id) = session_with(1);
+    // The fixture has no XMP metadata, so it breaks 6.6.2.1 when it can be read.
+    let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+    assert!(issues.iter().any(|i| i.clause == "6.6.2.1"), "{issues:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfa_verify(level).unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.
@@ -1935,7 +2085,7 @@ fn low_resolution_printing_prints_pictures_of_at_most_150_dpi() {
     let low = s.open("low.pdf", None, bytes.clone(), None).unwrap();
     let width = f64::from(s.get(low).unwrap().info.pages[0].width);
     let actual = print::Settings { pages: vec![0], layout: print::Layout::Size(print::SizeMode::Actual), ..Default::default() };
-    for raster in [None, Some(print::Raster { dpi: 600.0, grayscale: false, colour: None })] {
+    for raster in [None, Some(print::Raster { dpi: 600.0, grayscale: false, black_only: false, colour: None })] {
         let printed = s.print_pdf(low, &print::Settings { raster: raster.clone(), ..actual.clone() }).unwrap();
         let mut s2 = Session::new();
         let id2 = s2.open("print.pdf", None, Arc::new(printed.clone()), None).unwrap();
@@ -1992,7 +2142,7 @@ fn print_content_pdf() -> Vec<u8> {
 #[test]
 fn low_resolution_printing_prints_only_the_chosen_content() {
     let mut cos = pdfcraft_cos::Document::open(Arc::new(print_content_pdf())).unwrap();
-    cos.set_encryption(&pdfcraft_cos::NewEncryption {
+    cos.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
@@ -2136,6 +2286,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
 }
 
 #[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+#[test]
 fn combining_protected_files_is_refused_clearly() {
     let s = Session::new();
     let err = s.combine(&[("a.pdf".into(), protected("pw", "o", -1)), ("b.pdf".into(), Arc::new(fixture(1)))]).unwrap_err();
@@ -2148,7 +2319,7 @@ fn combining_protected_files_is_refused_clearly() {
 fn owner_password_of_older_revisions_opens_the_viewer_too() {
     for alg in [pdfcraft_cos::Algorithm::Rc4_128, pdfcraft_cos::Algorithm::Aes128] {
         let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
-        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
             algorithm: alg,
             user_password: "u",
             owner_password: "o",
@@ -2172,7 +2343,7 @@ fn owner_password_of_older_revisions_opens_the_viewer_too() {
 fn render_password_for_recovers_the_user_password_of_older_revisions() {
     for alg in [pdfcraft_cos::Algorithm::Rc4_40, pdfcraft_cos::Algorithm::Rc4_128, pdfcraft_cos::Algorithm::Aes128, pdfcraft_cos::Algorithm::Aes256] {
         let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
-        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
             algorithm: alg,
             user_password: "u",
             owner_password: "o",
@@ -2195,47 +2366,49 @@ fn render_password_for_recovers_the_user_password_of_older_revisions() {
 #[test]
 fn autosave_snapshots_only_changed_documents() {
     let (mut s, id) = session_with(2);
-    assert!(!s.has_pending_autosave());
-    assert!(s.autosave_snapshots().is_empty(), "clean documents are not snapshotted");
+    let entry = |s: &Session| s.autosave_docs().find(|(d, ..)| *d == id).unwrap();
+    assert!(!entry(&s).2);
+    assert!(s.recovery_snapshot(id).is_none(), "clean documents are not snapshotted");
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-    assert!(s.has_pending_autosave());
-    assert!(s.has_pending_autosave(), "checking a deadline must not consume a snapshot");
-    let snaps = s.autosave_snapshots();
-    assert!(!s.has_pending_autosave());
-    assert_eq!(snaps.len(), 1);
-    assert_eq!(snaps[0].bytes, s.get(id).unwrap().bytes, "the working file");
-    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last snapshot");
+    let (_, first, dirty) = entry(&s);
+    assert!(dirty);
+    let snap = s.recovery_snapshot(id).unwrap();
+    assert_eq!(snap.bytes, s.get(id).unwrap().bytes, "the working file");
+    assert_eq!(entry(&s).1, first, "taking a snapshot marks nothing");
     s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
-    assert_eq!(s.autosave_snapshots().len(), 1);
+    assert_ne!(entry(&s).1, first, "an edit is a new generation");
+    let second = entry(&s).1;
     s.undo(id).unwrap();
     assert!(s.get(id).unwrap().dirty, "the rotation is still unsaved");
-    assert_eq!(s.autosave_snapshots().len(), 1, "undo that leaves unsaved work is a change");
+    assert!(entry(&s).2 && entry(&s).1 != second, "undo that leaves unsaved work is a change");
+    assert!(s.recovery_snapshot(id).is_some());
     s.undo(id).unwrap();
     assert!(!s.get(id).unwrap().dirty, "undo back to the opened file is saved");
-    assert!(s.autosave_snapshots().is_empty(), "a clean document needs no recovery");
+    assert!(s.recovery_snapshot(id).is_none(), "a clean document needs no recovery");
     let saved = s.save_bytes(id).unwrap();
     s.mark_saved(id, saved, None).unwrap();
-    assert!(s.autosave_snapshots().is_empty(), "saved documents need no recovery");
+    assert!(!entry(&s).2 && s.recovery_snapshot(id).is_none(), "saved documents need no recovery");
 }
 
 #[test]
 fn autosave_snapshots_a_new_unsaved_document_once() {
     let (mut s, clean) = session_with(1);
     let id = s.open_new("Untitled.pdf", Arc::new(fixture(1))).unwrap();
-    let snaps = s.autosave_snapshots();
-    assert_eq!(snaps.len(), 1, "the new document is unsaved work");
-    assert_eq!(snaps[0].doc, id);
-    assert!(snaps.iter().all(|x| x.doc != clean), "the clean document stays out");
-    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last snapshot");
+    let dirty: Vec<(DocId, u64)> = s.autosave_docs().filter(|d| d.2).map(|d| (d.0, d.1)).collect();
+    assert_eq!(dirty.len(), 1, "the new document is unsaved work");
+    assert_eq!(dirty[0].0, id);
+    assert!(s.recovery_snapshot(clean).is_none(), "the clean document stays out");
+    assert_eq!(s.recovery_snapshot(id).unwrap().doc, id);
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-    assert_eq!(s.autosave_snapshots().len(), 1, "a later edit is snapshotted again");
+    let after = s.autosave_docs().find(|d| d.0 == id).unwrap().1;
+    assert_ne!(after, dirty[0].1, "a later edit is a new generation");
 }
 
 #[test]
 fn recovered_documents_reopen_unsaved_at_their_original_path() {
     let (mut s, id) = session_with(2);
     s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
-    let snap = s.autosave_snapshots().remove(0);
+    let snap = s.recovery_snapshot(id).unwrap();
     // A new session after a crash.
     let mut s2 = Session::new();
     let rid = s2.open(snap.name.clone(), None, snap.bytes.clone(), None).unwrap();
@@ -2244,7 +2417,7 @@ fn recovered_documents_reopen_unsaved_at_their_original_path() {
     assert!(d.dirty);
     assert_eq!(d.path.as_deref(), Some("/docs/report.pdf"));
     assert_eq!(d.info.pages.len(), 1, "the edit survived");
-    assert!(s2.autosave_snapshots().is_empty(), "already in the recovery store");
+    assert!(s2.autosave_docs().any(|(d, _, dirty)| d == rid && dirty), "listed as unsaved work");
 }
 
 fn outline_titles(items: &[pdfcraft_render::OutlineItem]) -> Vec<String> {
@@ -2431,7 +2604,7 @@ fn bookmarks_from_text_styles_refuse_one_style_for_two_levels() {
 #[test]
 fn bookmarks_from_text_styles_need_copying_permission() {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(styled_headings_fixture())).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
@@ -2470,6 +2643,165 @@ fn headings_in_two_columns_are_two_bookmarks() {
     let style = s.get(id).unwrap().text_styles()[0].style.clone();
     s.apply(id, Edit::BookmarksFromTextStyles { levels: vec![style] }).unwrap();
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["Untitled→0[Left heading→1,Right heading→1]"]);
+}
+
+/// #7415: a heading's bookmark goes to the top of the heading as displayed. The same heading is
+/// shown at the same place on four pages turned 0, 90, 180 and 270 degrees; on a quarter turn the
+/// displayed top is a user-space x, so it is the destination's `left` and `top` stays unspecified.
+#[test]
+fn style_bookmarks_go_to_the_displayed_heading_top_on_turned_pages() {
+    // (rotation, media box, text matrix): each shows "Birch Survey" at 90 pt from the left and
+    // 130 pt (baseline) from the top of a 400 x 600 displayed page.
+    let pages = [
+        (0, "0 0 400 600", "1 0 0 1 90 470"),
+        (90, "0 0 600 400", "0 1 -1 0 130 90"),
+        (180, "0 0 400 600", "-1 0 0 -1 310 130"),
+        (270, "0 0 600 400", "0 -1 1 0 470 310"),
+    ];
+    let mut pdf =
+        pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R 9 0 R] /Count 4 >>");
+    for (i, (rotate, media, tm)) in pages.iter().enumerate() {
+        let content = format!("BT /F1 20 Tf {tm} Tm (Birch Survey) Tj ET");
+        pdf = pdf
+            .obj(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [{media}] /Rotate {rotate} /Resources << /Font << /F1 11 0 R >> >> /Contents {} 0 R >>",
+                4 + 2 * i
+            ))
+            .stream("", &content);
+    }
+    let bytes = pdf.obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>").build();
+    let mut s = Session::new();
+    let id = s.open("turned.pdf", None, Arc::new(bytes), None).unwrap();
+    let style = s.get(id).unwrap().text_styles()[0].style.clone();
+    s.apply(id, Edit::BookmarksFromTextStyles { levels: vec![style] }).unwrap();
+    let doc = s.get(id).unwrap();
+    let kids = &doc.info.outline[0].children;
+    assert_eq!(kids.len(), 4);
+    // The displayed top of the heading, from the upright page.
+    let top_of_heading = {
+        let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+        let line = &pdfcraft_edit::text_lines(&cos, 0).unwrap()[0];
+        600.0 - line.rect[1].max(line.rect[3]) as f32
+    };
+    assert!((110.0..115.0).contains(&top_of_heading), "{top_of_heading}");
+    for (i, kid) in kids.iter().enumerate() {
+        let page = &doc.info.pages[i];
+        assert_eq!(page.rotation, pages[i].0);
+        let [want_left, want_top] = page.xyz_for_view(None, Some(top_of_heading));
+        match kid.view {
+            pdfcraft_render::DestView::Xyz { left, top, zoom: None } => {
+                let near = |got: Option<f32>, want: Option<f32>| match (got, want) {
+                    (None, None) => true,
+                    (Some(g), Some(w)) => (g - w).abs() < 1.0,
+                    _ => false,
+                };
+                assert!(near(left, want_left) && near(top, want_top), "rotate {}: got {left:?} {top:?}, want {want_left:?} {want_top:?}", pages[i].0);
+            }
+            ref v => panic!("{v:?}"),
+        }
+    }
+}
+
+/// #7415: on a turned page the headings are read in displayed order (top to bottom), a heading
+/// set on two lines is one bookmark, and each goes to the top of its first displayed line. One
+/// layout (two headings and a two-line heading, written to the file out of order) on pages turned
+/// 0, 90, 180 and 270 degrees must give the same bookmarks at the same displayed tops, with and
+/// without a crop box whose origin is not the page's.
+#[test]
+fn style_bookmarks_read_and_join_headings_as_displayed_on_turned_pages() {
+    for cropped in [false, true] {
+        let (mut s, id) = turned_headings_session(cropped);
+        let style = s.get(id).unwrap().text_styles()[0].style.clone();
+        s.apply(id, Edit::BookmarksFromTextStyles { levels: vec![style] }).unwrap();
+        check_turned_headings(&s, id, cropped);
+        // The destinations survive a save and reopen (`/XYZ left null` on the quarter turns).
+        let bytes = s.save_bytes(id).unwrap();
+        let mut s2 = Session::new();
+        let id2 = s2.open("saved.pdf", None, bytes, None).unwrap();
+        check_turned_headings(&s2, id2, cropped);
+    }
+}
+
+/// A document of four pages turned 0, 90, 180 and 270, each showing the same three headings at the
+/// same displayed places on a displayed page of 400 x 600 (or 600 x 600 with `cropped`, where
+/// the crop box does not start at the page's origin), written in an order that is not reading order.
+fn turned_headings_session(cropped: bool) -> (Session, DocId) {
+    // Displayed baselines (x, y from the top).
+    let lines = [("Gamma Three", 50.0, 450.0), ("Beta Cont", 50.0, 274.0), ("Alpha One", 50.0, 100.0), ("Beta Two", 50.0, 250.0)];
+    // (rotation, page boxes, text matrix prefix, user position of a displayed (x, y)).
+    type Place = fn(f64, f64) -> (f64, f64);
+    let plain: [(i32, &str, &str, Place); 4] = [
+        (0, "/MediaBox [0 0 400 600]", "1 0 0 1", |x, y| (x, 600.0 - y)),
+        (90, "/MediaBox [0 0 600 400]", "0 1 -1 0", |x, y| (y, x)),
+        (180, "/MediaBox [0 0 400 600]", "-1 0 0 -1", |x, y| (400.0 - x, y)),
+        (270, "/MediaBox [0 0 600 400]", "0 -1 1 0", |x, y| (600.0 - y, 400.0 - x)),
+    ];
+    let boxes = "/MediaBox [0 0 700 700] /CropBox [50 40 650 640]";
+    let crop: [(i32, &str, &str, Place); 4] = [
+        (0, boxes, "1 0 0 1", |x, y| (50.0 + x, 640.0 - y)),
+        (90, boxes, "0 1 -1 0", |x, y| (50.0 + y, 40.0 + x)),
+        (180, boxes, "-1 0 0 -1", |x, y| (650.0 - x, 40.0 + y)),
+        (270, boxes, "0 -1 1 0", |x, y| (650.0 - y, 640.0 - x)),
+    ];
+    let mut pdf =
+        pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R 9 0 R] /Count 4 >>");
+    for (i, (rotate, boxes, prefix, place)) in (if cropped { crop } else { plain }).iter().enumerate() {
+        let content: String = lines
+            .iter()
+            .map(|(text, x, y)| {
+                let (ux, uy) = place(*x, *y);
+                format!("BT /F1 20 Tf {prefix} {ux} {uy} Tm ({text}) Tj ET\n")
+            })
+            .collect();
+        pdf = pdf
+            .obj(format!(
+                "<< /Type /Page /Parent 2 0 R {boxes} /Rotate {rotate} /Resources << /Font << /F1 11 0 R >> >> /Contents {} 0 R >>",
+                4 + 2 * i
+            ))
+            .stream("", &content);
+    }
+    let bytes = pdf.obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>").build();
+    let mut s = Session::new();
+    let id = s.open("turned.pdf", None, Arc::new(bytes), None).unwrap();
+    (s, id)
+}
+
+/// The bookmarks of [`turned_headings_session`] after "from text styles": displayed order, the
+/// two-line heading joined, each at the displayed top of its first line.
+fn check_turned_headings(s: &Session, id: DocId, cropped: bool) {
+    let doc = s.get(id).unwrap();
+    let kids = &doc.info.outline[0].children;
+    let titles: Vec<_> = kids.iter().map(|k| k.title.as_str()).collect();
+    let per_page = ["Alpha One", "Beta Two Beta Cont", "Gamma Three"];
+    assert_eq!(titles, per_page.repeat(4), "displayed order, the two-line heading joined (cropped: {cropped})");
+    // The displayed tops of the three headings, from the text of the upright page.
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let upright = &doc.info.pages[0];
+    let mut found: Vec<_> =
+        pdfcraft_edit::text_lines(&cos, 0).unwrap().into_iter().map(|l| upright.user_to_view(0.0, l.rect[3].max(l.rect[1]) as f32)[1]).collect();
+    found.sort_by(f32::total_cmp);
+    // Alpha, Beta Two (the upper line of its heading), Gamma: three of the four lines.
+    let tops = [found[0], found[1], found[3]];
+    for (i, kid) in kids.iter().enumerate() {
+        let (page, n) = (&doc.info.pages[i / 3], i % 3);
+        let [want_left, want_top] = page.xyz_for_view(None, Some(tops[n]));
+        let near = |got: Option<f32>, want: Option<f32>| match (got, want) {
+            (None, None) => true,
+            (Some(g), Some(w)) => (g - w).abs() < 1.0,
+            _ => false,
+        };
+        match kid.view {
+            pdfcraft_render::DestView::Xyz { left, top, .. } => {
+                assert!(
+                    near(left, want_left) && near(top, want_top),
+                    "rotate {} {} (cropped: {cropped}): got {left:?} {top:?}, want {want_left:?} {want_top:?}",
+                    page.rotation,
+                    kid.title
+                )
+            }
+            ref v => panic!("{v:?}"),
+        }
+    }
 }
 
 /// `style` at another size.
@@ -2586,7 +2918,7 @@ fn converting_colours_of_comments_needs_the_comment_permission() {
         encrypt_metadata: true,
         seed: [7; 32],
     };
-    cos.set_encryption(&params).unwrap();
+    cos.set_encryption_legacy(&params).unwrap();
     let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
     let mut s = Session::new();
     let id = s.open("locked.pdf", None, Arc::new(bytes), None).unwrap();
@@ -2608,7 +2940,7 @@ fn comment_permission_is_enforced() {
         encrypt_metadata: true,
         seed: [7; 32],
     };
-    cos.set_encryption(&params).unwrap();
+    cos.set_encryption_legacy(&params).unwrap();
     let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
     let mut s = Session::new();
     let id = s.open("locked.pdf", None, Arc::new(bytes), None).unwrap();
@@ -2925,6 +3257,176 @@ fn form_fixture() -> Vec<u8> {
     out
 }
 
+/// Import Data brings in what the permissions allow by their own bits (ISO 32000-2 Table 22):
+/// field values on a file that allows filling in fields only (bit 9, not 4 or 6), but not the
+/// comments of a file that holds them too, and nothing on a file that allows no changes. A
+/// refused import leaves the document as it was.
+#[test]
+fn import_data_follows_the_permission_to_fill_in_fields() {
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(form_fixture())).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let values =
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"name\"><value>Ada</value></field></fields></xfdf>";
+    let with_note = "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><annots><text page=\"0\" rect=\"10,10,30,30\" name=\"n1\"><contents>Hi</contents></text></annots><fields><field name=\"name\"><value>Bob</value></field></fields></xfdf>";
+    let import =
+        |s: &mut Session, id, text: &str| s.apply(id, Edit::ImportData { name: "data.xfdf".into(), bytes: Arc::new(text.as_bytes().to_vec()) });
+    let name = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "name").map(|f| f.value.clone()).unwrap();
+
+    let mut s = Session::new();
+    let id = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+    let p = s.get(id).unwrap().permissions().unwrap();
+    assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+    // The commands that start an import are enabled wherever the import can go ahead.
+    let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
+    assert!(enabled(&s, id, "form.import_data") && enabled(&s, id, "comment.import"));
+    import(&mut s, id, values).expect("field values on a file that allows filling in fields");
+    assert_eq!(name(&s, id), vec!["Ada".to_string()]);
+    assert_eq!(import(&mut s, id, with_note), Err(EditError::NotPermitted("comments")));
+    assert_eq!(name(&s, id), vec!["Ada".to_string()], "the refused import changed nothing");
+
+    let id = s.open("locked.pdf", None, protect(Changes::None), None).unwrap();
+    assert_eq!(import(&mut s, id, values), Err(EditError::NotPermitted("importing form data or comments")));
+    assert!(name(&s, id).is_empty());
+    assert!(!enabled(&s, id, "form.import_data") && !enabled(&s, id, "comment.import"));
+
+    // Filling in fields only, on a file with no field to fill: no import can go ahead.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+            .build(),
+    ))
+    .unwrap();
+    let protection = Protection { permissions_password: Some("boss".into()), changes: Changes::FillSign, ..Protection::default() };
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: protection.permission_bits(),
+        encrypt_metadata: true,
+        seed: [3; 32],
+    })
+    .unwrap();
+    let id = s.open("blank.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && s.get(id).unwrap().form.is_empty());
+    assert!(!enabled(&s, id, "form.import_data") && !enabled(&s, id, "comment.import"));
+}
+
+/// Importing data into a laid-out XFA form lays it out again, which replaces its pages'
+/// annotations with the ones it generates. On a file that allows filling in fields but not
+/// comments (ISO 32000-2 Table 22, bit 9 without 4 or 6), an import that would take a comment
+/// with it is refused, and the comment and the values stay; with the permission to comment the
+/// import goes ahead.
+#[test]
+fn an_xfa_import_that_would_remove_a_comment_needs_the_permission_to_comment() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template())), None).unwrap();
+    let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let qty = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()).unwrap_or_default();
+    let data = "<form><page1><qty>3</qty><table><row><item>a</item><amount>10</amount></row></table></page1></form>";
+    let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: "rows.xml".into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+
+    let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+    let p = s.get(fill).unwrap().permissions().unwrap();
+    assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+    assert_eq!(notes(&s, fill), 1, "the comment is there to lose");
+    let before = qty(&s, fill);
+    match import(&mut s, fill) {
+        Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((notes(&s, fill), qty(&s, fill)), (1, before), "the refused import changed nothing");
+
+    let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+    import(&mut s, comment).expect("the permission to comment allows it");
+    assert_eq!(qty(&s, comment), vec!["3".to_string()]);
+}
+
+/// A form without scripts is laid out again after the edit has run, when a changed field grows
+/// with its text. An import of XFDF or XFA data into such a form on a file that allows filling in
+/// fields but not comments is refused when that layout would take a comment with it, and the
+/// comment and the value stay; with the permission to comment it goes ahead.
+#[test]
+fn an_import_into_a_form_without_scripts_cannot_lose_a_comment_to_the_layout() {
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false).replace(r#"minH="207.017mm""#, r#"minH="20pt""#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let longer = "Line\n".repeat(10);
+    let xfdf = format!(
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"ACTIVIDADES\"><value>{}</value></field></fields></xfdf>",
+        longer.replace('\n', "&#10;")
+    );
+    let xml = format!("<form><Page3><ACTIVIDADES>{longer}</ACTIVIDADES></Page3></form>");
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let value = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").map(|f| f.value.clone()).unwrap_or_default();
+    for (name, data) in [("data.xfdf", xfdf.as_str()), ("data.xml", xml.as_str())] {
+        let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: name.into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+        let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+        let p = s.get(fill).unwrap().permissions().unwrap();
+        assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+        assert_eq!(notes(&s, fill), 1, "{name}: the comment is there to lose");
+        let before = value(&s, fill);
+        match import(&mut s, fill) {
+            Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{name}: {what}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!((notes(&s, fill), value(&s, fill)), (1, before), "{name}: the refused import changed nothing");
+
+        let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+        import(&mut s, comment).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_ne!(value(&s, comment), vec!["Short".to_string()], "{name}");
+    }
+}
+
 /// Whether `needle` appears in `bytes`, or in any stream of the PDF they hold once decoded (so
 /// compressed object streams are searched too), as literal or hex string bytes.
 fn appears_in_pdf(bytes: &Arc<Vec<u8>>, needle: &str) -> bool {
@@ -2965,9 +3467,8 @@ fn password_field_values_are_kept_in_memory_but_written_to_no_file() {
     assert!(!appears_in_pdf(&saved, "*******"), "the typed length is not kept in the appearance");
     assert!(!appears_in_pdf(&s.save_full_bytes(id).unwrap(), "hunter2"), "a full rewrite");
     assert!(!appears_in_pdf(&s.reduced_bytes(id).unwrap().0, "hunter2"), "Reduce File Size");
-    let snaps = s.autosave_snapshots();
-    assert_eq!(snaps.len(), 1);
-    assert!(!appears_in_pdf(&snaps[0].bytes, "hunter2"), "the recovery snapshot");
+    let snap = s.recovery_snapshot(id).expect("the document has unsaved work");
+    assert!(!appears_in_pdf(&snap.bytes, "hunter2"), "the recovery snapshot");
     // New files built from its pages too (#3943 review): Extract copies the fields of the pages it
     // takes, and Split writes each part the same way.
     let extracted = s.extract(id, &[0]).unwrap();
@@ -3031,16 +3532,16 @@ fn need_appearances_form() -> Vec<u8> {
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 11 0 R 12 0 R 15 0 R] >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada Lovelace) /Rect [20 250 180 270] /P 3 0 R /AP << /N 8 0 R >> >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (town) /V <FEFF0050006C007A00650148> /Rect [20 200 180 220] /P 3 0 R /AP << /N 9 0 R >> >>".into(),
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V <FEFF00420072006E006F00200159> /Rect [20 150 180 170] /P 3 0 R /AP << /N 10 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V <FEFF00420072006E006F00205317> /Rect [20 150 180 170] /P 3 0 R /AP << /N 10 0 R >> >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
         stream("/Tx BMC EMC"),
         stream("/Tx BMC EMC"),
         stream("/Tx BMC BT /Helv 10 Tf 2 5 Td (Brno r) Tj ET EMC"),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (street) /V (Main Street) /Rect [20 100 180 120] /P 3 0 R >>".into(),
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (river) /V <FEFF004F0159006500630068> /Rect [20 50 180 70] /P 3 0 R /AP << /N 13 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (river) /V <FEFF004F5317006500630068> /Rect [20 50 180 70] /P 3 0 R /AP << /N 13 0 R >> >>".into(),
         "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << /XObject << /Bg 14 0 R >> >> /Length 10 >>\nstream\nq /Bg Do Q\nendstream".into(),
         stream("0.9 g 0 0 160 20 re f"),
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (lake) /V <FEFF004F0159006500630068> /Rect [20 20 180 40] /P 3 0 R /AP << /N 16 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (lake) /V <FEFF004F5317006500630068> /Rect [20 20 180 40] /P 3 0 R /AP << /N 16 0 R >> >>".into(),
         "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << /XObject << /Fm 17 0 R >> >> /Length 10 >>\nstream\nq /Fm Do Q\nendstream".into(),
         stream("BT /Helv 10 Tf 2 5 Td (Orech) Tj ET"),
     ];
@@ -3070,7 +3571,8 @@ fn normal_appearance(doc: &pdfcraft_cos::Document, num: u32) -> String {
 
 /// #5939 review: the first signature removes `/NeedAppearances`, so the fields are drawn from
 /// their values first; without that, `name` and `town` would show their empty placeholders. A
-/// field whose own appearance draws its value keeps it rather than get a `?` for `ř`.
+/// field whose own appearance draws its value keeps it rather than get a `?` for `北`, which no
+/// font PdfCraft draws with has; `ň` is drawn from the bundled Inter face (#6822).
 #[test]
 fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
@@ -3082,7 +3584,8 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let doc = pdfcraft_cos::Document::open(signed.clone()).unwrap();
     assert!(!pdfcraft_forms::need_appearances(&doc));
     assert!(normal_appearance(&doc, 4).contains("(Ada Lovelace) Tj"), "{}", normal_appearance(&doc, 4));
-    assert!(normal_appearance(&doc, 5).contains("(Plze?) Tj"), "{}", normal_appearance(&doc, 5));
+    let town = normal_appearance(&doc, 5);
+    assert!(town.contains("(Plze) Tj") && town.contains("/PCLa") && !town.contains('?'), "{town}");
     assert!(normal_appearance(&doc, 6).contains("(Brno r) Tj"), "{}", normal_appearance(&doc, 6));
     assert!(normal_appearance(&doc, 11).contains("(Main Street) Tj"), "{}", normal_appearance(&doc, 11));
     // Its own appearance only paints a background, so `river` gets the drawing, `?` and all.
@@ -3162,10 +3665,9 @@ fn xfa_password_field_values_are_not_saved_in_datasets_or_widgets() {
         assert!(!appears_in_pdf(&s.save_full_bytes(id).unwrap(), leak), "save_full_bytes leaked {leak}");
         assert!(!appears_in_pdf(&s.reduced_bytes(id).unwrap().0, leak), "reduced_bytes leaked {leak}");
     }
-    let snaps = s.autosave_snapshots();
-    assert_eq!(snaps.len(), 1);
+    let snap = s.recovery_snapshot(id).expect("the document has unsaved work");
     for leak in ["hunter2", "secret1", "*******"] {
-        assert!(!appears_in_pdf(&snaps[0].bytes, leak), "autosave snapshot leaked {leak}");
+        assert!(!appears_in_pdf(&snap.bytes, leak), "autosave snapshot leaked {leak}");
     }
 
     // Reopening the saved file in a new session leaves the password field empty (it does not
@@ -3545,7 +4047,7 @@ fn the_renderer_check_refuses_text_still_shown_under_a_mark() {
     let model = pdfcraft_model::pages(&cos);
     let marks: Vec<_> = pdfcraft_redact::marks(&cos).into_iter().filter_map(|m| model.get(m.page).map(|p| (p.obj, m))).collect();
     let refused = |cos: &pdfcraft_cos::Document| {
-        let shown = shown_under_redactions(cos, &marks, &[], None);
+        let shown = shown_under_redactions(cos, cos, &marks, &[], None);
         matches!(shown, Err(EditError::Redact(pdfcraft_redact::RedactError::Residue(n))) if n > 0)
     };
     assert!(refused(&cos));
@@ -3554,6 +4056,153 @@ fn the_renderer_check_refuses_text_still_shown_under_a_mark() {
     let contents = page.dict.get(b"Contents").cloned().unwrap();
     cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), pdfcraft_cos::Object::Array(vec![contents]))).unwrap();
     assert!(refused(&cos), "the labelled input stream was not checked");
+}
+
+/// A page of `size` points drawing `body` with `resources`, objects 6 on from `extra`, and a
+/// redaction mark over `mark` with no fill, so only what the page itself draws can be under it.
+fn page_with_mark(size: [f64; 2], resources: &str, body: &str, extra: &[String], mark: [f64; 4]) -> Vec<u8> {
+    let ([x0, y0, x1, y1], [w, h]) = (mark, size);
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w} {h}] >>"),
+        format!("<< /Type /Page /Parent 2 0 R /Resources << {resources} >> /Contents 4 0 R /Annots [5 0 R] >>"),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        format!("<< /Type /Annot /Subtype /Redact /Rect [{x0} {y0} {x1} {y1}] >>"),
+    ];
+    objs.extend_from_slice(extra);
+    pdf_of(&objs)
+}
+
+/// Paint redaction and the text layer place away from where the page draws it: a Type 3 glyph
+/// whose procedure paints 100 points above its box, and a letter whose outline is stroked 40
+/// points wide. Neither letter's box is under the mark over that paint, but the page as drawn
+/// still has it there: the apply is refused and the document is left as it was. So it is when
+/// the glyph paints at 5% opacity, under a mark 5 points or 1 point wide, on a page so wide that
+/// the inner part of a 7-point mark holds no whole pixel of the drawing, and on a page whose
+/// height in pixels is rounded up, so the paint is in the first pixel row of the inner part.
+#[test]
+fn ink_left_under_a_mark_refuses_the_apply() {
+    let type3 = |glyph: &str| {
+        [
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+        ]
+    };
+    let (high, row) = (type3("100 0 d0 0 1000 100 100 re f"), type3("100 0 d0 0 901.5 100 52.5 re f"));
+    let helvetica = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let (t3, a, faint) = ("/Font << /T3 6 0 R >>", "BT /T3 10 Tf 20 100 Td (a) Tj ET", "/Font << /T3 6 0 R >> /ExtGState << /G << /ca 0.05 >> >>");
+    let square = [300.0, 300.0];
+    let cases = [
+        ("Type 3 glyph", page_with_mark(square, t3, a, &high, [10.0, 190.0, 60.0, 220.0])),
+        (
+            "stroked outline",
+            page_with_mark(square, "/Font << /F1 6 0 R >>", "40 w BT 1 Tr /F1 10 Tf 20 100 Td (I) Tj ET", &helvetica, [10.0, 115.0, 60.0, 145.0]),
+        ),
+        ("faint paint", page_with_mark(square, faint, &format!("/G gs {a}"), &high, [10.0, 190.0, 60.0, 220.0])),
+        ("5-point mark", page_with_mark(square, t3, a, &high, [22.0, 190.0, 27.0, 220.0])),
+        ("1-point mark", page_with_mark(square, t3, a, &high, [24.5, 190.0, 25.5, 220.0])),
+        ("wide page", page_with_mark([4000.0, 300.0], t3, a, &high, [21.952, 190.0, 28.852, 220.0])),
+        ("rounded height", page_with_mark([300.0, 300.4], t3, "BT /T3 10 Tf 20 10 Td (a) Tj ET", &row, [10.0, 77.95, 60.0, 107.95])),
+    ];
+    let mut failed = Vec::new();
+    for (name, page) in cases {
+        let mut s = Session::new();
+        let id = s.open("ink.pdf", None, Arc::new(page), None).unwrap();
+        let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+        let changed = s.get(id).unwrap().dirty;
+        if !matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Residue(1)))) || changed {
+            failed.push(format!("{name}: {applied:?}, document changed: {changed}"));
+        }
+    }
+    assert!(failed.is_empty(), "ink under the mark was not refused as Residue(1): {failed:#?}");
+}
+
+/// The drawn-page check passes an ordinary apply: an image partly under the mark (its covered
+/// pixels cleared, which draws them black), words under it, and a line just above it whose
+/// descenders reach into it.
+#[test]
+fn an_ordinary_apply_passes_the_drawn_page_check() {
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 201 >>\nstream\n{}>\nendstream",
+        "80".repeat(100)
+    );
+    let extra = [image, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let body = "q 200 0 0 200 20 20 cm /Im1 Do Q BT /F1 12 Tf 110 150 Td (Hidden words) Tj 0 132 Td (Typography kept) Tj ET";
+    let page = page_with_mark([300.0, 300.0], "/XObject << /Im1 6 0 R >> /Font << /F1 7 0 R >>", body, &extra, [100.0, 100.0, 280.0, 280.0]);
+    let mut s = Session::new();
+    let id = s.open("ordinary.pdf", None, Arc::new(page), None).unwrap();
+    s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+    let text = page_texts(&s, id).concat();
+    assert!(!text.contains("Hidden") && text.contains("Typography kept"), "{text}");
+}
+
+/// On a page drawn at half a pixel a point, the inner part of a 1.5-point mark shares a pixel with
+/// a shape beside the mark. That shape is not under the mark, so the apply goes through.
+#[test]
+fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
+    let page = page_with_mark([8192.0, 300.0], "", "100 190 1.25 30 re f", &[], [101.5, 190.0, 103.0, 220.0]);
+    let mut s = Session::new();
+    let id = s.open("large.pdf", None, Arc::new(page), None).unwrap();
+    s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+}
+
+/// On a page a million points wide, the inner part of a long, narrow mark holds no whole pixel of
+/// the page's drawing, and a tile of it at most 4000 pixels long would be finer than the renderer
+/// draws a tile (0.01 pixel a point). Read at the finer scale, its pixels would be taken for the
+/// wrong part of the page: a Type 3 glyph's paint under the mark, 500 points above the glyph's
+/// box, would be missed. The apply is refused and the document is left as it was.
+#[test]
+fn a_mark_too_long_for_a_fine_enough_tile_refuses_the_apply() {
+    let glyph = "100 0 d0 0 5000 100 1000 re f";
+    let font = [
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ];
+    let body = "BT /T3 10 Tf 1000 100 Td (a) Tj ET";
+    let page = page_with_mark([1_000_000.0, 1000.0], "/Font << /T3 6 0 R >>", body, &font, [10.0, 513.0, 900_034.0, 987.0]);
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(page), None).unwrap();
+    let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+    let changed = s.get(id).unwrap().dirty;
+    let refused = matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Unreadable(1) | pdfcraft_redact::RedactError::Residue(_))));
+    assert!(refused && !changed, "the paint under the mark was not caught: {applied:?}, document changed: {changed}");
+}
+
+/// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
+/// and a mark over words on a page whose CropBox was cut after marking: nothing past the edge is
+/// drawn, so the drawn-page check passes each apply and the marked words are gone.
+#[test]
+fn marks_past_the_shown_page_pass_the_drawn_page_check() {
+    let helvetica = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let body = "BT /F1 12 Tf 20 100 Td (Ordinary words) Tj ET";
+    let mut pages: Vec<(String, Vec<u8>)> =
+        [[-100.0, 90.0, -50.0, 120.0], [10.0, 310.0, 60.0, 340.0], [-30.0, 90.0, 2.0, 120.0], [10.0, 298.0, 60.0, 330.0], [10.0, 297.0, 60.0, 304.0]]
+            .into_iter()
+            .map(|mark| (format!("{mark:?}"), page_with_mark([300.0, 300.0], "/Font << /F1 6 0 R >>", body, &helvetica, mark)))
+            .collect();
+    let cropped = "BT /F1 12 Tf 20 250 Td (Cropped words) Tj 0 -150 Td (Ordinary words) Tj ET";
+    pages.push((
+        "cropped after marking".into(),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /CropBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+                .to_string(),
+            format!("<< /Length {} >>\nstream\n{cropped}\nendstream", cropped.len()),
+            "<< /Type /Annot /Subtype /Redact /Rect [10 240 160 270] >>".to_string(),
+            helvetica[0].clone(),
+        ]),
+    ));
+    let mut failed = Vec::new();
+    for (name, page) in pages {
+        let mut s = Session::new();
+        let id = s.open("edge.pdf", None, Arc::new(page), None).unwrap();
+        match s.apply(id, Edit::ApplyRedactions { pages: None }) {
+            Ok(_) if !page_texts(&s, id).concat().contains("Cropped") => {}
+            applied => failed.push(format!("{name}: {applied:?}, text: {:?}", page_texts(&s, id))),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// Inline image data `7FEI 1 0 0 1 200 0 cm` holds an `EI` the renderer ends the image at, so it
@@ -3934,7 +4583,7 @@ fn printing_applies_the_print_auto_state() {
     }
     // Hidden in the panel, View entry (no Print recommendation) leaves the preview too.
     assert!(printed_blue[1] * 4 < printed_blue[0] * 3, "the preview follows the panel: {printed_blue:?} blue");
-    for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, colour: None })] {
+    for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None })] {
         let bytes = Arc::new(s.print_pdf(id, &print::Settings { pages: vec![0], raster: raster.clone(), ..Default::default() }).unwrap());
         let mut out = Session::new();
         let printed = out.open("print.pdf", None, bytes.clone(), None).unwrap();
@@ -4279,6 +4928,107 @@ fn update_previews_on_the_page_without_the_marks_it_replaces() {
     assert_eq!((doc.edit_generation(), doc.dirty, doc.can_undo()), (generation, dirty, Some("Add watermark")), "the document is unchanged");
 }
 
+/// A picture behind the page shows only where the page has nothing of its own: the pages on a
+/// transparent sheet are clear where they are bare and opaque where they paint, with the marks an
+/// Update replaces taken away and the others kept.
+#[test]
+fn the_pages_on_glass_are_clear_only_where_they_paint_nothing() {
+    let (mut s, id) = session_with(1);
+    let yellow = Background { color: [1.0, 1.0, 0.0], ..Background::default() };
+    s.apply(id, Edit::AddBackground { pages: vec![0], settings: yellow, replace: false, file: None }).unwrap();
+    let red = Watermark { text: "SECRET".into(), color: [1.0, 0.0, 0.0], opacity: 1.0, ..Watermark::default() };
+    s.apply(id, Edit::AddWatermark { pages: vec![0], settings: red, replace: false, file: None }).unwrap();
+    let doc = s.get(id).unwrap();
+    let alpha = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| p.rgba[(((300 - y) * p.width + x) * 4 + 3) as usize];
+    let opaque_reds = |p: &pdfcraft_render::RenderedPage| {
+        p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, a]| *r > 200 && *g < 80 && *b < 80 && *a == 255).count()
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(alpha(&page, 5, 5), 0, "bare paper, the background taken away, is clear");
+    assert!(opaque_reds(&page) > 50, "the watermark stays, opaque");
+
+    let page = doc.pages_on_glass(None, false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(page.rgba[(((300 - 5) * page.width + 5) * 4) as usize..][..4], [255, 255, 0, 255], "kept, the background paints the page");
+}
+
+/// With the white backdrops a background replaces taken away, a page's own white fill goes
+/// clear on the sheet, so the picture behind shows where OK shows it; kept, the fill stays.
+#[test]
+fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let at = |p: &pdfcraft_render::RenderedPage, x: u32, y: u32| {
+        let i = (((p.height - 1 - y) * p.width + x) * 4) as usize;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2], p.rgba[i + 3]]
+    };
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), true).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5)[3], 0, "the white backdrop is taken away: bare paper is clear");
+
+    let page = doc.pages_on_glass(Some(MarkKind::Background), false).unwrap().render_page(0, 1.0).unwrap();
+    assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
+}
+
+/// A scaled page draws its background inside the content placed first, where a new background
+/// is refused: the sheet still loses its backdrop and keeps that background.
+#[test]
+fn the_pages_on_glass_replace_backdrops_on_a_page_with_a_scaled_background() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let page = s.get(id).unwrap().pages_on_glass(None, true).unwrap().render_page(0, 1.0).unwrap();
+    let i = (((page.height - 1 - 5) * page.width + 5) * 4) as usize;
+    assert_eq!(page.rgba[i..i + 4], [255, 0, 0, 255], "the background shows, its backdrop gone");
+}
+
+/// #5785: Update of one header and footer previews the page without that one alone, so a second
+/// header and footer on the same page, which OK keeps, is still drawn in the preview.
+#[test]
+fn update_of_one_header_previews_the_page_with_the_others() {
+    let (mut s, id) = session_with(2);
+    let header = |text: &str, color: [f64; 3]| {
+        let mut hf = pdfcraft_edit::HeaderFooter { color, font_size: 24.0, ..pdfcraft_edit::HeaderFooter::default() };
+        hf.text[1] = text.into();
+        hf
+    };
+    let (red, blue) = (header("REDREDRED", [1.0, 0.0, 0.0]), header("BLUEBLUEBLUE", [0.0, 0.0, 1.0]));
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0, 1], settings: red.clone(), replace: false }).unwrap();
+    let mut footer = blue.clone();
+    footer.text.swap(1, 4);
+    s.apply(id, Edit::AddHeaderFooter { pages: vec![0], settings: footer.clone(), replace: false }).unwrap();
+    let doc = s.get(id).unwrap();
+    let generation = doc.edit_generation();
+    let count =
+        |p: &pdfcraft_render::RenderedPage, f: fn(u8, u8, u8) -> bool| p.rgba.as_chunks::<4>().0.iter().filter(|[r, g, b, _]| f(*r, *g, *b)).count();
+    let reds = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| r > 200 && g < 80 && b < 80);
+    let blues = |p: &pdfcraft_render::RenderedPage| count(p, |r, g, b| b > 200 && r < 80 && g < 80);
+
+    let mut without_red = doc.without_header_footer(&red).unwrap().expect("the red header is on the pages");
+    let page = without_red.render_page(0, 1.0).unwrap();
+    assert_eq!(reds(&page), 0, "the header Update replaces is gone");
+    assert_eq!(blues(&page), 0, "the footer added after it is drawn over the new one, so not under it");
+    assert_eq!(reds(&without_red.render_page(1, 1.0).unwrap()), 0, "from every page it is on");
+    // The footer OK keeps over the new header, alone.
+    let mut over_red = doc.over_header_footer(&red).unwrap().expect("the blue footer is over the red header");
+    let page = over_red.render_page(0, 1.0).unwrap();
+    let opaque = |p: &pdfcraft_render::RenderedPage| p.rgba.as_chunks::<4>().0.iter().filter(|[.., a]| *a > 0).count();
+    assert!(blues(&page) > 20 && reds(&page) == 0, "the other header and footer on the page stays, as OK keeps it");
+    assert!(opaque(&page) < page.rgba.len() / 8, "on a transparent page: the draft under it shows");
+    assert_eq!(opaque(&over_red.render_page(1, 1.0).unwrap()), 0, "nothing is over it where it is alone");
+    assert!(doc.over_header_footer(&footer).unwrap().is_none(), "nothing is over the newest");
+
+    let page = doc.without_header_footer(&footer).unwrap().expect("the blue footer is on page 1").render_page(0, 1.0).unwrap();
+    assert!(reds(&page) > 20 && blues(&page) == 0, "and the other way round");
+    // Every header and footer goes for a page-wide replace, and a header no page records has nothing to prepare.
+    let page = doc.without_marks(MarkKind::HeaderFooter).unwrap().expect("there are headers").render_page(0, 1.0).unwrap();
+    assert_eq!((reds(&page), blues(&page)), (0, 0));
+    assert!(doc.without_header_footer(&header("GONE", [0.0, 1.0, 0.0])).unwrap().is_none());
+    assert_eq!(s.get(id).unwrap().edit_generation(), generation, "the document is unchanged");
+}
+
 #[test]
 fn marker_indexes_match_after_open_and_save_when_requested() {
     let (mut source, source_id) = session_with(1);
@@ -4558,10 +5308,12 @@ fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     // Discarding says so when something is. This document has no metadata, which only stops it after
     // the stage is reported.
     let mut with_discard = Vec::new();
-    let _ = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
+    let discarded = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
         with_discard.push(st);
         true
     });
+    let (_, report) = discarded.unwrap();
+    assert!(report.discarded.is_empty(), "no metadata to discard: {report:?}");
     assert_eq!(with_discard.first(), Some(&OptimizeStage::Discarding));
 
     // Cancelled at the merge: nothing is written, the open document is untouched.
@@ -4716,13 +5468,8 @@ fn flattening_fill_and_sign_keeps_other_comments_fields_and_undoes() {
     s.apply(id, fill_item(Shape::Signature { strokes: vec![vec![[10.0, 40.0], [40.0, 70.0], [70.0, 40.0]]] }, "")).unwrap();
     s.apply(id, fill_item(Shape::TypedSignature { rect: [90.0, 40.0, 150.0, 70.0], contours: vec![vec![[0.1, 0.2], [0.5, 0.9], [0.9, 0.2]]] }, ""))
         .unwrap();
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 8, 8);
-        enc.set_color(png::ColorType::Rgba);
-        let pixel = [40u8, 60, 80, 200];
-        enc.write_header().unwrap().write_image_data(&pixel.repeat(64)).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgba, [40u8, 60, 80, 200].repeat(64)).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let image = SignatureImage::from_bytes(&png).unwrap();
     let info = s.get(id).unwrap().info.pages[0].clone();
     s.apply(id, image.edit(0, &info, [20.0, 120.0], false, "Ada").unwrap()).unwrap();
@@ -4822,10 +5569,11 @@ fn pages_export_as_png_jpeg_and_tiff() {
     let tif = ex.image(0, 144.0, ImageFormat::Tiff).unwrap();
     let decoded = image::load_from_memory_with_format(&tif, image::ImageFormat::Tiff).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (400, 600));
-    let mut tags = tiff::decoder::Decoder::new(std::io::Cursor::new(&tif)).unwrap();
-    let compression = tags.get_tag_u32(tiff::tags::Tag::Compression).unwrap();
-    let predictor = tags.get_tag_u32(tiff::tags::Tag::Predictor).unwrap();
-    assert_eq!((compression, predictor), (5, 1), "LZW, without a predictor");
+    let tiff = craft_tiff::Tiff::parse(&tif).unwrap();
+    let ifd = &tiff.ifds[0];
+    let compression = ifd.u32(craft_tiff::tags::COMPRESSION).unwrap();
+    let predictor = ifd.u32(craft_tiff::tags::PREDICTOR).unwrap();
+    assert_eq!((compression, predictor), (5, 2), "LZW, with horizontal predictor");
 }
 
 /// Export ▸ Image draws several pages at once: each file is the one exporting that page alone
@@ -4894,14 +5642,11 @@ fn exporting_pages_at_once_stops_at_the_first_error() {
 
 /// A TIFF's resolution unit (2 = inch) and its horizontal and vertical resolution.
 fn tiff_resolution(bytes: &[u8]) -> (u32, f64, f64) {
-    use tiff::{decoder::ifd::Value, tags::Tag};
-    let mut d = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut res = |tag| match d.get_tag(tag).unwrap() {
-        Value::Rational(n, d) => f64::from(n) / f64::from(d),
-        v => panic!("{tag:?} is {v:?}"),
-    };
-    let (x, y) = (res(Tag::XResolution), res(Tag::YResolution));
-    (d.get_tag_u32(Tag::ResolutionUnit).unwrap(), x, y)
+    let tiff = craft_tiff::Tiff::parse(bytes).unwrap();
+    let ifd = &tiff.ifds[0];
+    let x = ifd.f64(craft_tiff::tags::X_RESOLUTION).unwrap();
+    let y = ifd.f64(craft_tiff::tags::Y_RESOLUTION).unwrap();
+    (ifd.u32(craft_tiff::tags::RESOLUTION_UNIT).unwrap(), x, y)
 }
 
 /// An exported TIFF or JPEG says the resolution it was drawn at, so other programs show and print it
@@ -4918,7 +5663,7 @@ fn exported_pages_record_the_resolution_they_were_drawn_at() {
     // pHYs counts pixels per metre: 72 dpi would read back as 72.009, and a page made from the PNG
     // (doc_create from images) would come out 0.01% small.
     let png = ex.image(0, 72.0, ImageFormat::Png).unwrap();
-    assert!(png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap().info().pixel_dims.is_none(), "a PNG states no resolution");
+    assert!(craft_image_codecs::decode(&png).unwrap().meta.dpi.is_none(), "a PNG states no resolution");
 
     // A page too large for the renderer at the asked resolution says the one it was drawn at.
     let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -4938,13 +5683,8 @@ fn added_text_and_images_render_and_stay_editable() {
     assert_eq!(s.get(id).unwrap().can_undo(), Some("Add text"));
     assert!(page_texts(&s, id)[0].contains("Added note"), "the renderer's extractor sees page content");
     // A PNG, centred at its natural size.
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 20, 10);
-        enc.set_color(png::ColorType::Rgb);
-        let mut w = enc.write_header().unwrap();
-        w.write_image_data(&[0u8; 600]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(20, 10, craft_image_codecs::ChannelLayout::Rgb, vec![0u8; 600]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     s.apply(id, Edit::AddImage { page: 0, rect: None, name: "dot.png".into(), bytes: Arc::new(png) }).unwrap();
     let d = s.get(id).unwrap();
     assert_eq!(d.added().len(), 2);
@@ -4975,6 +5715,7 @@ fn pasted_added_content_keeps_its_style_and_picture() {
         align: TextAlign::Center,
         aligns: Vec::new(),
         char_spacing: 0.0,
+        font_resource: None,
     };
     s.apply(id, Edit::AddText { page: 0, text: text.clone() }).unwrap();
     let copied = s.get(id).unwrap().added()[0].content.clone();
@@ -4986,13 +5727,9 @@ fn pasted_added_content_keeps_its_style_and_picture() {
     assert_eq!(doc.added()[1].content, moved, "every part of the style, in the new box");
 
     // An image, turned, flipped and cropped.
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 20, 10);
-        enc.set_color(png::ColorType::Rgb);
-        let px: Vec<u8> = (0..200).flat_map(|i| [(i % 256) as u8, 40, 200]).collect();
-        enc.write_header().unwrap().write_image_data(&px).unwrap();
-    }
+    let px: Vec<u8> = (0..200).flat_map(|i| [(i % 256) as u8, 40, 200]).collect();
+    let img = craft_image_codecs::Image::from_u8(20, 10, craft_image_codecs::ChannelLayout::Rgb, px).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     s.apply(id, Edit::AddImage { page: 0, rect: Some([50.0, 100.0, 150.0, 150.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let AddedContent::Image(mut img) = s.get(id).unwrap().added()[1].content.clone() else { panic!("the image is the page's second item") };
     (img.rotation, img.flip_h, img.crop) = (1, true, [0.1, 0.0, 0.2, 0.05]);
@@ -5022,12 +5759,8 @@ fn pasted_added_content_keeps_its_style_and_picture() {
     assert_eq!(again.image, first, "one picture object for both pastes");
     // The object holds another picture of the same size (another document's numbering, an undone
     // add): the file is embedded instead of drawing the wrong picture.
-    let mut other_png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut other_png, 20, 10);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[7u8; 600]).unwrap();
-    }
+    let other_img = craft_image_codecs::Image::from_u8(20, 10, craft_image_codecs::ChannelLayout::Rgb, vec![7u8; 600]).unwrap();
+    let other_png = craft_image_codecs::encode(&other_img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let other_file = Some(("other.png".to_string(), Arc::new(other_png)));
     s.apply(id, Edit::PasteContent { page: 0, content: AddedContent::Image(pasted.clone()), file: other_file }).unwrap();
     let AddedContent::Image(fresh) = s.get(id).unwrap().added()[3].content.clone() else { panic!("an image was pasted") };
@@ -5106,12 +5839,8 @@ fn added_images_rotate_flip_and_crop_as_drawn() {
             px.extend_from_slice(if x < 10 { &[255, 0, 0] } else { &[0, 0, 255] });
         }
     }
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 20, 10);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&px).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(20, 10, craft_image_codecs::ChannelLayout::Rgb, px).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     // A 100×100 box at (50, 100) on the 200×300 page.
     s.apply(id, Edit::AddImage { page: 0, rect: Some([50.0, 100.0, 150.0, 200.0]), name: "rb.png".into(), bytes: Arc::new(png) }).unwrap();
@@ -5568,6 +6297,31 @@ fn reading_colors_set_and_invalidated() {
 }
 
 #[test]
+fn several_trust_changes_revalidate_the_open_documents_once() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let cert = sign::pkcs12::open(&p12, "test").unwrap().certificate;
+    let mut s = Session::default();
+    // Each setter changes one thing and revalidates.
+    s.set_trusted_certificates(vec![cert.clone()]);
+    s.set_trusted_certificates(Vec::new());
+    assert_eq!(s.revalidations, 2);
+    // One `update_trust` changes any number of things and revalidates once.
+    let list = sign::trust::TrustList::from_bytes("Test list", &cert.raw).unwrap();
+    s.update_trust(|trust| {
+        trust.certs = vec![cert.clone()];
+        trust.add_list(list.clone());
+    });
+    assert_eq!(s.revalidations, 3);
+    assert_eq!((s.trusted_certificates().len(), s.trust_lists().len()), (1, 1));
+    // A list loaded again under its name replaces itself; removing it by that name takes it back.
+    s.add_trust_list(list);
+    assert_eq!(s.trust_lists().len(), 1);
+    s.remove_trust_list("Test list");
+    assert!(s.trust_lists().is_empty());
+    assert_eq!(s.revalidations, 5);
+}
+
+#[test]
 fn signing_saving_trusting_and_commenting_afterwards() {
     let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
     let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
@@ -5660,7 +6414,7 @@ fn signed_documents_round_trip_behind_a_user_password() {
     let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
     // After the test certificate's start date (2026-10-02).
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes128,
         user_password: "user",
         owner_password: "owner",
@@ -5839,7 +6593,7 @@ fn assert_signature_artwork_survives_trust(mut cos: pdfcraft_cos::Document, expe
     }
     let mut settings = print::Settings { pages: vec![0], paper: (200.0, 200.0), ..Default::default() };
     let original_vector_print = printed_pixels(session.print_pdf(id, &settings).unwrap());
-    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, colour: None });
+    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None });
     let original_raster_print = printed_pixels(session.print_pdf(id, &settings).unwrap());
     session.set_trusted_certificates(vec![anchor.clone()]);
     let doc = session.get(id).unwrap();
@@ -5984,7 +6738,7 @@ fn real_layered_signatures_round_trip_behind_a_user_password() {
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     let date = "D:20261002120000+01'00'";
     let mut doc = pdfcraft_cos::Document::open(Arc::new(layered_signable_fixture())).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes128,
         user_password: "user",
         owner_password: "owner",
@@ -6147,7 +6901,7 @@ fn named_layer_signatures_show_their_state_through_trust_save_and_reopen() {
 fn named_layer_signatures_round_trip_behind_a_user_password() {
     let (id, anchor) = test_identity();
     let mut doc = pdfcraft_cos::Document::open(Arc::new(named_layer_signable_fixture())).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes128,
         user_password: "user",
         owner_password: "owner",
@@ -6204,7 +6958,7 @@ fn named_layer_states_reach_exports_and_both_print_modes() {
     assert!(text.contains("Signature valid") && !text.contains("Not Verified"), "{text:?}");
     let mut settings = print::Settings { pages: vec![0], paper: (400.0, 300.0), ..Default::default() };
     let (_, _, vector) = printed_pixels(s.print_pdf(id, &settings).unwrap());
-    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, colour: None });
+    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None });
     let (_, _, raster) = printed_pixels(s.print_pdf(id, &settings).unwrap());
     for (mode, pixels) in [("vector", &vector), ("raster", &raster)] {
         assert!(pixels_near(pixels, VALID_GREEN) > 500, "{mode} print draws the valid state");
@@ -6938,7 +7692,7 @@ fn javascript_invalid_field_colour_array_is_refused_without_partial_changes() {
 fn javascript_field_colours_respect_document_fill_permissions() {
     let mut plain = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
     plain
-        .set_encryption(&pdfcraft_cos::NewEncryption {
+        .set_encryption_legacy(&pdfcraft_cos::NewEncryption {
             algorithm: pdfcraft_cos::Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -7037,15 +7791,15 @@ fn calculate_now_uses_calculation_order_and_bounds_recursion() {
     assert_eq!(field("qty"), ["11"]);
     assert_eq!(field("total"), ["12"]);
 
+    // A calculate script that calls calculateNow() itself (forms made in Acrobat do) joins the
+    // pass under way instead of starting another, so it neither recurses nor is refused.
     let recursive =
         Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("calculateNow(); event.value = 12;".into()) };
-    let refused = s.apply(id, recursive.clone()).unwrap_err();
-    assert!(refused.to_string().contains("calculateNow recursion limit exceeded"), "{refused:?}");
-    s.set_javascript(false);
     s.apply(id, recursive).unwrap();
-    s.set_javascript(true);
-    let error = s.run_javascript(id, "calculateNow();", None).unwrap_err();
-    assert!(error.to_string().contains("calculateNow recursion limit exceeded"), "{error:?}");
+    let out = s.run_javascript(id, "calculateNow(); console.println(getField('total').value);", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["12"]);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value, ["12"]);
     s.set_javascript(false);
     assert!(s.run_javascript(id, "calculateNow();", None).is_err());
     s.set_javascript(true);
@@ -7272,6 +8026,38 @@ fn active_xfa_does_not_run_pdf_container_scripts_but_keeps_requested_alerts() {
 }
 
 #[test]
+fn take_js_errors_leaves_the_alerts_for_take_js_output() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace("if (qty.rawValue === null) qty.rawValue = 2;", "qty.rawValue = 2; xfa.host.messageBox('opened'); throw new Error('open failed');");
+    // Raised time limits: a busy machine does not stop the scripts this checks.
+    let mut s = Session::new().with_xfa_time_scale(100);
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let errors = s.take_js_errors(id);
+    assert!(errors.iter().any(|e| e.contains("open failed")), "{errors:?}");
+    assert!(s.take_js_errors(id).is_empty());
+    let out = s.take_js_output(id);
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(out.alerts, [js::Message::plain("opened")]);
+}
+
+#[test]
+fn take_js_errors_reports_a_document_scripts_error_again_on_the_next_edit() {
+    let helpers = "function times\\(a, b\\) { return a * b; } this.getField\\('go'\\).missingTestMethod\\(\\);";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form_with(helpers)), None).unwrap();
+    assert_eq!(s.take_js_errors(id).len(), 1, "the document script fails at open");
+    // The document scripts run again when the script list changes, which each pass does.
+    for qty in ["4", "5"] {
+        let script = format!("/* {qty} */ function times(a, b) {{ return a * b; }} this.getField('go').missingTestMethod();");
+        s.apply(id, Edit::SetDocumentScript { name: "helpers".into(), script: Some(script) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text(qty.into()) }).unwrap();
+        let errors = s.take_js_errors(id);
+        assert_eq!(errors.len(), 1, "qty {qty}: {errors:?}");
+        assert!(errors[0].starts_with("document script 1: TypeError"), "qty {qty}: {errors:?}");
+    }
+}
+
+#[test]
 fn active_xfa_without_template_scripts_does_not_initialize_pdf_fallback_scripts() {
     let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb"><pageSet><pageArea name="page">
@@ -7466,6 +8252,17 @@ fn detecting_fields_on_a_printed_form() {
     let f = &d.form[0];
     assert!(f.widgets[0].rect[0] > 72.0 + 20.0, "{:?}", f.widgets[0].rect);
     assert!(s.detect_fields(id, &[]).is_empty(), "nothing left to detect");
+
+    // #2943: a "label, box, label, box" line names each check box after the label before it.
+    let labels_pdf = paper_form_with(
+        595,
+        842,
+        "BT /F1 10 Tf 100 534 Td (Monsieur) Tj ET 146 532 11 10 re S BT /F1 10 Tf 180 534 Td (Madame) Tj ET 222 532 11 10 re S",
+    );
+    let labels_id = s.open("labels.pdf", None, Arc::new(labels_pdf), None).unwrap();
+    let found = s.detect_fields(labels_id, &[]);
+    let names: Vec<&str> = found.iter().map(|(_, c)| c.name.as_str()).collect();
+    assert_eq!(names, ["Monsieur", "Madame"], "{found:?}");
 }
 
 /// #294, #2831: a detected field sits on a line or box the page already draws, so it gets no border
@@ -7490,18 +8287,11 @@ fn detected_fields_have_no_border_or_fill() {
     assert!(look.border.is_some() && look.fill.is_some(), "{look:?}");
 }
 
-/// A printed form, 420 × 300 pt: a title, a label with a rule to write on, a box with a small
-/// label in its corner, an empty box with its label above, and two check boxes.
-fn paper_form() -> Vec<u8> {
-    let content = "BT /F1 14 Tf 30 270 Td (Gewerbe-Ummeldung) Tj ET \
-        BT /F1 10 Tf 30 230 Td (Name:) Tj ET 0.75 w 80 228 m 380 228 l S \
-        1 w 30 150 350 50 re S BT /F1 7 Tf 34 191 Td (Anschrift) Tj ET \
-        BT /F1 8 Tf 30 124 Td (Telefon) Tj ET 30 90 350 30 re S \
-        30 50 10 10 re S BT /F1 9 Tf 46 51 Td (Haupt) Tj ET 150 50 10 10 re S BT /F1 9 Tf 166 51 Td (Zweig) Tj ET";
+fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
     let objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>").into_bytes(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
     ];
@@ -7520,6 +8310,20 @@ fn paper_form() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// A printed form, 420 × 300 pt: a title, a label with a rule to write on, a box with a small
+/// label in its corner, an empty box with its label above, and two check boxes.
+fn paper_form() -> Vec<u8> {
+    paper_form_with(
+        420,
+        300,
+        "BT /F1 14 Tf 30 270 Td (Gewerbe-Ummeldung) Tj ET \
+        BT /F1 10 Tf 30 230 Td (Name:) Tj ET 0.75 w 80 228 m 380 228 l S \
+        1 w 30 150 350 50 re S BT /F1 7 Tf 34 191 Td (Anschrift) Tj ET \
+        BT /F1 8 Tf 30 124 Td (Telefon) Tj ET 30 90 350 30 re S \
+        30 50 10 10 re S BT /F1 9 Tf 46 51 Td (Haupt) Tj ET 150 50 10 10 re S BT /F1 9 Tf 166 51 Td (Zweig) Tj ET",
+    )
 }
 
 /// How the paper form was scanned.
@@ -7694,6 +8498,9 @@ fn comparing_two_versions_of_a_document() {
     let vis = s.compare_visual(old, new, 72.0).unwrap();
     assert!(!vis.is_empty() && vis.iter().all(|(p, r)| *p == 0 && r[3] > 600.0), "{vis:?}");
     assert!(s.compare_visual(old, old, 72.0).unwrap().is_empty());
+    // The changed page looks less alike than a page compared with itself.
+    let score = |a, b| s.compare_visual_pages(a, b, 72.0, &[]).unwrap()[0].similarity.unwrap();
+    assert!(score(old, new) < score(old, old), "{} {}", score(old, new), score(old, old));
 
     assert_eq!(s.mark_differences(old, new).unwrap(), 2);
     let d = s.get(new).unwrap();
@@ -7705,6 +8512,29 @@ fn comparing_two_versions_of_a_document() {
 
 /// Built-in and custom actions run their steps on a file (with JavaScript on), report each
 /// step's progress, and fail cleanly on a file that is not a PDF.
+#[test]
+fn marking_a_deletion_on_a_page_the_newer_file_lacks() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let text = |n: usize| {
+        (1..=n).map(|i| format!("Row {i} of the schedule.")).collect::<Vec<_>>().join(
+            "
+
+",
+        )
+    };
+    let v1 = s.create_from_text("t", &text(120)).unwrap();
+    let v2 = s.create_from_text("t", &text(20)).unwrap();
+    let old = s.open("v1.pdf", None, v1, None).unwrap();
+    let new = s.open("v2.pdf", None, v2, None).unwrap();
+    assert!(s.get(old).unwrap().info.pages.len() > 1 && s.get(new).unwrap().info.pages.len() == 1);
+    // Page 2 of the older file has no counterpart in the one-page newer file.
+    let c = s.compare_pages(old, new, &[1]).unwrap();
+    assert!(!c.changes.is_empty() && c.changes.iter().all(|ch| ch.kind == compare::Kind::Deleted), "{:?}", c.changes);
+    assert!(s.mark_differences_of(old, new, &[1]).unwrap() > 0);
+    let marks: Vec<_> = s.get(new).unwrap().info.annotations.iter().filter(|a| a.author.as_deref() == Some("Compare")).map(|a| a.page).collect();
+    assert!(!marks.is_empty() && marks.iter().all(|&p| p == 0), "{marks:?}");
+}
+
 #[test]
 fn actions_run_their_steps_on_files() {
     let s = Session::new();
@@ -7894,6 +8724,44 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
     assert!(blocks.iter().any(|b| b.text == "Annual Report" && b.color == [0.05, 0.23, 0.18]), "{blocks:?}");
 }
 
+/// A regular face whose letters the text matrix leans, a word processor's italic for a face
+/// without one, exports as italic.
+#[test]
+fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
+    let pdf = one_line_page(
+        "/Font << /F1 4 0 R >>",
+        "BT /F1 12 Tf 72 200 Td (Upright words) Tj ET BT /F1 12 Tf 1 0 0.2679 1 72 150 Tm (Leaning words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("slanted.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let pages = d.export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Upright words"), italic("Leaning words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
+}
+
+/// An upright face whose descriptor sets only the Italic flag (a THSarabunPSK subset with
+/// `/Flags 96` and `/ItalicAngle 0`) exports upright; a non-zero italic angle exports italic.
+#[test]
+fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
+    let font = |flags: u32, angle: i32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /THSarabunPSK /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /THSarabunPSK /Flags {flags} /ItalicAngle {angle} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!("/Font << /F1 {} /F2 {} >>", font(96, 0), font(32, -12)),
+        "BT /F1 12 Tf 72 200 Td (Flagged words) Tj ET BT /F2 12 Tf 72 150 Td (Angled words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("flagged.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+}
+
 #[test]
 fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};
@@ -8065,12 +8933,32 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let names = vec!["probe".to_string()];
     let mut exited = Vec::new();
     let mut out = crate::js::JsOutput::default();
-    let mut stopped = crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: true, highlight: false, time_scale: 1 };
-    crate::xfa::on_changes(&mut cos, &tpl, &names, &mut stopped, &mut exited).unwrap();
+    let mut stopped = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: true,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+        instances_removed: &mut Vec::new(),
+    };
+    crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
     let mut out = crate::js::JsOutput::default();
-    let mut running = crate::xfa::XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, highlight: false, time_scale: 1 };
-    crate::xfa::on_changes(&mut cos, &tpl, &names, &mut running, &mut exited).unwrap();
+    let mut running = crate::xfa::XfaRun {
+        page_count: 1,
+        out: &mut out,
+        datasets: None,
+        ran_away: false,
+        highlight: false,
+        time_scale: 1,
+        answers: Default::default(),
+        relaid: false,
+        instances_removed: &mut Vec::new(),
+    };
+    crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");
 }
 
@@ -8108,8 +8996,8 @@ fn a_widget_the_field_doesnt_have_runs_no_focus_scripts() {
 
 /// Each radio button of a group is a field of its own: reaching the second button runs its
 /// enter script, reaching the first (which has none) runs nothing. Choosing the button changes
-/// the group's value, which runs the group's scripts, not the button's: leaving the button
-/// still runs its exit.
+/// the group's value, which runs the group's scripts and the new button's (its exit among them,
+/// as when leaving it), so leaving the button does not run that exit a second time.
 #[test]
 fn a_radio_buttons_own_focus_scripts_run() {
     use crate::js::FieldFocus::{Enter, Exit};
@@ -8121,7 +9009,8 @@ fn a_radio_buttons_own_focus_scripts_run() {
     assert!(!s.field_focus(id, &group, 2, Enter).unwrap(), "there is no third button");
     assert_eq!(field_text(&s, id, "picks"), "1");
     s.apply(id, Edit::SetFieldValue { name: group.clone(), value: FieldValue::Radio(Some("L".into())) }).unwrap();
-    assert!(s.field_focus(id, &group, 1, Exit).unwrap(), "the button's exit runs on leaving it");
+    assert_eq!(field_text(&s, id, "drops"), "1", "the click ran the button's exit");
+    assert!(!s.field_focus(id, &group, 1, Exit).unwrap(), "that exit is not run again on leaving");
     assert_eq!(field_text(&s, id, "drops"), "1");
 }
 
@@ -8306,6 +9195,8 @@ fn an_xfa_form_without_a_template_opens_with_its_placeholder_and_a_warning() {
     assert!(doc.info.warnings.iter().any(|w| w.contains("could not be laid out") && w.contains("no template")), "{:?}", doc.info.warnings);
 }
 
+/// A dynamic form opens laid out with the values its datasets hold, and with the rows its data
+/// adds to a repeating table row.
 #[test]
 fn dynamic_xfa_forms_open_with_the_values_and_rows_of_their_data() {
     let data = "<form><head><familyName>Kaur</familyName><born>2001-02-03</born><answer>Y</answer></head><table><row><what0>a</what0></row><row><what0>b</what0></row><row><what0>c</what0></row></table></form>";
@@ -8319,6 +9210,29 @@ fn dynamic_xfa_forms_open_with_the_values_and_rows_of_their_data() {
     assert_eq!(value("answer"), vec!["Y".to_string()]);
     assert_eq!(value("what0_3"), vec!["c".to_string()], "three rows from the data: {:?}", doc.form.iter().map(|f| &f.name).collect::<Vec<_>>());
     assert!(!doc.dirty);
+}
+
+/// A dynamic form a viewer saved with its pages drawn holds only its signature box, so it opened as
+/// a picture with nothing to fill in. When its configuration says it must be rendered dynamically
+/// it is laid out from its template on opening, and its text field can be filled; once signed, it
+/// opens as saved, its pages and signature untouched.
+#[test]
+fn a_form_saved_with_its_pages_that_requires_dynamic_rendering_is_laid_out_unless_signed() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let unsigned = Arc::new(pdfcraft_xfa::fixtures::saved_with_pages_shell("required", false));
+    let id = s.open("saved.pdf", None, unsigned, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+    assert!(doc.xfa.is_some(), "laid out from the template");
+    let name = doc.form.iter().find(|f| f.name.contains("name")).map(|f| f.name.clone()).expect("the template's text field");
+    s.apply(id, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text("Ada".into()) }).expect("fills");
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone()), Some(vec!["Ada".to_string()]));
+    let signed = Arc::new(pdfcraft_xfa::fixtures::saved_with_pages_shell("required", true));
+    let id = s.open("signed.pdf", None, signed.clone(), None).expect("opens");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.xfa, Some(pdfcraft_render::Xfa::Static), "signed: as saved");
+    assert!(doc.xfa.is_none(), "nothing was laid out");
+    assert_eq!(doc.bytes[..], signed[..], "no revision was appended on open");
 }
 
 /// #3180: an XFA form with no fields whose configuration says `dynamicRender` is `forbidden` is a
@@ -8634,6 +9548,96 @@ fn xfa_dates_are_written_and_read_back_in_their_data_picture() {
     assert_eq!(value("when"), vec!["10/18/2026".to_string()]);
 }
 
+/// #8411: an XFA time field is a time, not a date. Its data's canonical `HH:MM:SS` shows in the
+/// field's time picture, a time typed there goes back to the data canonically, and text that
+/// is no time is kept as typed.
+#[test]
+fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:00</start><at>08:15:00</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()], "shown in its time picture");
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()], "canonical without a picture");
+    let actions = |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().actions.clone();
+    for name in ["start", "at"] {
+        let a = actions(&s, id, name);
+        assert!(matches!(a.format, pdfcraft_forms::af::Format::Time(_)), "{name} formats a time: {:?}", a.format);
+        assert!(a.xfa_date, "{name} keeps text its pattern doesn't read");
+    }
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "at".into(), value: FieldValue::Text("after lunch".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("21:05:00"), "canonical in the data");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("after lunch"), "no time: kept as typed");
+    let id2 = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(value(&s, id2, "start"), vec!["9:05 PM".to_string()]);
+    assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
+}
+
+/// A time widget's appearance and saved XFA data retain text its time picture cannot read.
+#[test]
+fn an_xfa_time_field_draws_unrecognized_text_without_turning_it_into_midnight() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    for text in ["after lunch", "after 2 hours", "13:30 PM", "2:30"] {
+        s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text(text.into()) }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+        let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+        let drawn = normal_appearance(&cos, widget.num);
+        assert!(drawn.contains(text), "the appearance retains {text:?}: {drawn}");
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page[0].start[0]")), Some(text));
+    }
+}
+
+/// The page draws an XFA time field's meridiem as its picture's `A` writes it, `PM`, not as
+/// Acrobat's `tt` does (`pm`), so the drawn text matches the field's value (#8607 review).
+#[test]
+fn an_xfa_time_field_draws_its_meridiem_in_upper_case() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template("<form><page><start>14:30:00</start></page></form>")));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "start").expect("start").widgets[0].obj;
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let drawn = normal_appearance(&cos, widget.num);
+    assert!(drawn.contains("PM"), "the meridiem is drawn as the value shows it: {drawn}");
+    assert!(!drawn.contains("pm"), "not in Acrobat's lower case: {drawn}");
+}
+
+/// A time field nobody changed keeps its data as it is, with the seconds, fraction or zone its
+/// picture doesn't show (#8607 review: `14:30:00Z` was saved as `14:30:00`).
+#[test]
+fn an_xfa_time_nobody_changed_keeps_its_data_as_it_is() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::time_template(
+        "<form><page><start>14:30:45Z</start><at>08:15:00.250</at></page></form>",
+    )));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, bytes, None).expect("opens");
+    let value =
+        |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no field {n}")).value.clone();
+    assert_eq!(value(&s, id, "start"), vec!["2:30 PM".to_string()]);
+    assert_eq!(value(&s, id, "at"), vec!["08:15:00".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("Tremblay".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    let at = |som: &str| data.text_at(&pdfcraft_xfa::som_to_path(som)).map(str::to_string);
+    assert_eq!(at("form[0].page[0].note[0]").as_deref(), Some("Tremblay"), "the edit is saved");
+    assert_eq!(at("form[0].page[0].start[0]").as_deref(), Some("14:30:45Z"), "seconds and zone kept");
+    assert_eq!(at("form[0].page[0].at[0]").as_deref(), Some("08:15:00.250"), "fraction kept");
+}
+
 /// Same-named date fields are each written in their own data picture, and a data picture
 /// without a day keeps the ISO date.
 #[test]
@@ -8868,6 +9872,58 @@ fn xfa_data_import_on_a_static_form_replaces_every_value_and_pictures_reach_its_
     assert!(d.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].agree[0]")).is_none_or(str::is_empty));
     let xml = String::from_utf8(s.export_data(id, DataFormat::Xml, false, true).unwrap()).unwrap();
     assert!(xml.contains("<name>Bob</name>") && !xml.contains("<agree>1</agree>"), "{xml}");
+}
+
+/// A click on an XFA check box or radio button runs its change scripts, then its click scripts,
+/// which read the new value, show messages and may ask for the focus; a radio group's run before
+/// those of the button now on. All as one undo step. A text field's click script doesn't run when
+/// its value changes.
+#[test]
+fn xfa_check_box_and_radio_button_clicks_run_their_click_scripts() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::toggle_template()));
+    let mut s = Session::new();
+    let id = s.open("toggle.pdf", None, bytes, None).expect("opens");
+    // What the scripts have written to the form's log field so far.
+    let log = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default();
+    s.apply(id, Edit::SetFieldValue { name: "agree".into(), value: FieldValue::Check(true) }).unwrap();
+    assert_eq!(log(&s), "change 1;click 1;", "change, then click, each seeing the new value");
+    let out = s.take_js_output(id);
+    assert_eq!(out.alerts, [crate::js::Message::plain("Agreed")]);
+    assert!(
+        out.requests.iter().any(|r| matches!(r, pdfcraft_js::Request::FocusField { name, .. } if name == "note")),
+        "a click may move the focus: {out:?}"
+    );
+    s.apply(id, Edit::SetFieldValue { name: "agree".into(), value: FieldValue::Check(false) }).unwrap();
+    assert_eq!(log(&s), "change 1;click 1;change 0;click 0;", "turning it off is a click too");
+    // One undo step takes back the click and what its scripts did.
+    s.undo(id).unwrap();
+    assert_eq!(log(&s), "change 1;click 1;");
+    // A radio group runs each activity's scripts, then the button now on runs its own; the
+    // button turned off runs none. Exit scripts follow, the button's first.
+    let state = |s: &Session, i: usize| s.get(id).unwrap().form.iter().find(|f| f.name == "answer").and_then(|f| f.widgets.get(i)?.on_state.clone());
+    let (yes, no) = (state(&s, 0).expect("yes"), state(&s, 1).expect("no"));
+    s.apply(id, Edit::SetFieldValue { name: "answer".into(), value: FieldValue::Radio(Some(no)) }).unwrap();
+    assert!(log(&s).ends_with("group change N;no change;group click;no click;no exit;group exit;"), "{}", log(&s));
+    s.apply(id, Edit::SetFieldValue { name: "answer".into(), value: FieldValue::Radio(Some(yes)) }).unwrap();
+    assert!(log(&s).ends_with("no exit;group exit;group change Y;yes change;group click;yes click;yes exit;group exit;"), "{}", log(&s));
+    // A text field's value isn't set by a click.
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("typed".into()) }).unwrap();
+    assert!(!log(&s).contains("note click"), "{}", log(&s));
+    // A value set again, unchanged, isn't a click: no click script, no message or request.
+    let _ = s.take_js_output(id);
+    let seen = log(&s);
+    s.apply(id, Edit::SetFieldValue { name: "agree".into(), value: FieldValue::Check(true) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "answer".into(), value: FieldValue::Radio(Some(state(&s, 0).unwrap())) }).unwrap();
+    let after = log(&s);
+    assert!(!after.get(seen.len()..).unwrap_or_default().contains("click"), "{after}");
+    let out = s.take_js_output(id);
+    assert!(out.alerts.is_empty() && out.requests.is_empty(), "{out:?}");
+    // A batch that turns the check box off twice clicks it once: the second set changes nothing.
+    let off = || Edit::SetFieldValue { name: "agree".into(), value: FieldValue::Check(false) };
+    let seen = log(&s);
+    s.apply(id, Edit::Batch { label: "twice".into(), edits: vec![off(), off()] }).unwrap();
+    let after = log(&s);
+    assert_eq!(after.get(seen.len()..).unwrap_or_default().matches("click 0;").count(), 1, "{after}");
 }
 
 /// Importing data into a dynamic form adds and removes the rows of its repeating subform to
@@ -9142,6 +10198,304 @@ fn filling_growable_xfa_text_reflows_and_undo_restores_the_layout() {
     }
 }
 
+/// Typing text that makes a growable field take another page lays the form out again, and its
+/// layout:ready scripts run again, reading the new page count.
+#[test]
+fn layout_ready_scripts_run_again_after_text_grows_the_form() {
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false).replacen(
+        "<pageSet>",
+        r#"<event activity="ready" ref="$layout"><script contentType="application/x-javascript">xfa.form.form.pages.rawValue = String(xfa.layout.pageCount());</script></event><field name="pages" w="1in" h="0.3in"><ui><textEdit/></ui></field><pageSet>"#,
+        1,
+    );
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    let mut s = Session::new();
+    let id = s.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let pages = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "pages").map(|f| f.value.clone()).unwrap_or_default();
+    let before = s.get(id).unwrap().info.pages.len();
+    assert_eq!(pages(&s), vec![before.to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text) }).unwrap();
+    let after = s.get(id).unwrap().info.pages.len();
+    assert_eq!(after, before + 1, "the text takes another page");
+    assert_eq!(pages(&s), vec![after.to_string()], "layout:ready read the new page count");
+}
+
+/// An edit whose change script runs away runs no more of the form's scripts, even when its text
+/// lays the form out again: the layout:ready scripts that a new layout runs wait, and the scripts
+/// turn off once the edit is done.
+#[test]
+fn a_new_layout_after_a_runaway_change_script_runs_no_layout_ready_scripts() {
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false)
+        .replacen(
+            "<pageSet>",
+            r#"<event activity="ready" ref="$layout"><script contentType="application/x-javascript">xfa.form.form.log.rawValue = (xfa.form.form.log.rawValue || "") + "L";</script></event><field name="log" w="1in" h="0.3in"><ui><textEdit/></ui></field><pageSet>"#,
+            1,
+        )
+        .replacen(
+            r#"<field name="ACTIVIDADES" w="540pt" minH="207.017mm">"#,
+            r#"<field name="ACTIVIDADES" w="540pt" minH="207.017mm"><event activity="exit"><script contentType="application/x-javascript">function f() { for (var j = 0; j &lt; 99999; j++) {} } for (var k = 0; k &lt; 5000; k++) f();</script></event>"#,
+            1,
+        );
+    let text: String = (0..150).map(|i| format!("Row{i:03} {}sample\n", "sample ".repeat(8))).collect();
+    let mut s = Session::new();
+    let id = s.open("growing.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let log = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "log").map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(log(&s), vec!["L".to_string()], "layout:ready ran once on opening");
+    let before = s.get(id).unwrap().info.pages.len();
+    s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), before + 1, "the text still takes another page");
+    let out = s.take_js_output(id);
+    assert!(out.errors.iter().any(|e| e.contains("abandoned")), "{:?}", out.errors);
+    assert!(s.get(id).unwrap().xfa_scripts_off());
+    assert_eq!(log(&s), vec!["L".to_string()], "no layout:ready run after the runaway");
+}
+
+/// What the last edit (the top of the undo stack) said it changed.
+fn last_scope(s: &Session, id: DocId) -> crate::history::Scope {
+    s.get(id).unwrap().editor.as_ref().unwrap().undo.last().unwrap().3
+}
+
+/// The view's entry for field `name`: its page index and first widget's rectangle.
+fn field_place(s: &Session, id: DocId, name: &str) -> (Option<usize>, Option<[f32; 4]>) {
+    let f = s.get(id).unwrap().info.fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name}")).clone();
+    (f.page, f.rect)
+}
+
+/// Bytes that save and reopen as the document the session shows (the save check of #1698).
+fn saves_and_reopens(s: &mut Session, id: DocId, pages: usize) {
+    let bytes = s.save_bytes(id).unwrap();
+    s.check_save(id, &bytes).unwrap();
+    let again = s.open("saved.pdf", None, bytes, None).unwrap();
+    assert_eq!(s.get(again).unwrap().info.pages.len(), pages);
+    s.close(again);
+}
+
+/// A check box's change script that shows a hidden section lays the form out onto a second
+/// page: the view's pages and fields are rebuilt, the file saves and reopens, undo and redo
+/// rebuild them too, and hiding the section again takes the page away.
+#[test]
+fn an_xfa_script_that_shows_a_section_adds_its_page_and_undo_takes_it_away() {
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, "", "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let pages = |s: &Session| s.get(id).unwrap().info.pages.len();
+    let fields = |s: &Session| s.get(id).unwrap().info.fields.len();
+    assert_eq!(pages(&s), 1);
+    let before = fields(&s);
+    assert!(s.get(id).unwrap().info.fields.iter().all(|f| f.name != "d1"), "a hidden section has no widgets");
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    let out = s.take_js_output(id);
+    assert_eq!(pages(&s), 2, "{:?}", out.errors);
+    assert_eq!(last_scope(&s, id), crate::history::Scope::Full);
+    assert_eq!(fields(&s), s.get(id).unwrap().form.len(), "the field list is the form's");
+    assert!(fields(&s) > before);
+    for name in ["d1", "d2"] {
+        let (page, rect) = field_place(&s, id, name);
+        assert_eq!(page, Some(1), "{name}");
+        assert!(rect.is_some(), "{name}");
+    }
+    saves_and_reopens(&mut s, id, 2);
+    // A value typed into the new section lays nothing out: only the values are refreshed.
+    s.apply(id, Edit::SetFieldValue { name: "d1".into(), value: FieldValue::Text("typed".into()) }).unwrap();
+    assert_eq!(last_scope(&s, id), crate::history::Scope::Form);
+    assert_eq!(pages(&s), 2);
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(pages(&s), 1);
+    assert_eq!(fields(&s), before);
+    saves_and_reopens(&mut s, id, 1);
+    s.redo(id).unwrap();
+    assert_eq!(pages(&s), 2);
+    assert_eq!(field_place(&s, id, "d2").0, Some(1));
+    saves_and_reopens(&mut s, id, 2);
+    // Hidden again: the form shrinks back to one page.
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(false) }).unwrap();
+    assert_eq!(pages(&s), 1);
+    assert_eq!(fields(&s), before);
+    saves_and_reopens(&mut s, id, 1);
+}
+
+/// A relayout that keeps the page count still replaces the pages: a field the shown section
+/// pushes onto the second page is placed there in the view.
+#[test]
+fn an_xfa_script_relayout_that_keeps_the_page_count_moves_fields_in_the_view() {
+    let after = r#"<field name="late" w="3in" h="0.5in"><ui><textEdit/></ui></field><draw name="tail" w="7.5in" h="2in"><value><text>Tail</text></value></draw>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, "", after, "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("moves.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    assert_eq!(field_place(&s, id, "late").0, Some(0));
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "{:?}", s.take_js_output(id).errors);
+    let (page, rect) = field_place(&s, id, "late");
+    assert_eq!(page, Some(1));
+    let widget = s.get(id).unwrap().form.iter().find(|f| f.name == "late").unwrap().widgets[0].rect;
+    assert_eq!(rect, Some(widget.map(|v| v as f32)), "the view has the new widget's place");
+    s.undo(id).unwrap();
+    assert_eq!(field_place(&s, id, "late").0, Some(0));
+    saves_and_reopens(&mut s, id, 2);
+}
+
+/// A reset whose calculations hide the section lays the form out again too.
+#[test]
+fn an_xfa_reset_whose_calculations_hide_a_section_takes_its_page_away() {
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(true, "", "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "{:?}", s.take_js_output(id).errors);
+    s.apply(id, Edit::ResetForm { names: None }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "{:?}", s.take_js_output(id).errors);
+    assert_eq!(last_scope(&s, id), crate::history::Scope::Full);
+    saves_and_reopens(&mut s, id, 1);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+}
+
+/// Two relayouts in one event, and a script that fails after them: the form was still laid
+/// out again, so the view is rebuilt.
+#[test]
+fn an_xfa_event_that_lays_out_twice_then_fails_still_rebuilds_the_view() {
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, "", "", r#"xfa.layout.relayout(); throw new Error("late failure");"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("twice.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.errors.iter().any(|e| e.contains("late failure")), "{:?}", out.errors);
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    assert_eq!(last_scope(&s, id), crate::history::Scope::Full);
+    saves_and_reopens(&mut s, id, 2);
+}
+
+/// A picture chosen for an image field lays the form out again from its data.
+#[test]
+fn an_xfa_picture_lays_the_form_out_again_and_rebuilds_the_view() {
+    let after = r#"<field name="photo" w="1in" h="1in"><ui><imageEdit/></ui></field>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, "", after, "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("photo.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.apply(id, Edit::SetFieldImage { name: "photo".into(), image: Arc::new(pdfcraft_xfa::fixtures::TINY_GIF.to_vec()) }).unwrap();
+    assert_eq!(last_scope(&s, id), crate::history::Scope::Full, "{:?}", s.take_js_output(id).errors);
+    saves_and_reopens(&mut s, id, 1);
+}
+
+/// Text growth, then a script: each lays the form out onto one more page, and it saves.
+#[test]
+fn xfa_text_growth_then_a_script_relayout_both_add_pages() {
+    let before = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, before, "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("mixed.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+    let notes: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    s.apply(id, Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(notes) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    saves_and_reopens(&mut s, id, 2);
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 3, "{:?}", s.take_js_output(id).errors);
+    saves_and_reopens(&mut s, id, 3);
+}
+
+/// Bookmarks and named destinations that name a dynamic form's page follow the pages a
+/// re-layout replaces them with: the placeholder page is laid out onto a real one, and
+/// typing into a growable field lays the form out onto a second; each time, the bookmarks
+/// and the named destinations resolve to the first of the pages the layout wrote, not the
+/// page it replaced.
+#[test]
+fn xfa_relayout_keeps_bookmarks_and_named_destinations_on_the_pages_it_writes() {
+    let before = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+    let template = pdfcraft_xfa::fixtures::presence_growth_template(false, before, "", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dests.pdf", None, Arc::new(pdfcraft_xfa::fixtures::dests_shell(&template)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "{:?}", s.take_js_output(id).errors);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations are on the first page the layout wrote");
+    let notes: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+    s.apply(id, Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(notes) }).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    let pages = dest_pages(&s, id);
+    assert_eq!(pages, vec![Some(0); 4], "the bookmarks and named destinations follow the first page to the second layout");
+    saves_and_reopens(&mut s, id, 2);
+}
+
+/// The position, in the page tree, of the page each of the document's bookmarks and named
+/// destinations names: the `/Dests` entry, the `/Names` tree entry, and the two `/Outlines`
+/// items (one with a `/Dest`, one with a `GoTo` action). `None` when one names a page the
+/// page tree does not hold.
+fn dest_pages(s: &Session, id: DocId) -> Vec<Option<usize>> {
+    use pdfcraft_cos::{ObjRef, Object};
+    let doc = s.get(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let catalog = cos.get(cos.root().unwrap()).as_dict().cloned().unwrap();
+    let pages = catalog
+        .get(b"Pages")
+        .and_then(Object::as_ref)
+        .map(|r| cos.get(r))
+        .and_then(|p| p.as_dict().and_then(|d| d.get(b"Kids")).map(|k| cos.resolve(k)))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    let pages: Vec<ObjRef> = pages.iter().filter_map(Object::as_ref).collect();
+    let pos = |v: &Object| {
+        let resolved = cos.resolve(v);
+        let page_ref = match resolved.as_array() {
+            Some(arr) => arr.first().and_then(Object::as_ref),
+            None => Object::as_ref(&resolved),
+        };
+        page_ref.and_then(|p| pages.iter().position(|x| *x == p))
+    };
+    let mut out = Vec::new();
+    if let Some(dests) = catalog.get(b"Dests").map(|d| cos.resolve(d)).and_then(|d| d.as_dict().cloned()) {
+        for (_, v) in dests.iter() {
+            out.push(pos(v));
+        }
+    }
+    if let Some(names) = catalog.get(b"Names").map(|n| cos.resolve(n)).and_then(|n| n.as_dict().cloned()) {
+        for (cat, node) in names.iter() {
+            if cat.as_slice() == b"Dests" || cat.as_slice() == b"Pages" {
+                let Some(entries) =
+                    cos.resolve(node).as_dict().and_then(|d| d.get(b"Names")).map(|n| cos.resolve(n)).and_then(|n| n.as_array().cloned())
+                else {
+                    continue;
+                };
+                for i in (0..entries.len() / 2 * 2).step_by(2) {
+                    if let Some(v) = entries.get(i + 1) {
+                        out.push(pos(v));
+                    }
+                }
+            }
+        }
+    }
+    let Some(first) =
+        catalog.get(b"Outlines").map(|o| cos.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"First")).and_then(Object::as_ref))
+    else {
+        return out;
+    };
+    let mut stack = vec![first];
+    while let Some(r) = stack.pop() {
+        let Some(d) = cos.get(r).as_dict().cloned() else {
+            continue;
+        };
+        if let Some(dest) = d.get(b"Dest") {
+            out.push(pos(dest));
+        }
+        if let Some(a) = d.get(b"A")
+            && cos.resolve(a).as_dict().is_some_and(|d| d.name(b"S") == Some(b"GoTo"))
+            && let Some(dest) = cos.resolve(a).as_dict().and_then(|d| d.get(b"D"))
+        {
+            out.push(pos(dest));
+        }
+        if let Some(next) = d.get(b"Next").and_then(Object::as_ref) {
+            stack.push(next);
+        }
+        if let Some(kids) = d.get(b"Kids").map(|k| cos.resolve(k)).and_then(|k| k.as_array().cloned()) {
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                stack.push(k);
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn xfa_text_growth_refreshes_widget_geometry_but_fixed_height_fields_keep_their_widgets() {
     for fixed in [false, true] {
@@ -9378,6 +10732,59 @@ fn xfa_scripts_initialize_calculate_validate_toggle_and_add_rows() {
     assert_eq!(d2.form.iter().find(|f| f.name == "grand").unwrap().value, vec!["10".to_string()]);
     assert_eq!(d2.form.iter().find(|f| f.name == "qty").unwrap().value, vec!["500".to_string()]);
     assert!(!d2.dirty);
+}
+
+#[test]
+fn xfa_inactive_containers_skip_events_until_reactivated() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)
+        .replace(
+            r#"<subform name="details" layout="tb" presence="hidden">"#,
+            r#"<field name="hiddenControl" presence="hidden"><ui><textEdit/></ui>
+               <calculate><script contentType="application/x-javascript">console.println("hidden calculation"); 1</script></calculate></field>
+            <subform presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed inactive initialize");</script></event>
+              <subform><event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed descendant initialize");</script></event></subform>
+              <field name="inactiveChild"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">console.println("unnamed inactive calculation"); 1</script></calculate></field>
+            </subform>
+            <subform name="details" layout="tb" presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive container initialize");</script></event>"#,
+        )
+        .replace(
+            r#"<value><text>Note</text></value></caption></field>"#,
+            r#"<value><text>Note</text></value></caption>
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
+              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
+              <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
+              <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
+              <validate><script contentType="application/x-javascript">console.println("details validate"); false</script><message><text name="scriptTest">Inactive details must not validate</text></message></validate>
+            </field>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("activity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let open = s.take_js_output(id);
+    assert!(open.console.iter().any(|line| line.contains("hidden calculation")), "hidden fields still calculate: {open:?}");
+    assert!(
+        !open.console.iter().any(|line| line.contains("inactive") || line.contains("unnamed descendant") || line.contains("details calculation")),
+        "{open:?}"
+    );
+
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    let activated = s.take_js_output(id);
+    assert!(activated.console.iter().any(|line| line.contains("details calculation")), "{activated:?}");
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "note").unwrap().value, ["4"]);
+
+    // The first change handler makes its container inactive. The other change handler, exit,
+    // validation and calculation must observe that new state, retaining the typed data.
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("manual".into()) }).unwrap();
+    let deactivated = s.take_js_output(id);
+    assert!(!deactivated.console.iter().any(|line| line.contains("details")), "{deactivated:?}");
+    assert!(!deactivated.alerts.iter().any(|a| a.text.contains("Inactive details")), "{deactivated:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.form.iter().any(|f| f.name == "note"));
+    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].details[0].note[0]")), Some("manual"));
 }
 
 /// An XFA button's click returns only what the click produced. The alerts and errors of the
@@ -9628,7 +11035,7 @@ fn dynamic_xfa_forms_run_formcalc_scripts() {
     // Editing recalculates and validates.
     s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("7".into()) }).unwrap();
     assert_eq!(value(&s, "total"), vec!["35".to_string()]);
-    assert_eq!(value(&s, "words"), vec!["Thirty-Five".to_string()]);
+    assert_eq!(value(&s, "words"), vec!["Thirty-five".to_string()]);
     s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("500".into()) }).unwrap();
     let out = s.take_js_output(id);
     assert!(out.alerts.iter().any(|a| a.text == "Quantity must be 100 or less"), "{out:?}");
@@ -9861,6 +11268,284 @@ fn xfa_message_boxes_keep_their_title_icon_and_buttons() {
     let o = s.run_javascript(id, "", Some("legacy")).unwrap();
     assert_eq!(o.error, None);
     assert_eq!(o.alerts, vec![titled("Too many", "Limits", MessageIcon::Warning, MessageButtons::OkCancel)]);
+}
+
+/// A form whose buttons branch on their message boxes' answers (#4291): `hello` (JavaScript)
+/// shows a message, then asks two questions; `legacy` (FormCalc) asks one.
+fn asking_form() -> (Session, DocId) {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"xfa.host.messageBox("Starting"); var a = xfa.host.messageBox("Clear?", "T", 2, 2); var b = app.alert("Really?", 2, 1); qty.rawValue = (a == 4 ? 10 : 20) + (b == 1 ? 1 : 2);"#,
+        )
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"if ($host.messageBox("Sure?", "", 2, 2) == 4) then qty = 50 else qty = 1 endif"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("asking.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    (s, id)
+}
+
+fn qty(s: &Session, id: DocId) -> Vec<String> {
+    s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone()
+}
+
+fn answers(a: &[&str]) -> Vec<Option<String>> {
+    a.iter().map(|a| Some(a.to_string())).collect()
+}
+
+/// An XFA button's message boxes return the answers given, in order, headless (`js_run`'s
+/// answers), in JavaScript and FormCalc alike: a form can branch on No and Cancel (#4291).
+/// Without answers each question gets its buttons' safe default (No; Cancel), not OK.
+#[test]
+fn xfa_message_boxes_return_the_answers_given() {
+    let (mut s, id) = asking_form();
+    assert_eq!(qty(&s, id), ["2"]);
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "4", "1"])).unwrap();
+    assert_eq!((o.error.as_deref(), o.alerts.len()), (None, 3), "{o:?}");
+    assert_eq!(qty(&s, id), ["11"]);
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "3", "2"])).unwrap();
+    assert_eq!(o.error, None);
+    assert_eq!(qty(&s, id), ["22"]);
+    s.run_javascript(id, "", Some("hello")).unwrap();
+    assert_eq!(qty(&s, id), ["22"], "no answers: No and Cancel");
+    s.run_javascript_answers(id, "", Some("legacy"), &answers(&["4"])).unwrap();
+    assert_eq!(qty(&s, id), ["50"]);
+    s.run_javascript(id, "", Some("legacy")).unwrap();
+    assert_eq!(qty(&s, id), ["1"]);
+    // An answer the buttons can't give fails the script and says which.
+    let o = s.run_javascript_answers(id, "", Some("hello"), &answers(&["1", "2"])).unwrap();
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("message box 2 (2)")), "{o:?}");
+}
+
+/// Wait for the next event of an XFA click started as the app starts it.
+#[cfg(not(target_arch = "wasm32"))]
+fn next_event(p: &crate::js::PendingScript) -> crate::js::InteractiveEvent {
+    p.receiver.recv_timeout(std::time::Duration::from_secs(20)).expect("the click goes on")
+}
+
+/// Answer the click's questions in turn with `answers` (each prompt checked against `asked`),
+/// then keep the click. Returns the outcome.
+#[cfg(not(target_arch = "wasm32"))]
+fn answer_click(s: &mut Session, p: crate::js::PendingScript, asked: &[&str], answers: &[Option<&str>]) -> Result<js::Outcome, EditError> {
+    use crate::js::{InteractiveEvent, Prompt};
+    for (want, answer) in asked.iter().zip(answers) {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(m), reply) => {
+                assert_eq!(m.text, *want);
+                reply.send(answer.map(String::from)).expect("the script waits");
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(_) => panic!("finished before asking {want}"),
+        }
+    }
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("asked more than {asked:?}") };
+    s.finish_javascript(p, out)
+}
+
+/// An XFA button clicked in the app runs on a worker and asks its message boxes' questions,
+/// each script waiting for its answer, in JavaScript and FormCalc alike (#4291), as an AcroForm
+/// script's `app.alert` does: nothing changes while it asks, and the click is kept as one undo
+/// step once answered.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_started_in_the_app_asks_and_waits_for_each_answer() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let (mut s, id) = asking_form();
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert_eq!((m.text.as_str(), m.buttons), ("Starting", js::MessageButtons::Ok));
+    // The script waits; the document is as it was.
+    assert_eq!(qty(&s, id), ["2"]);
+    assert!(s.get(id).unwrap().can_undo().is_none());
+    reply.send(Some("1".into())).unwrap();
+    let o = answer_click(&mut s, p, &["Clear?", "Really?"], &[Some("4"), None]).unwrap();
+    assert_eq!((o.error, o.alerts.len()), (None, 3));
+    assert_eq!(qty(&s, id), ["12"], "Yes, then closed (Cancel)");
+    assert!(s.get(id).unwrap().can_undo().is_some());
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    answer_click(&mut s, p, &["Sure?"], &[Some("3")]).unwrap();
+    assert_eq!(qty(&s, id), ["1"]);
+}
+
+/// A document changed while its XFA click waits for an answer doesn't take the click.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_is_dropped_when_the_document_changes_while_it_asks() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let (mut s, id) = asking_form();
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(_), reply) = next_event(&p) else { panic!("asks") };
+    s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    reply.send(Some("4".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert!(!s.script_pending_current(&p));
+    assert!(s.finish_javascript(p, out).is_err());
+    assert_eq!(qty(&s, id), ["7"]);
+}
+
+/// A click asks at most 32 questions; every later message box gets its buttons' safe default (No
+/// for Yes/No) without asking, and the script goes on, as it does when the click's questions are
+/// spent across its script sessions (review on #6984).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_click_asks_at_most_32_questions() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        r#"var yes = 0; var no = 0; for (var i = 0; i &lt; 60; i++) { var a = xfa.host.messageBox("Again?", "", 2, 2); if (a == 4) yes++; else if (a == 3) no++; } qty.rawValue = yes * 10000 + no;"#,
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("many.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let mut asked = 0;
+    let out = loop {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(_), reply) => {
+                asked += 1;
+                reply.send(Some("4".into())).unwrap();
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(out) => break out,
+        }
+    };
+    assert_eq!(asked, 32);
+    let o = s.finish_javascript(p, out).unwrap();
+    assert!(o.error.is_none(), "the script goes on: {o:?}");
+    // 32 answered Yes; the other 28 got No without being asked.
+    assert_eq!(qty(&s, id), ["320028"]);
+}
+
+/// The 32-question limit holds for the whole click, not for each script session: a script that
+/// turns field highlighting on or off starts a new session for the next, and the calculations
+/// after it still can't ask more (they get the buttons' safe default).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xfa_clicks_question_limit_holds_across_its_script_sessions() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let asks = "app.runtimeHighlight = !app.runtimeHighlight; for (var i = 0; i &lt; 20; i++) xfa.host.messageBox(\"Again?\", \"\", 0, 1);";
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, asks)
+        .replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            &format!("<calculate><script contentType=\"application/x-javascript\">{asks} qty.rawValue * price.rawValue</script></calculate>"),
+        )
+        .replace(
+            r#"var t = 0; var rows = xfa.resolveNodes("table.row[*]"); for (var i = 0; i &lt; rows.length; i++) { t += (rows.item(i).amount.rawValue || 0); } t"#,
+            &format!("{asks} 0"),
+        );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("hostile.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let mut asked = 0;
+    loop {
+        match next_event(&p) {
+            InteractiveEvent::Prompt(Prompt::Alert(_), reply) => {
+                asked += 1;
+                reply.send(Some("1".into())).unwrap();
+            }
+            InteractiveEvent::Prompt(other, _) => panic!("{other:?}"),
+            InteractiveEvent::Complete(_) => break,
+        }
+    }
+    assert_eq!(asked, 32, "the click and two calculations would ask 60 times");
+}
+
+/// A click whose script ran away turns the form's scripts off even when the click itself is
+/// dropped (here the document changed while it ran), as a kept one does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dropped_xfa_click_that_ran_away_still_turns_the_scripts_off() {
+    use crate::js::InteractiveEvent;
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        "xfa.host.messageBox(\"Go\"); function f() { for (var j = 0; j &lt; 99999; j++) {} } for (var k = 0; k &lt; 5000; k++) f();",
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("runaway.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    // The script waits on its question until the other edit is in, so it cannot run away first.
+    let InteractiveEvent::Prompt(_, reply) = next_event(&p) else { panic!("asks first") };
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("6".into()) }).unwrap();
+    reply.send(Some("1".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert!(s.finish_javascript(p, out).is_err(), "the document changed");
+    assert!(!s.get(id).unwrap().xfa_scripts_off());
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    assert!(s.get(id).unwrap().xfa_scripts_off(), "the next edit turns them off");
+    assert!(s.take_js_output(id).errors.iter().any(|e| e.contains("scripts are off")));
+}
+
+/// Another click kept while a dropped one ran away leaves its signal for the next edit.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_click_kept_beside_one_that_ran_away_leaves_the_scripts_to_turn_off() {
+    use crate::js::InteractiveEvent;
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        "xfa.host.messageBox(\"Go\"); function f() { for (var j = 0; j &lt; 99999; j++) {} } for (var k = 0; k &lt; 5000; k++) f();",
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("runaway.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let runaway = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    // The runaway script waits on its question until the other click has begun.
+    let InteractiveEvent::Prompt(_, reply) = next_event(&runaway) else { panic!("asks first") };
+    let kept = s.start_javascript_target(id, "", Some("addRow"), None).unwrap();
+    reply.send(Some("1".into())).unwrap();
+    let InteractiveEvent::Complete(ran) = next_event(&runaway) else { panic!("finishes") };
+    let InteractiveEvent::Complete(out) = next_event(&kept) else { panic!("finishes") };
+    assert_eq!(s.finish_javascript(kept, out).unwrap().error, None);
+    assert!(s.finish_javascript(runaway, ran).is_err(), "the document changed");
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    assert!(s.get(id).unwrap().xfa_scripts_off(), "the next edit turns them off");
+}
+
+/// The viewer is asked with a FormCalc message clipped, as the message box kept is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_formcalc_question_is_asked_clipped() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"var t = "x" while (Len(t) &lt; 100000) do t = Concat(t, t) endwhile $host.messageBox(t, t)"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("long.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let p = s.start_javascript_target(id, "", Some("legacy"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert!(m.text.chars().count() <= 4_097, "{}", m.text.len());
+    assert!(m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097));
+    reply.send(None).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    assert_eq!(s.finish_javascript(p, out).unwrap().error, None);
+}
+
+/// The time a calculation waits for the user isn't the event's: the calculations after it still
+/// run, though the wait is longer than their whole budget.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn waiting_for_an_answer_does_not_spend_the_events_time() {
+    use crate::js::{InteractiveEvent, Prompt};
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, "qty.rawValue = 5;")
+        .replace(
+            "<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>",
+            "<calculate><script contentType=\"application/x-javascript\">if (qty.rawValue == 5) xfa.host.messageBox(\"Recalculate?\", \"\", 2, 2); qty.rawValue * price.rawValue</script></calculate>",
+        )
+        .replace(
+            r#"var t = 0; var rows = xfa.resolveNodes("table.row[*]"); for (var i = 0; i &lt; rows.length; i++) { t += (rows.item(i).amount.rawValue || 0); } t"#,
+            "qty.rawValue + 100",
+        );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("slow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let grand = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "grand").unwrap().value.clone();
+    assert_eq!(grand(&s), ["102"]);
+    let p = s.start_javascript_target(id, "", Some("hello"), None).unwrap();
+    let InteractiveEvent::Prompt(Prompt::Alert(m), reply) = next_event(&p) else { panic!("asks") };
+    assert_eq!(m.text, "Recalculate?");
+    // Longer than the calculations' 3 s budget.
+    std::thread::sleep(std::time::Duration::from_millis(3_500));
+    reply.send(Some("4".into())).unwrap();
+    let InteractiveEvent::Complete(out) = next_event(&p) else { panic!("finishes") };
+    let o = s.finish_javascript(p, out).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(grand(&s), ["105"], "the calculation after the question ran");
 }
 
 #[test]
@@ -10432,7 +12117,7 @@ fn legacy_passwords_with_turkish_characters_open() {
         encrypt_metadata: true,
         seed: [7; 32],
     };
-    cos.set_encryption(&params).unwrap();
+    cos.set_encryption_legacy(&params).unwrap();
     let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
     let mut s = Session::new();
     // The renderer used to try only the UTF-8 bytes, and the owner fallback handed it the
@@ -10496,7 +12181,7 @@ fn aes256_files_whose_passwords_saslprep_changes_open_as_typed() {
             encrypt_metadata: true,
             seed: [7; 32],
         };
-        cos.set_encryption(&params).unwrap();
+        cos.set_encryption_legacy(&params).unwrap();
         let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
         let mut s = Session::new();
         // pdfcraft-cos accepts the password as typed (it applies SASLprep); the renderer used to
@@ -10660,6 +12345,7 @@ fn content_edit_keeps_pages_annotations_fields_and_links() {
         align: TextAlign::Left,
         aligns: Vec::new(),
         char_spacing: 0.0,
+        font_resource: None,
     };
     session.apply(id, Edit::AddText { page: 1, text }).unwrap();
     let after = session.get(id).unwrap();
@@ -10702,6 +12388,7 @@ fn content_refresh_lists_match_the_storages_an_edit_touches() {
                 align: TextAlign::Left,
                 aligns: Vec::new(),
                 char_spacing: 0.0,
+                font_resource: None,
             },
         },
         Edit::MoveObjects { page: 0, objects: vec![target(crate::ObjectKind::Added)], offset: [1.0, 0.0] },
@@ -10863,7 +12550,9 @@ fn copy_image_finds_the_image_under_a_point_and_decodes_it_at_full_size() {
     let id = s.open("p.pdf", None, pic, None).unwrap();
     let d = s.get(id).unwrap();
     let r = d.page_images(0)[0].rect;
-    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), Some(0));
+    // On its red top-left pixel; its other pixels but the blue one are transparent.
+    assert_eq!(d.page_image_at(0, [r[0] + (r[2] - r[0]) / 6.0, r[3] - (r[3] - r[1]) / 4.0]), Some(0));
+    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), None);
     assert_eq!(d.page_image_at(0, [r[2] + 10.0, r[3] + 10.0]), None);
     assert_eq!(d.page_image_at(7, [0.0, 0.0]), None);
     let (w, h, rgba) = d.page_image_rgba(0, 0).unwrap();
@@ -10875,8 +12564,10 @@ fn copy_image_finds_the_image_under_a_point_and_decodes_it_at_full_size() {
     let crop_keep = [r[0] + (r[2] - r[0]) * 0.25, r[1] + (r[3] - r[1]) * 0.25, r[0] + (r[2] - r[0]) * 0.75, r[1] + (r[3] - r[1]) * 0.75];
     s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop(crop_keep) }).unwrap();
     let d = s.get(id).unwrap();
-    assert_eq!(d.page_image_at(0, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]), Some(0));
-    assert_eq!(d.page_image_at(0, [r[0] + 0.1, r[1] + 0.1]), None, "cropped-away corner must not hit-test positive");
+    // Probe the red pixel: a picture is picked only where it shows, so a transparent pixel would
+    // not hit-test positive whether or not it was cropped away.
+    assert_eq!(d.page_image_at(0, [r[0] + (r[2] - r[0]) * 0.29, r[1] + (r[3] - r[1]) * 0.65]), Some(0));
+    assert_eq!(d.page_image_at(0, [r[0] + 0.1, r[3] - 0.1]), None, "cropped-away corner must not hit-test positive");
 }
 
 /// Copy Image: a JPEG drawn through grouped Form artwork (as Word, InDesign and scanners write
@@ -10927,6 +12618,50 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
     // The largest picture in the group, as the JPEG stored in the PDF.
     assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg));
     assert!(d.page_image_copy_file(0, 1).is_err());
+}
+
+/// Copy Image (#10127): a picture inside grouped Form artwork whose `/Width`, `/Height` or
+/// `/Subtype` is a reference to another object is found as when they are written in place, alone
+/// in its group and next to a smaller picture. Pasting a picture (`is_picture`) reads such a size
+/// the same way.
+#[test]
+fn copy_image_finds_a_form_picture_whose_size_is_given_by_reference() {
+    let jpeg = jpeg_bytes();
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    for picture in ["/Subtype /Image /Width 8 0 R /Height 2", "/Subtype /Image /Width 3 /Height 9 0 R", "/Subtype 10 0 R /Width 3 /Height 2"] {
+        for tiny in [false, true] {
+            let resources = if tiny { "/Im1 6 0 R /Tiny 7 0 R" } else { "/Im1 6 0 R" };
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                stream("", b"q 100 0 0 100 50 50 cm /Fm1 Do Q"),
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {resources} >> >>"), b"/Im1 Do"),
+                stream(&format!("/Type /XObject {picture} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg),
+                stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+                b"3".to_vec(),
+                b"2".to_vec(),
+                b"/Image".to_vec(),
+            ];
+            let mut s = Session::new();
+            let id = s.open("form.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+            let d = s.get(id).unwrap();
+            let case = format!("{picture}, tiny {tiny}");
+            assert_eq!(d.page_image_at(0, [100.0, 100.0]), Some(0), "{case}");
+            assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg.clone()), "{case}");
+            // Pasting reads only the size through a reference: it checks pictures PdfCraft wrote
+            // itself, whose /Subtype is always in place.
+            if picture.contains("/Subtype /Image") {
+                let cos = &d.editor.as_ref().unwrap().cos;
+                assert!(crate::copy_image::is_picture(cos, pdfcraft_cos::ObjRef::new(6, 0), &jpeg), "{case}");
+            }
+        }
+    }
 }
 
 /// Copy Image reads a JBIG2 image's `/JBIG2Globals`: here they hold the page information, and the
@@ -11095,6 +12830,110 @@ fn a_signed_document_rebuilt_from_object_headers_refuses_edits() {
     assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.revisions().is_empty(), "the fixture must be rebuilt");
     assert!(matches!(s.apply(id, rect_comment(0, [80.0, 80.0, 120.0, 120.0])), Err(EditError::SignedRewrite(_))));
     assert!(!s.get(id).unwrap().dirty);
+}
+
+/// Whether the first page of document `id`, as displayed, shows the black cover of
+/// [`rebuilt_cover_file`] (at x 10-90, y 10-90 of a 200 pt page; the pixel rows run top down).
+fn shows_the_cover(s: &Session, id: DocId) -> bool {
+    let rgba = displayed_pixels(s, id);
+    rgba.get((150 * 200 + 50) * 4..(150 * 200 + 50) * 4 + 3).is_some_and(|p| p.iter().all(|&c| c < 40))
+}
+
+/// No usable cross-reference data, so the file is rebuilt from object headers. `4 0 obj` draws
+/// a black cover and a later `4 1 obj` something else; the page's `/Contents` is `contents`.
+fn rebuilt_cover_file(contents: &str) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} >>\nendobj\n",
+    );
+    for (generation, content) in [(0, "0 0 0 rg 10 10 80 80 re f"), (1, "1 0 0 rg 120 120 20 20 re f")] {
+        pdf.push_str(&format!("4 {generation} obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len()));
+    }
+    pdf.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+    pdf.into_bytes()
+}
+
+/// #6759: a rebuilt file whose page draws `4 0 R` alone signs as it is, and the signed file
+/// shows the cover the page showed: the later `4 1 obj` nothing reaches changes nothing.
+#[test]
+fn a_rebuilt_file_signs_the_object_its_page_draws() {
+    let (digital_id, _) = test_identity();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("4 0 R")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// #6759: a rebuilt page that draws both `4 0 R` and `4 1 R`, two generations of one number. The
+/// rebuilt graph holds one of them, so Sign refuses the unedited file until it is saved: from
+/// then on the page shows the rewrite that is signed, and the cover is still in it.
+#[test]
+fn a_rebuilt_file_reaching_two_generations_of_a_number_is_saved_before_it_is_signed() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("left out 1 objects")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let refused = s.sign(id, &digital_id, opts());
+    assert!(matches!(&refused, Err(EditError::Sign(m)) if m.contains("save it first")), "{refused:?}");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    assert!(shows_the_cover(&s, id), "the saved file keeps the cover the page drew");
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// A timestamp authority that must not be asked: the refusal comes before any request.
+struct UnaskedTsa;
+
+impl pdfcraft_sign::TimestampAuthority for UnaskedTsa {
+    fn timestamp(&self, _request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
+        Err(pdfcraft_sign::SignError::Unsupported("the authority was asked".into()))
+    }
+}
+
+/// #9322 review: an edit doesn't lift the refusal. The signing step can make the first edit (a
+/// field typed while the save picker is open, a form script run before signing) with no redraw,
+/// so the page the signer saw is still the damaged file's. Signing with a timestamp and a document
+/// timestamp, which write the same rebuilt graph, refuse too; once the file is saved, all three go
+/// ahead.
+#[test]
+fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_or_stamped() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let refused = |r: Result<Arc<Vec<u8>>, EditError>| matches!(&r, Err(EditError::Sign(m)) if m.contains("save it first"));
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    s.apply(id, rect_comment(0, [150.0, 20.0, 190.0, 60.0])).unwrap();
+    assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.is_modified(), "the comment is an unsaved edit");
+    assert!(refused(s.sign(id, &digital_id, opts())), "an edit is not a save");
+    assert!(refused(s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa)), "signing with a timestamp");
+    assert!(refused(s.timestamp_document(id, &UnaskedTsa, String::new())), "a document timestamp");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+    // Saved, the timestamp paths go as far as asking the authority.
+    for stamped in [s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa), s.timestamp_document(id, &UnaskedTsa, String::new())] {
+        match stamped {
+            Err(e) => assert!(e.to_string().contains("the authority was asked"), "refused before asking: {e}"),
+            Ok(_) => panic!("the authority that refuses every request answered"),
+        }
+    }
 }
 
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
@@ -11319,7 +13158,7 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     let settings = print::Settings {
         pages: vec![1, 2, 1],
         layout: print::Layout::Size(print::SizeMode::Actual),
-        raster: Some(print::Raster { dpi: 100.0, grayscale: false, colour: None }),
+        raster: Some(print::Raster { dpi: 100.0, grayscale: false, black_only: false, colour: None }),
         ..Default::default()
     };
     let bytes = s.print_pdf(id, &settings).unwrap();
@@ -11341,14 +13180,209 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     assert!((w as f64 - page_size.0 * 100.0 / 72.0).abs() <= 1.0, "{w} px for {} pt", page_size.0);
     assert!(images.iter().all(|d| d.name(b"ColorSpace") == Some(b"DeviceRGB")), "{images:?}");
     // Grayscale renders the pictures grey (the printer is not merely asked for monochrome).
-    let grey =
-        s.print_pdf(id, &print::Settings { raster: Some(print::Raster { dpi: 72.0, grayscale: true, colour: None }), ..settings.clone() }).unwrap();
+    let grey = s
+        .print_pdf(
+            id,
+            &print::Settings { raster: Some(print::Raster { dpi: 72.0, grayscale: true, black_only: false, colour: None }), ..settings.clone() },
+        )
+        .unwrap();
     let mut s3 = Session::new();
     let id3 = s3.open("grey.pdf", None, Arc::new(grey), None).unwrap();
     let mut ex = crate::export::Exporter::new(s3.get(id3).unwrap());
     let png = ex.png(0, 36.0).unwrap();
     let img = image::load_from_memory(&png).unwrap().to_rgba8();
     assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "every pixel grey");
+}
+
+/// A PDF of one page per size in `sizes` points, with no content.
+fn sized_pages(sizes: &[(f64, f64)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sizes.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        sizes.len()
+    ));
+    for &(w, h) in sizes {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >>"));
+    }
+    pdf.build()
+}
+
+/// `sizes` printed as pictures in `order`, through the same `rasterize` the print path calls.
+fn rasterized(sizes: &[(f64, f64)], order: &[usize], raster: pdfcraft_print::Raster, content: pdfcraft_print::Content) -> Result<Vec<u8>, String> {
+    let mut s = Session::new();
+    let id = s.open("sizes.pdf", None, Arc::new(sized_pages(sizes)), None).unwrap();
+    crate::print_raster::rasterize(s.get(id).unwrap(), order, &raster, content)
+}
+
+/// Each picture page is its source page's size, within 1 %: the renderer rounds up to whole
+/// device pixels, so a page can be up to 1/scale pt larger (in these fixtures the excess stays
+/// under 0.7 pt), never a multiple.
+fn assert_picture_sizes(pictures: Vec<u8>, want: &[(f64, f64)]) {
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let got: Vec<(f64, f64)> = pdfcraft_model::pages(&doc).iter().map(|p| p.display_size(&doc)).collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (i, (&(gw, gh), &(w, h))) in got.iter().zip(want).enumerate() {
+        assert!((gw - w).abs() <= w * 0.01 && (gh - h).abs() <= h * 0.01, "page {}: {w}x{h} printed {gw}x{gh}", i + 1);
+    }
+}
+
+/// #10195: one page too large for the renderer must not enlarge the others. At 600 dpi the
+/// 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not capped,
+/// but it prints 200x200, not about 586x586 as it did when it was rendered at 600 dpi and
+/// placed at the banner's resolution.
+#[test]
+fn print_as_image_keeps_each_pages_size_when_one_page_is_too_large() {
+    let sizes = [(2880.0, 720.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// The shared scale is the lowest over all pages, whichever page comes first: a fix that
+/// lowers it as it renders would leave the pages before the oversized one enlarged.
+#[test]
+fn print_as_image_sizes_do_not_depend_on_page_order() {
+    let sizes = [(200.0, 200.0), (1000.0, 100.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    for order in [[0, 1], [1, 0]] {
+        let pictures = rasterized(&sizes, &order, raster.clone(), pdfcraft_print::Content::Document).unwrap();
+        let want: Vec<(f64, f64)> = order.iter().map(|&i| sizes[i]).collect();
+        assert_picture_sizes(pictures, &want);
+    }
+}
+
+/// 14400 pt is the largest page `pdfcraft_create` writes (it clamps larger ones, and refuses
+/// a dpi below 1): at 72 dpi the banner is capped at 8192 px wide (8192/14400 scale, 40.96
+/// dpi), and the 200x200 square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_for_a_page_at_the_largest_side() {
+    let sizes = [(14_400.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 72.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// A page index past the end is refused by the scale pass before any page is rendered. The
+/// first page is one the renderer rejects (a 0.4 pt box), so the old render-as-you-go code
+/// failed on it first with the renderer's message; this asserts the missing index instead.
+#[test]
+fn print_as_image_refuses_a_missing_page() {
+    // One page, so index 1 is past the end: pre-fix the renderer rejects page 1 first,
+    // post-fix the scale pass refuses index 1 before rendering anything.
+    let err = rasterized(&[(0.4, 0.4)], &[0, 1], pdfcraft_print::Raster::default(), pdfcraft_print::Content::Document).unwrap_err();
+    assert_eq!(err, "page 2 does not exist");
+}
+
+/// When every page fits, the shared scale is the requested one: no page is rendered below
+/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi
+/// (one image is added per page, in page order).
+#[test]
+fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
+    let sizes = [(200.0, 100.0), (100.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let pixels: Vec<(i64, i64)> = doc
+        .scan_objects()
+        .filter_map(|(_, o)| match &*o {
+            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
+    for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
+        let want = (w * 600.0 / 72.0, h * 600.0 / 72.0);
+        assert!(
+            (pw as f64 - want.0).abs() <= want.0 * 0.01 && (ph as f64 - want.1).abs() <= want.1 * 0.01,
+            "{w}x{h} pt: {pw}x{ph} px, want {want:?}"
+        );
+    }
+}
+
+/// A low-resolution print - 150 dpi is the most a print-permission-limited file may use - in
+/// grey and black only: the paper and colour steps change pixels, never page sizes. The
+/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
+    let sizes = [(6000.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 150.0, grayscale: true, black_only: true, colour: None };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// Print colours as black: the printed pictures are pure black and white. Colour and light grey
+/// print solid black, near-white paper noise prints white, and nothing in between is left for a
+/// printer to screen.
+#[test]
+fn printing_colours_as_black_leaves_only_black_and_white() {
+    let mut s = Session::new();
+    let id = s.open("swatches.pdf", None, Arc::new(swatches_pdf()), None).unwrap();
+    let print = |black_only| print_swatches(&s, id, black_only);
+    let colour = print(false);
+    let (red, grey) = (swatch(&colour, 0), swatch(&colour, 1));
+    assert!(red[0] > 200 && red[1] < 50, "red as drawn: {red:?}");
+    assert!((220..=235).contains(&grey[0]), "light grey as drawn: {grey:?}");
+    let black = print(true);
+    assert_eq!(swatch(&black, 0), [0, 0, 0, 255], "red prints black");
+    assert_eq!(swatch(&black, 1), [0, 0, 0, 255], "light grey prints black");
+    assert_eq!(swatch(&black, 2), [255, 255, 255, 255], "near-white prints as paper");
+    assert!(only_black_and_white(&black), "only black and white");
+}
+
+/// A 216 × 72 pt page of three swatches: red, 90 % grey and 99 % grey.
+fn swatches_pdf() -> Vec<u8> {
+    pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 216 72] /Contents 4 0 R >>")
+        .stream("", "1 0 0 rg 0 0 72 72 re f 0.9 g 72 0 72 72 re f 0.99 g 144 0 72 72 re f")
+        .build()
+}
+
+/// The swatch page printed as 72 dpi pictures at actual size, rendered back.
+fn print_swatches(s: &Session, id: DocId, black_only: bool) -> image::RgbaImage {
+    let settings = print::Settings {
+        pages: vec![0],
+        paper: (216.0, 72.0),
+        layout: print::Layout::Size(print::SizeMode::Actual),
+        raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only, colour: None }),
+        ..Default::default()
+    };
+    let mut out = Session::new();
+    let printed = out.open("print.pdf", None, Arc::new(s.print_pdf(id, &settings).unwrap()), None).unwrap();
+    let png = crate::export::Exporter::new(out.get(printed).unwrap()).png(0, 72.0).unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+/// Swatch `i` of [`swatches_pdf`], sampled at its centre.
+fn swatch(img: &image::RgbaImage, i: u32) -> [u8; 4] {
+    img.get_pixel(img.width() * (2 * i + 1) / 6, img.height() / 2).0
+}
+
+fn only_black_and_white(img: &image::RgbaImage) -> bool {
+    img.pixels().all(|p| p[0] == p[1] && p[1] == p[2] && (p[0] == 0 || p[0] == 255))
+}
+
+/// A document that only allows low-resolution printing still prints colours as black.
+#[test]
+fn low_resolution_printing_keeps_colours_as_black() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(swatches_pdf())).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let mut s = Session::new();
+    let low = s.open("low.pdf", None, Arc::new(bytes), None).unwrap();
+    let black = print_swatches(&s, low, true);
+    assert_eq!(swatch(&black, 0), [0, 0, 0, 255], "red prints black");
+    assert!(only_black_and_white(&black), "only black and white");
 }
 
 /// #6269: with app-managed colour the printed pictures carry the printer profile's values, not
@@ -11374,7 +13408,7 @@ fn app_managed_colour_converts_the_printed_pictures() {
         let settings = print::Settings {
             pages: vec![0],
             layout: print::Layout::Size(print::SizeMode::Actual),
-            raster: Some(print::Raster { dpi: 72.0, grayscale: false, colour }),
+            raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour }),
             ..Default::default()
         };
         let mut out = Session::new();
@@ -11512,6 +13546,71 @@ fn cropping_an_existing_image_clips_it_and_moves_with_it() {
     assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop([10.0, 10.0, 10.0, 50.0]) }).is_err());
 }
 
+/// A certified (DocMDP P=2) form, as a certifying application leaves it: signed over the whole
+/// file, with nothing appended.
+fn certified_xfa(original: &[u8]) -> Arc<Vec<u8>> {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let id = sign::pkcs12::open(&p12, "test").unwrap();
+    let cos = pdfcraft_cos::Document::open(Arc::new(original.to_vec())).unwrap();
+    let opts = SignOptions { certify: Some(2), date: "D:20270115080000Z".into(), ..SignOptions::default() };
+    Arc::new(sign::sign(&cos, &id, &opts).unwrap())
+}
+
+/// What opening an XFA form writes (its layout, the values from its data, its open scripts) is
+/// PdfCraft's own working revision, not a change to the file: a certified government form
+/// opened untouched is not "altered since it was signed" (#2759). Once the user changes it, or
+/// saves, the file Save writes is what is judged, open-time revisions included.
+#[test]
+fn certified_xfa_forms_open_unaltered() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let signer = sign::pkcs12::open(&p12, "test").unwrap().certificate;
+    let forms = [
+        // Laying the template out adds pages: a change the certification doesn't permit.
+        ("dynamic", pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(3)), "familyName", sign::kind::PAGES, SignatureStatus::Invalid),
+        // Taking the values from the data fills the fields: a permitted change.
+        (
+            "static",
+            pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"),
+            "form1[0].page1[0].name[0]",
+            sign::kind::FORM_FILL,
+            SignatureStatus::Valid,
+        ),
+    ];
+    for (what, form, field, saved_kind, saved_status) in forms {
+        let certified = certified_xfa(&form);
+        let mut s = Session::new().with_clock(|| 1_800_000_000);
+        let id = s.open("imm.pdf", None, certified.clone(), None).expect("opens");
+        let doc = s.get(id).unwrap();
+        assert!(doc.bytes.len() > certified.len() && !doc.dirty, "{what}: opening wrote a working revision, not an edit");
+        let verdict = |s: &Session| {
+            let sig = s.get(id).unwrap().signatures[0].clone();
+            (sig.status, sig.modification)
+        };
+        assert_eq!(s.get(id).unwrap().signatures[0].certify, Some(2), "{what}");
+        assert_eq!(verdict(&s), (SignatureStatus::Unknown, sign::Modification::None), "{what}: {:?}", s.get(id).unwrap().signatures[0].details);
+        // Trusting the signer revalidates the file as opened too.
+        s.set_trusted_certificates(vec![signer.clone()]);
+        assert_eq!(verdict(&s), (SignatureStatus::Valid, sign::Modification::None), "{what}");
+        // An edit is judged with everything Save would write; undoing it is the file as opened.
+        s.apply(id, Edit::SetFieldValue { name: field.into(), value: FieldValue::Text("Singh".into()) }).unwrap();
+        assert_ne!(verdict(&s).1, sign::Modification::None, "{what}");
+        s.undo(id).unwrap();
+        assert_eq!(verdict(&s), (SignatureStatus::Valid, sign::Modification::None), "{what}");
+        s.revert(id).unwrap();
+        assert_eq!(verdict(&s), (SignatureStatus::Valid, sign::Modification::None), "{what}");
+        // Saved, the open-time revision is part of the file.
+        let saved = s.save_bytes(id).unwrap();
+        s.mark_saved(id, saved, None).unwrap();
+        let (status, modification) = verdict(&s);
+        assert_eq!(status, saved_status, "{what}: {modification:?}");
+        let kinds = match &modification {
+            sign::Modification::Allowed(k) | sign::Modification::Disallowed(k) => k.clone(),
+            sign::Modification::None => Vec::new(),
+        };
+        assert!(kinds.contains(&saved_kind), "{what}: {modification:?}");
+    }
+}
+
 /// Convert colours re-encodes pictures too (RGB → gray, the JPEG staying JPEG) and is one undo
 /// step; a document with nothing to convert refuses rather than leaving an empty step.
 #[test]
@@ -11627,7 +13726,7 @@ fn undo_never_makes_an_unsaved_document_clean() {
     s.apply(new, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     s.undo(new).unwrap();
     assert!(s.get(new).unwrap().dirty, "a new document is unsaved until it is saved");
-    assert_eq!(s.autosave_snapshots().len(), 1, "and still needs recovery");
+    assert!(s.recovery_snapshot(new).is_some(), "and still needs recovery");
     s.revert(new).unwrap();
     assert!(s.get(new).unwrap().dirty, "Revert goes back to the created bytes, which aren't saved anywhere");
 
@@ -12159,6 +14258,50 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+/// In a two-page XFA form a button's click script sees the bare `event` as another viewer
+/// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
+/// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`
+/// and `Blur`.
+#[test]
+fn xfa_scripts_see_the_field_event_name_type_and_page_count_in_event() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="first" layout="tb">
+  <field name="go" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Go</text></value></caption>
+   <event activity="click"><script contentType="application/x-javascript">log.rawValue = event.name + "|" + event.type + "|" + event.target.numPages + "|" + xfa.layout.pageCount();</script></event></field>
+  <field name="log" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="typed" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="change"><script contentType="application/x-javascript">changed.rawValue = event.name + "|" + event.type;</script></event>
+   <event activity="exit"><script contentType="application/x-javascript">left.rawValue = event.name + "|" + event.type;</script></event></field>
+  <field name="changed" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="left" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+ <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
+  <field name="later" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("events.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the form is laid out on two pages");
+    s.take_js_output(id);
+    let value = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_else(|| panic!("no field {n}"))
+    };
+    let o = s.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(value(&s, "log"), ["Mouse Up|Field|2|2"], "{o:?}");
+    s.apply(id, Edit::SetFieldValue { name: "typed".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert_eq!(value(&s, "changed"), ["Keystroke|Field"], "{out:?}");
+    assert_eq!(value(&s, "left"), ["Blur|Field"], "{out:?}");
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]
@@ -12181,7 +14324,7 @@ fn a_field_that_only_reads_the_page_count_keeps_its_scripts_value() {
 
 /// layout:ready scripts run once on opening: the root's turns field highlighting on (only when it
 /// is off), a field's sets a value and a later script reads the new highlight, while page
-/// numbering is left to the layout and form:ready is another event.
+/// numbering is left to the layout. form:ready is another event, and runs too.
 #[test]
 fn a_forms_layout_ready_scripts_run_once_it_is_laid_out() {
     let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::layout_ready_template()));
@@ -12193,11 +14336,76 @@ fn a_forms_layout_ready_scripts_run_once_it_is_laid_out() {
     assert_eq!(value(&s, "stamp"), vec!["laid out".to_string()]);
     assert_eq!(value(&s, "seen"), vec!["true".to_string()], "a later script reads the highlight the root's turned on");
     assert!(value(&s, "pageNo").iter().all(|v| v.is_empty()), "page numbers are the layout's: {:?}", value(&s, "pageNo"));
-    assert!(value(&s, "note").iter().all(|v| v.is_empty()), "form:ready is another event");
+    assert_eq!(value(&s, "note"), vec!["form ready".to_string()], "form:ready runs on opening too");
     // With highlighting already on, the form has nothing to ask for.
     s.set_field_highlight(true);
     let id = s.open("ready.pdf", None, bytes, None).expect("opens");
     assert!(s.take_js_output(id).requests.is_empty());
+}
+
+/// The ready events run on opening in the order another viewer ran them on a synthetic form:
+/// initialize children first, form:ready and layout:ready parents first, docReady after the first
+/// layout:ready. A click that lays the form out again (showing a tall section: a second page)
+/// runs every layout:ready script again, once each, and they read the new page count.
+#[test]
+fn ready_events_run_in_order_and_layout_ready_runs_again_after_a_new_layout() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::ready_events_template()));
+    let mut s = Session::new();
+    let id = s.open("ready.pdf", None, bytes, None).expect("opens");
+    let log = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "log").map(|f| f.value.join("")).unwrap_or_default();
+    let opened = "title initialize|root initialize|root form:ready|title form:ready|root layout:ready pages=1|title layout:ready|root docReady";
+    assert_eq!(log(&s), opened);
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1);
+    s.apply(id, Edit::XfaEvent { som: "form[0].grow[0]".into(), activity: "click".into() }).expect("clicks");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the tall section takes a second page");
+    assert_eq!(log(&s), format!("{opened}|root layout:ready pages=2|title layout:ready"));
+}
+
+/// On opening, the calculations run once the initialize scripts have, before form:ready (XFA
+/// 3.3 fires the form ready event after them), and form:ready runs in the reverse of
+/// initialize's order (the root, then its fields last to first), while layout:ready keeps
+/// document order, as another viewer logged on a synthetic form. Since the ready scripts wrote a
+/// value (the log), the calculations run once more after them: which ones read it isn't known
+/// here. A form whose ready scripts write nothing runs them once.
+#[test]
+fn calculations_run_before_form_ready_which_runs_in_reverse() {
+    let js = |what: &str| {
+        format!(r#"var l = xfa.form.form.log; l.rawValue = (l.rawValue == null || l.rawValue == "" ? "" : l.rawValue + "|") + "{what}";"#)
+    };
+    let event = |activity: &str, reference: &str, what: &str| {
+        format!(r#"<event activity="{activity}"{reference}><script contentType="application/x-javascript">{}</script></event>"#, js(what))
+    };
+    let field = |name: &str, extra: &str| {
+        format!(
+            r#"<field name="{name}" w="2in" h="0.3in"><ui><textEdit/></ui>{}{}{extra}</field>"#,
+            event("initialize", "", &format!("{name} initialize")),
+            event("ready", r#" ref="$form""#, &format!("{name} form:ready")),
+        )
+    };
+    let calc = format!(r#"<calculate><script contentType="application/x-javascript">{} 42;</script></calculate>"#, js("calc calculate"));
+    let layout = |name: &str| event("ready", r#" ref="$layout""#, &format!("{name} layout:ready"));
+    let fields = [field("calc", &calc), field("a", &layout("a")), field("b", &layout("b"))].concat();
+    let xdp = pdfcraft_xfa::fixtures::ready_events_template().replace(r#" <field name="grow""#, &format!(" {fields}\n <field name=\"grow\""));
+    let mut s = Session::new();
+    let id = s.open("ready.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.join("")).unwrap_or_default();
+    let initialize = "title initialize|calc initialize|a initialize|b initialize|root initialize";
+    let ready = "root form:ready|b form:ready|a form:ready|calc form:ready|title form:ready";
+    let layout = "root layout:ready pages=1|title layout:ready|a layout:ready|b layout:ready";
+    assert_eq!(value(&s, "log"), format!("{initialize}|calc calculate|{ready}|{layout}|root docReady|calc calculate"));
+    assert_eq!(value(&s, "calc"), "42");
+    // Ready scripts that write nothing: the calculations run once, before form:ready.
+    let mut quiet = xdp.clone();
+    for start in
+        [r#"<event activity="ready" ref="$form">"#, r#"<event activity="ready" ref="$layout">"#, r#"<event activity="docReady" ref="$host">"#]
+    {
+        // Each ready script writes nothing; its logging moves to an event that never fires.
+        quiet =
+            quiet.replace(start, &format!(r#"{start}<script contentType="application/x-javascript">1;</script></event><event activity="never">"#));
+    }
+    let id = s.open("quiet.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&quiet)), None).expect("opens");
+    let log = s.get(id).unwrap().form.iter().find(|f| f.name == "log").map(|f| f.value.join("")).unwrap_or_default();
+    assert_eq!(log.matches("calc calculate").count(), 1, "{log}");
 }
 
 /// An edit's two script runtimes share one field highlight: a change an XFA script makes reaches
@@ -12213,6 +14421,31 @@ fn an_edits_xfa_and_field_scripts_share_the_field_highlight() {
         js.doc.runtime_highlight = false;
     }
     assert!(!cx.highlight(), "the next XFA script reads the field scripts' change");
+}
+
+/// In a batch of value edits, a later field's change script reads the page count an earlier one's
+/// layout left: `bump`'s change shows a tall section (a second page), and `count`'s change, in the
+/// same batch, records `xfa.layout.pageCount()`.
+#[test]
+fn a_later_xfa_edit_in_a_batch_reads_the_page_count_an_earlier_one_left() {
+    let script = |js: &str| format!(r#"<event activity="change"><script contentType="application/x-javascript">{js}</script></event>"#);
+    let xdp = pdfcraft_xfa::fixtures::ready_events_template().replace(
+        "<field name=\"log\"",
+        &format!(
+            r#"<field name="bump" w="1in" h="0.3in"><ui><textEdit/></ui>{bump}</field>
+ <field name="count" w="1in" h="0.3in"><ui><textEdit/></ui>{count}</field>
+ <field name="seen" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="log""#,
+            bump = script(r#"xfa.form.form.tall.presence = "visible";"#),
+            count = script("xfa.form.form.seen.rawValue = String(xfa.layout.pageCount());"),
+        ),
+    );
+    let mut s = Session::new();
+    let id = s.open("batch.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let type_in = |name: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("x".into()) };
+    s.apply(id, Edit::Batch { edits: vec![type_in("bump"), type_in("count")], label: "Type".into() }).expect("types");
+    let seen = s.get(id).unwrap().form.iter().find(|f| f.name == "seen").map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(seen, vec!["2".to_string()]);
 }
 
 /// In a batch of value edits, a later field's change script reads the field highlight an earlier
@@ -12466,6 +14699,57 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
     assert!(after.contains("Stamp:") && !after.contains("Paid"), "a reset page-area field with no widget: {after}");
 }
 
+/// A non-interactive field draws its data as text, with no widget to update, so the page
+/// shows a new value only once the form is laid out again: a calculation after an edit, a
+/// button's script (#8417), and an edit of a widget that shares its data (a field or a radio
+/// group inside an area, which data paths leave out).
+#[test]
+fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Qty" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>1</text></value></field>
+ <field name="Total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">"Total " + (Qty.rawValue * 2)</script></calculate></field>
+ <field name="Note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Note before</text></value></field>
+ <field name="sign" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Note.rawValue = "Note after";</script></event></field>
+ <area name="entry"><field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui></field></area>
+ <field name="Who" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <area name="pick"><exclGroup name="Size" layout="lr-tb">
+  <field name="s" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeS</text></items></field>
+  <field name="l" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeL</text></items></field>
+ </exclGroup></area>
+ <field name="Size" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Who>Who before</Who><Size>SizeS</Size></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("Total 2"), "the calculation's first value: {}", text(&s));
+    let qty = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Qty")).map(|f| f.name.clone()).expect("the Qty field");
+    s.apply(id, Edit::SetFieldValue { name: qty, value: FieldValue::Text("21".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Total 42") && !after.contains("Total 2"), "the recalculated total is drawn: {after}");
+    let o = s.run_javascript(id, "", Some("sign")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let after = text(&s);
+    assert!(after.contains("Note after") && !after.contains("Note before"), "a button's value is drawn: {after}");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("Who after".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Who after") && !after.contains("Who before"), "an edited shared value is drawn: {after}");
+    let size = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Size")).map(|f| f.name.clone()).expect("the Size group");
+    s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
+}
+
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
 /// only the first, and each row's text shows it.
 #[test]
@@ -12690,12 +14974,8 @@ fn a_page_truncated_for_forms_and_pictures_is_listed_once() {
 /// Moving an added image, then rotating it, must keep the moved position.
 #[test]
 fn added_image_move_then_rotate_keeps_position() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -12711,12 +14991,8 @@ fn added_image_move_then_rotate_keeps_position() {
 /// Transforming an added image, then rotating it, must keep the moved position.
 #[test]
 fn added_image_transform_then_rotate_keeps_position() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -12733,12 +15009,8 @@ fn added_image_transform_then_rotate_keeps_position() {
 /// Moving an added image, then rotating by degrees, must keep the moved position.
 #[test]
 fn added_image_move_then_rotate_by_keeps_position() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -12755,12 +15027,8 @@ fn added_image_move_then_rotate_by_keeps_position() {
 /// page image (dropping the PCAdded marker), so no empty shell remains in list_added.
 #[test]
 fn added_image_arrange_converts_to_ordinary_image() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p1.png".into(), bytes: Arc::new(png.clone()) }).unwrap();
     s.apply(id, Edit::AddImage { page: 0, rect: Some([100.0, 100.0, 200.0, 200.0]), name: "p2.png".into(), bytes: Arc::new(png) }).unwrap();
@@ -12773,12 +15041,8 @@ fn added_image_arrange_converts_to_ordinary_image() {
 
 #[test]
 fn added_image_crop_then_move_keeps_crop() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 100.0, 100.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop([30.0, 30.0, 70.0, 70.0]) }).unwrap();
@@ -12789,12 +15053,8 @@ fn added_image_crop_then_move_keeps_crop() {
 
 #[test]
 fn added_image_move_and_transform_on_rotated_and_user_unit_pages() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let png_bytes = Arc::new(png);
 
     let cases = [(90, 1.0), (180, 1.0), (270, 1.0), (0, 2.0), (90, 2.0)];
@@ -12867,14 +15127,9 @@ fn added_image_move_and_transform_on_rotated_and_user_unit_pages() {
 #[test]
 fn replace_on_added_image_replaces_xobject_and_undo_restores() {
     let make_png = |rgb: [u8; 3]| {
-        let mut png = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png, 2, 2);
-            enc.set_color(png::ColorType::Rgb);
-            let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]];
-            enc.write_header().unwrap().write_image_data(&data).unwrap();
-        }
-        Arc::new(png)
+        let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]].to_vec();
+        let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
     };
     let png1 = make_png([255, 0, 0]);
     let png2 = make_png([0, 0, 255]);
@@ -12909,14 +15164,9 @@ fn replace_on_added_image_replaces_xobject_and_undo_restores() {
 #[test]
 fn mirroring_transform_on_added_image_flips_and_non_finite_is_refused() {
     let make_png = |rgb: [u8; 3]| {
-        let mut png = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png, 2, 2);
-            enc.set_color(png::ColorType::Rgb);
-            let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]];
-            enc.write_header().unwrap().write_image_data(&data).unwrap();
-        }
-        Arc::new(png)
+        let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]].to_vec();
+        let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
     };
     let png1 = make_png([255, 0, 0]);
 
@@ -12969,14 +15219,9 @@ fn mirroring_transform_on_added_image_flips_and_non_finite_is_refused() {
 #[test]
 fn transform_on_added_image_folds_quarter_turns_and_promotes_non_axis_aligned() {
     let make_png = |rgb: [u8; 3]| {
-        let mut png = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png, 2, 2);
-            enc.set_color(png::ColorType::Rgb);
-            let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]];
-            enc.write_header().unwrap().write_image_data(&data).unwrap();
-        }
-        Arc::new(png)
+        let data = [rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2], rgb[0], rgb[1], rgb[2]].to_vec();
+        let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
     };
     let png1 = make_png([0, 128, 255]);
 
@@ -13042,13 +15287,8 @@ fn test_added_image_transform_reflections_with_rotation() {
                 px.extend_from_slice(&color);
             }
         }
-        let mut png = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png, 20, 20);
-            enc.set_color(png::ColorType::Rgb);
-            enc.write_header().unwrap().write_image_data(&px).unwrap();
-        }
-        Arc::new(png)
+        let img = craft_image_codecs::Image::from_u8(20, 20, craft_image_codecs::ChannelLayout::Rgb, px).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
     };
 
     let colour_at = |s: &Session, id: DocId, x: u32, y_from_top: u32| -> [u8; 3] {
@@ -13199,7 +15439,7 @@ fn buttons_and_combs_left_to_the_viewer_are_displayed() {
     }
     assert_eq!(count(&shown, (95, 84, 97, 106), &blue), 0, "no line inside a cell");
     // Print as Image: the page as a picture, at 72 dpi so it is the size of the page here.
-    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, colour: None };
+    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None };
     let pictures = crate::print_raster::rasterize(s.get(id).unwrap(), &[0], &raster, pdfcraft_print::Content::Document).unwrap();
     let printed = render(Arc::new(pictures));
     assert!(count(&printed, (24, 154, 56, 186), &red) > 60, "the check box prints");
@@ -13265,7 +15505,7 @@ fn importing_a_pdf_copies_its_comments() {
     // A PDF that needs a password is refused with that reason, with or without bytes before its header.
     let mut locked = pdfcraft_cos::Document::open(Arc::new(review)).unwrap();
     locked
-        .set_encryption(&pdfcraft_cos::NewEncryption {
+        .set_encryption_legacy(&pdfcraft_cos::NewEncryption {
             algorithm: pdfcraft_cos::Algorithm::Aes256,
             user_password: "u",
             owner_password: "o",
@@ -13369,7 +15609,7 @@ fn need_appearances_buttons_are_displayed_from_their_captions() {
     let mut s = Session::new();
     let id = s.open("form.pdf", None, Arc::new(pdf(true)), None).unwrap();
     let shown = render(s.get(id).unwrap().display.clone());
-    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, colour: None };
+    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None };
     let pictures = crate::print_raster::rasterize(s.get(id).unwrap(), &[0], &raster, pdfcraft_print::Content::Document).unwrap();
     let printed = render(Arc::new(pictures));
     for (page, how) in [(&shown, "shown"), (&printed, "printed")] {
@@ -13481,6 +15721,272 @@ fn repeated_backdrop_artwork_survives_background_undo_redo_and_both_save_modes()
     black(&s, rewritten);
     s.apply(rewritten, Edit::RemoveMarks { kind: MarkKind::Background }).unwrap();
     black(&s, rewritten);
+}
+
+/// A one-page 300 × 300 PDF of `objects` (numbered from 5) drawn by `content`; the page's
+/// XObjects are `xobjects`.
+fn images_pdf(xobjects: &str, content: &[u8], objects: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << {xobjects} >> >> >>").into_bytes(),
+        stream("", content),
+    ];
+    objs.extend(objects.iter().map(|(dict, data)| stream(dict, data)));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #3069 review: a picture that shows nowhere (a soft mask below the opacity threshold
+/// everywhere: a faint watermark, a transparent placeholder) keeps its whole box, so it can still
+/// be picked to move or delete.
+#[test]
+fn a_picture_that_shows_nowhere_is_picked_by_its_whole_box() {
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 48]),
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), vec![8; 16]),
+    ];
+    let mut s = Session::new();
+    let id = s.open("faint.pdf", None, Arc::new(images_pdf("/Faint 5 0 R", b"q 100 0 0 100 20 20 cm /Faint Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_image_at(0, [70.0, 70.0]), Some(0));
+    assert!(d.image_shows_at(&d.page_images(0)[0], [30.0, 110.0]));
+}
+
+/// Pictures are picked where they show. Overlapping pictures with transparent margins (a PNG
+/// signature over a table, cut-out photos side by side) give a click through the margin to the
+/// picture below; stencil images and colour-keyed pictures likewise. Pictures that can't be
+/// read, or show everywhere, keep their whole box.
+#[test]
+fn pictures_are_picked_where_they_show() {
+    let rgb = |n: usize| ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8".to_string(), vec![0x80; n]);
+    let with = |(d, data): (String, Vec<u8>), extra: &str| (format!("{d} {extra}"), data);
+    let gray = |rows: [[u8; 4]; 4]| {
+        ("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), rows.concat())
+    };
+    let (a, o) = (255, 0);
+    let objects = vec![
+        rgb(48),                                                                                                // 5: Low, opaque
+        with(rgb(48), "/SMask 7 0 R"),                                                                          // 6: Top
+        gray([[o, o, a, a], [o, o, a, a], [o, o, o, o], [o, o, o, o]]),                                         // 7: its top-right quarter shows
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true".into(), vec![0x40]),               // 8
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ImageMask true /Decode [1 0]".into(), vec![0x40]), // 9
+        (
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [250 255 0 5 0 5]".into(),
+            vec![255, 0, 0, 0, 0, 255],
+        ), // 10: red keyed out
+        (
+            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /SMask 7 0 R".into(),
+            b"not a JPEG 2000 codestream".to_vec(),
+        ), // 11: can't be read
+        with(rgb(48), "/SMask 13 0 R"),                                                                         // 12
+        gray([[a; 4]; 4]),                                                                                      // 13: shows everywhere
+    ];
+    let content = b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q \
+        q 40 0 0 40 200 20 cm /St Do Q q 40 0 0 40 250 20 cm /StI Do Q q 40 0 0 40 200 100 cm /Key Do Q \
+        q 40 0 0 40 200 200 cm /Jpx Do Q q 40 0 0 40 250 200 cm /Full Do Q q -40 0 0 40 140 200 cm /Top Do Q q 0 40 -40 0 300 250 cm /Top Do Q";
+    let xobjects = "/Low 5 0 R /Top 6 0 R /St 8 0 R /StI 9 0 R /Key 10 0 R /Jpx 11 0 R /Full 12 0 R";
+    let mut s = Session::new();
+    let id = s.open("alpha.pdf", None, Arc::new(images_pdf(xobjects, content, &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_images(0).len(), 9, "{:?}", d.page_images(0));
+    let cases: [([f64; 2], Option<usize>); 14] = [
+        // Top's transparent lower-left, over Low: Low is picked.
+        ([70.0, 70.0], Some(0)),
+        ([100.0, 100.0], Some(0)),
+        // Top's showing quarter, over Low and beyond it.
+        ([115.0, 145.0], Some(1)),
+        ([150.0, 150.0], Some(1)),
+        // Top's transparent lower-right, over nothing.
+        ([150.0, 70.0], None),
+        // A stencil paints its 0 samples; with /Decode [1 0], its 1 samples.
+        ([210.0, 40.0], Some(2)),
+        ([230.0, 40.0], None),
+        ([260.0, 40.0], None),
+        ([280.0, 40.0], Some(3)),
+        // The colour-keyed red half doesn't show.
+        ([210.0, 120.0], None),
+        ([230.0, 120.0], Some(4)),
+        // Unreadable, and showing everywhere: the whole box.
+        ([205.0, 205.0], Some(5)),
+        ([255.0, 205.0], Some(6)),
+        // Top mirrored: its showing quarter is on the left.
+        ([105.0, 235.0], Some(7)),
+    ];
+    for (at, want) in cases {
+        assert_eq!(d.page_image_at(0, at), want, "at {at:?}");
+    }
+    assert_eq!(d.page_image_at(0, [135.0, 235.0]), None, "the mirrored placement's transparent right");
+    // Top turned a quarter: its showing quarter is at the top left.
+    assert_eq!(d.page_image_at(0, [265.0, 285.0]), Some(8));
+    assert_eq!(d.page_image_at(0, [295.0, 285.0]), None);
+    assert_eq!(d.page_image_at(0, [265.0, 255.0]), None);
+    let images = d.page_images(0);
+    assert!(!d.image_shows_at(&images[1], [70.0, 70.0]));
+    assert!(d.image_shows_at(&images[1], [150.0, 150.0]));
+
+    // An edit changing only Top's soft mask is seen at once: it now shows everywhere.
+    let doc = s.doc_mut(id).unwrap();
+    let editor = doc.editor.as_mut().unwrap();
+    let full = editor.cos.get(pdfcraft_cos::ObjRef::new(13, 0));
+    editor.cos.set(pdfcraft_cos::ObjRef::new(7, 0), (*full).clone());
+    doc.generation += 1;
+    let d = s.get(id).unwrap();
+    assert_eq!(d.page_image_at(0, [70.0, 70.0]), Some(1));
+    assert_eq!(d.page_image_at(0, [150.0, 70.0]), Some(1));
+}
+
+/// A picture larger than the opacity grid is picked where it shows, its pixels scaled onto the
+/// grid: a 300 × 300 picture showing only its top-left 150 × 150.
+#[test]
+fn large_pictures_are_picked_where_they_show() {
+    let mask: Vec<u8> = (0..300).flat_map(|y| (0..300).map(move |x| if x < 150 && y < 150 { 255 } else { 0 })).collect();
+    let objects = vec![
+        (
+            "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(),
+            vec![0x80; 90_000],
+        ),
+        ("/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("large.pdf", None, Arc::new(images_pdf("/Big 5 0 R", b"q 100 0 0 100 0 0 cm /Big Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    // Just inside and just outside the showing quarter, along each axis.
+    assert_eq!(d.page_image_at(0, [45.0, 55.5]), Some(0));
+    assert_eq!(d.page_image_at(0, [45.0, 44.0]), None);
+    assert_eq!(d.page_image_at(0, [49.0, 80.0]), Some(0));
+    assert_eq!(d.page_image_at(0, [56.0, 80.0]), None);
+}
+
+/// `data` compressed with Flate, as a stream's bytes.
+fn flated(data: &[u8]) -> Vec<u8> {
+    pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::default(), data).raw.to_vec()
+}
+
+/// #3069 review: a showing pixel that crosses from one grid cell into the next marks both. In a
+/// 257-pixel-wide picture on a 256-cell grid, pixel 1 starts in cell 0 and ends in cell 1; a point
+/// on its right part, in cell 1, picks the picture.
+#[test]
+fn a_showing_pixel_marks_every_grid_cell_it_reaches_into() {
+    let mut mask = vec![0u8; 257];
+    mask[1] = 255;
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 257 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 257]),
+        ("/Type /XObject /Subtype /Image /Width 257 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8".to_string(), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("wide.pdf", None, Arc::new(images_pdf("/Wide 5 0 R", b"q 257 0 0 10 0 0 cm /Wide Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let image = &d.page_images(0)[0];
+    for x in [1.2, 1.5, 1.8] {
+        assert!(d.image_shows_at(image, [x, 5.0]), "pixel 1 shows at x = {x}");
+    }
+    assert!(!d.image_shows_at(image, [5.5, 5.0]), "pixel 5 is transparent");
+}
+
+/// #3069 review: a soft mask larger than the opacity grid's decoding limit keeps the picture's
+/// whole box, however small the picture: the mask would be decoded in full before being scaled
+/// to the picture's size.
+#[test]
+fn a_picture_whose_soft_mask_is_too_large_keeps_its_whole_box() {
+    // 8000 × 8001 pixels, just past 64 million; its left quarter shows, so once scaled to the
+    // picture's two pixels the left one shows and the right one doesn't.
+    let (w, h) = (8000usize, 8001usize);
+    let row: Vec<u8> = (0..w).map(|x| if x < w / 4 { 255 } else { 0 }).collect();
+    let mask = flated(&row.repeat(h));
+    let objects = vec![
+        ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R".to_string(), vec![0x80; 2]),
+        (format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"), mask),
+    ];
+    let mut s = Session::new();
+    let id = s.open("mask.pdf", None, Arc::new(images_pdf("/Small 5 0 R", b"q 100 0 0 100 0 0 cm /Small Do Q", &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    assert!(d.image_shows_at(&d.page_images(0)[0], [75.0, 50.0]), "the whole box, without decoding the mask");
+}
+
+/// #3069 review: a picture or soft mask whose stream inflates far past what its declared size
+/// needs keeps the picture's whole box, rather than being decoded in full on the first hover.
+#[test]
+fn picture_streams_that_inflate_past_their_size_keep_the_whole_box() {
+    let flate = "/Filter /FlateDecode";
+    let image = |extra: &str, data: Vec<u8>| {
+        (format!("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {extra}"), data)
+    };
+    let huge = || flated(&[255u8, 0].repeat(4 << 20));
+    let objects = vec![
+        image(&format!("{flate} /SMask 7 0 R"), huge()),          // 5: its samples inflate to 8 MiB
+        image("/SMask 9 0 R", vec![0x80; 2]),                     // 6: its mask inflates to 8 MiB
+        image("", vec![255, 0]),                                  // 7: the left half shows
+        image(&format!("{flate} /SMask 7 0 R"), flated(&[9, 9])), // 8: as declared
+        image(flate, huge()),                                     // 9: 6's mask
+    ];
+    let content = b"q 100 0 0 100 0 0 cm /A Do Q q 100 0 0 100 0 100 cm /B Do Q q 100 0 0 100 0 200 cm /C Do Q";
+    let mut s = Session::new();
+    let id = s.open("inflate.pdf", None, Arc::new(images_pdf("/A 5 0 R /B 6 0 R /C 8 0 R", content, &objects)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let images = d.page_images(0);
+    assert_eq!(images.len(), 3);
+    assert!(d.image_shows_at(&images[0], [75.0, 50.0]), "the picture's samples are too large: its whole box");
+    assert!(d.image_shows_at(&images[1], [75.0, 150.0]), "its soft mask's samples are too large: its whole box");
+    assert!(!d.image_shows_at(&images[2], [75.0, 250.0]), "Flate data as large as declared is read");
+    assert!(d.image_shows_at(&images[2], [25.0, 250.0]));
+}
+
+/// A form saved with its pages whose signature box sits deeper than the 32 nested fields looked
+/// through counts as signed, as the xfa crate counts it, so it is left as saved rather than laid
+/// out again over a signature that may be there; nested less deep, unsigned, it is laid out.
+#[test]
+fn a_saved_form_too_deep_to_read_through_is_left_as_saved() {
+    let xfa = |depth: usize| {
+        let mut s = Session::new();
+        let id = s.open("deep.pdf", None, Arc::new(pdfcraft_xfa::fixtures::deep_saved_with_pages_shell(depth)), None).expect("opens");
+        s.get(id).unwrap().info.xfa
+    };
+    assert_eq!(xfa(5), Some(pdfcraft_render::Xfa::Dynamic), "nested, unsigned: laid out");
+    assert_eq!(xfa(40), Some(pdfcraft_render::Xfa::Static), "too deep to tell: left as saved");
+}
+
+/// The renderer's inspection and the xfa crate each decide whether a form saved with its pages
+/// is laid out again from its template, each walking the field tree for a signature in its own
+/// way (the renderer reads the file through lopdf, the xfa crate through cos). They agree on every
+/// such form: required or not, signed or not, and a signature box nested from shallow to past
+/// the depth either looks through.
+#[test]
+fn the_renderer_and_the_xfa_crate_agree_on_which_saved_forms_are_laid_out() {
+    let mut forms: Vec<(String, Vec<u8>)> = Vec::new();
+    for render in ["required", "forbidden", ""] {
+        for signed in [false, true] {
+            forms.push((format!("{render:?}, signed {signed}"), pdfcraft_xfa::fixtures::saved_with_pages_shell(render, signed)));
+        }
+    }
+    for depth in [1, 5, 30, 31, 32, 33, 34, 40] {
+        forms.push((format!("nested {depth} deep"), pdfcraft_xfa::fixtures::deep_saved_with_pages_shell(depth)));
+    }
+    for (what, bytes) in forms {
+        let bytes = Arc::new(bytes);
+        let info = pdfcraft_render::inspect(bytes.clone(), None).expect("inspects");
+        let cos = pdfcraft_cos::Document::open(bytes).expect("opens");
+        assert_eq!(info.xfa == Some(pdfcraft_render::Xfa::Dynamic), pdfcraft_xfa::is_dynamic(&cos), "{what}");
+    }
 }
 
 /// A page still exists after its only master widget is hidden: its master nodes stay in the
@@ -13804,10 +16310,8 @@ fn original_image_edit_does_not_match_an_added_sibling_of_the_same_xobject() {
 
 #[test]
 fn image_transform_engine_refuses_singular_matrices_without_mutation() {
-    let mut png = Vec::new();
-    let mut enc = png::Encoder::new(&mut png, 1, 1);
-    enc.set_color(png::ColorType::Rgb);
-    enc.write_header().unwrap().write_image_data(&[100, 150, 200]).unwrap();
+    let img = craft_image_codecs::Image::from_u8(1, 1, craft_image_codecs::ChannelLayout::Rgb, vec![100, 150, 200]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let mut s = Session::new();
     let bytes = s.create_from_images(&[("pixel.png".into(), png)]).unwrap();
     let id = s.open("image.pdf", None, bytes, None).unwrap();
@@ -13815,6 +16319,146 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         let before = s.get(id).unwrap().bytes.clone();
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
+    }
+}
+
+/// Resets are bounded by scans of the form: a long run of consecutive `resetData` calls is
+/// one scan and is applied whole, while more than [`MAX_RESETS_PER_EVENT`] resets with other
+/// changes between them leave the later ones undone, and the event says so.
+#[test]
+fn xfa_reset_requests_are_bounded_by_scans_of_the_form() {
+    let open = |script: &str| {
+        let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, script);
+        let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&tpl));
+        // Raised time limits: a busy machine does not skip the resets this checks are applied.
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("resets.pdf", None, bytes, None).expect("opens");
+        s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("9".into()) }).unwrap();
+        let _ = s.take_js_output(id);
+        (s, id)
+    };
+    let value = |s: &Session, id: DocId, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    let over = |out: &js::Outcome| out.error.as_ref().is_some_and(|e| e.contains(&format!("more than {} resets", crate::xfa::MAX_RESETS_PER_EVENT)));
+    let calls = crate::xfa::MAX_RESETS_PER_EVENT + 1;
+
+    // Consecutive calls, more of them than the count: one scan, and the last name is reset.
+    let (mut s, id) = open(&format!(r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); }} xfa.host.resetData("price");"#));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(!over(&out), "{out:?}");
+    assert_ne!(value(&s, id, "price"), vec!["9".to_string()], "the run was applied whole");
+
+    // A change between each reset makes each its own scan: past the count, `price` keeps its value.
+    let (mut s, id) = open(&format!(
+        r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); table.row.item.rawValue = "n" + i; }} xfa.host.resetData("price");"#
+    ));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(over(&out), "{out:?}");
+    assert_eq!(value(&s, id, "price"), vec!["9".to_string()]);
+}
+
+/// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may
+/// set values, but not make a field read-only, required or hidden, which the property editor
+/// refuses too; optimizing (a rewrite that removes data) is refused; bookmarks from the
+/// structure copy the headings' text out, so they need copying (bit 5) as the text-style
+/// bookmarks do.
+#[test]
+fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing() {
+    let encrypt = |bytes: Vec<u8>, permissions: i32| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let refused = Err(EditError::NotPermitted("changes to the document"));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
+    assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    // Not only the flags: installing a script or naming a field changes the form as well.
+    assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
+    s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
+    assert_eq!(s.optimize_job(id, &optimize::Settings::default(), &[]).map(|_| ()), refused);
+
+    let id = s.open("tagged.pdf", None, encrypt(tagged_headings_fixture(), -1 ^ 0b1_0000), None).unwrap();
+    assert_eq!(s.apply(id, Edit::BookmarksFromStructure), Err(EditError::NotPermitted("copying text and images")));
+    assert!(s.get(id).unwrap().info.outline.is_empty());
+}
+
+/// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out
+/// of the document: one whose security settings withhold copying (Table 22, bit 5) refuses it,
+/// as the text exports do, and the owner password lifts it.
+#[test]
+fn xfa_data_export_needs_copying_permission() {
+    let data = "<form><page1><country>JP</country></page1></form>";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template(data)))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("fields.pdf", None, bytes.clone(), None).unwrap();
+    assert!(s.get(id).unwrap().info.xfa.is_some() && !s.get(id).unwrap().allows_copying());
+    for format in [DataFormat::Xml, DataFormat::Xdp, DataFormat::Xfdf, DataFormat::Fdf] {
+        assert_eq!(s.export_data(id, format, false, true).map(|_| ()), Err(EditError::NotPermitted("copying text and images")));
+    }
+    let oid = s.open("fields.pdf", None, bytes, Some("owner")).unwrap();
+    let xml = String::from_utf8(s.export_data(oid, DataFormat::Xml, false, true).unwrap()).unwrap();
+    assert!(xml.contains("<country>JP</country>"), "{xml}");
+}
+
+/// A PDF used as a watermark or background has a page copied into the document: one whose
+/// security settings withhold copying (Table 22, bit 5) or assembly (bit 11) is refused, as a
+/// Combine source is. The same source is refused as a background and as a custom stamp's picture;
+/// one that only withholds modifying, or withholds nothing, is accepted.
+#[test]
+fn restricted_pdf_mark_sources_are_refused() {
+    let file = |bytes: Arc<Vec<u8>>| MarkFile { name: "src.pdf".into(), bytes, page: 0 };
+    let mark = |kind: &str, bytes: Arc<Vec<u8>>| match kind {
+        "watermark" => Edit::AddWatermark { pages: vec![0], settings: Watermark::default(), replace: false, file: Some(file(bytes)) },
+        "background" => Edit::AddBackground { pages: vec![0], settings: Background::default(), replace: false, file: Some(file(bytes)) },
+        _ => Edit::AddCustomStamp {
+            page: 0,
+            rect: [100.0, 100.0, 200.0, 200.0],
+            name: "Stamp".into(),
+            file: file(bytes),
+            author: "Test".into(),
+            line: None,
+        },
+    };
+    for kind in ["watermark", "background", "stamp"] {
+        let (mut s, id) = session_with(1);
+        // Copying pages needs copying (bit 5) and assembly (bit 11); at this revision (6, AES-256)
+        // the check reads no other bit, so each is withheld on its own.
+        for withheld in [0b1_0000, 0b100_0000_0000] {
+            let before = s.get(id).unwrap().bytes.clone();
+            let err = s.apply(id, mark(kind, protected("", "owner", -1 ^ withheld))).unwrap_err();
+            assert_eq!(err, EditError::Source("src.pdf: its security settings don't allow copying pages".into()), "{kind}");
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.bytes, before, "{kind}: the document's bytes are unchanged");
+            assert!(!doc.dirty, "{kind}: the document is not dirty");
+            assert!(doc.info.outline.is_empty() && doc.can_undo().is_none(), "{kind}: nothing changed");
+        }
+        // A source that only withholds modifying (bit 4) is still accepted, as is an unrestricted one.
+        s.apply(id, mark(kind, protected("", "owner", -1 ^ 0b1000))).unwrap();
+        s.apply(id, mark(kind, protected("", "owner", -1))).unwrap();
     }
 }
 
@@ -13878,18 +16522,164 @@ fn a_batch_that_applies_redactions_and_copies_a_page_is_refused() {
     assert!(page_texts(&s, id).iter().all(|t| !t.contains("SECRET42")), "{:?}", page_texts(&s, id));
 }
 
+/// A batch that applies redactions and then scales a page is refused whole: the marks are in the
+/// old geometry, so checking them against the scaled page would miss what is under them.
+#[test]
+fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let page = one_line_page_with("/Font << /F1 4 0 R >>", "", "BT /F1 16 Tf 20 150 Td (Public words then SECRET42) Tj ET");
+    let id = s.open("batch.pdf", None, Arc::new(page), None).unwrap();
+    mark_shown_text(&mut s, id, "SECRET42");
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let edits = vec![Edit::ApplyRedactions { pages: None }, Edit::ScalePages { pages: vec![0], request }];
+    let refused = s.apply(id, Edit::Batch { label: "x".into(), edits });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("scale pages")), "{refused:?}");
+    assert!(page_texts(&s, id)[0].contains("SECRET42"), "nothing changed");
+    assert_eq!(s.get(id).unwrap().redaction_marks(), 1);
+}
+
+/// Scaling changes the pages' content, so a document that allows page changes alone refuses it,
+/// while still allowing them; its undo label counts the pages scaled, not the entries asked for.
+#[test]
+fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let scale = Edit::ScalePages { pages: vec![0, 0], request };
+    let pages_only = pdfcraft_cos::Permissions { bits: 1 << 10, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &pages_only), Err(EditError::NotPermitted("changes to the document")));
+    assert_eq!(check_permission(&Edit::RotatePages { pages: vec![0], degrees: 90 }, &pages_only), Ok(()));
+    assert_eq!(scale.label().as_str(), "Scale page");
+}
+
+/// Scaling moves the comments on the pages, so like moving one it needs the comments permission
+/// as well as the content one, and the command is offered only when both are allowed.
+#[test]
+fn scaling_pages_needs_the_comments_permission_too() {
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let scale = Edit::ScalePages { pages: vec![0], request };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &both), Ok(()));
+    // The command is not offered for a document that withholds comments, and the owner has it.
+    let bytes = protected("", "owner", -1 ^ 32);
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
+    let enabled = |s: &Session, id| commands::is_enabled(commands::command("page.scale").unwrap(), s, Some(id));
+    assert!(s.get(id).unwrap().allows_modification() && !enabled(&s, id), "modifying alone is not enough");
+    let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
+    assert!(enabled(&s, oid), "the owner may scale");
+}
+
+/// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
+/// whole; one that keeps them in range goes ahead.
+#[test]
+fn scaling_that_would_leave_a_measuring_scale_unreadable_is_refused() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 612 300] /Measure << /Type /Measure /Subtype /RL          /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+            .to_string(),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream".to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let request =
+        |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request: request(306.0, 150.0) });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    assert_eq!(s.get(id).unwrap().info.pages[0].width, 612.0, "nothing changed");
+    s.apply(id, Edit::ScalePages { pages: vec![0], request: request(1224.0, 600.0) }).unwrap();
+}
+
+/// A scaling that would carry a measuring scale's factor past the range of a PDF real is refused
+/// whole, rather than leaving the old factor in place on the scaled page.
+#[test]
+fn scaling_that_cannot_rescale_a_measuring_factor_is_refused() {
+    let big = "1000000000000000000000000000000";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {big} {big}] >>"),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 {big} {big}] /Measure << /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+        ),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream"
+            .to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let (width, generation) = (doc.info.pages[0].width, doc.edit_generation());
+    let request =
+        ScaleRequest { width: 100.0, height: 100.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages[0].width, width, "the page keeps its size");
+    assert!(!doc.dirty && doc.undo_depth() == 0 && doc.edit_generation() == generation, "no edit was recorded");
+}
+
+/// An added item on a scaled page becomes page content, drawn where the page now puts it, rather
+/// than staying listed at its old place; the repair log says so. Other pages keep theirs.
+#[test]
+fn scaling_a_page_makes_its_added_items_page_content() {
+    let (mut s, id) = session_with(2);
+    for page in [0, 1] {
+        let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+        s.apply(id, Edit::AddText { page, text }).unwrap();
+    }
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "only the unscaled page's item is still listed");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the text is still on the page");
+    assert!(d.repair_log().iter().any(|l| l.contains("added item")), "{:?}", d.repair_log());
+}
+
+/// An added item whose stream an unscaled page also draws stays listed, and editable, there when
+/// another page drawing it is scaled; the scaled page still shows it, as page content.
+#[test]
+fn scaling_a_page_keeps_an_added_item_it_shares_with_an_unscaled_page() {
+    let (mut s, id) = session_with(2);
+    let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+    s.apply(id, Edit::AddText { page: 0, text }).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(s.save_full_bytes(id).unwrap()).unwrap();
+    let item = pdfcraft_edit::list_added(&cos)[0].obj;
+    let second = &pdfcraft_model::pages(&cos)[1];
+    let (page, own) = (second.obj, second.dict.get(b"Contents").cloned().unwrap());
+    let shared = pdfcraft_cos::Object::Array(vec![own, pdfcraft_cos::Object::Ref(item)]);
+    cos.update_dict(page, |d| d.set(b"Contents".to_vec(), shared)).unwrap();
+    let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("shared.pdf", None, Arc::new(bytes), None).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![0, 1], "both pages draw the item");
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "the unscaled page keeps its item");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the scaled page still shows it");
+}
+
 /// A reset in an opening script reaches a field of a row an earlier opening script added, before
 /// the form is laid out again with the row's widgets: its data goes back to its default and stays
 /// so when the form is saved.
 #[test]
 fn an_opening_reset_reaches_a_row_added_while_opening() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
-        "if (qty.rawValue === null) qty.rawValue = 2;",
-        r#"if (qty.rawValue === null) qty.rawValue = 2; table._row.addInstance(1);"#,
-    )
+    // The row is added by a script of a field before `grand`: the initialize scripts run children
+    // before their parents, so a script of `page1` would come after `grand`'s.
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
     .replace(
         r#"<field name="grand" w="2in" h="0.3in" access="readOnly">"#,
-        r#"<field name="grand" w="2in" h="0.3in" access="readOnly"><event activity="initialize"><script contentType="application/x-javascript">xfa.resolveNode("form.page1.table.row[1].item").rawValue = "X"; xfa.host.resetData("form.page1.table.row[1].item");</script></event>"#,
+        r#"<field name="grand" w="2in" h="0.3in" access="readOnly"><event activity="initialize"><script contentType="application/x-javascript">table._row.addInstance(1);</script></event><event activity="initialize"><script contentType="application/x-javascript">xfa.resolveNode("form.page1.table.row[1].item").rawValue = "X"; xfa.host.resetData("form.page1.table.row[1].item");</script></event>"#,
     );
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
@@ -13908,14 +16698,10 @@ fn an_opening_reset_reaches_a_row_added_while_opening() {
 fn an_opening_reset_reaches_an_exclusion_group_of_a_row_added_while_opening() {
     let group = r#"<exclGroup name="pick" w="1in" h="0.3in"><field name="a" w="0.5in" h="0.3in"><ui><checkButton/></ui><items><text>A</text></items><value><text>A</text></value></field><field name="b" w="0.5in" h="0.3in"><ui><checkButton/></ui><items><text>B</text></items></field></exclGroup>"#;
     let tpl = pdfcraft_xfa::fixtures::scripted_template()
-        .replace(
-            "if (qty.rawValue === null) qty.rawValue = 2;",
-            r#"if (qty.rawValue === null) qty.rawValue = 2; table._row.addInstance(1);"#,
-        )
         .replace(r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field>"#, &format!(r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field>{group}"#))
         .replace(
             r#"<field name="grand" w="2in" h="0.3in" access="readOnly">"#,
-            r#"<field name="grand" w="2in" h="0.3in" access="readOnly"><event activity="initialize"><script contentType="application/x-javascript">xfa.resolveNode("form.page1.table.row[1].pick").rawValue = "B"; xfa.host.resetData("form.page1.table.row[1].pick");</script></event>"#,
+            r#"<field name="grand" w="2in" h="0.3in" access="readOnly"><event activity="initialize"><script contentType="application/x-javascript">table._row.addInstance(1);</script></event><event activity="initialize"><script contentType="application/x-javascript">xfa.resolveNode("form.page1.table.row[1].pick").rawValue = "B"; xfa.host.resetData("form.page1.table.row[1].pick");</script></event>"#,
         );
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
@@ -14160,12 +16946,8 @@ fn redacting_an_optimized_jbig2_page_stores_the_rest_of_its_group_again() {
 
 #[test]
 fn resizing_an_added_image_back_inside_the_page_keeps_its_identity() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 2, 2);
-        enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&[255u8; 12]).unwrap();
-    }
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([-30.0, -20.0, 70.0, 80.0]), name: "edge.png".into(), bytes: Arc::new(png) }).unwrap();
     let original = s.get(id).unwrap().added()[0].obj;
@@ -15257,6 +18039,39 @@ fn mixed_widget_icons_are_normalized_with_history_and_save() {
         }
     }
 }
+/// #7409: a form-data file whose only known value the form refuses imports nothing, and says which
+/// field refused it; the document, its Undo and its Redo stay as they were. A file with other
+/// values that took still imports them, and the repair log names the field that refused.
+#[test]
+fn form_data_the_form_refuses_is_reported_and_leaves_the_document_alone() {
+    let (mut s, id) = session_with(1);
+    let combo = NewField::Combo { options: vec!["A".into(), "B".into()], editable: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 250.0, 180.0, 272.0], kind: combo, name: Some("Choice".into()) }).unwrap();
+    let notes = NewField::Text { multiline: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 210.0, 180.0, 232.0], kind: notes, name: Some("Notes".into()) }).unwrap();
+    let choose =
+        |s: &mut Session, v: &str| s.apply(id, Edit::SetFieldValue { name: "Choice".into(), value: FieldValue::Choice(vec![v.into()]) }).unwrap();
+    choose(&mut s, "A");
+    choose(&mut s, "B");
+    s.undo(id).unwrap();
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_default();
+    let import = |s: &mut Session, xml: &str| s.apply(id, Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(xml.as_bytes().to_vec()) });
+    let (undo, redo) = (s.get(id).unwrap().can_undo().map(String::from), s.get(id).unwrap().can_redo().map(String::from));
+    assert!(redo.is_some());
+
+    let err = import(&mut s, "<fields><Choice>INVALID</Choice></fields>").unwrap_err();
+    assert!(err.to_string().contains("nothing was imported") && err.to_string().contains("\"Choice\""), "{err}");
+    let doc = s.get(id).unwrap();
+    assert_eq!((doc.can_undo().map(String::from), doc.can_redo().map(String::from)), (undo, redo), "no Import step, Redo kept");
+    assert_eq!(value(&s, "Choice"), vec!["A".to_string()]);
+
+    // Some values took: the file imports, and the refused field is named in the repair log.
+    import(&mut s, "<fields><Choice>INVALID</Choice><Notes>hello</Notes></fields>").unwrap();
+    assert_eq!((value(&s, "Choice"), value(&s, "Notes")), (vec!["A".to_string()], vec!["hello".to_string()]));
+    let log = s.get(id).unwrap().repair_log().to_vec();
+    assert!(log.iter().any(|l| l.contains("refused") && l.contains("\"Choice\"") && !l.contains("Notes")), "{log:?}");
+}
+
 /// A comment imported or pasted without the appearance its file carried (unreadable there) is
 /// said in the repair log, which the interface shows and the tools return.
 #[test]
@@ -15276,6 +18091,19 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::PasteComments { xfdf: xfdf.into(), page: 0, offset: None }).unwrap();
     assert_eq!(said(&s, id), 1, "{:?}", s.get(id).unwrap().repair_log());
+}
+
+/// A comment whose action was dropped is said in its own repair-log line, not as one imported
+/// without its appearance.
+#[test]
+fn a_dropped_comment_action_is_said_in_its_own_repair_log_line() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.to_vec()) }).unwrap();
+    let log = s.get(id).unwrap().repair_log();
+    let actions: Vec<_> = log.iter().filter(|l| l.contains("actions of 1 comment") && l.contains("t1")).collect();
+    assert_eq!(actions.len(), 1, "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("without the appearance")), "{log:?}");
 }
 
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
@@ -15399,6 +18227,21 @@ fn calculate_now_applies_format_script_to_updated_appearance() {
 
     assert_eq!(session.get(id).unwrap().form.iter().find(|field| field.name == "total").unwrap().value, ["6"]);
     assert!(page_texts(&session, id)[0].contains("USD 6.00"), "the appearance uses the Format script");
+}
+
+/// A button script that copies a number into a field with a Format script shows it formatted, as
+/// typing it would: forms copy a looked-up rate into a currency field this way.
+#[test]
+fn a_value_a_script_assigns_is_shown_through_the_fields_format_script() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let id = session.open("assign-format.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let format = Some("event.value = 'USD ' + util.printf('%.2f', event.value);".into());
+    session.apply(id, Edit::SetFieldScript { name: "price".into(), event: "format".into(), script: format }).unwrap();
+    let out = session.run_javascript(id, "getField('price').value = 138;", Some("go")).unwrap();
+
+    assert_eq!(out.error, None);
+    assert_eq!(session.get(id).unwrap().form.iter().find(|field| field.name == "price").unwrap().value, ["138"], "the value stays the number");
+    assert!(page_texts(&session, id)[0].contains("USD 138.00"), "{:?}", page_texts(&session, id));
 }
 
 #[test]
@@ -15534,4 +18377,160 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A file encrypted with revision 4 whose crypt filter names AESV3 (AES-256) with a 16-byte
+/// key: PdfCraft opens it, but a rewrite puts its objects in an object stream encrypted in a
+/// way no reader can open again. User password empty, owner password "o". `pad` zeros in an
+/// array on the page make the file larger than its rewrite, which packs the page into a
+/// compressed object stream, so Reduce File Size would keep the copy.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
+    pdfcraft_testkit::Pdf::new()
+        .version("1.6")
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)))
+        .obj(concat!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+            "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+            "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+            "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+        ))
+        .trailer_entry("/Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]")
+        .build()
+}
+
+/// A copy Optimize PDF or Reduce File Size would write is checked like a save, and one that
+/// does not reopen is refused, naming the tool's copy. Reduce File Size writes no copy that
+/// isn't smaller (#490), so that one is not checked and is still reported as not smaller.
+#[test]
+fn optimize_refuses_a_copy_that_does_not_reopen() {
+    let mut s = Session::new();
+    let id = s.open("r4-aesv3.pdf", None, Arc::new(r4_aesv3_encrypted(20_000)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the original opens");
+    let before = s.get(id).unwrap().bytes.len();
+    let (candidate, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    assert!(candidate.len() < before, "the copy is smaller, so Reduce would write it: {} >= {before}", candidate.len());
+    assert!(matches!(check.check(&candidate, CopyOf::Optimize), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
+    let optimized = s.optimized_bytes(id, &optimize::Settings::default(), &[]);
+    assert!(matches!(optimized, Err(EditError::UnusableCopy(CopyOf::Optimize, _))), "{:?}", optimized.map(|(b, _)| b.len()));
+    let reduced = s.reduced_bytes(id).map(|(b, ..)| b.len()).unwrap_err();
+    assert!(matches!(reduced, EditError::UnusableCopy(CopyOf::Reduce, _)), "{reduced:?}");
+    let message = reduced.to_string();
+    assert!(message.starts_with("the reduced copy could not be reopened"), "{message}");
+    assert!(!message.contains("edited document"), "the refusal names the copy, not an edit: {message}");
+    // A save of the same document is refused as it always was.
+    let full = s.save_full_bytes(id).unwrap();
+    assert!(matches!(s.check_save(id, &full), Err(EditError::Reopen(_))));
+
+    // Without the padding the copy is larger than the file: Reduce File Size returns it, for the
+    // caller to report as not smaller and not write, while Optimize PDF, which writes it anyway,
+    // still refuses it.
+    let small = s.open("r4-aesv3-small.pdf", None, Arc::new(r4_aesv3_encrypted(0)), None).unwrap();
+    let (bytes, ..) = s.reduced_bytes(small).unwrap();
+    assert!(bytes.len() >= s.get(small).unwrap().bytes.len(), "{} bytes", bytes.len());
+    assert!(matches!(s.optimized_bytes(small, &optimize::Settings::default(), &[]), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
+    // Printing it to a PDF is a new, unencrypted file, which reopens.
+    let settings = print::Settings { pages: vec![0], ..Default::default() };
+    let printed = s.print_pdf(small, &settings).unwrap();
+    assert_eq!(pdfcraft_organize::page_count(&pdfcraft_cos::Document::open(Arc::new(printed)).unwrap()).unwrap(), 1);
+}
+
+/// The check passes a copy that reopens with the document's pages, and refuses one that shows a
+/// different number of pages.
+#[test]
+fn an_optimized_copy_that_reopens_passes_its_check() {
+    let padded = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("padded.pdf", None, Arc::new(padded), None).unwrap();
+    let before = s.get(id).unwrap().bytes.len();
+    let (reduced, ..) = s.reduced_bytes(id).unwrap();
+    assert!(reduced.len() < before, "Reduce File Size kept a smaller copy, which passed its check");
+    let (optimized, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    check.check(&optimized, CopyOf::Optimize).unwrap();
+    assert_eq!(s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0.len(), optimized.len());
+    let (other, other_id) = session_with(3);
+    let three = other.get(other_id).unwrap().bytes.clone();
+    let e = check.check(&three, CopyOf::Optimize).unwrap_err().to_string();
+    assert!(e.contains("3 pages") && e.contains("has 2"), "{e}");
+}
+
+/// A page tree the viewer reads one way and the object model another (here an intermediate node
+/// without `/Type /Pages`, as in PDFBOX-2250's attachment: the viewer shows the node as one page,
+/// the walk follows its `/Kids` to two). A page edit, Extract and Split name pages as they are
+/// shown and act on the tree the editor walks, so each would act on another page or leave one out:
+/// they are refused, with nothing changed. Other edits go on.
+#[test]
+fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 2 >>")
+        .obj("<< /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("untyped.pdf", None, Arc::new(pdf), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.pages.len(), pdfcraft_model::pages(&d.editor.as_ref().unwrap().cos).len()), (1, 2), "the fixture still diverges");
+    let damaged = |r: Result<String, EditError>| match r {
+        Err(e) => assert!(e.to_string().contains("page tree is damaged: it shows 1 page(s), but its page tree leads to 2"), "{e}"),
+        Ok(what) => panic!("{what} went ahead"),
+    };
+    damaged(s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).map(|_| "rotate".into()));
+    damaged(s.apply(id, Edit::DeletePages { pages: vec![0] }).map(|_| "delete".into()));
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    damaged(s.apply(id, Edit::ScalePages { pages: vec![0], request }).map(|_| "scale".into()));
+    damaged(s.apply(id, Edit::SpawnTemplate { name: "t".into(), at: 1, rename: false }).map(|_| "template".into()));
+    damaged(s.extract(id, &[0]).map(|_| "extract".into()));
+    damaged(s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).map(|_| "split".into()));
+    assert!(s.get(id).unwrap().can_undo().is_none(), "nothing was changed");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Still editable".into() }).expect("other edits go on");
+}
+
+/// An optimized copy is written in full, and a damaged page tree can be rewritten so that it reads
+/// with another number of pages than the one shown: here a page dictionary holds a stray `)`, as in
+/// pdf.js's `issue22011.pdf`. The viewer leaves that page out and shows 1 page; the object layer
+/// reads it, so the rewritten copy reads 2. The copy is refused instead of being handed back with
+/// a page more.
+#[test]
+fn an_optimized_copy_that_reads_with_another_page_count_is_refused() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ) >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("paren.pdf", None, Arc::new(pdf), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the fixture still shows 1 page");
+    match s.optimized_bytes(id, &optimize::Settings::default(), &[]) {
+        Err(EditError::Invalid(m)) => {
+            assert!(m.contains("page tree is damaged: it shows 1 page(s), but the optimized copy would show 2"), "{m}");
+            assert!(m.contains("nothing was written") && !m.contains("reopened"), "{m}");
+        }
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok((bytes, _)) => panic!("the copy was handed back, reading {:?} page(s)", pdfcraft_render::page_count(bytes, None)),
+    }
+}
+
+/// Planning the untagged-artifact edit on a read-only document is refused as the edit would be,
+/// not answered with an empty plan.
+#[test]
+fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
+    let (mut s, id) = session_with(1);
+    s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
+    let refused = s.get(id).expect("open").untagged_artifacts(&[]);
+    assert!(matches!(refused, Err(EditError::ReadOnly(_))), "{refused:?}");
+
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().untagged_artifacts(&[]);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
