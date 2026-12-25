@@ -63,6 +63,10 @@ that warning and keeps the existing layout and accepted widget values.
   some font properties takes the rest from it (XFA 3.3, "Formatting Text That Appears as Fixed
   or Variable Content", p. 43); a field caption's paragraph
   is still the one around the field.
+- A standalone named edit or display picture such as `time.short{}`
+  can use a numeric 24-hour pattern in the XDP's `localeSet`. Lookup uses the field or
+  enclosing subform locale, falling back to the configured locale when neither names one.
+  Localized AM/PM markers and time zones are still unsupported.
 - **PDF** (`pdf::write_form`): pages with content streams in the standard 14 fonts (Arial and
   friends → Helvetica, Courier New → Courier, serif faces → Times; nothing is embedded), JPEG
   XObjects, and widgets: text (multi-line, max length, alignment), date (Acrobat's `AFDate`
