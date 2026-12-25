@@ -3524,6 +3524,24 @@ fn an_image_keeps_the_chosen_size_between_the_margins_unless_it_is_too_large() {
     assert_eq!(hundredth.1, (200.0, 100.0));
 }
 
+/// A small percentage of an image of a few pixels is less than the smallest length written.
+#[test]
+fn an_image_too_small_to_measure_is_still_drawn() {
+    for (width, height) in [(1, 1), (1, 400), (400, 1)] {
+        let gray = craft_image_codecs::ChannelLayout::Gray;
+        let mut img = craft_image_codecs::Image::from_u8(width, height, gray, vec![0; (width * height) as usize]).unwrap();
+        img.meta.dpi = Some((2400.0, 2400.0));
+        let options = craft_image_codecs::EncodeOptions::default();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &options).unwrap();
+        let page = ImagePage::Fixed { width: A4.0, height: A4.1, turn: false, size: ImageSize::Percent(1.0), margins: [0.0; 4] };
+        let doc = reopen(&from_images_with(&[("dot.png".into(), png)], ImageResolution::Embedded, page).unwrap());
+        let Object::Stream(s) = &*doc.resolve(pages(&doc)[0].get(b"Contents").unwrap()) else { panic!("expected a content stream") };
+        let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+        let matrix: Vec<f64> = text.split_whitespace().skip(1).map_while(|n| n.parse().ok()).collect();
+        assert!(matrix.len() == 6 && matrix[0] > 0.0 && matrix[3] > 0.0, "{width} x {height}: {text}");
+    }
+}
+
 #[test]
 fn margins_and_sizes_that_make_no_page_are_refused() {
     let page = |turn, size, margins| ImagePage::Fixed { width: A4.0, height: A4.1, turn, size, margins };

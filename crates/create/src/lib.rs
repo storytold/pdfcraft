@@ -855,6 +855,8 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
         let mut res = Dict::new();
         res.set(b"XObject".to_vec(), Object::Dict(xobj));
+        // Never written as 0, which draws nothing.
+        let (dw, dh) = (dw.max(0.001), dh.max(0.001));
         let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
         tree.add(&mut doc, pw, ph, res, Some(content));
     }
