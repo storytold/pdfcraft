@@ -50,15 +50,22 @@ impl TextLine {
     /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
     /// typing order; when it can't be told apart from its neighbours, those runs stay as drawn. None when the line's text was reordered as a whole for reading
     /// (right-to-left): then only the line's text says what it reads.
-    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)`.
-    pub fn runs_with_paint_pos(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize))> {
+    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)` and bounding
+    /// box in user space.
+    #[allow(clippy::type_complexity)]
+    pub fn runs_with_paint_pos_and_rect(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize), [f64; 4])> {
         let mut start = 0;
         let stream = self.stream;
-        self.runs.iter().map(move |(text, end, spaced, _, op)| {
+        self.runs.iter().map(move |(text, end, spaced, _, op, rect)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
-            (text.as_str(), ink, *spaced, (stream, *op))
+            (text.as_str(), ink, *spaced, (stream, *op), *rect)
         })
+    }
+
+    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)`.
+    pub fn runs_with_paint_pos(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize))> {
+        self.runs_with_paint_pos_and_rect().map(|(text, ink, spaced, pos, _)| (text, ink, spaced, pos))
     }
 
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
@@ -564,6 +571,7 @@ fn text_lines_in(
                 spaced,
                 String::from_utf8_lossy(&s.font).into_owned(),
                 s.extra_ops.iter().copied().fold(s.op, usize::min),
+                s.rect,
             ));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
@@ -609,6 +617,7 @@ fn text_lines_in(
                     false,
                     String::from_utf8_lossy(&s.font).into_owned(),
                     s.extra_ops.iter().copied().fold(s.op, usize::min),
+                    s.rect,
                 )],
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
@@ -901,6 +910,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             spaced,
             String::from_utf8_lossy(&s.font).into_owned(),
             s.extra_ops.iter().copied().fold(s.op, usize::min),
+            s.rect,
         ));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
@@ -945,6 +955,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                 false,
                 String::from_utf8_lossy(&s.font).into_owned(),
                 s.extra_ops.iter().copied().fold(s.op, usize::min),
+                s.rect,
             )],
             soft_break: s.soft_break,
             hard_break: s.hard_break,
