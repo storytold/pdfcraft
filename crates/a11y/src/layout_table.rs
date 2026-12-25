@@ -51,6 +51,8 @@ struct Retag<'a> {
     arrays: HashMap<ObjRef, usize>,
     /// Indirect arrays currently being walked (for cycle termination).
     active: HashSet<ObjRef>,
+    /// Total uncached indirect array descents (bounds repeated cyclic walks).
+    array_visits: usize,
     /// How many elements changed.
     changed: usize,
 }
@@ -153,6 +155,10 @@ impl Retag<'_> {
                     if child_depth > MAX_DEPTH {
                         return Err(LayoutTableError::TooLarge);
                     }
+                    self.array_visits = self.array_visits.saturating_add(1);
+                    if self.array_visits > MAX_ELEMENTS {
+                        return Err(LayoutTableError::TooLarge);
+                    }
                     if !self.active.insert(*r) {
                         return Ok((k.clone(), child_depth, true));
                     }
@@ -219,7 +225,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), active: HashSet::new(), changed: 0 };
+    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), active: HashSet::new(), array_visits: 0, changed: 0 };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
@@ -434,6 +440,14 @@ mod tests {
         for (n, want) in [(4, "Div"), (row, "Div"), (row + 1, "P")] {
             assert_eq!(ty(&d, n), want.as_bytes(), "object {n}");
         }
+
+        // Combined shape: 64-array doubled chain ending in a self-reference. Without a visit
+        // budget, `cycled` propagates up every ancestor and prevents caching, causing 2^64 walks.
+        let mut objects = vec!["<< /S /Document /K [4 0 R] >>".to_string(), "<< /S /Table /K 5 0 R >>".to_string()];
+        objects.extend((5..5 + levels).map(|n| format!("[{0} 0 R {0} 0 R]", n + 1)));
+        objects.push(format!("[{0} 0 R]", 5 + levels));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
     }
 
     #[test]
