@@ -57,7 +57,7 @@ fn refresh_after_restore_does_not_restamp_a_reordered_listing() {
     let listed = json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
     assert_eq!(listed["count"], 2, "{listed}");
     // A listing taken before the restore saw the two paragraphs in the other order.
-    a.listed.get_mut(&(doc, 0)).unwrap().2.reverse();
+    a.listed.get_mut(&(doc, 0)).unwrap().keys.reverse();
     a.refresh_listings_after_restore(doc);
     let blocks = a.session.get(doc).unwrap().text_blocks(0);
     let first = a.paragraph_index(doc, 0, 1, &blocks).unwrap();

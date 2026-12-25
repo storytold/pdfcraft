@@ -1,7 +1,7 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
-use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
+use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Listing, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
@@ -212,7 +212,7 @@ impl Automation {
         }
         let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let save_generation = self.session.get(doc).map_or(0, |d| d.save_generation());
-        self.listed.insert((doc, page), (page_object, save_generation, blocks.iter().map(BlockKey::of).collect()));
+        self.listed.insert((doc, page), Listing { page_object, save_epoch: save_generation, keys: blocks.iter().map(BlockKey::of).collect() });
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -230,7 +230,7 @@ impl Automation {
                 page + 1
             )));
         }
-        let keys = entry.map(|(_, _, keys)| keys.as_slice());
+        let keys = entry.map(|l| l.keys.as_slice());
         let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
@@ -240,7 +240,7 @@ impl Automation {
         let Some(keys) = keys else { return Ok(i) };
         let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let current_save = self.session.get(doc).map_or(0, |d| d.save_generation());
-        let same_page = entry.is_some_and(|(listed, listed_save, _)| *listed_save == current_save && (listed.is_none() || *listed == current_page));
+        let same_page = entry.is_some_and(|l| l.save_epoch == current_save && (l.page_object.is_none() || l.page_object == current_page));
         if same_page && keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
             return Ok(i);
         }
@@ -259,7 +259,7 @@ impl Automation {
     /// position when the same physical page is at that position and the count matches, and drop
     /// the listing when regrouping changed the count. A listing whose page was replaced by a
     /// restore keeps its old keys, so the next number lookup refuses it instead of rebinding it
-    /// to the restored page.
+    /// to the restored page, unless every paragraph of the restored page still matches its key.
     pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId) {
         let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
         if pages.is_empty() {
@@ -277,22 +277,32 @@ impl Automation {
             let same_page = self
                 .listed
                 .get(&(doc, page))
-                .is_some_and(|(listed, listed_save, _)| *listed_save == current_save && listed.is_some() && *listed == current_page);
+                .is_some_and(|l| l.save_epoch == current_save && l.page_object.is_some() && l.page_object == current_page);
             if !same_page {
+                // A restore can return to a state from before a full save, whose page objects and
+                // epoch differ from the ones a save re-stamped the listing with. The listing still
+                // names the page when every paragraph matches its key by position: re-stamp it.
+                if let Some(listing) = self.listed.get_mut(&(doc, page))
+                    && listing.keys.len() == blocks.len()
+                    && listing.keys.iter().zip(&blocks).all(|(key, block)| key.matches(block))
+                {
+                    listing.page_object = current_page;
+                    listing.save_epoch = current_save;
+                }
                 continue;
             }
-            if self.listed.get(&(doc, page)).is_some_and(|(_, _, keys)| keys.len() == blocks.len()) {
+            if self.listed.get(&(doc, page)).is_some_and(|l| l.keys.len() == blocks.len()) {
                 // Refresh by position only when no saved key already names a restored block at
                 // another position: after an undo that reordered the page, restamping the keys
                 // by position would replace the listed paragraph's identity with its neighbour.
-                let order_kept = self.listed.get(&(doc, page)).is_some_and(|(_, _, keys)| {
-                    keys.iter().enumerate().all(|(i, key)| match key.find_unique(&blocks) {
+                let order_kept = self.listed.get(&(doc, page)).is_some_and(|l| {
+                    l.keys.iter().enumerate().all(|(i, key)| match key.find_unique(&blocks) {
                         Some(at) => at == i,
                         None => true,
                     })
                 });
-                if order_kept && let Some((_, _, keys)) = self.listed.get_mut(&(doc, page)) {
-                    for (key, block) in keys.iter_mut().zip(&blocks) {
+                if order_kept && let Some(listing) = self.listed.get_mut(&(doc, page)) {
+                    for (key, block) in listing.keys.iter_mut().zip(&blocks) {
                         *key = BlockKey::of(block);
                     }
                 }
@@ -302,10 +312,39 @@ impl Automation {
         }
     }
 
+    /// Re-stamp the remembered listings after a full save renumbered the document's objects (and
+    /// so changed its page objects and save epoch). A listing that was valid before the save and
+    /// whose page still has the same paragraphs, by position, is moved to the new page object and
+    /// epoch, so its numbers keep naming the same paragraphs. Any other listing is left as it
+    /// is, so the next number lookup refuses it instead of rebinding it.
+    pub(crate) fn restamp_listings_after_save(&mut self, doc: DocId, before_epoch: u64, before_pages: &[pdfcraft_cos::ObjRef]) {
+        let Some(current) = self.session.get(doc) else { return };
+        let current_epoch = current.save_generation();
+        if current_epoch == before_epoch {
+            return;
+        }
+        let current_pages = current.page_objects();
+        let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
+        for page in pages {
+            let Some(listing) = self.listed.get_mut(&(doc, page)) else { continue };
+            let valid_before =
+                listing.save_epoch == before_epoch && (listing.page_object.is_none() || listing.page_object == before_pages.get(page).copied());
+            if !valid_before {
+                continue;
+            }
+            let blocks = current.text_blocks(page);
+            if listing.keys.len() == blocks.len() && listing.keys.iter().zip(&blocks).all(|(key, block)| key.matches(block)) {
+                listing.page_object = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
+                listing.save_epoch = current_epoch;
+            }
+        }
+    }
+
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some((_, _, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let Some(listing) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let keys = &mut listing.keys;
         if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
             *key = BlockKey::of(edited);
         }
@@ -469,7 +508,11 @@ impl Automation {
         self.session.check_save(id, &bytes).map_err(failed)?;
         write(target, &bytes)?;
         let path = target.to_string_lossy().into_owned();
+        let before = self.session.get(id).map(|d| (d.save_generation(), d.page_objects()));
         self.session.mark_saved(id, bytes.clone(), Some(path.clone())).map_err(failed)?;
+        if let Some((before_epoch, before_pages)) = before {
+            self.restamp_listings_after_save(id, before_epoch, before_pages.as_deref().unwrap_or(&[]));
+        }
         let doc = self.session.get(id).ok_or_else(|| failed("the saved document is no longer open"))?;
         Ok(json!({ "path": path, "bytes": bytes.len(), "incremental": incremental, "document": summary(doc) }))
     }

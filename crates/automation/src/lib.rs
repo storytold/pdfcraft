@@ -86,6 +86,16 @@ struct OcrReview {
     pages: Vec<pdfcraft_engine::ocr::OcrPage>,
 }
 
+/// One page's remembered `text_paragraphs` listing.
+pub(crate) struct Listing {
+    /// The page object the listing was taken from.
+    pub(crate) page_object: Option<pdfcraft_cos::ObjRef>,
+    /// The document's save epoch (`save_generation`) when it was taken.
+    pub(crate) save_epoch: u64,
+    /// The listed paragraphs, by number.
+    pub(crate) keys: Vec<BlockKey>,
+}
+
 /// A headless PdfCraft session driven by tool calls.
 pub struct Automation {
     session: Session,
@@ -100,7 +110,7 @@ pub struct Automation {
     /// keeps naming that paragraph after edits regroup the page (#2516), with the page object
     /// each listing was taken from, so a restore that puts a different physical page at the same
     /// position keeps the old keys and refuses the number instead of rebinding it.
-    listed: HashMap<(DocId, usize), (Option<pdfcraft_cos::ObjRef>, u64, Vec<BlockKey>)>,
+    listed: HashMap<(DocId, usize), Listing>,
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,

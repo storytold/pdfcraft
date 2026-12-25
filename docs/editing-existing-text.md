@@ -174,7 +174,13 @@ paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `edito
 `align` is given (then it selects the joined text), while `text_edit` selects the joined text
 unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
 a valid `font_resource` and no `width`, `align` or `aligns` instead takes the styled rewrite,
-which replaces the selected joined text with `editor_text` rather than rewrapping it. The joined
+which replaces the selected joined text with `editor_text` rather than rewrapping it. The same
+styled rewrite is taken whenever any `/Font` resource of the page is a `PCFull*` font (a full face
+loaded with `text_font_import`), even one the paragraph does not use and even when the request
+omits `font_resource`: an upright single-style paragraph that is not Hebrew or visual-order Indic,
+edited without `font` or `bold`, then takes the styled rewrite, whose no-text, no-width draft is
+`editor_text` (the rows are kept, not rejoined); callers who need the original rows should pass
+`editor_text` as `text`. The joined
 text can rewrap the rows, so callers who need the original rows with `align` can pass
 `editor_text` explicitly as `text`, and can pass the measured `draft_text` as `text` to
 `text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both

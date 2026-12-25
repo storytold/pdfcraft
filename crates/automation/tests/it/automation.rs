@@ -15707,6 +15707,25 @@ fn edit_undo_does_not_rebind_a_listing_to_another_page_with_the_same_count() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A full save to a new path renumbers the document's objects; a listing whose page still has the
+/// same paragraphs is re-stamped, so its numbers keep naming them without listing the page again.
+#[test]
+fn a_full_save_keeps_a_listing_whose_page_still_matches() {
+    let dir = workdir("text-edit-listing-full-save");
+    std::fs::write(dir.join("p.pdf"), three_paragraph_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert!(listed["count"].as_u64().unwrap() >= 2, "{listed}");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"saved.pdf"}));
+    let edited = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":"Alpha after save."}));
+    assert_eq!(edited["paragraph"]["text"], "Alpha after save.", "{edited}");
+    let text = page_text(&mut a, doc).join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Alpha after save."), "{text}");
+    assert!(text.contains("Bravo paragraph, a single row."), "the other paragraphs are untouched: {text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undo restores the PDF and the remembered listing keys, so the same paragraph number works again
 /// without relisting the page; redo refreshes them to the redone state too.
 #[test]

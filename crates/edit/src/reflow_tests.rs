@@ -161,6 +161,20 @@ fn an_align_only_edit_of_a_one_row_mixed_paragraph_keeps_its_editor_text() {
     assert_eq!(edited.editor_text, block.editor_text, "the editor text draft is kept, not the joined text");
 }
 
+/// A reflow can isolate a larger run on the first row before a typed break. Smaller rows at a
+/// leading of their own under it must not read as a heading over its body: the marked rewrite
+/// stays one paragraph, as an unmarked heading over its body would not.
+#[test]
+fn a_marked_rewrite_with_a_larger_first_row_over_smaller_rows_stays_one_paragraph() {
+    let doc = times_f5(text_page(
+        "/P BMC BT /F1 16 Tf 1 0 0 1 72 700 Tm (Big row) Tj ET /PCHard BMC EMC \
+         BT /F1 10 Tf 12 TL 1 0 0 1 72 680 Tm (Small row one) Tj T* (Small row two) Tj ET EMC",
+    ));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "the marked rewrite rows stay one paragraph: {blocks:?}");
+    assert_eq!(blocks[0].rows.len(), 3, "all three rows are kept: {blocks:?}");
+}
+
 /// A row of a marked rewrite that starts with a smaller run stays in its paragraph even when its
 /// vertical gap is smaller than the usual size-based row gap.
 #[test]
