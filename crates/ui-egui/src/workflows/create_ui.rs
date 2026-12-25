@@ -132,14 +132,15 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
-    /// Convert a non-PDF file (image, text, Office document) into a new tab. Returns `None` when
+    /// Convert a non-PDF file (image, text, comic, Office document) into a new tab. Returns `None` when
     /// `bytes` is not something Create understands (the caller then tries to open it as a PDF).
-    /// An Office document blocks while LibreOffice runs: File ▸ Open converts it on the open
-    /// worker instead ([`Self::open_converted_pdf`]), leaving this for startup and inline opens.
+    /// An Office document blocks while LibreOffice runs, and a comic while its pages are converted:
+    /// File ▸ Open converts them on the open worker instead ([`Self::open_converted_pdf`]), leaving
+    /// this for startup, inline opens and the browser.
     pub(crate) fn open_converted(&mut self, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
         use pdfcraft_engine::SourceKind;
         let kind = pdfcraft_engine::source_kind(name, bytes);
-        if !matches!(kind, Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
+        if !matches!(kind, Some(SourceKind::Image | SourceKind::Text | SourceKind::Comic | SourceKind::Office)) {
             return None;
         }
         let is_image = matches!(kind, Some(SourceKind::Image));

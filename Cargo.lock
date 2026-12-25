@@ -613,6 +613,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake2s_simd"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2380c0236432f7b22a70229df30f218f5293870c056beb76f5ca068e3273a366"
+dependencies = [
+ "arrayvec",
+ "constant_time_eq",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1252,6 +1262,12 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "cookie-factory"
@@ -5402,9 +5418,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memmap2"
-version = "0.9.11"
+version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
 ]
@@ -6544,9 +6560,11 @@ dependencies = [
 name = "pdfcraft-create"
 version = "0.23.1"
 dependencies = [
+ "craft-docpath",
  "craft-image-codecs",
  "craft-jpeg",
  "craft-tiff",
+ "craft-zip",
  "encoding_rs",
  "hayro-ccitt",
  "hayro-syntax",
@@ -6556,6 +6574,7 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-model",
  "pdfcraft-xfa",
+ "rars",
  "rustix 1.1.6",
  "thiserror 2.0.21",
 ]
@@ -6598,6 +6617,7 @@ dependencies = [
  "craft-font-catalog",
  "craft-image-codecs",
  "craft-tiff",
+ "craft-zip",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",
@@ -7677,6 +7697,23 @@ name = "rangemap"
 version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
+
+[[package]]
+name = "rars"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f627403b1b05b3ee9a75d1f8696efe2f1e71df82b220d5306fca174cb6b85682"
+dependencies = [
+ "aho-corasick",
+ "blake2s_simd",
+ "chrono",
+ "crc32fast",
+ "getrandom 0.4.3",
+ "libc",
+ "memchr",
+ "memmap2",
+ "rustix 1.1.6",
+]
 
 [[package]]
 name = "raw-window-handle"
@@ -9225,7 +9262,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

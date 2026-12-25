@@ -7,14 +7,14 @@ use std::borrow::Cow;
 use craft_image_codecs::jpeg_probe::{JpegVisit, jfif_dpi, walk_jpeg_segments};
 
 /// Quality of a re-encoded JPEG (the camera's own is rarely higher).
-const QUALITY: u8 = 92;
+pub(crate) const QUALITY: u8 = 92;
 /// Larger photos are embedded as they are: turning them would take hundreds of MB.
 const MAX_PIXELS: u64 = 64 << 20;
 
 #[cfg(test)]
 thread_local! {
     /// How many JPEGs [`turned`] handed to the decoder on this thread.
-    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Reads the EXIF Orientation tag (1..=8) from APP1 Exif metadata in a JPEG, defaulting to 1.
@@ -41,6 +41,11 @@ pub fn jpeg_exif_orientation(bytes: &[u8]) -> u16 {
         Ok(JpegVisit::Continue)
     });
     orientation
+}
+
+/// Whether [`upright`] turns a JPEG, if it can read it.
+pub(crate) fn is_to_be_turned(bytes: &[u8]) -> bool {
+    matches!(jpeg_exif_orientation(bytes), 2..=8)
 }
 
 /// A JPEG whose EXIF Orientation is not "as stored" has its pixels turned (and re-encoded);

@@ -7,10 +7,10 @@ use super::{
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 
-/// Whether a conversion may run LibreOffice for an Office document (seconds, in another
-/// process) or must refuse it because the caller is on the frame thread.
+/// Whether a conversion may take seconds (LibreOffice for an Office document, hundreds of pages for
+/// a comic) or must refuse such a file because the caller is on the frame thread.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Office {
+enum Slow {
     Convert,
     Refuse,
 }
@@ -63,37 +63,42 @@ impl Session {
         self.write_new(&doc)
     }
 
-    /// Convert a file Create understands (an image, plain text or an Office document) to PDF
+    /// Convert a file Create understands (an image, plain text, a comic or an Office document) to PDF
     /// bytes; a PDF is checked (it must open and allow copying pages) and returned as it is.
-    /// An Office document runs LibreOffice ([`office_to_pdf`]), which takes seconds: keep it off
-    /// the frame thread ([`Self::convert_to_pdf_inline`] there).
+    /// An Office document runs LibreOffice ([`office_to_pdf`]) and a comic is unpacked, which take
+    /// seconds: keep them off the frame thread ([`Self::convert_to_pdf_inline`] there).
     pub fn convert_to_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Convert, ImagePage::Image)
+        self.convert(name, bytes, Slow::Convert, ImagePage::Image)
     }
 
-    /// [`Self::convert_to_pdf`], putting an image source on `page`. A PDF, text or Office source is
-    /// unaffected: only an image is laid onto a sheet of a chosen size.
+    /// [`Self::convert_to_pdf`], putting an image source, or each page of a comic, on `page`. A PDF,
+    /// text or Office source is unaffected: only images are laid onto a sheet of a chosen size.
     pub fn convert_to_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Convert, page)
+        self.convert(name, bytes, Slow::Convert, page)
     }
 
-    /// [`Self::convert_to_pdf`] for a caller on the frame thread, which must not wait seconds for
-    /// LibreOffice: an Office document is refused, pointing to File ▸ Open, which converts it in
-    /// the background.
+    /// [`Self::convert_to_pdf`] for a caller on the frame thread, which must not wait seconds: an
+    /// Office document or a comic is refused, pointing to File ▸ Open, which converts it in the
+    /// background.
     pub fn convert_to_pdf_inline(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Refuse, ImagePage::Image)
+        self.convert(name, bytes, Slow::Refuse, ImagePage::Image)
     }
 
-    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, slow: Slow, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
             return Err(EditError::Source(format!(
-                "{name}: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file"
+                "{name}: this file type can't be converted; use a PDF, an image, a comic (.cbz, .cbr), a .txt file or a Word, Excel or PowerPoint file"
             )));
         };
-        if kind == SourceKind::Office && office == Office::Refuse {
-            return Err(EditError::Source(format!(
-                "{name}: Word, Excel and PowerPoint files can't be added here yet; open it with File ▸ Open, which converts it to a PDF"
-            )));
+        let slow_kind = match kind {
+            SourceKind::Office => Some("Word, Excel and PowerPoint files"),
+            SourceKind::Comic => Some("comics"),
+            SourceKind::Pdf | SourceKind::Image | SourceKind::Text => None,
+        };
+        if let Some(files) = slow_kind
+            && slow == Slow::Refuse
+        {
+            return Err(EditError::Source(format!("{name}: {files} can't be added here yet; open it with File ▸ Open, which converts it to a PDF")));
         }
         let title = name.rsplit_once('.').map_or(name, |(s, _)| s);
         // Image decoders read untrusted bytes: a panic in one must not take the app down.
@@ -101,6 +106,7 @@ impl Session {
             SourceKind::Pdf => open_source(name, bytes).map(|_| bytes.clone()),
             SourceKind::Image => self.create_from_images_with(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page),
             SourceKind::Text => self.create_from_text(title, &decode_text(bytes)),
+            SourceKind::Comic => self.write_new(&pdfcraft_create::from_comic(name, bytes, page)?),
             SourceKind::Office => office_to_pdf(name, bytes),
         })
         .map_err(|_| EditError::Source(format!("{name}: the file could not be read")))?;
@@ -110,22 +116,22 @@ impl Session {
     /// A file for Insert Pages into `dest`, as PDF bytes and its page count: an image, text or
     /// Office file is converted, and a PDF is checked as the insert itself checks it, so a file
     /// under `dest`'s own protection that withholds only page extraction is accepted, as pasted
-    /// pages are (#5081). An Office document runs LibreOffice: keep it off the frame thread
+    /// pages are (#5081). An Office document or a comic takes seconds: keep it off the frame thread
     /// ([`Self::insert_source_inline`] there).
     pub fn insert_source(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(usize, Arc<Vec<u8>>), EditError> {
-        self.insert_source_with(dest, name, bytes, Office::Convert)
+        self.insert_source_with(dest, name, bytes, Slow::Convert)
     }
 
-    /// [`Self::insert_source`] on the frame thread: Office documents are refused, as
+    /// [`Self::insert_source`] on the frame thread: Office documents and comics are refused, as
     /// [`Self::convert_to_pdf_inline`] refuses them. PDFs are still checked as the insert itself
     /// checks them (#5081).
     pub fn insert_source_inline(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(usize, Arc<Vec<u8>>), EditError> {
-        self.insert_source_with(dest, name, bytes, Office::Refuse)
+        self.insert_source_with(dest, name, bytes, Slow::Refuse)
     }
 
-    fn insert_source_with(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<(usize, Arc<Vec<u8>>), EditError> {
+    fn insert_source_with(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>, slow: Slow) -> Result<(usize, Arc<Vec<u8>>), EditError> {
         if !matches!(source_kind(name, bytes), Some(SourceKind::Pdf)) {
-            let (_, pdf) = self.convert(name, bytes, office, ImagePage::Image)?;
+            let (_, pdf) = self.convert(name, bytes, slow, ImagePage::Image)?;
             return Ok((self.page_count_of(name, &pdf)?, pdf));
         }
         let src = crate::sources::open_source_into(name, bytes, self.cos(dest)?)?;
@@ -139,26 +145,26 @@ impl Session {
         Ok(pdfcraft_organize::page_count(&crate::sources::open_source_into(name, bytes, self.cos(dest)?)?)?)
     }
 
-    /// A file for Combine as PDF bytes: an image, text or Office file is converted; a PDF is
+    /// A file for Combine as PDF bytes: an image, text, comic or Office file is converted; a PDF is
     /// returned as it is, unchecked (Combine reads it itself, with its password), as is a file
     /// named .pdf without a `%PDF-` header, which the reader may still open.
     pub fn as_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
-        self.as_pdf_with(name, bytes, Office::Convert)
+        self.as_pdf_with(name, bytes, Slow::Convert)
     }
 
-    /// [`Self::as_pdf`] on the frame thread: Office documents are refused, as
+    /// [`Self::as_pdf`] on the frame thread: Office documents and comics are refused, as
     /// [`Self::convert_to_pdf_inline`] refuses them.
     pub fn as_pdf_inline(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
-        self.as_pdf_with(name, bytes, Office::Refuse)
+        self.as_pdf_with(name, bytes, Slow::Refuse)
     }
 
-    fn as_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<Arc<Vec<u8>>, EditError> {
+    fn as_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, slow: Slow) -> Result<Arc<Vec<u8>>, EditError> {
         let pdf = match source_kind(name, bytes) {
             Some(SourceKind::Pdf) => true,
-            Some(SourceKind::Image | SourceKind::Text | SourceKind::Office) => false,
+            Some(SourceKind::Image | SourceKind::Text | SourceKind::Comic | SourceKind::Office) => false,
             None => name.to_ascii_lowercase().ends_with(".pdf"),
         };
-        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office, ImagePage::Image).map(|(_, pdf)| pdf) }
+        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, slow, ImagePage::Image).map(|(_, pdf)| pdf) }
     }
 
     /// Reduce File Size: Acrobat's defaults (colour and grey images above 225 ppi to 150 ppi,

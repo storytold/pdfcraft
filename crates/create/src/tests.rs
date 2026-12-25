@@ -426,7 +426,7 @@ fn a_small_png_claiming_a_large_frame_is_refused_before_zero_filling() {
 }
 
 /// Likewise a PNG: the png crate's limits don't cover the frame buffer, which its header sizes
-fn png_crc32(data: &[u8]) -> u32 {
+pub(crate) fn png_crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= u32::from(b);
@@ -610,7 +610,7 @@ fn bigtiff_images_become_pages() {
 }
 
 /// A PCX header for a `w` by `h` image at 72 dpi.
-fn pcx_header(version: u8, bits: u8, planes: u8, stride: u16, w: u16, h: u16) -> Vec<u8> {
+pub(crate) fn pcx_header(version: u8, bits: u8, planes: u8, stride: u16, w: u16, h: u16) -> Vec<u8> {
     let mut pcx = vec![0u8; 128];
     pcx[..4].copy_from_slice(&[0x0A, version, 1, bits]);
     pcx[8..10].copy_from_slice(&(w - 1).to_le_bytes());
@@ -1651,8 +1651,8 @@ fn gray_tiff(pages: usize, unreadable: bool) -> Vec<u8> {
 #[test]
 fn tiff_pages_are_decoded_within_a_total_budget() {
     let tif = gray_tiff(3, false);
-    assert!(matches!(tiff_pages_within("t.tif", &tif, usize::MAX, 10_000), Err(CreateError::Image(..))), "12 KiB of pages past a 10 KB budget");
-    assert_eq!(tiff_pages_within("t.tif", &tif, usize::MAX, 20_000).unwrap().len(), 3);
+    assert!(matches!(tiff_pages_within("t.tif", &tif, usize::MAX, None, 10_000), Err(CreateError::Image(..))), "12 KiB of pages past a 10 KB budget");
+    assert_eq!(tiff_pages_within("t.tif", &tif, usize::MAX, None, 20_000).unwrap().len(), 3);
     let tif = gray_tiff(1, true);
     let mut doc = Document::new_empty();
     assert!(image_xobject(&mut doc, "t.tif", &tif).is_ok(), "the unreadable last page is never decoded");

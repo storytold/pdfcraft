@@ -7265,6 +7265,29 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "create.from-comic"
+title = "Create PDF from comic book archives (CBZ, CBR)"
+area = "J"
+tier = "P2"
+milestone = "M10"
+status = "shipped"
+commands = ["file.open"]
+tools = ["doc_create_multiple", "doc_combine"]
+evidence = [
+    "crates/create/src/comic/tests.rs::pages_come_in_name_order_without_the_files_that_are_not_pages",
+    "crates/create/src/comic/tests.rs::every_rar_generation_opens_solid_or_not",
+    "crates/create/src/comic/tests.rs::a_comic_with_a_page_that_cannot_be_read_is_refused",
+    "crates/create/src/comic/tests.rs::a_rar_that_is_cut_short_is_refused",
+    "crates/create/src/comic/tests.rs::a_page_that_is_cut_short_refuses_the_comic",
+    "crates/create/src/comic/tests.rs::a_comic_that_takes_too_much_is_refused",
+    "crates/create/src/comic/tests.rs::damaged_comics_never_panic",
+    "crates/engine/src/tests.rs::a_comic_combines_with_other_files",
+    "crates/engine/src/tests.rs::inline_conversions_refuse_comics",
+    "crates/ui-egui/src/platform/open_worker/tests.rs::file_open_converts_a_comic_on_the_worker",
+]
+notes = "Requested in #1556; not an Acrobat feature. File ▸ Open (Comic books filter) opens a .cbz or .cbr, ZIP or RAR by its bytes, as a new, unsaved PDF with one page per image in name order, converted on the open worker (in the browser on its only thread, so the tab waits). The automation tools that convert files (doc_create_multiple, doc_combine, batch convert) take comics too. A comic whose pages can't all be read, or that is too large to convert, is refused, saying why. The picture data of a JPEG or JPEG 2000 page isn't checked, so damage inside it isn't noticed. Not yet: Insert pages, Combine files and Create ▸ Multiple files in the app refuse comics, which can take seconds there; password-protected and multi-volume archives; CBT and CB7; ComicInfo.xml; export to CBZ; progress and cancel."
+
+[[feature]]
 id = "create.from-office"
 title = "Create PDF from Office documents (LibreOffice sidecar)"
 area = "J"

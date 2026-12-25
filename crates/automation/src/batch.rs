@@ -69,7 +69,8 @@ impl<'a> Recipe<'a> {
 
     fn accepts(&self, path: &Path) -> bool {
         let extension = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-        extension == "pdf" || (self.steps.contains(&"convert") && pdfcraft_engine::CONVERTIBLE.contains(&extension.as_str()))
+        let converted = || pdfcraft_engine::CONVERTIBLE.iter().chain(&pdfcraft_engine::COMIC_EXTENSIONS).any(|e| *e == extension);
+        extension == "pdf" || (self.steps.contains(&"convert") && converted())
     }
 
     /// Run the recipe's steps on the file at `path` in a fresh session; returns the output bytes

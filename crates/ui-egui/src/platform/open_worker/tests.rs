@@ -744,6 +744,47 @@ fn file_open_converts_an_office_document_on_the_worker() {
     }
 }
 
+/// File ▸ Open of a comic: it is unpacked on the worker and opens as a new, unsaved PDF. This one
+/// is a ZIP named .cbr, as many are.
+#[test]
+fn file_open_converts_a_comic_on_the_worker() {
+    let image = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
+    let png = craft_image_codecs::encode(&image, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let mut zip = craft::zip::Writer::new();
+    for page in ["1.png", "2.png"] {
+        zip.add(page, &png, craft::zip::Compression::Stored).unwrap();
+    }
+    let mut rig = Rig::empty();
+    let file = TempFile::new("comic", "cbr", &zip.finish().unwrap());
+    rig.choose("file.open", &file);
+    assert_eq!(rig.tabs(), 0, "nothing opens before the conversion finishes");
+    rig.release();
+    let app = rig.h.state();
+    let doc = app.session.get(app.views.first().expect("the comic opened").id).expect("the converted document");
+    assert_eq!(doc.info.pages.len(), 2);
+    assert!(doc.path.is_none(), "the PDF is new and unsaved, not the .cbr on disk");
+}
+
+/// A PDF may start with other bytes, here a ZIP's. The password it asked for goes to it, however
+/// its name and first bytes look.
+#[test]
+fn a_retry_with_a_password_is_never_converted() {
+    let bytes = Arc::new([b"PK\x03\x04".to_vec(), encrypted_fixture()].concat());
+    let open = |password: Option<&str>| {
+        let job = super::Job {
+            context: pdfcraft_engine::Session::new().open_context(),
+            name: "secret.cbz".into(),
+            path: None,
+            password: password.map(|p| zeroize::Zeroizing::new(p.to_string())),
+            input: super::Input::Bytes(bytes.clone()),
+            named: None,
+        };
+        super::run(job, &craft::host::queue::Cancel::new())
+    };
+    assert!(matches!(open(None), super::ResultKind::Converted(Err(_))), "by itself it is taken for a damaged comic");
+    assert!(matches!(open(Some("tool-password")), super::ResultKind::Prepared { result, .. } if result.is_ok()));
+}
+
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {

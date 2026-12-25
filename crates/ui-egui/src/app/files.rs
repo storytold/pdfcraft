@@ -113,6 +113,14 @@ impl PdfCraftApp {
         self.open_bytes_with_focus(ctx, name, path, bytes, true)
     }
 
+    /// [`Self::open_bytes`] for `bytes` the caller found to be a PDF, such as an attachment's: they
+    /// are opened as one whatever `name` says, and never converted.
+    pub(super) fn open_pdf_bytes(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.startup_superseded = true;
+        self.apply_status_captions(i18n::Lang::from_pref(&self.language));
+        self.try_open(ctx, name, None, std::sync::Arc::new(bytes), None, true)
+    }
+
     pub(super) fn open_bytes_with_focus(
         &mut self,
         ctx: &egui::Context,
@@ -627,7 +635,7 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let _ = doc;
         let before = self.views.len();
-        self.open_bytes(ctx, name, None, bytes)?;
+        self.open_pdf_bytes(ctx, name, bytes)?;
         self.note_attachment_tab(before);
         // Opening bytes adds their tab at once (unless a password is asked for first).
         if self.views.len() <= before {
@@ -755,7 +763,7 @@ impl PdfCraftApp {
         let Some(d) = self.session.get(doc) else { return };
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
         let Ok(bytes) = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att) else { return };
-        if pdfcraft_engine::source_kind(&att.name, &bytes) != Some(pdfcraft_engine::SourceKind::Pdf) {
+        if !looks_like_pdf(&bytes) {
             return;
         }
         if let Err(e) = self.open_attachment_tab(ctx, doc, &safe_file_name(&att.name, "attachment"), bytes) {
@@ -1158,12 +1166,13 @@ impl PdfCraftApp {
         }
     }
 
-    /// The File ▸ Open picker's file types, in order; the first, PDF, is the default. Images, text
-    /// and (on the desktop, through LibreOffice) Office documents open as new, unsaved PDFs.
+    /// The File ▸ Open picker's file types, in order; the first, PDF, is the default. Images, text,
+    /// comics and (on the desktop, through LibreOffice) Office documents open as new, unsaved PDFs.
     /// No "All files" in the browser or on macOS, whose panel merges every type into one list
     /// rather than offering a choice.
     pub(crate) fn open_filters() -> Vec<FileFilter> {
         let mut filters = vec![FileFilter::new("PDF", &["pdf"]), FileFilter::new(tl!("Images").to_string(), &pdfcraft_engine::IMAGE_EXTENSIONS)];
+        filters.push(FileFilter::new(tl!("Comic books").to_string(), &pdfcraft_engine::COMIC_EXTENSIONS));
         #[cfg(not(target_arch = "wasm32"))]
         filters.push(FileFilter::new(tl!("Office documents").to_string(), pdfcraft_engine::OFFICE_EXTENSIONS));
         filters.push(FileFilter::new(tl!("Text").to_string(), &pdfcraft_engine::TEXT_EXTENSIONS));

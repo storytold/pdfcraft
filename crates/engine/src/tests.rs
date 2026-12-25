@@ -1557,6 +1557,22 @@ fn mixed_files_convert_and_combine_in_order() {
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["notes→1", "a→2", "scan→3"]);
 }
 
+/// The combine tool takes a comic as it is on disk; this one is a ZIP named .cbr, as many are.
+#[test]
+fn a_comic_combines_with_other_files() {
+    let mut zip = craft_zip::Writer::new();
+    for page in ["10.jpg", "9.jpg"] {
+        zip.add(page, &jpeg_bytes(), craft_zip::Compression::Stored).unwrap();
+    }
+    let comic = Arc::new(zip.finish().unwrap());
+    let mut s = Session::new();
+    assert_eq!(s.convert_to_pdf("book.cbr", &comic).unwrap().0, SourceKind::Comic);
+    let comic = s.as_pdf("book.cbr", &comic).unwrap();
+    let combined = s.combine(&[("book.cbr".into(), comic), ("a.pdf".into(), Arc::new(fixture(1)))]).unwrap();
+    let id = s.open_new("Combined.pdf", combined).unwrap();
+    assert_eq!(page_texts(&s, id), ["", "", "Page 1"]);
+}
+
 #[test]
 fn utf16_and_code_page_text_files_convert_to_their_text() {
     let mut s = Session::new();
@@ -1730,7 +1746,7 @@ fn files_that_cannot_be_converted_are_refused_clearly() {
     assert_eq!(
         err,
         EditError::Source(
-            "archive.zip: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file".into()
+            "archive.zip: this file type can't be converted; use a PDF, an image, a comic (.cbz, .cbr), a .txt file or a Word, Excel or PowerPoint file".into()
         )
     );
     assert!(matches!(s.convert_to_pdf("empty", &Arc::new(Vec::new())), Err(EditError::Source(_))));
@@ -18410,6 +18426,24 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// Nor for a comic, whose PNG pages take about half a second each.
+#[test]
+fn inline_conversions_refuse_comics() {
+    let mut s = Session::new();
+    let dest = s.open("a.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let mut zip = craft_zip::Writer::new();
+    zip.add("1.jpg", &jpeg_bytes(), craft_zip::Compression::Stored).unwrap();
+    let comic = Arc::new(zip.finish().unwrap());
+    for err in [
+        s.convert_to_pdf_inline("a.cbz", &comic).map(|_| ()).unwrap_err(),
+        s.as_pdf_inline("a.cbz", &comic).map(|_| ()).unwrap_err(),
+        s.insert_source_inline(dest, "a.cbz", &comic).map(|_| ()).unwrap_err(),
+    ] {
+        assert_eq!(err, EditError::Source("a.cbz: comics can't be added here yet; open it with File ▸ Open, which converts it to a PDF".into()));
+    }
+    assert_eq!(s.insert_source(dest, "a.cbz", &comic).unwrap().0, 1);
 }
 
 /// A file encrypted with revision 4 whose crypt filter names AESV3 (AES-256) with a 16-byte

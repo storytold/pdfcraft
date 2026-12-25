@@ -282,6 +282,14 @@ fn a_portfolio_that_keeps_its_list_hidden_still_presents_its_initial_document() 
     assert!(!panel_shown(&h, RightPanel::Attachments), "/View /H: the list shows when the reader asks for it");
 }
 
+/// A PDF is one by its bytes, whatever its name and what comes before its header.
+#[test]
+fn an_initial_document_with_a_comics_name_opens_as_the_pdf_it_is() {
+    let pdf = [b"PK\x03\x04", PAGE].concat();
+    let h = opened(portfolio("/Collection << /D (form.cbz) >>", &[("form.cbz", &pdf)]), true);
+    assert_eq!(tabs(&h), (vec!["portfolio.pdf".into(), "form.cbz".into()], Some("form.cbz".into())));
+}
+
 /// Without a PDF to present, the portfolio stays in front with its files listed.
 #[test]
 fn a_portfolio_without_an_initial_document_shows_its_files_over_the_cover() {
