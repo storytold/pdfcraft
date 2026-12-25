@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT; fixtures are hand-written.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use super::*;
+
+const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">"#;
+
+fn svg(body: &str) -> Vec<u8> {
+    format!("{HEAD}{body}</svg>").into_bytes()
+}
+
+/// The imported drawing added to a fresh document: the document and its root form.
+fn added(body: &str) -> (Document, ObjRef, ImportedSvg) {
+    let imported = import(&svg(body)).expect("fixture imports");
+    let mut doc = Document::new_empty();
+    let root = imported.add_to(&mut doc);
+    (doc, root, imported)
+}
+
+fn content(doc: &Document, form: ObjRef) -> String {
+    match &*doc.get(form) {
+        Object::Stream(s) => String::from_utf8_lossy(&s.decoded().expect("decodes")).into_owned(),
+        other => panic!("not a stream: {other:?}"),
+    }
+}
+
+fn form_dict(doc: &Document, form: ObjRef) -> Dict {
+    match &*doc.get(form) {
+        Object::Stream(s) => s.dict.clone(),
+        other => panic!("not a stream: {other:?}"),
+    }
+}
+
+/// The first object of `kind` (`/Type` or `/ShadingType` etc. is checked by `want`) under a
+/// resource category of the root form.
+fn resource(doc: &Document, form: ObjRef, category: &[u8]) -> Vec<Object> {
+    let d = form_dict(doc, form);
+    let res = doc.resolve(d.get(b"Resources").expect("resources")).as_dict().cloned().expect("dict");
+    let sub = doc.resolve(res.get(category).expect("category")).as_dict().cloned().expect("sub dict");
+    sub.iter().map(|(_, v)| (*doc.resolve(v)).clone()).collect()
+}
+
+#[test]
+fn a_filled_rectangle_is_a_form_with_the_viewport_as_its_box() {
+    let (doc, root, imported) = added(r##"<rect x="10" y="20" width="50" height="30" fill="#ff0000"/>"##);
+    assert_eq!(imported.size_px(), (200.0, 100.0));
+    assert_eq!(imported.natural_size_pt(), (150.0, 75.0));
+    let d = form_dict(&doc, root);
+    assert_eq!(d.name(b"Subtype"), Some(&b"Form"[..]));
+    let bbox: Vec<f64> = d.get(b"BBox").and_then(Object::as_array).expect("bbox").iter().filter_map(Object::as_f64).collect();
+    assert_eq!(bbox, vec![0.0, 0.0, 200.0, 100.0]);
+    let c = content(&doc, root);
+    assert!(c.contains("1 0 0 rg"), "{c}");
+    assert!(c.contains("1 0 0 -1 0 100 cm"), "y is flipped into PDF space: {c}");
+    assert!(c.contains("\nf\n"), "{c}");
+    assert!(imported.notes().is_empty());
+}
+
+#[test]
+fn a_stroke_carries_width_cap_join_miter_and_dashes() {
+    let (doc, root, _) = added(
+        r##"<path d="M10 10 L90 10" fill="none" stroke="#0000ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="bevel" stroke-dasharray="5 3" stroke-dashoffset="1"/>"##,
+    );
+    let c = content(&doc, root);
+    for needle in ["0 0 1 RG", "4 w", "1 J", "2 j", "[5 3 ] 1 d", "\nS\n"] {
+        assert!(c.contains(needle), "missing {needle:?} in {c}");
+    }
+}
+
+#[test]
+fn a_linear_gradient_is_an_axial_shading_pattern_with_a_stitched_function() {
+    let (doc, root, _) = added(
+        r#"<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="red"/><stop offset="0.5" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let patterns = resource(&doc, root, b"Pattern");
+    let Some(Object::Dict(p)) = patterns.first() else { panic!("pattern is a dict: {patterns:?}") };
+    assert_eq!(p.get(b"PatternType").and_then(Object::as_int), Some(2));
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    assert_eq!(sh.get(b"ShadingType").and_then(Object::as_int), Some(2));
+    let f = doc.resolve(sh.get(b"Function").expect("function")).as_dict().cloned().expect("dict");
+    assert_eq!(f.get(b"FunctionType").and_then(Object::as_int), Some(3));
+    assert!(content(&doc, root).contains("/Pattern cs"));
+}
+
+#[test]
+fn a_radial_gradient_is_a_radial_shading() {
+    let (doc, root, _) = added(
+        r#"<defs><radialGradient id="g" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let Some(Object::Dict(p)) = resource(&doc, root, b"Pattern").first().cloned() else { panic!("no pattern") };
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    assert_eq!(sh.get(b"ShadingType").and_then(Object::as_int), Some(3));
+}
+
+#[test]
+fn varying_stop_opacity_becomes_a_luminosity_soft_mask() {
+    let (doc, root, _) = added(
+        r#"<defs><linearGradient id="g"><stop offset="0" stop-color="red" stop-opacity="1"/><stop offset="1" stop-color="red" stop-opacity="0"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let states = resource(&doc, root, b"ExtGState");
+    let has_smask = states.iter().any(|s| matches!(s, Object::Dict(d) if d.get(b"SMask").is_some()));
+    assert!(has_smask, "{states:?}");
+}
+
+#[test]
+fn a_repeating_gradient_is_unrolled_over_whole_periods() {
+    let (doc, root, imported) = added(
+        r#"<defs><linearGradient id="g" x1="0" x2="0.25" y1="0" y2="0" spreadMethod="repeat"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let Some(Object::Dict(p)) = resource(&doc, root, b"Pattern").first().cloned() else { panic!("no pattern") };
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    let domain: Vec<f64> = sh.get(b"Domain").and_then(Object::as_array).expect("domain").iter().filter_map(Object::as_f64).collect();
+    assert!(domain[1] - domain[0] >= 4.0, "{domain:?}");
+    assert!(imported.notes().is_empty());
+}
+
+#[test]
+fn a_repeat_over_too_many_periods_is_not_unrolled() {
+    let (doc, root, _) = added(
+        r##"<defs><linearGradient id="g" x1="0" x2="0.001" y1="0" y2="0" spreadMethod="repeat"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"##,
+    );
+    let mut widest = 0.0_f64;
+    for pat in resource(&doc, root, b"Pattern") {
+        let Object::Dict(p) = pat else { continue };
+        let Some(sh) = p.get(b"Shading").map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()) else { continue };
+        let domain: Vec<f64> =
+            sh.get(b"Domain").and_then(Object::as_array).map(|d| d.iter().filter_map(Object::as_f64).collect()).unwrap_or_default();
+        if let [lo, hi] = domain[..] {
+            widest = widest.max(hi - lo);
+        }
+    }
+    assert!(widest <= 64.0, "unrolled over {widest} periods");
+}
+
+#[test]
+fn an_svg_pattern_is_a_tiling_pattern() {
+    let (doc, root, _) = added(
+        r#"<defs><pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="5" fill="green"/></pattern></defs><rect width="200" height="100" fill="url(#p)"/>"#,
+    );
+    let patterns = resource(&doc, root, b"Pattern");
+    let Some(Object::Stream(s)) = patterns.first() else { panic!("tiling pattern is a stream: {patterns:?}") };
+    assert_eq!(s.dict.get(b"PatternType").and_then(Object::as_int), Some(1));
+    assert_eq!(s.dict.get(b"XStep").and_then(Object::as_f64), Some(20.0));
+}
+
+#[test]
+fn a_rectangular_clip_path_is_a_hard_clip() {
+    let (doc, root, _) = added(
+        r#"<defs><clipPath id="c"><rect x="0" y="0" width="50" height="50"/></clipPath></defs><rect width="200" height="100" fill="blue" clip-path="url(#c)"/>"#,
+    );
+    let c = content(&doc, root);
+    assert!(c.contains("W n"), "{c}");
+}
+
+#[test]
+fn group_opacity_and_blend_mode_make_an_isolated_layer() {
+    let (doc, root, _) = added(
+        r#"<g opacity="0.5" style="mix-blend-mode:multiply"><rect width="100" height="100" fill="red"/><rect x="50" width="100" height="100" fill="blue"/></g>"#,
+    );
+    let states = resource(&doc, root, b"ExtGState");
+    let Some(Object::Dict(gs)) = states.first() else { panic!("{states:?}") };
+    assert_eq!(gs.get(b"ca").and_then(Object::as_f64), Some(0.5));
+    assert_eq!(gs.name(b"BM"), Some(&b"Multiply"[..]));
+    let form = form_dict(&doc, root);
+    let Some(Object::Dict(group)) = form.get(b"Group") else { panic!("a blend mode isolates the drawing") };
+    assert!(matches!(group.get(b"I"), Some(Object::Bool(true))), "{group:?}");
+}
+
+#[test]
+fn a_mask_becomes_a_soft_mask() {
+    let (doc, root, imported) = added(
+        r#"<defs><mask id="m"><rect width="200" height="100" fill="white"/></mask></defs><rect width="200" height="100" fill="red" mask="url(#m)"/>"#,
+    );
+    let states = resource(&doc, root, b"ExtGState");
+    assert!(states.iter().any(|s| matches!(s, Object::Dict(d) if d.get(b"SMask").is_some())), "{states:?}");
+    assert_eq!(imported.notes().approximated.get(&SvgFeature::LuminanceMask), Some(&1));
+}
+
+#[test]
+fn what_is_not_carried_is_counted_not_dropped_silently() {
+    let (_, _, imported) = added(
+        r#"<defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><text x="10" y="20">hi</text><rect width="10" height="10" filter="url(#f)"/><image href="data:image/png;base64,iVBORw0KGgo=" width="10" height="10"/><image href="other.png" width="10" height="10"/>"#,
+    );
+    let n = imported.notes();
+    assert_eq!(n.skipped.get(&SvgFeature::Text), Some(&1));
+    assert_eq!(n.skipped.get(&SvgFeature::Filter), Some(&1));
+    assert_eq!(n.skipped.get(&SvgFeature::RasterImage), Some(&2));
+    assert!(n.summary().starts_with("not carried: "), "{}", n.summary());
+}
+
+#[test]
+fn objects_are_renumbered_into_the_document_after_its_existing_ones() {
+    let mut doc = Document::new_empty();
+    let before = doc.add(Object::Int(7));
+    let imported = import(&svg(r##"<rect width="200" height="100" fill="url(#g)"/><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>"##)).expect("imports");
+    let root = imported.add_to(&mut doc);
+    assert!(root.num > before.num);
+    // Every reference inside the drawing points at an object that exists and is not null.
+    let patterns = resource(&doc, root, b"Pattern");
+    assert!(matches!(patterns.first(), Some(Object::Dict(_))));
+}
+
+#[test]
+fn input_that_is_not_an_svg_is_refused() {
+    assert!(matches!(import(b"not xml"), Err(SvgImportError::Svg(_))));
+    assert!(matches!(
+        import(br#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="10"/>"#),
+        Err(SvgImportError::Svg(_) | SvgImportError::BadSize(..))
+    ));
+}
+
+#[test]
+fn a_drawing_nested_past_the_limit_is_refused_not_walked() {
+    let mut body = String::new();
+    for _ in 0..400 {
+        body.push_str("<g>");
+    }
+    body.push_str(r#"<rect width="1" height="1"/>"#);
+    for _ in 0..400 {
+        body.push_str("</g>");
+    }
+    assert!(matches!(import(&svg(&body)), Err(SvgImportError::Svg(_))));
+}
+
+#[test]
+fn entity_bombs_are_refused() {
+    let bomb = r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;"><!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;"><!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;">]><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>&f;</text></svg>"#;
+    assert!(import(bomb.as_bytes()).is_err());
+}
+
+#[test]
+fn a_gzipped_svg_is_read() {
+    // SVGZ: gzip of a one-rect drawing, stored (not compressed) blocks are valid gzip too.
+    let plain = svg(r#"<rect width="10" height="10"/>"#);
+    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+    let len = u16::try_from(plain.len()).expect("small");
+    gz.extend([1, len as u8, (len >> 8) as u8, !len as u8, (!len >> 8) as u8]);
+    gz.extend(&plain);
+    let crc = {
+        let mut table = [0u32; 256];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *slot = c;
+        }
+        !plain.iter().fold(!0u32, |c, b| table[((c ^ u32::from(*b)) & 0xff) as usize] ^ (c >> 8))
+    };
+    gz.extend(crc.to_le_bytes());
+    gz.extend((plain.len() as u32).to_le_bytes());
+    let imported = import(&gz).expect("svgz imports");
+    assert_eq!(imported.size_px(), (200.0, 100.0));
+}
+
+fn page_doc(w: f64, h: f64, rotate: i64) -> Document {
+    let mut doc = Document::new_empty();
+    let page = pdfcraft_organize::insert_blank_page(&mut doc, 0, w, h).unwrap();
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(rotate))).unwrap();
+    doc
+}
+
+fn page_content(doc: &Document) -> String {
+    let page = pdfcraft_model::pages(doc).swap_remove(0);
+    let parts = match page.dict.get(b"Contents").map(|c| (*doc.resolve(c)).clone()) {
+        Some(Object::Array(a)) => a,
+        Some(other) => vec![other],
+        None => Vec::new(),
+    };
+    let mut out = String::new();
+    for part in &parts {
+        if let Object::Stream(s) = &*doc.resolve(part) {
+            out.push_str(&String::from_utf8_lossy(&s.decoded().unwrap_or_default()));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_drawing_is_placed_on_a_page_in_the_box_asked_for() {
+    let mut doc = page_doc(300.0, 400.0, 0);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    let rect = place_svg(&mut doc, 0, Some([10.0, 20.0, 110.0, 70.0]), &imported).unwrap();
+    assert_eq!(rect, [10.0, 20.0, 110.0, 70.0]);
+    let text = page_content(&doc);
+    assert!(text.contains("0.5 0 0 0.5 10 20 cm\n/PCSvg Do"), "{text}");
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let xo = doc.resolve(res.as_dict().unwrap().get(b"XObject").unwrap());
+    assert!(xo.as_dict().unwrap().get(b"PCSvg").is_some());
+}
+
+#[test]
+fn without_a_box_the_drawing_is_centred_and_shrunk_to_fit() {
+    let mut doc = page_doc(100.0, 100.0, 0);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    let rect = place_svg(&mut doc, 0, None, &imported).unwrap();
+    assert_eq!(rect, [10.0, 30.0, 90.0, 70.0]);
+}
+
+#[test]
+fn a_small_drawing_keeps_its_natural_size_when_centred() {
+    let mut doc = page_doc(300.0, 400.0, 0);
+    let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
+    let imported = import(small).unwrap();
+    let rect = place_svg(&mut doc, 0, None, &imported).unwrap();
+    assert_eq!(rect, [135.0, 192.5, 165.0, 207.5]);
+}
+
+#[test]
+fn a_turned_page_gets_the_drawing_upright_as_displayed() {
+    let mut doc = page_doc(300.0, 400.0, 90);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    place_svg(&mut doc, 0, Some([0.0, 0.0, 200.0, 100.0]), &imported).unwrap();
+    // Displayed width runs up the page's own y axis: the matrix turns the drawing a quarter.
+    assert!(page_content(&doc).contains("0 1 -1 0"), "{}", page_content(&doc));
+}
+
+#[test]
+fn a_second_drawing_on_a_page_gets_its_own_resource_name() {
+    let mut doc = page_doc(300.0, 400.0, 0);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    place_svg(&mut doc, 0, None, &imported).unwrap();
+    place_svg(&mut doc, 0, None, &imported).unwrap();
+    let text = page_content(&doc);
+    assert!(text.contains("/PCSvg Do") && text.contains("/PCSvg1 Do"), "{text}");
+}
+
+#[test]
+fn an_empty_box_or_a_missing_page_is_refused_and_changes_nothing() {
+    let mut doc = page_doc(300.0, 400.0, 0);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    assert!(place_svg(&mut doc, 0, Some([5.0, 5.0, 5.0, 50.0]), &imported).is_err());
+    assert!(place_svg(&mut doc, 0, Some([0.0, 0.0, f64::NAN, 50.0]), &imported).is_err());
+    assert!(place_svg(&mut doc, 3, None, &imported).is_err());
+    assert_eq!(page_content(&doc), "");
+}
+
+#[test]
+fn a_half_turned_page_moves_the_drawing_back_onto_the_page() {
+    let mut doc = page_doc(300.0, 400.0, 180);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    place_svg(&mut doc, 0, Some([0.0, 0.0, 200.0, 100.0]), &imported).unwrap();
+    assert!(page_content(&doc).contains("-1 0 0 -1 300 400 cm"), "{}", page_content(&doc));
+}
+
+#[test]
+fn a_drawing_with_too_many_elements_is_refused() {
+    let body = "<g/>".repeat(500_001);
+    assert!(import(&svg(&body)).is_err());
+}

@@ -203,6 +203,18 @@ impl Automation {
         Ok(out)
     }
 
+    /// An SVG drawing as vector page content, in `rect` (points from the top-left of the page) or
+    /// centred at its natural size.
+    pub(crate) fn page_add_svg(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let ph = self.doc(a)?.info.pages[page].height as f64;
+        let path = self.resolve(a.str("path")?, false)?;
+        let bytes = crate::read_input(&path)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let rect = rect_arg(a, "rect")?.map(|r| to_display(r, ph));
+        self.apply(a, Edit::PlaceSvg { page, rect, name, bytes: std::sync::Arc::new(bytes) })
+    }
+
     fn item(&self, a: &Args) -> Result<(usize, usize, AddedContent, f64)> {
         let page = self.page(a)?;
         let doc = self.doc(a)?;

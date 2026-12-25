@@ -118,7 +118,7 @@ fn select_after_edit(
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
-        Edit::InsertBlankPage { at, .. } => {
+        Edit::InsertBlankPage { at, .. } | Edit::InsertSvgPage { at, .. } => {
             clear_shifted_page_comment_state(view, *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
@@ -1926,6 +1926,7 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::EditPageImage { page, .. }
         | Edit::AddText { page, .. }
         | Edit::AddImage { page, .. }
+        | Edit::PlaceSvg { page, .. }
         | Edit::UpdateContent { page, .. }
         | Edit::DeleteContent { page, .. }
         | Edit::ReplaceImage { page, .. }

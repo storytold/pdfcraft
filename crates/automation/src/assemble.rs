@@ -251,6 +251,15 @@ impl Automation {
         self.apply(a, Edit::InsertBlankPage { at, width, height })
     }
 
+    /// A new page, the size of the drawing, holding an SVG file.
+    pub(crate) fn insert_svg(&mut self, a: &Args) -> Result<Value> {
+        let at = self.position(a, "at")?;
+        let path = self.resolve(a.str("path")?, false)?;
+        let bytes = read_input(&path)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.apply(a, Edit::InsertSvgPage { at, name, bytes: Arc::new(bytes) })
+    }
+
     pub(crate) fn insert_file(&mut self, a: &Args) -> Result<Value> {
         let at = self.position(a, "at")?;
         let path = self.resolve(a.str("path")?, false)?;
