@@ -348,10 +348,30 @@ impl PdfCraftApp {
     }
 }
 
+/// Wake idle Home at the next scan deadline so new files appear even without window input.
+/// A running scan requests its own repaint on completion. An unfocused window schedules no
+/// wake-up, so it never keeps a sleeping disk or synced folder busy; regaining focus repaints
+/// and lists again when due.
+impl PdfCraftApp {
+    pub fn schedule_pinned_rescan(&self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if !self.pinned.folders.is_empty()
+            && ctx.input(|i| i.focused)
+            && !self.pinned_jobs.contains(&())
+            && let Some(last) = self.pinned.last_scan
+            && let Ok(delay) = std::time::Duration::try_from_secs_f64((RESCAN_SECS - (now - last)).max(0.0))
+        {
+            ctx.request_repaint_after(delay);
+        }
+    }
+}
+
 /// `file` as a row of a pinned folder: its name, with its age and size under it.
 fn pinned_file(file: &FolderFile, env: &Env) -> PinnedFile {
     let size = crate::panels::human_size(usize::try_from(file.size).unwrap_or(usize::MAX));
-    let modified = file.modified.and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    // `relative_age` words the seconds the file was last modified ago, not its timestamp: a
+    // timestamp is about 56 years of seconds, so it would read "56 years ago" (#9035).
+    let modified = file.modified.and_then(|m| SystemTime::now().duration_since(m).ok()).map(|d| d.as_secs());
     let note = match modified {
         Some(seconds) => format!("{} · {size}", env.relative_age(seconds, AgeStyle::Short)),
         None => size,

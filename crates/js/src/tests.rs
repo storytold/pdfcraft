@@ -71,12 +71,30 @@ fn calculate_now_sets_read_only_fields_and_handles_hundreds() {
     assert!(outcome.changed.iter().all(|field| field.value == ["calculated"] && field.readonly));
 }
 
+/// A calculate script that only calls `calculateNow()`, ahead of a field that copies another
+/// (as forms made in Acrobat have), joins the pass under way: no recursion error, and the copy
+/// is still calculated. It used to recurse to a depth limit and refuse the whole edit.
 #[test]
-fn caught_calculate_now_recursion_has_a_step_limit() {
+fn calculate_now_inside_a_calculation_joins_the_pass() {
+    let calculations = vec![(0, "this.calculateNow();".into()), (1, "event.value = this.getField('source').value;".into())];
+    let state = Arc::new(vec![
+        FieldState::new("helper", FieldType::Text, vec![]),
+        FieldState::new("copy", FieldType::Text, vec![]),
+        FieldState::new("source", FieldType::Text, vec!["typed".into()]),
+    ]);
+    let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|field| field.name == "copy").map(|field| field.value.clone()), Some(vec!["typed".into()]));
+}
+
+/// Every calculate script calling `calculateNow()` costs one pass, not a pass per nesting level.
+#[test]
+fn nested_calculate_now_calls_cost_one_pass() {
     let calculations: Vec<_> = (0..600).map(|index| (index, "try { calculateNow(); } catch (e) {}".into())).collect();
     let state = Arc::new(calculations.iter().map(|(name, _)| FieldState::new(format!("loop{name}"), FieldType::Text, vec![])).collect());
     let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
-    assert!(outcome.calculation_limit_exceeded && outcome.error.is_some(), "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded && outcome.error.is_none(), "{outcome:?}");
 }
 
 #[test]
@@ -237,6 +255,38 @@ fn widget_rect_reads_and_writes_a_four_number_array() {
     assert!(o.changed.iter().all(|f| f.name != "total"));
 }
 
+/// Typed combo text outside the offered choices has no option index (#8700).
+#[test]
+fn unmatched_combo_text_has_index_minus_one() {
+    let o = go(
+        "var f=getField('size'); var before=f.currentValueIndices;
+        f.value='custom'; var typed=f.currentValueIndices;
+        f.value='s'; [before, typed, f.currentValueIndices].join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("1|-1|0"));
+    for (offered, expected) in [(false, "-1|-1"), (true, "1|1")] {
+        let mut combo = FieldState::new("blank", FieldType::ComboBox, Vec::new());
+        combo.options.push(("a".into(), "A".into()));
+        if offered {
+            combo.options.push((String::new(), "Blank".into()));
+        }
+        let o = run(
+            "var f=getField('blank'); var before=f.currentValueIndices; f.value=''; before+'|'+f.currentValueIndices",
+            &Event::doc("Open"),
+            &doc(),
+            &[combo],
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(o.result.as_deref(), Some(expected));
+    }
+    let list = FieldState::new("empty", FieldType::ListBox, Vec::new());
+    let o = run("JSON.stringify(getField('empty').currentValueIndices)", &Event::doc("Open"), &doc(), &[list], &[], Limits::default());
+    assert_eq!(o.result.as_deref(), Some("[]"));
+}
+
 #[test]
 fn choice_and_check_box_object_model() {
     let o = go(
@@ -245,6 +295,20 @@ fn choice_and_check_box_object_model() {
         &Event::field("Calculate", "total", ""),
     );
     assert_eq!(o.value, "3|Large|1|m|Off|false|combobox");
+}
+
+#[test]
+fn util_printf_zero_pads_hexadecimal_fields() {
+    let o = go("util.printf('%04x|%4x|%02x|%04x|%04s', 255, 255, 4096, 0, 'xy')", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("00FF|  FF|1000|0000|  xy"));
+}
+
+#[test]
+fn util_printf_alternate_float_keeps_the_decimal_separator() {
+    let o = go("util.printf('%#.0f|%,2#.0f|%,3#+06.0f|%#.1f|%#d|%.0f', 42, 1234, 7, 2, 3, 4)", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("42.|1.234,|+0007,|2.0|3|4"));
 }
 
 #[test]
@@ -565,12 +629,59 @@ fn app_alert_titles_are_clipped_and_charged() {
         retained: 0,
         dropped: 0,
         layers_changed: Default::default(),
+        ocg_filter_noticed: false,
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
     h.kept = crate::xfa::MAX_PAYLOAD - "Saved".len();
     h.alert(Message { title: Some("T".into()), ..Message::plain("Saved") });
     assert_eq!((h.alerts.len(), h.dropped), (1, 1), "a title past the budget leaves its message out");
+}
+
+#[test]
+fn printd_rejects_invalid_months_without_panicking() {
+    let o = go(
+        "var d = new Date(2024,11,1); var errors = 0;
+         for (var m of [Number.MAX_VALUE, Infinity, -1, 1.5, 12]) {
+             d.getMonth = function(){return m};
+             try { util.printd('mm', d); } catch(e) { if (String(e).includes('invalid date')) errors++; }
+         }
+         delete d.getMonth;
+         errors + '|' + util.printd('mm', d)",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("5|12"));
+}
+
+/// The numeric PDF format includes the time zone of the supplied date (#8708).
+#[test]
+fn printd_pdf_format_preserves_timezone_offsets() {
+    let o = go(
+        "var d=new Date(2024,0,2,3,4,5); var out=[];
+        for (var offset of [-330,210,-9.35,296.033333,0]) {
+            d.getTimezoneOffset=function(){return offset};
+            out.push(util.printd(0,d));
+        }
+        d.getTimezoneOffset=function(){throw 1};
+        out.push(util.printd('D:yyyymmddHHMMss',d)); out.join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some("D:20240102030405+05'30'|D:20240102030405-03'30'|D:20240102030405+00'09'|D:20240102030405-04'56'|D:20240102030405Z|D:20240102030405")
+    );
+    // Selectors that truncate to 0 pick the PDF template, so they get the zone too.
+    let frac = go(
+        "var d=new Date(2024,0,2,3,4,5); d.getTimezoneOffset=function(){return -330};
+        [0.5,-0.9,NaN].map(function(s){return util.printd(s,d)}).join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(frac.error, None);
+    assert_eq!(frac.result.as_deref(), Some("D:20240102030405+05'30'|D:20240102030405+05'30'|D:20240102030405+05'30'"));
+    let bad = go("var d=new Date(); d.getTimezoneOffset=function(){return 1440}; util.printd(0,d)", &Event::doc("Open"));
+    assert!(bad.error.as_deref().is_some_and(|e| e.contains("invalid date")));
 }
 
 #[test]
@@ -954,6 +1065,58 @@ mod xfa_model {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_xfa(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    #[test]
+    fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
+        let mut root = form();
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        table.children[0].children.push(XfaNode { index: 1, ..field("amount", "form1[0].page1[0].table[0].row[0].amount[1]", "11", true) });
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let script = r#"Concat($form..amount[1], "|", Exists($form..amount[2]), "|", Sum($form..amount[*]), "|", Sum(table.row[*].amount))"#;
+        let out = crate::formcalc::run_formcalc(script, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("11|0|21|26"));
+    }
+
+    #[test]
+    fn som_descendant_indices_stay_with_the_first_matching_branch() {
+        let mut root = form();
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let run = |root: &XfaNode, js: &str, calc: &str, expected: &str| {
+            let doc = XfaDoc::default();
+            let a = run_xfa(js, &event, &doc, root, Limits::default());
+            assert_eq!(a.error, None, "{a:?}");
+            assert_eq!(a.result.as_deref(), Some(expected), "{js}");
+            let b = crate::formcalc::run_formcalc(calc, &event, &doc, root, Limits::default());
+            assert_eq!(b.error, None, "{b:?}");
+            assert_eq!(b.result.as_deref(), Some(expected), "{calc}");
+        };
+        run(
+            &root,
+            r#"[xfa.resolveNode('$form..amount').rawValue, Number(xfa.resolveNode('$form..amount[1]') === null), xfa.resolveNodes('$form..amount[*]').length].join('|')"#,
+            r#"Concat(xfa.resolveNode("$form..amount").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[1]")), "|", Count(xfa.resolveNodes("$form..amount[*]")))"#,
+            "10|1|1",
+        );
+
+        // The first row now holds two same-named fields, and the second row holds another.
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        table.children[0].children.push(XfaNode { index: 1, ..field("amount", "form1[0].page1[0].table[0].row[0].amount[1]", "11", true) });
+        run(
+            &root,
+            r#"var l = xfa.resolveNodes('$form..amount[*]'); [xfa.resolveNode('$form..amount[1]').rawValue, Number(xfa.resolveNode('$form..amount[2]') === null), l.length, l.item(0).rawValue + l.item(1).rawValue].join('|')"#,
+            r#"Concat(xfa.resolveNode("$form..amount[1]").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[2]")), "|", Count(xfa.resolveNodes("$form..amount[*]")), "|", Sum(xfa.resolveNodes("$form..amount[*]")))"#,
+            "11|1|2|21",
+        );
+        let result = run_xfa(
+            "xfa.resolveNode('$form..amount[1].border').className + '|' + (xfa.resolveNode('$form..amount[2].border') === null)",
+            &event,
+            &XfaDoc::default(),
+            &root,
+            Limits::default(),
+        );
+        assert_eq!(result.error, None, "{result:?}");
+        assert_eq!(result.result.as_deref(), Some("border|true"));
     }
 
     /// A calculate script finds its siblings by name and yields its last expression, and a
@@ -1484,6 +1647,24 @@ mod formcalc {
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
     }
 
+    #[test]
+    fn formcalc_date_uses_the_current_local_calendar_day() {
+        // Read the local calendar day through the JavaScript host on either side of the
+        // FormCalc call, so the test is also valid when it happens to cross midnight.
+        let local = || {
+            let out = super::go(
+                r#"var d = new Date(); [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')"#,
+                &crate::Event::doc("Console"),
+            );
+            assert_eq!(out.error, None);
+            out.result.unwrap()
+        };
+        let before = local();
+        let date = calc(r#"Num2Date(Date(), "YYYY-MM-DD")"#);
+        let after = local();
+        assert!(date == before || date == after, "local dates {before}, {after}, FormCalc gave {date}");
+    }
+
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
     #[test]
     fn the_sheet_is_the_page_on_screen() {
@@ -1618,6 +1799,13 @@ mod formcalc {
         assert_eq!(calc("null == null"), "1");
         assert_eq!(calc("1 == null"), "0");
         assert_eq!(calc("1 <> null"), "1");
+        // Equality binds looser than the relational operators (XFA 3.3 p. 1061).
+        assert_eq!(calc("1 < 2 == 3 < 4"), "1");
+        assert_eq!(calc("3 > 2 == 2 > 1"), "1");
+        assert_eq!(calc("3 gt 2 eq 2 gt 1"), "1");
+        assert_eq!(calc("2 > 1 <> 1 > 2"), "1");
+        assert_eq!(calc("2 gt 1 ne 1 ge 2"), "1");
+        assert_eq!(calc("0 == 1 < 2"), "0");
         assert!(go("1 / 0", "form1[0].page1[0].total[0]", "calculate").error.is_some());
         // Comments and newlines inside brackets.
         assert_eq!(calc("; a comment\n// another\nSum(1,\n 2,\n 3)"), "6");
@@ -1660,6 +1848,80 @@ mod formcalc {
         assert_eq!(calc(r#"Format("9.9", 0.25)"#), "0.3");
         assert_eq!(calc(r#"Format("9.9", -0.25)"#), "-0.3");
         assert_eq!(calc(r#"Format("9.99", 2.344)"#), "2.34");
+    }
+
+    /// A numeric built-in given null (`null`, an empty field) gives null, so a total on a blank
+    /// form stays empty; Sum, Avg, Max and Min leave nulls out and give null when nothing is
+    /// left, Count gives 0, and the operators still read null as 0 (XFA 3.3, the Returns of
+    /// Abs, Ceil, Floor, Mod, Round and Sum).
+    #[test]
+    fn numeric_builtins_give_null_for_null_arguments() {
+        // `total` is an empty numeric field, `table.row[*].amount` holds 10 and 5.
+        for script in [
+            "Abs(null)",
+            "Abs(total)",
+            "Ceil(total)",
+            "Floor(null)",
+            "Mod(null, 3)",
+            "Mod(7, total)",
+            "Mod(total, 0)",
+            "Round(total)",
+            "Round(total, 2)",
+            "Round(total * total, 2)",
+            "Sum(null)",
+            "Sum(total, null)",
+            "Avg(total)",
+            "Max(null, total)",
+            "Min(total)",
+        ] {
+            assert_eq!(calc(script), "", "{script}");
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc("Sum(total, 2, null, 3)"), "5");
+        assert_eq!(calc("Sum(table.row[*].amount, total)"), "15");
+        assert_eq!(calc("Max(total, -1)"), "-1");
+        assert_eq!(calc("Count(total, null)"), "0");
+        assert_eq!(calc("Round(2.345, null)"), "2");
+        assert_eq!(calc("5 + null + 3"), "8");
+        assert_eq!(calc("Abs(total) + 1"), "1");
+    }
+
+    #[test]
+    fn string_builtins_distinguish_null_from_empty_text() {
+        for script in [
+            "At(total, \"x\")",
+            "At(\"abc\", null)",
+            "Concat(total, null)",
+            "Left(null, 2)",
+            "Left(\"abc\", total)",
+            "Right(total, 2)",
+            "Right(\"abc\", null)",
+            "Len(total)",
+            "Lower(null)",
+            "Upper(total)",
+            "Ltrim(total)",
+            "Rtrim(null)",
+            "Space(total)",
+            "Str(total, 6, 2)",
+            "Substr(null, 2, 1)",
+            "Substr(\"abc\", total, 1)",
+            "Substr(\"abc\", 2, null)",
+            "Stuff(total, 2, 1, \"x\")",
+            "Stuff(\"abc\", null, 1, \"x\")",
+            "Stuff(\"abc\", 2, null, \"x\")",
+            "Replace(total, \"b\", \"x\")",
+            "Replace(\"abc\", null, \"x\")",
+        ] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"Concat(null, "", total) == null"#), "0");
+        assert_eq!(calc(r#"Concat("a", null, total, "b")"#), "ab");
+        assert_eq!(calc(r#"Len("")"#), "0");
+        assert_eq!(calc(r#"Left("", 1) == null"#), "0");
+        assert_eq!(calc(r#"At("abc", "")"#), "1");
+        assert_eq!(calc(r#"Stuff("abc", 2, 1, null)"#), "ac");
+        assert_eq!(calc(r#"Replace("abc", "b", null)"#), "ac");
+        assert_eq!(calc(r#"var n = 0 func Inc() do n = n + 1 1 endfunc Left(null, Inc()) n"#), "1");
     }
 
     #[test]
@@ -1711,9 +1973,9 @@ mod formcalc {
         assert_eq!(calc(r#"Substr("abcdef", 2, 3)"#), "bcd");
         assert_eq!(calc(r#"Stuff("abcdef", 2, 3, "XY")"#), "aXYef");
         assert_eq!(calc(r#"Replace("a-b-c", "-", "+")"#), "a+b+c");
-        assert_eq!(calc(r#"WordNum(42)"#), "Forty-Two");
-        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And 00 Cents");
-        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And 01 Cent");
+        assert_eq!(calc(r#"WordNum(42)"#), "Forty-two");
+        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And Zero Cents");
+        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And One Cent");
         assert_eq!(calc(r#"Encode("a b&c", "url")"#), "a%20b%26c");
         assert_eq!(calc(r#"Decode("a%20b", "url")"#), "a b");
     }
@@ -1736,6 +1998,45 @@ mod formcalc {
         assert_eq!(calc(r#"Num2Time(3661000)"#), "01:01:01");
     }
 
+    #[test]
+    fn date_and_time_builtins_keep_null_distinct_from_omitted_arguments() {
+        for script in [
+            "Date2Num(total)",
+            "IsoDate2Num(null)",
+            "Num2Date(total)",
+            "Time2Num(null)",
+            "IsoTime2Num(total)",
+            "Num2Time(null)",
+            "Num2GMTime(total)",
+            "Date2Num(\"2024-02-29\", null)",
+            "Date2Num(\"2024-02-29\", \"YYYY-MM-DD\", total)",
+            "Num2Date(1, null)",
+            "Num2Date(1, \"YYYY-MM-DD\", null)",
+            "Time2Num(\"01:00:00\", null)",
+            "Time2Num(\"01:00:00\", \"HH:MM:SS\", total)",
+            "Num2Time(1000, null)",
+            "Num2Time(1000, \"HH:MM:SS\", null)",
+            "Num2GMTime(1000, null)",
+            "Num2GMTime(1000, \"HH:MM:SS\", total)",
+            "LocalDateFmt(null)",
+            "LocalDateFmt(1, total)",
+            "TimeFmt(total)",
+            "TimeFmt(1, null)",
+            "LocalTimeFmt(null)",
+            "LocalTimeFmt(1, total)",
+        ] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"Date2Num("") == null"#), "0");
+        assert_eq!(calc(r#"IsoDate2Num("bad date")"#), "0");
+        assert_eq!(calc("DateFmt(null) == DateFmt()"), "1");
+        assert_eq!(calc("LocalDateFmt() == null"), "0");
+        assert_eq!(calc("TimeFmt() == null"), "0");
+        assert_eq!(calc("LocalTimeFmt() == null"), "0");
+        assert_eq!(calc("Num2Time(0)"), "00:00:00");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 \"YYYY-MM-DD\" endfunc Date2Num(null, Inc(), Inc()) n"), "2");
+    }
+
     fn assert_financial_and_unit_builtins() {
         assert_eq!(calc("Round(Pmt(10000, 0.01, 12), 2)"), "888.49");
         assert_eq!(calc("Round(FV(100, 0.01, 12), 2)"), "1268.25");
@@ -1747,9 +2048,133 @@ mod formcalc {
         assert_eq!(calc(r#"UnitValue("1in", "points")"#), "72");
     }
 
+    #[test]
+    fn financial_builtins_preserve_null_inputs_and_cash_flow_positions() {
+        // Every financial function has mandatory numeric arguments.
+        for (name, args) in [
+            ("FV", &["100", "0.01", "12"][..]),
+            ("PV", &["100", "0.01", "12"][..]),
+            ("Pmt", &["10000", "0.01", "12"][..]),
+            ("Rate", &["200", "100", "12"][..]),
+            ("Term", &["100", "0.01", "2000"][..]),
+            ("CTerm", &["0.01", "200", "100"][..]),
+            ("Apr", &["10000", "900", "12"][..]),
+            ("IPmt", &["10000", "0.12", "900", "1", "2"][..]),
+            ("PPmt", &["10000", "0.12", "900", "1", "2"][..]),
+            ("NPV", &["0.1", "100", "50"][..]),
+        ] {
+            for index in 0..args.len() {
+                let mut missing = args.to_vec();
+                missing[index] = if index % 2 == 0 { "null" } else { "total" };
+                let script = format!("{name}({}) == null", missing.join(", "));
+                assert_eq!(calc(&script), "1", "{script}");
+            }
+        }
+        assert_eq!(calc("NPV(0.1, table.row[0].amount, null, table.row[1].amount) == null"), "1");
+        assert_eq!(calc("table.row[1].amount = null\nNPV(0.1, table.row[*].amount) == null"), "1");
+        assert_eq!(calc(r#"NPV(0.1, xfa.resolveNodes("$form..missing[*]")) == null"#), "1");
+        // Zero is a real cash flow and takes up its own period.
+        assert_eq!(calc("Round(NPV(0.1, 100, 0, 100), 2)"), "166.04");
+        assert_eq!(calc("FV(100, 0, 12)"), "1200");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc Pmt(null, Inc(), Inc()) n"), "2");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc NPV(null, Inc(), Inc()) n"), "2");
+    }
+
+    /// `Encode` for html and xml escapes the markup characters and writes every character past
+    /// ASCII as a numeric character reference (XFA 3.3 p. 1124).
+    #[test]
+    fn encode_writes_non_ascii_as_numeric_references() {
+        for kind in ["html", "xml"] {
+            assert_eq!(calc(&format!(r#"Encode("ÁÂÃÄÅÆ", "{kind}")"#)), "&#xc1;&#xc2;&#xc3;&#xc4;&#xc5;&#xc6;", "{kind}");
+            assert_eq!(
+                calc(&format!(r#"Encode("Åse <Ødegård> & ""€😀""", "{kind}")"#)),
+                "&#xc5;se &lt;&#xd8;deg&#xe5;rd&gt; &amp; &quot;&#x20ac;&#x1f600;&quot;",
+                "{kind}"
+            );
+            assert_eq!(calc(&format!(r#"Decode(Encode("Åse & €😀", "{kind}"), "{kind}")"#)), "Åse & €😀", "{kind}");
+        }
+        assert_eq!(calc(r#"Encode("plain text", "xml")"#), "plain text");
+    }
+
+    /// The unit functions know millipoints (1/72000 inch), and an invalid unit is inches, as
+    /// the spec says (XFA 3.3 pp. 1148-1149).
+    #[test]
+    fn unit_functions_know_millipoints_and_read_invalid_units_as_inches() {
+        assert_eq!(calc(r#"UnitType("72000mp")"#), "mp");
+        assert_eq!(calc(r#"UnitType("5 millipoints")"#), "mp");
+        assert_eq!(calc(r#"UnitValue("72000mp", "in")"#), "1");
+        assert_eq!(calc(r#"UnitValue("1in", "mp")"#), "72000");
+        assert_eq!(calc(r#"UnitValue("1pt", "millipoints")"#), "1000");
+        assert_eq!(calc(r#"UnitValue("7200millipoint", "cm")"#), "0.254");
+        // The spec's own examples of invalid units.
+        assert_eq!(calc(r#"UnitType("kilometers")"#), "in");
+        assert_eq!(calc(r#"UnitType("2.zero cm")"#), "in");
+        assert_eq!(calc(r#"UnitValue("5.08cm", "kilograms")"#), "2");
+        assert_eq!(calc(r#"UnitValue("6", "pt")"#), "432");
+    }
+
+    #[test]
+    fn uuid_has_fresh_values_and_supports_both_formats() {
+        let mut seen = std::collections::BTreeSet::new();
+        for script in ["Uuid()", "Uuid(0)", "Uuid(1)"] {
+            for _ in 0..4 {
+                let id = calc(script);
+                if script == "Uuid(1)" {
+                    assert_eq!(id.split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+                } else {
+                    assert_eq!(id.len(), 32);
+                }
+                let compact = id.replace('-', "");
+                assert_eq!(compact.len(), 32);
+                assert!(compact.bytes().all(|b| b.is_ascii_hexdigit()));
+                assert_eq!(&compact[12..13], "4");
+                assert!(matches!(compact.as_bytes()[16], b'8' | b'9' | b'a' | b'b'));
+                assert!(seen.insert(compact), "Uuid repeated across separate scripts");
+            }
+        }
+    }
+
     fn assert_builtin_errors() {
         assert!(go(r#"Get("http://example.com")"#, "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("network"));
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
+    }
+
+    /// `WordNum` writes the examples of the FormCalc specification and reference: the word after a
+    /// hyphen in lower case, `Dollars` for format 1 and the cents in words for format 2.
+    #[test]
+    fn word_num_writes_dollars_and_cents_in_words() {
+        assert_eq!(calc(r#"WordNum(123.54)"#), "One Hundred Twenty-three");
+        assert_eq!(calc(r#"WordNum(1011.54, 1)"#), "One Thousand Eleven Dollars");
+        assert_eq!(calc(r#"WordNum(73.54, 2)"#), "Seventy-three Dollars And Fifty-four Cents");
+        assert_eq!(calc(r#"WordNum(1154.67, 2)"#), "One Thousand One Hundred Fifty-four Dollars And Sixty-seven Cents");
+        assert_eq!(calc(r#"WordNum(43, 2)"#), "Forty-three Dollars And Zero Cents");
+    }
+
+    /// `IPmt` and `PPmt` take the annual rate and accrue interest monthly; a payment below the
+    /// monthly interest answers 0 (the examples in the FormCalc specification and reference).
+    #[test]
+    fn ipmt_and_ppmt_read_an_annual_rate() {
+        let near = |script: &str, want: f64| {
+            let got = calc(script).parse::<f64>().unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-6, "{script} gave {got}, want {want}");
+        };
+        near("IPmt(30000, 0.085, 295.50, 7, 3)", 624.8839283142);
+        near("PPmt(30000, 0.085, 295.50, 7, 3)", 261.6160716858);
+        near("IPmt(160000, 0.0475, 980, 24, 12)", 7103.80833569485);
+        near("PPmt(160000, 0.0475, 980, 24, 12)", 4656.19166430515);
+        assert_eq!(calc("IPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        assert_eq!(calc("PPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        // A payment equal to the monthly interest pays interest only, though `pv * r` rounds up.
+        near("IPmt(35, 0.12, 0.35, 1, 12)", 4.2);
+        assert_eq!(calc("PPmt(35, 0.12, 0.35, 1, 12)"), "0");
+        // A cent short of the interest still answers 0.
+        assert_eq!(calc("IPmt(35, 0.12, 0.34, 1, 12)"), "0");
+        // The margin forgives rounding, not a real shortfall: 0.03125 short of 62,500,000,000.
+        assert_eq!(calc("IPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        // An interest of 1e308 is finite, and so is its margin: a payment of 1 still answers 0.
+        assert_eq!(calc("IPmt(1e308, 12, 1, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1e308, 12, 1, 1, 1)"), "0");
     }
 
     #[test]
@@ -1759,6 +2184,59 @@ mod formcalc {
         assert_eq!(calc(r#"Format("999.99", 4.5)"#), "004.50");
         assert_eq!(calc(r#"Format("zzz9", 42)"#), "42");
         assert_eq!(calc(r#"Format("99", 12345)"#), "12345");
+    }
+
+    #[test]
+    fn isodate2num_keeps_the_date_for_leap_seconds() {
+        let day = calc(r#"Date2Num("2016-12-31", "YYYY-MM-DD")"#);
+        assert_ne!(day, "0");
+        for text in ["2016-12-31T23:59:60Z", "20161231T235960Z", "2016-12-31T23:59:60.5Z", "2016-12-31T20:29:60-03:30"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), day, "{text}");
+        }
+        for text in ["2016-12-31T23:59:61Z", "2016-12-31T23:60:60Z"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+    }
+
+    #[test]
+    fn isodate2num_validates_the_entire_calendar_date() {
+        for text in
+            ["2024-02-29T", "20240229Tnoon", "2024-02-29T25:00", "20240229T12:30Zjunk", "2024-02-29extra", "2024-2-9", "202402291", "2023-02-29"]
+        {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+        let leap_day = calc(r#"Date2Num("2024-02-29", "YYYY-MM-DD")"#);
+        assert_ne!(leap_day, "0");
+        for text in ["20240229", "2024-02-29", "20240229T123045Z", "2024-02-29T23:59:59.5-04:00"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), leap_day, "{text}");
+        }
+    }
+
+    /// IsoDate2Num reads the shorter ISO 8601 forms the XFA spec lists (`YYYY[MM[DD]]` and
+    /// `YYYY[-MM[-DD]]`): a month or day left out is the first. The spec's example gives 1 for
+    /// `1900` and `1900-01`, the same as for `1900-01-01`.
+    #[test]
+    fn isodate2num_reads_a_year_alone_or_a_year_and_month() {
+        for text in ["1900", "1900-01", "190001", "1900-01-01", "19000101"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "1", "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("1996")"#), calc(r#"IsoDate2Num("1996-01-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("199603")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03T10:00:00")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        // Still not dates: a month past 12, too few digits, a mixed form.
+        for text in ["1900-13", "190", "1996-0301", "1996-3"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+        // A short date with a time reads as its date, whichever ISO time form follows the T.
+        for text in ["1996-03T20", "1996-03T2020", "1996-03T20:20:20", "1996-03T20:20:20.5Z", "199603T202020+0100", "1996-03T20:20-05:00"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), calc(r#"IsoDate2Num("1996-03-01")"#), "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("19960315T20:20:20")"#), calc(r#"IsoDate2Num("1996-03-15")"#));
+        // A short date followed by a T and no valid time is not a date.
+        for text in ["1996-03T", "1996-03Tnoon", "1996-03Txyz", "1900T", "1996-03T25:00", "1996-03T20:20:20Zjunk"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
     }
 
     #[test]
@@ -1872,7 +2350,7 @@ s"#
         assert_eq!(o.result.as_deref(), Some("5"));
         assert_eq!(calc("table.row[1].amount"), "5");
         assert_eq!(calc("table.row.amount"), "10");
-        assert_eq!(calc("$form..amount[1]"), "5");
+        assert_eq!(calc("Exists($form..amount[1])"), "0");
         assert_eq!(calc("table._row.count"), "2");
         assert_eq!(calc("Exists(qty) & not Exists(nothing)"), "1");
         assert_eq!(calc("HasValue(total)"), "0");
@@ -1974,8 +2452,9 @@ $host.gotoURL("https://example.org")"#,
         assert!(e.is_some_and(|e| e.contains("too long")));
         let e = run("var s = Space(1000000)\nfor i = 1 upto 3000 do s == \"x\" endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
-        // Each period IPmt and PPmt walk costs a step.
-        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.01, 1, 1, 10000) endfor").error;
+        // Each period IPmt and PPmt walk costs a step (at a tiny rate, a payment one above the
+        // monthly interest of 1000 repays about 1 a month, so the walk takes all 10,000 periods).
+        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.000012, 1001, 1, 10000) endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
         // Exists answers no for a name that isn't there, but a limit inside it still stops the script.
         assert_eq!(run("Exists(nothing.here)").result.as_deref(), Some("0"));
@@ -2177,6 +2656,34 @@ $host.gotoURL("https://example.org")"#,
         assert_eq!(fc("$host.messageBox(\"Hi\", \"\", 9, 1.5)").effects, vec![XfaEffect::MessageBox(Message::plain("Hi"))]);
         let o = fc("$host.messageBox(\"Hi\", Space(100000))");
         assert!(matches!(o.effects.as_slice(), [XfaEffect::MessageBox(m)] if m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097)));
+    }
+
+    /// `Eval` of a field's value: no string limit held it, since no script built it. Parsed,
+    /// 16 MiB of `1 ` took more than 1.5 GB before the script ran a step of it.
+    #[test]
+    fn eval_of_a_long_field_value_is_refused_before_it_is_parsed() {
+        let mut f = form();
+        let details = f.children[0].children.iter_mut().find(|c| c.name == "details").unwrap();
+        details.children[0].value = "1 ".repeat(8 << 20);
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let o = run_formcalc("Eval(details.note)", &ev, &XfaDoc::default(), &f, Limits { loop_iterations: 10_000, recursion: 32 });
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+    }
+
+    /// `Eval` reads no more source in a run than one script may hold (`MAX_SCRIPT_BYTES`): the
+    /// syntax tree of each is held while it runs, and kept for good when it declares a function.
+    #[test]
+    fn eval_reads_at_most_a_scripts_worth_of_source_in_a_run() {
+        assert_eq!(run_hostile_formcalc("Eval(Space(262144))").error, None);
+        assert!(run_hostile_formcalc("Eval(Space(262145))").error.is_some_and(|e| e.contains("Eval")));
+        // Each source half the limit, so the second takes the run past it.
+        let declare = "var g = \"1 1 1 1 \"\nfor i = 1 upto 14 do g = Concat(g, g) endfor\n\
+                       for i = 1 upto 3 do Eval(Concat(\"func f\", i, \"() do \", g, \" endfunc\")) endfor";
+        let o = run_hostile_formcalc(declare);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+        // Short sources, many times over, are read.
+        let o = run_hostile_formcalc("var n = 0\nfor i = 1 upto 5000 do n = n + Eval(\"1\") endfor\nn");
+        assert_eq!(o.result.as_deref(), Some("5000"), "{:?}", o.error);
     }
 
     /// FormCalc's `$host.messageBox` returns the button picked, from the event's answers in
@@ -2467,9 +2974,83 @@ fn shared_field_snapshots_isolate_writes_errors_and_script_globals() {
     assert!(read.changed.is_empty());
 }
 
+mod field_document {
+    use crate::session::{Job, ScriptSession};
+    use crate::{DocInfo, Event, FieldState, FieldType};
+    use std::sync::Arc;
+
+    // Original synthetic form. Field.doc is the read-only owning document, not a
+    // snapshot. Source: JavaScript for Acrobat API Reference, Field.doc.
+    #[test]
+    fn a_retained_field_reaches_its_live_document_and_other_fields() {
+        let job = |script: &str, pages: usize| Job {
+            script: script.into(),
+            event: Event::field("Mouse Up", "qty", ""),
+            doc: DocInfo { num_pages: pages, ..Default::default() },
+            fields: Arc::new(vec![FieldState::new("qty", FieldType::Text, vec!["4".into()]), FieldState::new("total", FieldType::Text, vec![])]),
+            doc_scripts: vec!["var held = getField('qty');".into()],
+            calculations: vec![],
+            timer: None,
+        };
+        let mut session = ScriptSession::default();
+        let first = session.run(job("held.doc.numPages;", 1), &[]);
+        assert_eq!(first.error, None);
+        assert_eq!(first.result.as_deref(), Some("1"));
+        let second = session.run(
+            job(
+                "held.doc = {}; var owner = event.target.doc; \
+                 owner.getField('total').value = held.value * owner.numPages; \
+                 JSON.stringify(held); held.doc === this && owner === held.doc;",
+                3,
+            ),
+            &[],
+        );
+        assert_eq!(second.error, None);
+        assert_eq!(second.result.as_deref(), Some("true"));
+        assert_eq!(second.changed.iter().find(|field| field.name == "total").map(|field| &field.value), Some(&vec!["12".into()]));
+    }
+}
+
 mod data_objects {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
+
+    #[test]
+    fn export_data_object_reports_ignored_options() {
+        let script = "event.target.exportDataObject({cName:'a', get cDIPath(){throw 1}, nLaunch:2}); event.target.exportDataObject('b', null, false); event.target.exportDataObject('c')";
+        let o = go(&script.replace("event.target", "this"), &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 3);
+        assert_eq!(o.console.len(), 2);
+        assert!(o.console.iter().all(|line| line.contains("exportDataObject")));
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(script, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.console, o.console);
+        assert!(x.effects.contains(&XfaEffect::OpenAttachment { name: "a".into(), open: true }));
+    }
+
+    /// Looking for the ignored options runs no Proxy trap, so a throwing `has` trap neither fails
+    /// the export nor is reported, and the notice leaves the attachment its share of the byte budget.
+    #[test]
+    fn ignored_option_notice_neither_runs_traps_nor_displaces_requests() {
+        let trap = "{has(){throw 1}, getOwnPropertyDescriptor(){throw 1}}";
+        let script = format!("this.exportDataObject(new Proxy({{cName:'a', nLaunch:2}}, {trap}))");
+        let o = go(&script, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 1);
+        assert!(o.console.is_empty());
+        let fill = "var n = 'x'.repeat(4096); for (var i = 0; i < 8191; i++) this.exportDataObject(n); this.exportDataObject(n, null, false);";
+        let o = go(fill, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 8192);
+        assert_eq!(o.console.len(), 1);
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(&fill.replace("this.", "event.target."), &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.effects.iter().filter(|e| matches!(e, XfaEffect::OpenAttachment { .. })).count(), 8192);
+        assert_eq!(x.console.len(), 1);
+    }
 
     /// `exportDataObject`, as a document method or a bare global, asks to open the named attached
     /// file when `nLaunch` is 1 or 2 and to save it otherwise; without `cName` it is an error.
@@ -2519,6 +3100,64 @@ mod data_objects {
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("go"), "xfa.event.target is still the button");
         assert!(o.effects.contains(&XfaEffect::OpenAttachment { name: "Guide.pdf".into(), open: true }), "{:?}", o.effects);
+    }
+
+    /// In an XFA script the bare `event` is named as the matching field event, with type
+    /// `Field`, for each activity that has one (click, change and exit as measured in another
+    /// viewer, the rest from the public API reference); other activities keep their XFA name and
+    /// have no type. `xfa.event` keeps the activity's name, and `event.target.numPages` is the
+    /// count `xfa.layout.pageCount()` gives.
+    #[test]
+    fn in_xfa_scripts_event_names_the_field_event_and_its_target_counts_the_pages() {
+        let doc = XfaDoc { page_count: 3, ..Default::default() };
+        let cases = [
+            ("click", "Mouse Up|Field"),
+            ("change", "Keystroke|Field"),
+            ("exit", "Blur|Field"),
+            ("enter", "Focus|Field"),
+            ("mouseDown", "Mouse Down|Field"),
+            ("mouseUp", "Mouse Up|Field"),
+            ("mouseEnter", "Mouse Enter|Field"),
+            ("mouseExit", "Mouse Exit|Field"),
+            ("calculate", "Calculate|Field"),
+            ("validate", "Validate|Field"),
+            ("initialize", "initialize|undefined"),
+            ("docReady", "docReady|undefined"),
+            ("preSign", "preSign|undefined"),
+        ];
+        for (activity, named) in cases {
+            let event = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+            let o = run_xfa(
+                "event.name + '|' + String(event.type) + '|' + event.target.numPages + '|' + xfa.layout.pageCount() + '|' + xfa.event.name",
+                &event,
+                &doc,
+                &super::xfa_model::form(),
+                Limits::default(),
+            );
+            assert_eq!(o.error, None, "{activity}: {o:?}");
+            assert_eq!(o.result.as_deref(), Some(format!("{named}|3|3|{activity}").as_str()), "{activity}");
+        }
+    }
+
+    #[test]
+    fn both_ready_events_expose_the_same_script_visible_name() {
+        let doc = XfaDoc { page_count: 3, ..Default::default() };
+        let root = super::xfa_model::form();
+        for (activity, name) in [("ready", "ready"), ("layoutReady", "ready"), ("docReady", "docReady")] {
+            let event = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+            let js = run_xfa(
+                "xfa.event.name + '|' + event.name + '|' + xfa.event.target.name + '|' + event.target.numPages",
+                &event,
+                &doc,
+                &root,
+                Limits::default(),
+            );
+            assert_eq!(js.error, None, "{activity}: {js:?}");
+            assert_eq!(js.result.as_deref(), Some(format!("{name}|{name}|go|3").as_str()));
+            let formcalc = crate::formcalc::run_formcalc(r#"Concat($event.name, "|", xfa.event.name)"#, &event, &doc, &root, Limits::default());
+            assert_eq!(formcalc.error, None, "{activity}: {formcalc:?}");
+            assert_eq!(formcalc.result.as_deref(), Some(format!("{name}|{name}").as_str()));
+        }
     }
 }
 
@@ -2877,6 +3516,41 @@ fn templates_are_listed_and_found_by_name() {
     assert_eq!(o.console, ["2 Cover More true false null"]);
 }
 
+/// Reusing template contents is unsupported, so report it without losing the page (#8694).
+#[test]
+fn template_spawn_reports_ignored_contents_reuse() {
+    let o = run_templated(
+        "var t = getTemplate('More');
+        t.spawn(1, false, false); t.spawn(1, false, false, null); t.spawn(1, false, false, {});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, get oXObject(){throw 1}});
+        spawnPageFromTemplate('More',1,false,false,{});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,get oXObject(){throw 1}})",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 4);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests, vec![Request::SpawnTemplate { name: "More".into(), page: 1, rename: false, overlay: false }; 6]);
+}
+
+/// A named null or undefined `oXObject` (what an earlier spawn returned) is no contents to ignore,
+/// as when passed by position; a throwing Proxy trap never runs and never fails the spawn.
+#[test]
+fn template_spawn_named_empty_contents_is_not_reported() {
+    let o = run_templated(
+        "var t = getTemplate('More'); var xo = t.spawn(1, false, false);
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:xo});
+        t.spawn({nPage:1, bRename:false, bOverlay:false, oXObject:undefined});
+        spawnPageFromTemplate({cTemplate:'More',nPage:1,bRename:false,bOverlay:false,oXObject:null});
+        var base = {oXObject:{}};
+        t.spawn(Object.assign(Object.create(base), {nPage:1, bRename:false, bOverlay:false}));
+        t.spawn(new Proxy({nPage:1, bRename:false, bOverlay:false}, {has(){throw 1}}));",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 2);
+    assert!(o.console.iter().all(|m| m.contains("oXObject")));
+    assert_eq!(o.requests.len(), 6);
+}
+
 #[test]
 fn spawn_asks_for_a_page_from_the_template() {
     let o = run_templated("getTemplate('More').spawn(2, false, false);");
@@ -3017,7 +3691,7 @@ fn a_link_events_target_is_the_document() {
     let o = go("JSON.stringify(event); JSON.stringify(this); (event.target === this) + ':' + event.type + ':' + event.name", &link);
     assert_eq!(o.error, None);
     assert_eq!(o.result.as_deref(), Some("true:Link:Mouse Up"));
-    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "other document events keep none");
+    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "console input keeps none");
 }
 
 /// `app.openDoc` only queues a request (the viewer asks before opening a file) and answers null;
@@ -3078,6 +3752,47 @@ fn an_empty_popup_menu_answers_null_without_asking() {
     assert_eq!(o.result.as_deref(), Some("null:b"));
     let o = s.run(job("for (var i = 0; i < 33; i++) app.popUpMenuEx();"), &[]);
     assert!(o.error.as_deref().is_some_and(|e| e.contains("too many interactive prompts")), "{:?}", o.error);
+}
+
+/// A page request still returns every layer and reports the limitation (#8713).
+#[test]
+fn layer_page_filter_reports_document_wide_results() {
+    let d = DocInfo {
+        layers: vec![crate::Layer { name: "Plan".into(), ..Default::default() }, crate::Layer { name: "Notes".into(), ..Default::default() }],
+        ..doc()
+    };
+    let notice = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
+    // Each call runs on its own, so a notice is traced to the argument that made it.
+    for (argument, filtered) in [("", false), ("null", false), ("undefined", false), ("-1", false), ("0", true)] {
+        let script = format!("getOCGs({argument}).map(layer => layer.name).join('|')");
+        let o = run(&script, &Event::doc("Console"), &d, &[], &[], Default::default());
+        assert_eq!(o.error, None, "{script}");
+        assert_eq!(o.result.as_deref(), Some("Plan|Notes"), "{script}");
+        if filtered {
+            assert_eq!(o.console, [notice], "{script}");
+        } else {
+            assert!(o.console.is_empty(), "{script}: {:?}", o.console);
+        }
+        assert!(o.layers.is_empty(), "{script}");
+    }
+    // Reading page by page reports the limitation once (#10855).
+    let script = "getOCGs(0); getOCGs(1); getOCGs(0)[0].name";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1, "{:?}", o.console);
+    // With the console full, the notice is left out once, not once per call.
+    let script = "for (var i = 0; i < 1000; i++) console.println('x'); getOCGs(0); getOCGs(1); getOCGs(2); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1001, "{:?}", o.console.last());
+    assert!(o.console.last().is_some_and(|line| line.contains("1 more were left out")), "{:?}", o.console.last());
+    // A cleared console does not bring the notice back: it takes no room from later output.
+    let script = "getOCGs(0); console.clear(); for (var i = 0; i < 999; i++) console.println('x'); getOCGs(1); console.println('last'); 1";
+    let o = run(script, &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.console.len(), 1000, "{:?}", o.console.last());
+    assert_eq!(o.console.last().map(String::as_str), Some("last"));
+    assert!(o.console.iter().all(|line| !line.contains("getOCGs")), "the notice was added again");
 }
 
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and

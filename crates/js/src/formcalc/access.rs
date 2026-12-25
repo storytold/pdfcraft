@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instance_place,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendant_instances, instance_place,
     instances, managed_named, props, resolve_som, scope_of, scoped,
 };
 
@@ -276,7 +276,7 @@ impl Interp<'_> {
             }),
             Val::Layout => Ok(Val::Sink),
             Val::Event => Ok(match name.to_ascii_lowercase().as_str() {
-                "name" => Val::Str(self.event.activity.clone()),
+                "name" => Val::Str(self.event.script_name().to_owned()),
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
                 "prevtext" => Val::Str(self.event.prev_text.clone()),
                 "change" => Val::Str(String::new()),
@@ -503,7 +503,7 @@ impl Interp<'_> {
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
                 }
             }
             other => {

@@ -159,7 +159,7 @@ pub(crate) fn as_saved(tpl: &mut Template, doc: &Document) {
         tpl.numbered_by_container = true;
         // Who owns which path follows the numbering: worked out again when next asked.
         tpl.owners = Default::default();
-        tpl.embedded_paths = crate::parse::embedded_paths(tpl);
+        (tpl.embedded_paths, tpl.drawn_paths) = crate::parse::text_paths(tpl);
     }
 }
 

@@ -13,9 +13,16 @@ workspace = true
 [dependencies]
 boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
 # FormCalc Date/Num2Date calendar conversion goes through chrono (no hand-rolled calendar code);
-# std-only, so it stays wasm-safe.
 chrono = { workspace = true }
 pdfcraft-xfa-rules = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native Date() needs the local time zone; the browser supplies its own offset below.
+chrono = { workspace = true, features = ["clock"] }
+getrandom = "0.4"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# FormCalc Uuid uses Web Crypto when hosted in the browser.
+getrandom = { version = "0.4", features = ["wasm_js"] }
 boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b", "js"] }
+js-sys = "0.3"

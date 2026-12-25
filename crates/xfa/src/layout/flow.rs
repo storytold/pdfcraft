@@ -1,8 +1,8 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, instances_in_data,
-    subform_instances,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError,
+    instances_in_data, subform_instances,
 };
 
 impl Layouter<'_> {
@@ -32,10 +32,11 @@ impl Layouter<'_> {
         let (rect, y, _) = self.cursor();
         let first = self.pages.last().map_or(0, |p| p.items.len());
         // What drawing it changes besides the page, to undo if it then isn't split: only a field that
-        // doesn't fit here can turn out so. The item count goes back with the items taken off the
-        // page; the measurement budget doesn't, as that work was done. (A text field draws no
+        // doesn't fit here can turn out so. The item count and the widget text budget go back with
+        // the items taken off the page; the measurement budget doesn't, as that work was done. (A text field draws no
         // picture, so the picture budget is untouched.)
-        let undo = (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items));
+        let undo =
+            (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items, self.text_bytes));
         self.leaves.clear();
         self.field_border = None;
         self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib)?;
@@ -58,7 +59,7 @@ impl Layouter<'_> {
             return Ok(());
         }
         let Some(som) = (if splits { self.splittable_widget_since(first, rect.bottom() - self.frames_bottom()) } else { None }) else {
-            if let Some((fields, names, taken, items)) = undo {
+            if let Some((fields, names, taken, items, text_bytes)) = undo {
                 // Not split after all (a value, or no room for a line of it here): undone, and
                 // placed as before, moving to the next content area whole.
                 if let Some(p) = self.pages.last_mut() {
@@ -68,6 +69,7 @@ impl Layouter<'_> {
                 self.names = names;
                 self.taken = taken;
                 self.items = items;
+                self.text_bytes = text_bytes;
                 self.leaves.clear();
                 return self.place_block(node, x, (w, h), ctx, depth, sib, false);
             }
@@ -83,7 +85,9 @@ impl Layouter<'_> {
                     && let Some(drawn) = p.items.get(start..end)
                     && !drawn.is_empty()
                 {
-                    p.items.drain(start..end);
+                    // Drawn again round each piece, and counted then: not twice.
+                    let removed = p.items.drain(start..end).count();
+                    self.items = self.items.saturating_sub(removed);
                 }
                 f.common.border.as_ref()
             }
@@ -199,6 +203,7 @@ impl Layouter<'_> {
             };
             let mut here = Vec::new();
             let mut below = Vec::new();
+            let before = rest.len();
             // The rest of the split widget's box: a piece down to this break, closed on every
             // side, and what is left of it goes on.
             if let Some((r, border)) = widget_rest.take() {
@@ -238,6 +243,13 @@ impl Layouter<'_> {
                     }
                     (None, None) => {}
                 }
+            }
+            // Dividing an item adds one, and a widget's box adds its pieces: what a pass adds counts
+            // toward the item limit, as the items laid out directly do, so a block split across
+            // many content areas cannot grow past it unseen.
+            self.items = self.items.saturating_add((here.len() + below.len()).saturating_sub(before));
+            if self.items > MAX_ITEMS {
+                return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
             }
             // The piece of the field being split on this page, where its border goes.
             if let Some(f) = field {
