@@ -543,6 +543,7 @@ pub(super) struct Shown {
     pub(super) containers: Vec<usize>,
     pub(super) logical_order: bool,
     pub(super) actual_text: bool,
+    pub(super) path_clipped: bool,
     /// Set when a `/PCSoft` or `/PCHard` marker was seen since the previous text line.
     pub(super) soft_break: bool,
     pub(super) hard_break: bool,
@@ -808,6 +809,7 @@ impl MarkedContent {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
+                        first.path_clipped |= item.path_clipped;
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
                         first.extra_ops.push(item.op);
                         first.extra_ops.extend(item.extra_ops);
@@ -1083,6 +1085,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         containers: Vec::new(),
         logical_order: false,
         actual_text: false,
+        path_clipped: ts.shape.bounds.is_some(),
         soft_break: state.soft_break,
         hard_break: state.hard_break,
         soft_gap: state.soft_gap,

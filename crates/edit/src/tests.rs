@@ -19419,3 +19419,85 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+/// A clipped paragraph reports its warning before and after growth, movement, and reopening.
+#[test]
+fn path_clipped_paragraphs_report_the_clip_before_growth_or_movement() {
+    let mut doc = text_page(
+        "0 0.23 0.45 rg 50 634 496 79 re f q 50 674 496 39 re W n 1 1 1 rg BT /F1 11 Tf 14 TL 65 695 Td (Banner heading) Tj T* (A short line of text set inside the banner) Tj ET Q 0 g BT /F1 11 Tf 1 0 0 1 50 600 Tm (Body text below the banner.) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let heading_index = blocks.iter().position(|block| block.text.contains("Banner heading")).expect("the banner is visible");
+    let heading = &blocks[heading_index];
+    assert!(heading.text.contains("A short line") && heading.path_clipped, "the wrapped banner is clipped");
+    let body = blocks.iter().find(|block| block.text.contains("Body text")).expect("the body is visible");
+    assert!(!body.path_clipped, "the body lies outside the graphics state");
+    let session = text::TextSession::open(&doc, 0, heading_index).unwrap();
+    assert!(session.source().path_clipped, "the warning is available before applying");
+    let draft = "Banner heading\nA short line of text set inside the banner, now with a few more words added at its end";
+    session.commit(&mut doc, Some(draft), &Default::default()).unwrap();
+    let grown = text::text_blocks(&reopen(&doc), 0).unwrap();
+    assert!(grown.iter().any(|block| block.text.contains("Banner heading") && block.path_clipped));
+    let text = grown.iter().flat_map(|block| block.text.split_whitespace()).collect::<Vec<_>>();
+    assert!(text.starts_with(&draft.split_whitespace().collect::<Vec<_>>()), "{text:?}");
+    let heading_index = text::text_blocks(&doc, 0).unwrap().iter().position(|block| block.text.contains("Banner heading")).unwrap();
+    let moved = text::TextSession::open(&doc, 0, heading_index).unwrap();
+    assert!(moved.source().path_clipped);
+    // Keep the text inside the clip: a fully clipped-out paragraph is no longer returned by the reader.
+    let x = moved.source().rect[0];
+    moved.commit(&mut doc, None, &text::BlockStyle { offset: Some([8.0, 0.0]), ..Default::default() }).unwrap();
+    let saved = reopen(&doc);
+    let blocks = text::text_blocks(&saved, 0).unwrap();
+    let heading = blocks.iter().find(|block| block.text.contains("Banner heading")).expect("the moved heading stays visible");
+    assert!(heading.rect[0] > x && heading.path_clipped, "the warning follows the moved heading after reopening");
+    let ops = pdfcraft_content::parse(&page_content_bytes(&saved, 0)).ops;
+    assert!(ops.windows(2).any(|ops| ops[0].is("W") && ops[1].is("n")), "the path clip is also present in the saved content");
+}
+
+/// Path endings activate pending clips and graphics-state restoration removes them.
+#[test]
+fn path_clip_tracking_follows_path_endings_and_graphics_state() {
+    let show = "BT /F1 10 Tf 72 700 Td (Text) Tj ET";
+    for end in ["n", "S", "s", "f", "F", "f*", "B", "B*", "b", "b*"] {
+        for clip in ["W", "W*"] {
+            let doc = text_page(&format!("q 0 0 300 800 re {clip} {show} q {end} {show} Q {show} Q {show}"));
+            let lines = text::text_lines(&doc, 0).unwrap();
+            assert_eq!(lines.iter().map(|l| l.path_clipped).collect::<Vec<_>>(), [false, true, false, false], "{clip} {end}");
+        }
+    }
+    // The pending path/clip is not saved by q/Q: W before q still takes effect inside it.
+    let doc = text_page(&format!("0 0 300 800 re W q n {show} Q {show}"));
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines[0].path_clipped);
+    assert!(!lines[1].path_clipped);
+    // Adjacent runs separated by a clip boundary stay in separate paint regions; do not
+    // warn on the first run just because the next run on its row is clipped.
+    let doc = text_page("BT /F1 10 Tf 72 700 Td (First) Tj ET 0 0 300 800 re W n BT /F1 10 Tf 96 700 Td (second) Tj ET");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks.iter().any(|b| b.text == "First" && !b.path_clipped));
+    assert!(blocks.iter().any(|b| b.text == "second" && b.path_clipped));
+}
+
+/// Clip warnings survive content stream boundaries and merged ActualText runs.
+#[test]
+fn path_clip_warning_survives_stream_boundaries_and_actual_text() {
+    let mut doc = text_page("");
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let pieces: [&[u8]; 3] = [b"q 0 0 300 800 re W", b"n BT /F1 10 Tf 72 700 Td (Clipped) Tj ET", b"Q BT /F1 10 Tf 72 600 Td (Unclipped) Tj ET"];
+    let refs = pieces.into_iter().map(|b| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b))))).collect();
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(refs))).unwrap();
+    let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].text, "Clipped");
+    assert_eq!(blocks[1].text, "Unclipped");
+    assert!(blocks[0].path_clipped);
+    assert!(!blocks[1].path_clipped);
+    // ActualText may join several drawings. A clip in a later drawing must not be lost.
+    let doc = text_page(
+        "/Span << /ActualText (First second) >> BDC BT /F1 10 Tf 72 700 Td (First ) Tj ET 0 0 300 800 re W n BT /F1 10 Tf 96 700 Td (second) Tj ET EMC",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].text, "First second");
+    assert!(blocks[0].path_clipped, "the joined ActualText preserves the later run's warning");
+}
