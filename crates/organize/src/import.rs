@@ -260,6 +260,7 @@ fn import_pages_copied(
     let mut existing = walk(dst)?;
     let root = pages_root(dst)?;
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
+    copier.rebuilding_catalog = preserve_catalog_names;
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages
         .iter()
@@ -294,6 +295,7 @@ fn import_pages_copied(
         let new = if repeat { dst.add(Object::Null) } else { new };
         let mut own = repeat.then(|| {
             let mut c = Copier::new(src, HashMap::new(), copier.pages.clone());
+            c.rebuilding_catalog = preserve_catalog_names;
             c.kept = copier.kept.clone();
             c
         });
@@ -405,7 +407,7 @@ fn import_pages_copied(
         done.insert(page, new);
         new_pages.push(new);
     }
-    copier.fix_annotations(dst, &annot_pages, preserve_catalog_names)?;
+    copier.fix_annotations(dst, &annot_pages)?;
     let renamed_fields = match fields {
         Some(FieldConflicts::Rename) => resolve_field_conflicts(dst, &copier.fields)?,
         Some(FieldConflicts::Merge) | None => Vec::new(),

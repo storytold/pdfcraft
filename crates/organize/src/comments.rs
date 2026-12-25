@@ -121,7 +121,7 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
             dst.update_dict(*page, |p| p.set(b"Annots".to_vec(), Object::Array(annots.into_list())))?;
         }
     }
-    copier.fix_annotations(dst, &annot_pages, false)?;
+    copier.fix_annotations(dst, &annot_pages)?;
     register_layers(dst, src, &copier.ocgs)?;
     Ok(planned.len())
 }

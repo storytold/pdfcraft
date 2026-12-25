@@ -1980,6 +1980,36 @@ fn copied_named_link_resolves_indirect_action_subtype() {
 }
 
 #[test]
+fn copied_goto_keeps_its_follow_up_uri() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /AA << /U 6 0 R >> /A << /S 4 0 R /D [3 0 R /Fit] /Next 5 0 R >> >>] >>".into(),
+            "/GoTo".into(),
+            "<< /S /URI /URI (https://example.com) /Next [6 0 R << /S /GoTo /D [3 0 R /Fit] >>] >>".into(),
+            "<< /S /GoToE /T << /R /C /P (appendix) /A 0 >> /D [0 /Fit] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let out = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    let links = annots(&out, 0);
+    let action = out.resolve(links[0].get(b"A").unwrap());
+    let action = action.as_dict().unwrap();
+    assert_eq!(action.get(b"D").unwrap().as_array().unwrap()[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+    let next = out.resolve(action.get(b"Next").expect("the follow-up action survives"));
+    let next = next.as_dict().unwrap();
+    assert_eq!(next.name(b"S"), Some(b"URI".as_slice()));
+    assert_eq!(next.get(b"URI").unwrap().as_string().unwrap().bytes, b"https://example.com");
+    let chain = next.get(b"Next").unwrap().as_array().unwrap();
+    assert!(out.resolve(&chain[0]).as_dict().is_none());
+    let target = chain[1].as_dict().unwrap().get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(target[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+    let aa = links[0].get(b"AA").unwrap().as_dict().unwrap();
+    assert!(out.resolve(aa.get(b"U").unwrap()).as_dict().is_none());
+}
+
+#[test]
 fn copied_local_views_resolve_indirect_mode_and_coordinates() {
     let mut source = doc_c();
     let ps = pages(&source).unwrap();
