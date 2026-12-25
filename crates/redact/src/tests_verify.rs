@@ -735,6 +735,46 @@ fn images_and_paths_under_a_region_are_checked_independently() {
     assert!(e.detail.contains("image") && e.detail.contains("path"), "{}", e.detail);
 }
 
+/// An image drawn turned a quarter turn, or three, has rows that run up or down the page: each row
+/// is a vertical line, which the check of what reaches the region must still let through. A 20 x
+/// 20 image covering the region, and 2 x 2 images whose only row under the region lies on its
+/// right edge or on its left edge, each fail the proof unredacted, and pass it once the redaction
+/// has cleared them.
+#[test]
+fn an_image_drawn_turned_a_quarter_turn_is_checked_under_a_region() {
+    for (cm, side) in [("0 100 -100 0 200 100", 20), ("0 -100 100 0 100 200", 20), ("0 100 -100 0 225 100", 2), ("0 100 -100 0 125 100", 2)] {
+        let page = || {
+            let dict = format!("/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8");
+            let image = stream(&dict, &vec![0xFFu8; side * side]);
+            let spec = Spec { resources: "/XObject << /Im1 7 0 R >>", extra: vec![image], ..Spec::default() };
+            marked_region(format!("q {cm} cm /Im1 Do Q").as_bytes(), spec)
+        };
+        let proof = prove_unapplied(&mut page());
+        let e = &proof.entries[0];
+        assert_eq!(e.status, Status::Failed, "cm {cm}: {}", proof.to_text());
+        assert!(e.detail.contains("image"), "cm {cm}: {}", e.detail);
+
+        let mut doc = page();
+        let (r, proof) = run(&mut doc);
+        assert_eq!(r.unwrap().images_cleared, 1, "cm {cm}: the image is cleared, not removed");
+        assert!(proof.passed(), "cm {cm}: {}", proof.to_text());
+    }
+}
+
+/// An annotation's appearance turned a quarter turn by its `/Matrix` draws an image the same way:
+/// its rows run up the page under the region, and unredacted it fails the proof.
+#[test]
+fn an_image_in_an_appearance_turned_by_its_matrix_is_checked_under_a_region() {
+    let annot = b"<< /Type /Annot /Subtype /Square /Rect [100 100 200 200] /AP << /N 8 0 R >> >>".to_vec();
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Matrix [0 1 -1 0 0 0] /Resources << /XObject << /Im1 9 0 R >> >>", b"/Im1 Do");
+    let image = stream("/Type /XObject /Subtype /Image /Width 20 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8", &[0xFFu8; 400]);
+    let spec = Spec { page: "/Annots [7 0 R]", extra: vec![annot, form, image], ..Spec::default() };
+    let proof = prove_unapplied(&mut marked_region(b"", spec));
+    let e = &proof.entries[0];
+    assert_eq!(e.status, Status::Failed, "{}", proof.to_text());
+    assert!(e.detail.contains("image"), "{}", e.detail);
+}
+
 #[test]
 fn a_shading_under_a_region_must_be_clipped() {
     let sh =
@@ -1008,6 +1048,52 @@ fn an_image_a_type3_glyph_draws_after_a_surplus_operand_is_found() {
     mark(&mut doc, &[REGION]);
     let (_, proof) = run(&mut doc);
     assert_eq!(proof.entries[0].status, Status::Unverifiable, "{}", proof.to_text());
+}
+
+/// The proof's text reader lays out text in a vertical CMap as a column, as the renderer does and
+/// as the redaction walk asks: the predefined `V`, Identity-V, and an embedded CMap whose program
+/// says `/WMode 1` and whose dictionary does too, directly or by reference. Their glyphs, shown down from (100, 200), reach a region
+/// below the start, which the same glyphs laid out as a row would miss; text in `H` does.
+#[test]
+fn the_proofs_text_reader_lays_out_vertical_cmaps_as_a_column() {
+    // 7: the font; 8: an embedded CMap, when the row has one; 9: the number 1; 10: its /ToUnicode.
+    let cmap = |wmode: &str| {
+        stream(
+            &format!("/Type /CMap /WMode {wmode}"),
+            b"/WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange",
+        )
+    };
+    let to_unicode = stream(
+        "",
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 4 beginbfchar <3021> <0041> <3022> <0042> <3023> <0043> <3024> <0044> endbfchar",
+    );
+    for (encoding, embedded, vertical) in [
+        ("/V", b"null".to_vec(), true),
+        ("/Identity-V", b"null".to_vec(), true),
+        ("8 0 R", cmap("1"), true),
+        ("8 0 R", cmap("9 0 R"), true),
+        ("/H", b"null".to_vec(), false),
+    ] {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding {encoding} /ToUnicode 10 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>"
+        );
+        let spec = Spec {
+            resources: "/Font << /F1 5 0 R /F2 7 0 R >>",
+            extra: vec![font.into_bytes(), embedded.clone(), b"1".to_vec(), to_unicode.clone()],
+            ..Spec::default()
+        };
+        let mut doc = open(build_with(b"BT /F1 10 Tf 10 250 Td (Public) Tj ET BT /F2 10 Tf 1 0 0 1 100 200 Tm <3021302230233024> Tj ET", spec));
+        mark(&mut doc, &[[90.0, 150.0, 110.0, 196.0]]);
+        let proof = prove_unapplied(&mut doc);
+        let expected = if vertical { Status::Failed } else { Status::VerifiedNoTextInRegion };
+        assert_eq!(
+            proof.entries[0].status,
+            expected,
+            "{encoding} {}: {}",
+            String::from_utf8_lossy(&embedded[..embedded.len().min(30)]),
+            proof.to_text()
+        );
+    }
 }
 
 #[test]
@@ -1579,4 +1665,27 @@ fn page_content(doc: &Document) -> String {
     let p = &pdfcraft_model::pages(doc)[0];
     let (_, data) = page_streams(doc, &p.dict, 0).unwrap();
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
+}
+
+/// Six thin lines wandering down a 400 x 400 one-bit image: Group 4 codes it smaller than Flate.
+#[test]
+fn a_cleared_one_bit_image_written_as_group_4_passes_the_proof() {
+    let mut data = vec![0u8; 50 * 400];
+    let mut x = 12345u32;
+    let mut pos = [30i32, 90, 150, 210, 270, 330];
+    for r in 0..400usize {
+        for p in pos.iter_mut() {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345);
+            *p = (*p + ((x >> 16) % 3) as i32 - 1).clamp(2, 390);
+            for b in *p as usize..*p as usize + 3 {
+                data[r * 50 + b / 8] |= 0x80 >> (b % 8);
+            }
+        }
+    }
+    let image = stream("/Type /XObject /Subtype /Image /Width 400 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 1", &data);
+    let spec = Spec { resources: "/XObject << /Im1 7 0 R >>", extra: vec![image], ..Spec::default() };
+    let mut doc = marked_region(b"q 100 0 0 100 100 100 cm /Im1 Do Q", spec);
+    let (r, proof) = run(&mut doc);
+    assert_eq!(r.unwrap().images_cleared, 1);
+    assert!(proof.passed(), "{}", proof.to_text());
 }

@@ -1,5 +1,8 @@
+use boa_engine::builtins::proxy::Proxy;
+
 use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
+    write_value,
 };
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
@@ -45,7 +48,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let vals = value_for(kind_of(c, name)?, strings(&arg(args, 0), c)?);
             charge(c, name, |f| text_bytes(&f.value), text_bytes(&vals))?;
-            write(c, name, |f| f.value = vals)?;
+            write_value(c, name, vals)?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -100,8 +103,17 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         JsArray::from_iter(vals, c).into()
     });
     let indices = getter!(ctx, n, |f, c| {
+        if f.kind == FieldType::ComboBox {
+            // A cleared value may be stored as no strings on load or one empty string in a script.
+            let current = f.value.first().map_or("", String::as_str);
+            let index = f.options.iter().position(|(export, _)| export == current);
+            return Ok(JsValue::from(index.map_or(-1.0, |i| i as f64)));
+        }
         let idx: Vec<JsValue> = f.options.iter().enumerate().filter(|(_, o)| f.value.contains(&o.0)).map(|(i, _)| JsValue::from(i as f64)).collect();
-        if idx.len() == 1 { idx[0].clone() } else { JsArray::from_iter(idx, c).into() }
+        match idx.as_slice() {
+            [one] => one.clone(),
+            _ => JsArray::from_iter(idx, c).into(),
+        }
     });
     let text_color_get = getter!(ctx, n, |f, c| colour(f.text_color.as_deref(), c));
     let text_color_set = {
@@ -357,7 +369,12 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
     let button_get_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::get, n.clone());
     let button_set_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::set, n.clone());
+    // The owning Doc is the realm itself, not a snapshot of its current metadata.
+    // Keep this back-reference non-enumerable so JSON.stringify(field) does not
+    // recurse through its document. See the Acrobat API Reference, Field.doc.
+    let document = ctx.global_object();
     ObjectInitializer::new(ctx)
+        .property(js_string!("doc"), document, Attribute::READONLY)
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
         .accessor(js_string!("valueAsString"), Some(as_string), None, rw)
         .accessor(js_string!("defaultValue"), Some(default), None, rw)
@@ -487,4 +504,124 @@ pub(crate) fn page_num_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     h.doc.page = p;
     h.request(Request::GoToPage(p));
     Ok(JsValue::undefined())
+}
+
+// ── page templates (#1429) ──────────────────────────────────────────────────────────────────
+
+/// A Template object (`this.getTemplate(name)`): its `name`, whether it is `hidden` (setting it
+/// shows or hides the template's page), and `spawn` to add a page from it.
+pub(crate) fn template_object(ctx: &mut Context, name: &str) -> JsObject {
+    let n = JsString::from(name);
+    fn get_name(_: &JsValue, _: &[JsValue], name: &JsString, _c: &mut Context) -> JsResult<JsValue> {
+        Ok(JsValue::from(name.clone()))
+    }
+    fn get_hidden(_: &JsValue, _: &[JsValue], name: &JsString, c: &mut Context) -> JsResult<JsValue> {
+        let name = name.to_std_string_escaped();
+        let hidden = host(c)?.borrow().doc.templates.iter().find(|(n, _)| *n == name).is_some_and(|(_, h)| *h);
+        Ok(JsValue::from(hidden))
+    }
+    fn set_hidden(_: &JsValue, args: &[JsValue], name: &JsString, c: &mut Context) -> JsResult<JsValue> {
+        let hidden = arg(args, 0).to_boolean();
+        let name = name.to_std_string_escaped();
+        let mut h = host(c)?.borrow_mut();
+        // The script reads back what it set.
+        if let Some(t) = h.doc.templates.iter_mut().find(|(n, _)| *n == name) {
+            t.1 = hidden;
+        }
+        h.request(Request::SetTemplateHidden { name, hidden });
+        Ok(JsValue::undefined())
+    }
+    fn spawn(_: &JsValue, args: &[JsValue], name: &JsString, c: &mut Context) -> JsResult<JsValue> {
+        let request = spawn_request(name.to_std_string_escaped(), args, 0, c)?;
+        host(c)?.borrow_mut().request(request);
+        Ok(JsValue::null())
+    }
+    let rw = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
+    let get_name = function(ctx, NativeFunction::from_copy_closure_with_captures(get_name, n.clone()));
+    let get_hidden = function(ctx, NativeFunction::from_copy_closure_with_captures(get_hidden, n.clone()));
+    let set_hidden = function(ctx, NativeFunction::from_copy_closure_with_captures(set_hidden, n.clone()));
+    let spawn = NativeFunction::from_copy_closure_with_captures(spawn, n);
+    ObjectInitializer::new(ctx)
+        .accessor(js_string!("name"), Some(get_name), None, rw)
+        .accessor(js_string!("hidden"), Some(get_hidden), Some(set_hidden), rw)
+        .function(spawn, js_string!("spawn"), 4)
+        .build()
+}
+
+const IGNORED_REUSE: &str = "PdfCraft ignores oXObject when spawning a template and cannot reuse page contents.";
+
+/// Whether the named arguments `o` ask for a contents object to be reused, looked up without
+/// running script code. A plain data `oXObject` asks when it is not null or undefined, as the
+/// positional argument does. A getter or a Proxy on the way (its code could throw or have effects)
+/// cannot be read, so it is reported: the value it would give is unknown.
+fn named_reuse(o: &JsObject) -> bool {
+    let key = JsString::from("oXObject").into();
+    let mut at = Some(o.clone());
+    while let Some(obj) = at {
+        if obj.is::<Proxy>() {
+            return true;
+        }
+        if let Some(p) = obj.borrow().properties().get(&key) {
+            return p.value().is_none_or(|v| !v.is_null() && !v.is_undefined());
+        }
+        at = obj.prototype();
+    }
+    false
+}
+
+/// The request for a page from template `name`, from `spawn`'s arguments starting at `first`:
+/// `(nPage, bRename, bOverlay, oXObject)` or one object holding them. As in Acrobat, the page is 0 unless
+/// given, and the fields are renamed and the page laid over unless asked otherwise.
+fn spawn_request(name: String, args: &[JsValue], first: usize, ctx: &mut Context) -> JsResult<Request> {
+    let given = arg(args, first);
+    let named = given.as_object().filter(|o| !o.is_array());
+    let mut value = |key: &str, index: usize| -> JsResult<JsValue> {
+        match &named {
+            Some(o) => o.get(JsString::from(key), ctx),
+            None => Ok(arg(args, first.saturating_add(index))),
+        }
+    };
+    let (page, rename, overlay) = (value("nPage", 0)?, value("bRename", 1)?, value("bOverlay", 2)?);
+    let page = if page.is_undefined() { 0.0 } else { page.to_number(ctx)? };
+    // NaN, negative and huge numbers land on the first page and past the last, where the
+    // document clamps them.
+    let page = if page.is_finite() {
+        page.max(0.0).min(usize::MAX as f64) as usize
+    } else if page > 0.0 {
+        usize::MAX
+    } else {
+        0
+    };
+    let flag = |v: &JsValue| if v.is_undefined() { true } else { v.to_boolean() };
+    // Neither API can reuse a previous contents object. Avoid evaluating a named getter.
+    let reuse = match named {
+        Some(o) => named_reuse(&o),
+        None => args.get(first.saturating_add(3)).is_some_and(|v| !v.is_null() && !v.is_undefined()),
+    };
+    if reuse {
+        host(ctx)?.borrow_mut().notice(IGNORED_REUSE);
+    }
+    Ok(Request::SpawnTemplate { name, page, rename: flag(&rename), overlay: flag(&overlay) })
+}
+
+/// `this.getTemplate(cName)`: the Template object, or `null` when there is none of that name.
+pub(crate) fn get_template(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let name = text(&arg(args, 0), ctx)?;
+    let exists = host(ctx)?.borrow().doc.templates.iter().any(|(n, _)| *n == name);
+    Ok(if exists { template_object(ctx, &name).into() } else { JsValue::null() })
+}
+
+/// `this.spawnPageFromTemplate(cTemplate, nPage, bRename, bOverlay, oXObject)`: the older way to spawn.
+pub(crate) fn spawn_page_from_template(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    // `({ cTemplate, nPage, bRename, bOverlay })` names its arguments, the template included.
+    let (name, first) = match arg(args, 0).as_object().filter(|o| !o.is_array()) {
+        Some(o) => (text(&o.get(js_string!("cTemplate"), ctx)?, ctx)?, 0),
+        None => (text(&arg(args, 0), ctx)?, 1),
+    };
+    if !host(ctx)?.borrow().doc.templates.iter().any(|(n, _)| *n == name) {
+        return Err(error(format!("there is no template named {name}")));
+    }
+    let request = spawn_request(name, args, first, ctx)?;
+    host(ctx)?.borrow_mut().request(request);
+    Ok(JsValue::null())
 }
