@@ -148,7 +148,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
         entries.push(StripEntry {
             key: StripTab::View(view.pane.key),
             label: name,
-            modified: doc.dirty,
+            modified: app.has_unsaved_work(index),
             closable: !view.pinned,
             tooltip,
             icon: Some(IconId::new(if view.pinned { "pin" } else { "file-text" })),

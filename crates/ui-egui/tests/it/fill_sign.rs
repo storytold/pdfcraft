@@ -573,6 +573,62 @@ fn the_type_box_text_matches_the_page_zoom_in_a_turned_view() {
     }
 }
 
+/// #10940: text is typed at the size it is placed at, its border too, also on a page whose
+/// `/UserUnit` makes the page's own units larger, in an unturned and a turned view.
+#[test]
+fn text_is_typed_at_the_size_it_is_placed_at_on_a_user_unit_page() {
+    /// The line widths of the frames stroked in the last frame.
+    fn frame_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<f32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 => out.push(r.stroke.width),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+        out
+    }
+    let text = "Ada Lovelace, Countess of Lovelace, wrote this";
+    let mut wrong = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for rotate in ["0", "90"] {
+            let mut h = harness_bytes(fixture.as_bytes());
+            h.set_option("zoom", "100").unwrap();
+            h.set_option("rotate", rotate).unwrap();
+            h.state_mut().fill_text_border = 3.0;
+            h.run_steps(3);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+            let (typed, lines, editor) = (drawn_sizes(&h, text), frame_lines(&h), type_box_rect(&h));
+            let drawn = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), egui::FontId::proportional(typed[0]), egui::Color32::BLACK).size().x);
+            commit_typed_text(&mut h);
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            let a = doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
+            let props = doc.comment_props(a.page, a.index).unwrap();
+            // Lengths of the placed annotation are in the page's own units: on screen, as the page maps them.
+            let on_screen = |length: f64| at(&h, 0.0, 0.0).distance(at(&h, 0.0, length as f32));
+            let (size, line) = (on_screen(props.font_size.expect("a font size")), on_screen(props.width.expect("a border")));
+            let case = format!("UserUnit {unit}, view {rotate}°");
+            if !typed.iter().all(|d| (d - size).abs() < 0.5) {
+                wrong.push(format!("{case}: typed at {typed:?}, placed at {size}"));
+            }
+            if !lines.iter().any(|w| (w - line).abs() < 0.1) {
+                wrong.push(format!("{case}: no frame {line} wide as placed, only {lines:?}"));
+            }
+            if drawn > editor.width() {
+                wrong.push(format!("{case}: the box is {} wide around text {drawn} wide", editor.width()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "typed unlike it is placed:\n{}", wrong.join("\n"));
+}
+
 /// With a placed text selected, the toolbar shows its own border, also after Comment Properties
 /// changed it, and changes only that text: the Border colour button gives its border its own
 /// colour ("Same as text" takes it back), and new text keeps the toolbar's own border.

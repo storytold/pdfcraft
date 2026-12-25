@@ -35,6 +35,80 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// The floating toolbar's own fill must follow the frame's rounded lower edge (#10267).
+#[test]
+fn floating_toolbar_keeps_its_rounded_lower_corners() {
+    fn surfaces(shape: &egui::Shape, bar: egui::Rect, radii: &mut Vec<egui::CornerRadius>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    surfaces(child, bar, radii);
+                }
+            }
+            egui::Shape::Rect(r) if r.rect == bar && r.fill.a() == 255 => radii.push(r.corner_radius),
+            _ => {}
+        }
+    }
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+    });
+    for tool in ["view.select_tool", "comment.highlight"] {
+        assert!(h.execute(tool), "{tool}");
+        h.run_steps(4);
+        let bar = h.get_by_role_and_label(egui::accesskit::Role::Toolbar, "Toolbar").rect();
+        let mut radii = Vec::new();
+        for shape in &h.output().shapes {
+            surfaces(&shape.shape, bar, &mut radii);
+        }
+        assert!(!radii.is_empty(), "no toolbar fill at {bar:?} for {tool}");
+        assert!(radii.iter().all(|r| r.sw > 0 && r.se > 0), "square lower corners for {tool}: {radii:?}");
+    }
+}
+
+/// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
+#[test]
+fn toolbar_undo_redo_follow_document_history() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar-history.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+    });
+    let rotation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages[0].rotation;
+    for label in ["Undo", "Redo"] {
+        assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled(), "no history to {label} at first");
+    }
+    let before = rotation(&h);
+    assert!(h.execute("page.rotate"));
+    h.run_steps(3);
+    let rotated = rotation(&h);
+    assert_ne!(before, rotated);
+    assert!(!h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Undo").click();
+    h.run_steps(3);
+    assert_eq!(rotation(&h), before);
+    assert!(h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    let redo = h.get_by_role_and_label(Role::Button, "Redo");
+    assert!(!redo.accesskit_node().is_disabled());
+    redo.focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(rotation(&h), rotated);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+
+    // Existing custom tool lists can already contain either action; neither should appear twice.
+    h.set_option("hotbar-tools", "edit.redo,edit.undo").unwrap();
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    for label in ["Undo", "Redo"] {
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, label).filter(|n| toolbar.contains_rect(n.rect())).count(), 1);
+    }
+}
+
 /// A toolbar restored from a narrow pixel-width layout still paints a whole button.
 #[test]
 fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
@@ -2032,7 +2106,14 @@ fn files_and_quit_from_the_operating_system() {
     std::fs::remove_file(&path).ok();
     let commands: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    #[cfg(not(target_os = "windows"))]
     assert!(commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+    // The harness has no native Windows raiser. Request attention instead of synthesizing Left Alt (#10340).
+    #[cfg(target_os = "windows")]
+    {
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+        assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)), "{commands:?}");
+    }
     // Quit closes the window like the close button, so unsaved changes are asked about.
     craft::quit::on_menu_event(&h.ctx, craft::quit::QUIT_MENU_ID);
     h.step();
@@ -2269,6 +2350,70 @@ fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
             app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
         }
     })
+}
+
+/// PdfCraft's theme colours in `mode`, as the app resolves them (its `[apps.pdfcraft]` pins, standard contrast,
+/// the comfortable density `root_env` installs).
+fn resolved_colors(mode: craft::theme::Mode) -> craft::theme::ColorTokens {
+    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("PdfCraft's theme");
+    let app = craft::theme::AppId::parse("pdfcraft").expect("PdfCraft's app id");
+    let appearance = craft::theme::Appearance {
+        mode,
+        contrast: craft::theme::Contrast::Standard,
+        size: craft::theme::Size::Comfortable,
+        text_size: Default::default(),
+        reduced_motion: false,
+    };
+    craft::theme::resolve(theme, appearance, Some(&app)).tokens.color
+}
+
+fn color32(rgba: craft::theme::Rgba) -> egui::Color32 {
+    let [r, g, b, a] = rgba.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The colour just inside a tab's top edge, clear of its label, and whether the tree says it is selected.
+fn tab_fill(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> (egui::Color32, Option<bool>) {
+    let (selected, rect) = {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, name);
+        (node.accesskit_node().is_selected(), node.rect())
+    };
+    let image = h.render().unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let at = egui::pos2(rect.center().x, rect.top() + 2.0);
+    let [r, g, b, a] = image.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    (egui::Color32::from_rgba_unmultiplied(r, g, b, a), selected)
+}
+
+#[test]
+fn the_active_tab_stands_out_from_the_title_bar() {
+    let _gpu = crate::gpu();
+    for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
+        let mut h = harness(move |app| {
+            app.set_theme_preference(choice);
+            for name in ["first.pdf", "middle.pdf", "last.pdf"] {
+                app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+            }
+        });
+        h.state_mut().active = Some(1);
+        h.run_steps(3);
+        let colors = resolved_colors(mode);
+        let (panel, bar) = (color32(colors.surface.panel), color32(colors.surface.background));
+        let (first, first_selected) = tab_fill(&mut h, "first.pdf");
+        let (middle, middle_selected) = tab_fill(&mut h, "middle.pdf");
+        let (last, last_selected) = tab_fill(&mut h, "last.pdf");
+        assert_eq!(middle_selected, Some(true), "{mode:?}: the tree names the active tab selected");
+        assert_eq!((first_selected, last_selected), (Some(false), Some(false)), "{mode:?}: the other tabs are not selected");
+        assert_eq!(middle, panel, "{mode:?}: the active tab is on the panel surface, as the bars under it are");
+        assert_eq!((first, last), (bar, bar), "{mode:?}: the other tabs show the title bar's darker surface");
+        assert_ne!(middle, first, "{mode:?}: the active tab's fill differs from the others'");
+        // The darker bar keeps the inactive tabs' muted labels readable.
+        let (ratio, min) = (
+            craft::theme::contrast_ratio(colors.text.muted, colors.surface.background),
+            craft::theme::text_contrast_min(craft::theme::Contrast::Standard),
+        );
+        assert!(ratio >= min, "{mode:?}: muted tab labels on the title bar have contrast {ratio:.2}, under {min}:1");
+    }
 }
 
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
@@ -3367,6 +3512,45 @@ fn shift_on_another_page_does_not_constrain_to_the_first_pages_points() {
     assert_eq!(m.page, Some(1));
     let first = *m.points.first().expect("a point on page 2");
     assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "on the endpoint, not held to page 1's point: {first:?}");
+}
+
+/// Backspace with the pointer off the pages measures the points left, not on to where the pointer last was.
+#[test]
+fn taking_a_measure_point_back_leaves_out_a_pointer_that_has_gone() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-perimeter").unwrap();
+    });
+    h.run_steps(4);
+    h.state_mut().views[0].session.measure.snap_enabled = false;
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let value = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.reading.as_ref().expect("a reading").value;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p); // press
+        h.drop_at(p); // release
+        h.run_steps(2);
+    };
+    click(&mut h, at(60.0, 250.0));
+    click(&mut h, at(60.0, 200.0));
+    let two_points = value(&h);
+    let viewport = h.state().views[0].viewport_rect();
+    let off_canvas = egui::pos2(viewport.right() + 60.0, viewport.center().y);
+    // Gone from the window, or only over to a panel.
+    for left_by in [egui::Event::PointerGone, egui::Event::PointerMoved(off_canvas)] {
+        click(&mut h, at(120.0, 200.0));
+        h.hover_at(at(120.0, 120.0));
+        h.run_steps(2);
+        h.event(left_by.clone());
+        h.run_steps(2);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().views[0].session.measure.points.len(), 2, "the last point is taken back");
+        assert!((value(&h) - two_points).abs() < 0.01, "{} for the points that read {two_points}, after {left_by:?}", value(&h));
+    }
 }
 
 /// Shift can turn a snapped point off its target; the marker then no longer names it.

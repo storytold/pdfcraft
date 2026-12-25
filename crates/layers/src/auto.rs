@@ -4,6 +4,7 @@
 //! the limits of the code that applies them.
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -61,20 +62,20 @@ pub(crate) fn applied_groups(doc: &Document, config: &Dict, event: &[u8], catego
     let Some(list) = config.get(b"AS").map(|a| doc.resolve(a)) else { return found };
     walk_applied(doc, list.as_array().map_or(&[][..], Vec::as_slice), event, category, caps, &mut |_, _, group| {
         found.insert(group);
-        true
+        ControlFlow::Continue(())
     });
     found
 }
 
 /// Calls `visit` with each application and group of `list` that [`applies`] is true for, as many
-/// as a reader reads within `caps`. The walk ends when `visit` returns false.
+/// as a reader reads within `caps`; `visit` returning `Break` ends the walk.
 pub(crate) fn walk_applied(
     doc: &Document,
     list: &[Object],
     event: &[u8],
     category: &[u8],
     caps: &Caps,
-    visit: &mut dyn FnMut(&Dict, usize, ObjRef) -> bool,
+    visit: &mut dyn FnMut(&Dict, usize, ObjRef) -> ControlFlow<()>,
 ) {
     let mut left = caps.items;
     for (index, application) in list.iter().enumerate().take(caps.applications) {
@@ -96,7 +97,7 @@ pub(crate) fn walk_applied(
             let Some(rest) = left.checked_sub(1) else { return };
             left = rest;
             if let (true, Some(group)) = (requested, group.as_ref())
-                && !visit(application, index, group)
+                && visit(application, index, group).is_break()
             {
                 return;
             }
@@ -124,11 +125,11 @@ mod tests {
         let (mut all, mut first) = (0, 0);
         walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
             all += 1;
-            true
+            ControlFlow::Continue(())
         });
         walk_applied(&doc, &list, b"Print", b"Print", &OUTPUT, &mut |_, _, _| {
             first += 1;
-            false
+            ControlFlow::Break(())
         });
         assert_eq!((all, first), (4, 1));
     }

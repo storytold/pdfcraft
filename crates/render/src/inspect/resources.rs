@@ -119,6 +119,11 @@ impl<'a> Inspector<'a> {
             .and_then(|o| self.resolve(o).as_array().ok())
             .map(|a| a.iter().filter_map(|x| x.as_reference().ok()).collect())
             .unwrap_or_default();
+        let locked: HashSet<ObjectId> = config
+            .and_then(|c| c.get(b"Locked").ok())
+            .and_then(|o| self.resolve(o).as_array().ok())
+            .map(|a| a.iter().filter_map(|x| x.as_reference().ok()).collect())
+            .unwrap_or_default();
         let auto = config.map(|c| self.view_auto_state(c)).unwrap_or_default();
         let Ok(Object::Array(ocgs)) = props.get(b"OCGs").map(|o| self.resolve(o)) else { return };
         let mut seen = HashSet::new();
@@ -137,7 +142,13 @@ impl<'a> Inspector<'a> {
                 _ => !base_off,
             };
             let Some(id) = id else { continue };
-            out.push(Layer { id, name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()), visible, initial: visible });
+            out.push(Layer {
+                id,
+                name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()),
+                visible,
+                initial: visible,
+                locked: locked.contains(&id),
+            });
         }
     }
 

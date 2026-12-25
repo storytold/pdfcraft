@@ -303,6 +303,8 @@ impl PdfCraftApp {
                     crate::panels::bookmarks::expand_to(&mut self.views[i], &doc.info.outline, level);
                 }
             }
+            "layers.properties" => self.open_lead_layer_properties(ctx),
+            "layers.new" => self.open_new_layer(ctx),
             "layers.reset_visibility" => {
                 if let Some(i) = active {
                     let doc = self.views[i].id;
