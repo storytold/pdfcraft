@@ -38,7 +38,7 @@ fn main() {
                     let file_wake = wake.clone();
                     let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake())
                         .limits(limits)
-                        .page_saves(craft_web_host::files::page_save);
+                        .page_saves_for(craft_web_host::files::page_save_for);
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
                         .files(Arc::new(files))
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
@@ -246,7 +246,18 @@ mod host {
 
         pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
             let host = self.host.clone();
-            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
+            Box::new(move |name, bytes, intent| {
+                use craft::host::Files;
+                let kind = craft_web_host::files::save_kind(intent);
+                if !kind.deliverable(host.supports_export()) {
+                    // Download locally without consulting another canvas's page hook.
+                    return craft::platform::browser_files::BrowserFiles::new(|| {})
+                        .write(std::path::Path::new(name), bytes, intent)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string());
+                }
+                host.post_save_kind(name, bytes, None, kind)
+            })
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {
