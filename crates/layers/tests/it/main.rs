@@ -943,3 +943,74 @@ fn a_view_group_that_is_a_reference_to_a_reference_still_counts_for_its_state() 
     let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
     assert_eq!(result, Err(LayerError::ViewBeyondReaders));
 }
+
+/// A page's optional content membership dictionary holding `groups` as an indirect array.
+fn membership_over(doc: &mut Document, array: ObjRef) -> ObjRef {
+    let mut ocmd = Dict::new();
+    ocmd.set("Type", Object::name("OCMD"));
+    ocmd.set("OCGs", Object::Ref(array));
+    ocmd.set("P", Object::name("AllOn"));
+    doc.add(Object::Dict(ocmd))
+}
+
+#[test]
+fn a_list_a_membership_dictionary_also_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let locked = doc.add(refs(&l));
+    set_config(&mut doc, "Locked", Object::Ref(locked));
+    membership_over(&mut doc, locked);
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(false), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().locked);
+    assert_eq!(*doc.get(locked), refs(&l), "the array the membership dictionary names is untouched");
+
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let registry = doc.add(refs(&l));
+    set_ocp(&mut doc, "OCGs", Object::Ref(registry));
+    membership_over(&mut doc, registry);
+    let new = add_layer(&mut doc, "Doors", &edit()).unwrap();
+    assert_eq!(*doc.get(registry), refs(&l), "the registry the membership dictionary names is untouched");
+    assert!(properties(&doc, new).is_ok(), "and the new layer is registered");
+
+    // Held by one entry only, an array is still written where it is.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let locked = doc.add(refs(&l));
+    set_config(&mut doc, "Locked", Object::Ref(locked));
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(false), ..edit() }).unwrap();
+    assert_eq!(*doc.get(locked), refs(&l[1..]));
+}
+
+#[test]
+fn a_view_category_written_as_a_reference_is_not_read_as_view() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let name = doc.add(Object::name("View"));
+    let mut view = Dict::new();
+    view.set("ViewState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut app = Dict::new();
+    app.set("Event", Object::name("View"));
+    app.set("Category", Object::Array(vec![Object::Ref(name)]));
+    app.set("OCGs", refs(&l));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app)]));
+    assert!(properties(&doc, l[0]).unwrap().visible, "the renderer's inspector reads only a direct name, so the layer shows by default");
+}
+
+#[test]
+fn an_output_edit_does_not_change_the_edited_layers_other_output_state() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    // Dropping the emptied Export application moves the Print one into the 1024 readers read.
+    let mut apps = vec![usage_application("Export", "Export", l[0])];
+    apps.extend((0..1023).map(|_| Object::Null));
+    apps.push(usage_application("Print", "Print", l[0]));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "past the applications read");
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
+}

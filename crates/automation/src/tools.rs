@@ -1157,13 +1157,13 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
-        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, its state when the document opens (visible: the layer's saved initial state, not the current session's view; it does not change what the open session shows, so use layer_set for the view), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, its state when the document opens (visible: the layer's saved initial state; changing it also shows or hides the layer in the current session's view, while an unchanged one leaves the view as it is, so use layer_set for the view alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
             .with(schema(
                 json!({
                     "doc": doc(),
                     "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
                     "name": { "type": "string", "description": "A new name; not empty." },
-                    "visible": { "type": "boolean", "description": "Sets the layer's state when the document opens (saved with the file); does not change the current session's view, which layer_set does." },
+                    "visible": { "type": "boolean", "description": "Sets the layer's state when the document opens (saved with the file). Changing it also applies it to the current session's view; layer_set changes the view alone." },
                     "locked": { "type": "boolean" },
                     "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
                     "export": { "type": "string", "enum": ["when_visible", "always", "never"] }

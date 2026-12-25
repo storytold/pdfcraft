@@ -94,3 +94,18 @@ fn a_print_state_prints_the_layer_whatever_else_the_file_recommends() {
     assert!(prints(&format!("{off} {zoom}"), OutputState::Always));
     assert!(!prints(view, OutputState::Never));
 }
+
+/// Undoing a batch that changed a layer's default and added another layer shows the restored
+/// default, as undoing the property edit alone does.
+#[test]
+fn undoing_a_batch_that_also_adds_a_layer_restores_the_default_shown() {
+    let (mut s, id) = open(two_layers("", ""));
+    let hide = Edit::SetLayerProperties { layers: vec![(4, 0)], edit: LayerEdit { visible: Some(false), ..LayerEdit::default() } };
+    let add = Edit::AddLayer { name: "Roof".into(), edit: LayerEdit::default() };
+    s.apply(id, Edit::Batch { label: "layers".into(), edits: vec![hide, add] }).unwrap();
+    assert!(!s.get(id).unwrap().info.layers[0].visible);
+    s.undo(id).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (true, true));
+    assert!(d.config.layers.is_empty() || d.config.layers.contains(&(4, 0, true)), "{:?}", d.config.layers);
+}

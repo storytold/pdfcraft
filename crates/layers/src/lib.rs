@@ -15,6 +15,7 @@
 
 mod auto;
 mod outputs;
+mod owners;
 mod slot;
 mod write;
 
