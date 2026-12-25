@@ -14,6 +14,7 @@ use crate::fixtures::{
 use crate::layout::Item;
 use crate::layout::WidgetKind;
 use crate::model::*;
+use crate::parse::measure_css;
 use crate::script::{NodeKind, Overrides, apply_overrides, fields_by_som, form_tree, overrides, rerender, set_overrides};
 
 /// The widgets laid out on `page`, in order.
@@ -26,18 +27,75 @@ fn texts(page: &Page) -> Vec<String> {
     page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.text.clone()) } else { None }).collect()
 }
 
-/// Measurements in points, inches, millimeters and centimeters convert to points, a bare
-/// number is points, and an `em` length, a non-number or a NaN is `None`.
+/// Measurements in points, inches, millimeters and centimeters convert to points; per XFA 3.3
+/// §Measurements (p. 36–38), a bare number is inches in template attributes (`measure`) and
+/// points in rich-text CSS (`measure_css`); an `em` length, a non-number or a NaN is `None`.
 #[test]
 fn measurements_convert_to_points() {
     assert_eq!(measure("72pt"), Some(72.0));
     assert_eq!(measure("1in"), Some(72.0));
+    assert_eq!(measure("1"), measure("1in"));
+    assert_eq!(measure("1"), Some(72.0));
     assert!((measure("25.4mm").unwrap() - 72.0).abs() < 1e-9);
     assert!((measure("2.54cm").unwrap() - 72.0).abs() < 1e-9);
-    assert_eq!(measure(" 12 "), Some(12.0));
+    assert_eq!(measure(" 12 "), Some(864.0));
+    assert_eq!(measure("0"), Some(0.0));
     assert_eq!(measure("3em"), None);
     assert_eq!(measure("abc"), None);
     assert_eq!(measure("NaNpt"), None);
+    // Rich-text CSS keeps bare numbers as points.
+    assert_eq!(measure_css(" 12 "), Some(12.0));
+    assert_eq!(measure_css("12"), Some(12.0));
+    assert_eq!(measure_css("1in"), Some(72.0));
+    assert_eq!(measure_css("0"), Some(0.0));
+    assert_eq!(measure_css("3em"), None);
+}
+
+/// Bare measurement attributes in a template are inches (XFA 3.3 §Measurements, p. 36–38),
+/// so `x="0.5" y="1" w="3in" h="10mm"` places the field and draw at x=36pt, y=72pt, w=216pt,
+/// h≈28.35pt.
+#[test]
+fn bare_template_measurements_lay_out_as_inches() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="position">
+ <pageSet><pageArea name="p"><contentArea x="0" y="0" w="8.5in" h="11in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="box" x="0.5" y="1" w="3in" h="10mm"><ui><textEdit/></ui></field>
+ <draw name="panel" x="0.5" y="1" w="3in" h="10mm"><border><fill><color value="220,220,220"/></fill></border></draw>
+</subform>
+</template></xdp:xdp>"#;
+    let form = layout_xml(xdp).unwrap();
+    let page = &form.pages[0];
+    let expected_h = 10.0 * 72.0 / 25.4;
+    let field = widgets(page).into_iter().find(|w| w.name == "box").unwrap();
+    assert!((field.rect.x - 36.0).abs() < 0.01, "field x should be 0.5in = 36pt: {:?}", field.rect);
+    assert!((field.rect.y - 72.0).abs() < 0.01, "field y should be 1in = 72pt: {:?}", field.rect);
+    assert!((field.rect.w - 216.0).abs() < 0.01, "field w should be 3in = 216pt: {:?}", field.rect);
+    assert!((field.rect.h - expected_h).abs() < 0.01, "field h should be 10mm ≈ 28.35pt: {:?}", field.rect);
+    let fill_rect = page.items.iter().find_map(|i| if let Item::Fill { rect, .. } = i { Some(rect) } else { None }).unwrap();
+    assert!((fill_rect.x - 36.0).abs() < 0.01 && (fill_rect.y - 72.0).abs() < 0.01, "draw origin: {fill_rect:?}");
+    assert!((fill_rect.w - 216.0).abs() < 0.01 && (fill_rect.h - expected_h).abs() < 0.01, "draw size: {fill_rect:?}");
+}
+
+/// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,
+/// while rich-text XHTML/CSS `style="font-size:12"` keeps treating a bare number as 12 pt.
+#[test]
+fn bare_font_size_is_inches_in_template_and_points_in_rich_text_css() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <draw name="big" w="6in" h="2in"><font typeface="Arial" size="1"/><value><text>OneInch</text></value></draw>
+ <draw name="rich" w="6in" h="1in"><font typeface="Arial" size="10pt"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><span style="font-size:12">TwelvePt</span></p></body></exData></value></draw>
+</subform>
+</template></xdp:xdp>"#;
+    let (tpl, _) = parse(xdp).unwrap();
+    let Node::Draw(big) = &tpl.root.children[0] else { panic!("expected first draw") };
+    assert_eq!(big.common.font.size, Some(72.0), "template <font size=\"1\"/> is 72pt");
+    let form = layout_xml(xdp).unwrap();
+    let spans: Vec<&text::Span> = form.pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
+    let one_inch = spans.iter().find(|s| s.text == "OneInch").unwrap();
+    let twelve_pt = spans.iter().find(|s| s.text == "TwelvePt").unwrap();
+    assert!((one_inch.face.size - 72.0).abs() < 0.01, "laid-out template font size should be 72pt: {}", one_inch.face.size);
+    assert!((twelve_pt.face.size - 12.0).abs() < 0.01, "laid-out CSS font-size:12 should stay 12pt: {}", twelve_pt.face.size);
 }
 
 /// Two draws of the same text, one at `fontHorizontalScale="80%"`, each 90% as wide as the
@@ -285,7 +343,7 @@ fn embedded_text_shows_each_instances_data() {
 </pageArea></pageSet>
 <subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
  <field name="amount" id="amount" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui><value><text>none</text></value></field>
- <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/></ui><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
+ <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/><picture>date{{DD/MM/YYYY}}</picture></ui><value><date>20261109</date></value><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
 </subform>
@@ -306,10 +364,16 @@ fn embedded_text_shows_each_instances_data() {
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
     let all: Vec<String> = form.pages.iter().flat_map(texts).collect();
     let joined = all.join(" | ");
-    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Picks A"] {
+    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Due 11/09/2026", "Picks A"] {
         assert!(joined.contains(want), "{want} in {joined}");
     }
     assert!(joined.contains('B'), "both picks: {joined}");
+
+    // Without a datasets packet, every row shows the template's default through its display
+    // picture too.
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    let joined = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join(" | ");
+    assert_eq!(joined.matches("Due 11/09/2026").count(), 3, "{joined}");
 }
 
 #[test]
@@ -575,6 +639,34 @@ fn a_label_without_a_width_measures_its_hanging_indent_as_it_is_laid_out() {
     assert!((span.x - (36.0 + 72.0)).abs() < 0.05, "starts at its x: {}", span.x);
 }
 
+/// A row subform outside a table is as tall as its cells and its margins, once (XFA 3.3 pp.
+/// 49-50: the content region is the extent less the margins). Against the same row without
+/// margins: the cell keeps its own height, starts one top margin lower, and what follows the
+/// row starts one bottom margin below the cell.
+#[test]
+fn a_rows_margins_count_once_in_its_height() {
+    let laid_out = |margin: &str| {
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="line" layout="row">{margin}<field name="a" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ <field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        let rect = |som: &str| widgets(&form.pages[0]).into_iter().find(|w| w.som == som).map(|w| w.rect).unwrap();
+        (rect("form[0].line[0].a[0]"), rect("form[0].after[0]"))
+    };
+    let (top, bottom) = (18.0, 9.0);
+    let (a0, after0) = laid_out("");
+    let (a, after) = laid_out(r#"<margin topInset="0.25in" bottomInset="0.125in"/>"#);
+    assert!((a.h - a0.h).abs() < 0.01, "the cell keeps its own height: {a:?} vs {a0:?}");
+    assert!((a.y - (a0.y + top)).abs() < 0.01, "the cell starts one top margin lower: {a:?} vs {a0:?}");
+    assert!((after0.y - a0.bottom()).abs() < 0.01, "without margins what follows starts at the cell's end: {a0:?} {after0:?}");
+    assert!((after.y - (a.bottom() + bottom)).abs() < 0.01, "the row's bottom margin once: {a:?} {after:?}");
+}
+
 /// A long table breaks across pages between whole rows, repeats its header row at the top of
 /// each page it continues on, and keeps every row (and field name) once.
 #[test]
@@ -773,6 +865,54 @@ fn form_text_the_standard_fonts_cannot_draw_is_reported() {
     let latin = xdp.replace("申请表", "Application").replace("签名", "Signature");
     let mut doc = Document::open(Arc::new(shell(&latin))).unwrap();
     assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
+}
+
+/// Thai in a dynamic form's own text is drawn from the Thai face, as PdfCraft's other text is:
+/// Type 3 glyphs with a ToUnicode map beside the standard font, with no `?` and no warning. A
+/// Thai sentence longer than its box breaks between letters, never before a vowel or tone mark.
+/// A build without a Thai face reports the text, as any text the standard fonts can't draw.
+#[test]
+fn thai_form_text_is_drawn_from_the_thai_face() {
+    let sentence = "กรุณากรอกข้อมูลให้ครบถ้วนก่อนยื่นคำร้อง";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="3in" h="0.3in"><value><text>ชื่อ Name น้ำ</text></value></draw><draw w="0.6in" h="2in"><value><text>{sentence}</text></value></draw>
+</subform></template></xdp:xdp>"##
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warned = report.warnings.iter().any(|w| w.contains("standard fonts can't draw"));
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        assert!(warned, "{:?}", report.warnings);
+        return;
+    }
+    assert!(!warned, "{:?}", report.warnings);
+    let root = doc.get(doc.root().unwrap());
+    let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+    let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+    let page = doc.resolve(&kid).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(c) = &*contents else { panic!("a content stream") };
+    let ops = String::from_utf8_lossy(&c.decoded().unwrap()).into_owned();
+    assert!(ops.contains("/PCTh") && ops.contains("Name") && !ops.contains("(?"), "{ops}");
+    let res = doc.resolve(page.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let thai: Vec<Dict> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCTh")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(thai.len(), 1, "one set of Thai fonts for the page");
+    assert_eq!(thai[0].name(b"Subtype"), Some(&b"Type3"[..]));
+    let Object::Stream(map) = &*doc.resolve(thai[0].get(b"ToUnicode").unwrap()) else { panic!("a ToUnicode stream") };
+    let mapped = String::from_utf8_lossy(&map.decoded().unwrap()).into_owned();
+    // น้ำ copies as typed.
+    assert!(mapped.contains("<0E190E490E33>"), "{mapped}");
+    // The sentence is laid out over several lines, each starting on a letter.
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<String> = texts(&form.pages[0]).into_iter().filter(|t| !t.contains("Name")).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.concat(), sentence);
+    assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+    // Nor does one end on a leading vowel (เ แ โ ใ ไ), which is written before its consonant.
+    assert!(lines.iter().all(|l| !l.ends_with(|c: char| ('\u{0E40}'..='\u{0E44}').contains(&c))), "{lines:?}");
 }
 
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
@@ -1535,6 +1675,45 @@ fn the_packets_can_be_one_stream_or_named_parts() {
     assert!(p.xdp.starts_with("<template>"), "{:?}", &p.xdp[..20.min(p.xdp.len())]);
 }
 
+/// A template packet written with a namespace prefix (`<xfa:template xmlns:xfa="…">`, the form
+/// XFA 3.3 itself shows) is the same element as one in the default namespace: it is read as one
+/// stream, inside an XDP envelope and as a named part of an array, and lays out the same fields
+/// (#8322). An element whose name only starts with `template` is not one.
+#[test]
+fn a_template_written_with_a_namespace_prefix_is_read() {
+    let ns = "http://www.xfa.org/schema/xfa-template/3.3/";
+    let body = |p: &str| {
+        format!(
+            r#"<{p}subform name="form1" layout="tb"><{p}pageSet><{p}pageArea name="page"><{p}contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><{p}medium short="612pt" long="792pt"/></{p}pageArea></{p}pageSet><{p}field name="first" w="108pt" h="18pt"><{p}ui><{p}textEdit/></{p}ui></{p}field><{p}field name="second" w="108pt" h="18pt"><{p}ui><{p}checkButton/></{p}ui></{p}field></{p}subform>"#
+        )
+    };
+    let plain = format!(r#"<template xmlns="{ns}">{}</template>"#, body(""));
+    let prefixed = format!(r#"<xfa:template xmlns:xfa="{ns}">{}</xfa:template>"#, body("xfa:"));
+    let names = |doc: &Document| -> Vec<String> {
+        let p = read_packets(doc).unwrap().unwrap();
+        layout_xml(&p.xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.name.clone()).collect()
+    };
+    let expected = names(&Document::open(Arc::new(shell(&plain))).unwrap());
+    assert_eq!(expected, ["first", "second"]);
+    assert_eq!(names(&Document::open(Arc::new(shell(&prefixed))).unwrap()), expected);
+    let enveloped = format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{prefixed}</xdp:xdp>"#);
+    assert_eq!(names(&Document::open(Arc::new(shell(&enveloped))).unwrap()), expected);
+    // The template as a named part of an array.
+    let mut doc = Document::open(Arc::new(shell(&prefixed))).unwrap();
+    let parts = vec![Object::String(pdfcraft_cos::PdfString::literal(b"template".to_vec())), Object::Ref(pdfcraft_cos::ObjRef::new(5, 0))];
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    assert_eq!(names(&doc), expected);
+    // `<xfa:templates>` is another element.
+    let other = prefixed.replace("xfa:template", "xfa:templates");
+    assert_eq!(read_packets(&Document::open(Arc::new(shell(&other))).unwrap()).unwrap().unwrap().xdp, "");
+}
+
 /// Like [`shell`], but the packet bytes are given as-is.
 fn shell_bytes(packet: &[u8]) -> Vec<u8> {
     let text = shell("PLACEHOLDER");
@@ -1635,6 +1814,66 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     let by = |n: &str| all.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("no widget {n}"));
     assert_eq!(by("due").value.as_deref(), Some("10/18/2026"));
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
+}
+
+/// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
+/// the template's default, and a date in its display pattern. It used to draw the default.
+#[test]
+fn a_non_interactive_field_draws_its_data() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>placeholder</text></value></field>
+ <field name="due" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{MM/DD/YYYY}</picture></ui><value><date/></value><bind match="once"><picture>date{YYYYMMDD}</picture></bind></field>
+ <field name="kept" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>fallback</text></value></field>
+ <field name="photo" access="nonInteractive" w="1in" h="1in"><ui><imageEdit/></ui></field>
+ <field name="pin" access="nonInteractive" w="2in" h="0.3in"><ui><passwordEdit/></ui></field>
+ <field name="verdict" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Approved</text><text>Rejected</text></items><items save="1" presence="hidden"><text>APR</text><text>REJ</text></items></field>
+ <field name="field" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>static note</text></value></field>
+ <field name="memo" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+ <field name="signed" access="nonInteractive" w="3in" h="0.3in"><ui><dateTimeEdit/></ui><format><picture>date{MMMM D, YYYY}</picture></format><value><date/></value></field>
+ <field name="status" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Pending review</text><text>Closed</text></items><items save="1" presence="hidden"><text>PND</text><text>CLS</text></items><value><text>PND</text></value></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo><signed>2026-10-18</signed></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    use base64::Engine;
+    let gif = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
+    let xdp = xdp.replace("GIF_DATA", &gif);
+    let form = layout_xml(&xdp).unwrap();
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("42")), "the data's value is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("placeholder")), "the default gives way to the data: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("10/18/2026")), "a date shows in its display pattern: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("fallback")), "with no data the default is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains(&gif[..8])), "an image field's data is a picture, not text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("s3cret")), "a password's data is not drawn in the clear: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("Rejected")), "a list shows the label its saved value names: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("REJ")), "a list's saved value is not drawn as its label: {shown:?}");
+    // A nameless field is not bound, so it keeps its own text and not a named field's data.
+    assert!(shown.iter().any(|t| t.contains("static note")), "a nameless field shows its template text: {shown:?}");
+    assert_eq!(shown.iter().filter(|t| t.contains("bound elsewhere")).count(), 1, "only the named field shows its data: {shown:?}");
+    // A `match="none"` field is not bound either, though a data node has its name.
+    assert!(shown.iter().any(|t| t.contains("template memo")), "an unbound field shows its template text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
+    // The display picture (`<format>`) shows a date when the widget has no picture of its own.
+    assert!(shown.iter().any(|t| t.contains("October 18, 2026")), "a date shows in its display picture: {shown:?}");
+    // With no data, a list's template value is a saved value: it shows the label it names.
+    assert!(shown.iter().any(|t| t.contains("Pending review")), "a list's default shows its label: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
+}
+
+/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
+/// to hold those lines, not only the template's default.
+#[test]
+fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
+    let height = |bind: &str| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui><font typeface="Arial" size="10pt"/><value><text>one line</text></value>{bind}</field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let form = layout_xml(&xdp).unwrap();
+        form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
+    };
+    let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
+    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
 }
 
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
@@ -2208,14 +2447,18 @@ fn data_instances_are_added_and_removed_in_the_packet() {
     // Remove the second row: the third's value moves up.
     let mut second = parent.clone();
     second.push(("row".into(), 1));
-    assert!(remove_data_instance(&mut doc, &second).unwrap().written);
+    let removal = remove_data_instance(&mut doc, &second).unwrap();
+    assert!(removal.written);
+    assert_eq!(removal.removed, [second]);
     let data = crate::script::data_of(&doc).unwrap();
     assert_eq!(data.count(&parent, "row"), 3);
     assert_eq!(data.text_at(&p), None, "the row holding 42 is gone");
     // Removing what isn't there is nothing.
     let mut tenth = parent.clone();
     tenth.push(("row".into(), 9));
-    assert!(!remove_data_instance(&mut doc, &tenth).unwrap().written);
+    let skipped = remove_data_instance(&mut doc, &tenth).unwrap();
+    assert!(!skipped.written);
+    assert!(skipped.removed.is_empty());
     // The layout follows the data: three rows of fields.
     let (tpl, _) = parse(&scripted_template()).unwrap();
     rerender(&mut doc, &tpl).unwrap();
@@ -2893,10 +3136,10 @@ fn a_buttons_box_is_the_whole_field_whatever_its_margins() {
 /// body page (and listed a copy of its fields per page).
 #[test]
 fn page_area_without_occur_serves_every_body_page() {
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -2933,10 +3176,10 @@ fn page_master_content_repeated_on_each_page_has_its_own_som_index() {
     // One page area (no occur limit) serves three body pages and carries a field in its own
     // master content. Each page's copy of that field gets the page area's instance index, so the
     // three do not share one SOM path (and one data node).
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -4480,6 +4723,52 @@ fn a_caption_without_a_font_of_its_own_takes_its_fields() {
     );
 }
 
+/// A caption with a `<font>` of its own that names no colour (no `<fill>`, or one with no
+/// `<color value>`) is drawn black, not in its field's colour (XFA 3.3, the fill element:
+/// without a fill, text "is drawn with a solid black fill").
+/// The field's value is blue, as on forms where Designer colours entered values; the caption
+/// names only a typeface, as those forms' labels do. A caption without a font keeps the field's
+/// colour, one whose font has a fill keeps that, and a check box's caption follows the same
+/// rule as a text field's.
+#[test]
+fn a_caption_font_without_a_fill_draws_black_not_in_its_fields_colour() {
+    let blue = r#"<font typeface="Arial" size="8pt"><fill><color value="0,0,255"/></fill></font>"#;
+    let field = |name: &str, ui: &str, caption_font: &str| {
+        format!(
+            r#"<field name="{name}" w="5in" h="0.4in"><ui>{ui}</ui>{blue}<caption reserve="2in">{caption_font}<value><text>{name}:</text></value></caption></field>"#
+        )
+    };
+    let own = r#"<font typeface="Arial"/>"#;
+    let body = format!(
+        r#"<subform name="body" layout="tb" w="7.5in">{}{}{}{}{}{}</subform>"#,
+        field("own", "<textEdit/>", own),
+        field("filled", "<textEdit/>", r#"<font typeface="Arial"><fill><color value="255,0,0"/></fill></font>"#),
+        field("linear", "<textEdit/>", r#"<font typeface="Arial"><fill><linear/></fill></font>"#),
+        field("bare", "<textEdit/>", r#"<font typeface="Arial"><fill><color/></fill></font>"#),
+        field("none", "<textEdit/>", ""),
+        field("box", "<checkButton/>", own),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let colours: Vec<(String, [f64; 3])> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Text(s) = i { Some((s.text.clone(), s.face.color)) } else { None })
+        .filter(|(t, _)| t.ends_with(':'))
+        .collect();
+    let black = [0.0, 0.0, 0.0];
+    assert_eq!(
+        colours,
+        [
+            ("own:".to_string(), black),
+            ("filled:".to_string(), [1.0, 0.0, 0.0]),
+            ("linear:".to_string(), black),
+            ("bare:".to_string(), black),
+            ("none:".to_string(), [0.0, 0.0, 1.0]),
+            ("box:".to_string(), black)
+        ]
+    );
+}
+
 #[test]
 fn a_button_caption_without_a_font_of_its_own_takes_its_fields() {
     // An Arial 8pt button without a height: a caption naming no font is shown in Arial 8pt, not
@@ -4723,6 +5012,48 @@ fn data_exports_as_datasets_xml_or_an_xdp_and_imports_from_any_of_them() {
     render_into(&mut doc).unwrap();
     import_data(&mut doc, "<form><page1><country>FR</country></page1></form>", Some("form"), None).unwrap();
     assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("form[0].page1[0].country[0]")), Some("FR"));
+}
+
+#[test]
+fn bare_namespaced_data_imports_by_its_local_root_name() {
+    use crate::data::{export_data, import_data, parse_data_file};
+    const NS: &str = "urn:example:invoice";
+    for incoming in [
+        r#"<inv:form xmlns:inv="urn:example:invoice"><inv:page1><inv:country>CA</inv:country></inv:page1></inv:form>"#,
+        r#"<form xmlns="urn:example:invoice"><page1><country>CA</country></page1></form>"#,
+    ] {
+        let template = fields_template("<form><page1><country>JP</country></page1></form>");
+        let mut doc = Document::open(Arc::new(shell(&template))).unwrap();
+        render_into(&mut doc).unwrap();
+        import_data(&mut doc, incoming, Some("form"), None).unwrap();
+        let (tpl, _) = parse(&template).unwrap();
+        rerender(&mut doc, &tpl).unwrap();
+        let (_, country) = pdfcraft_forms_free_fields(&doc).into_iter().find(|(name, _)| name == "country").unwrap();
+        assert_eq!(country.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("CA"));
+        crate::write_data_value(&mut doc, &som_to_path("form[0].page1[0].country[0]"), "MX").unwrap();
+        // Namespace URI and local name survive import, an edit and export, regardless of prefix.
+        let exported = export_data(&doc, false, "invoice.pdf").unwrap();
+        let nodes = parse_data_file(&exported, Some("form")).unwrap();
+        let root = &nodes[0];
+        let page = &root.children[0];
+        let country = &page.children[0];
+        for (node, name) in [(root, "form"), (page, "page1"), (country, "country")] {
+            assert_eq!(node.ns.as_deref(), Some(NS));
+            assert_eq!(node.name, name);
+        }
+        assert_eq!(country.text, "MX");
+        assert!(parse_data_file(incoming, Some("another")).is_err());
+        assert!(parse_data_file(incoming, None).is_err());
+    }
+}
+
+#[test]
+fn a_foreign_xdp_local_name_is_bare_data_only_when_it_matches_the_form() {
+    let input = r#"<d:xdp xmlns:d="urn:example:data"><datasets><data><wrong/></data></datasets></d:xdp>"#;
+    let nodes = crate::parse_data_file(input, Some("xdp")).unwrap();
+    assert_eq!(nodes[0].name, "xdp");
+    assert_eq!(nodes[0].ns.as_deref(), Some("urn:example:data"));
+    assert!(crate::parse_data_file(input, Some("form")).is_err());
 }
 
 const XFA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
@@ -5490,7 +5821,7 @@ fn repeated_script_events_hold_a_bounded_amount_of_script() {
     let live = form_tree(&tpl, None, &Overrides::default());
     assert!(!live.events.is_empty());
     let held: usize = live.events.iter().map(|e| e.script.len()).sum();
-    assert!(held <= crate::script::MAX_EVENT_SCRIPT_BYTES, "{held} bytes of script held by {} events", live.events.len());
+    assert!(held <= crate::script::MAX_LIVE_FORM_BYTES, "{held} bytes of script held by {} events", live.events.len());
     assert!(live.truncated, "{held} bytes, {} events", live.events.len());
 }
 
@@ -5829,7 +6160,7 @@ fn named_page_area_breaks_switch_between_portrait_and_landscape_masters() {
         .unwrap_or(0.0);
     assert!(pos_right > 600.0, "f_pos at x=200mm on landscape page is not clipped: {pos_right}");
 
-    // When the very first subform targets Page3, page 1 itself uses Page3 without an extra blank page,
+    // When the very first subform targets Page3 without startNew, page 1 itself uses Page3,
     // `<overflow target="…"/>` directs overflow pages to a named master, and `<breakAfter target="…"/>`
     // switches the following page master.
     let first_landscape = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
@@ -5839,7 +6170,7 @@ fn named_page_area_breaks_switch_between_portrait_and_landscape_masters() {
    <pageArea name="Page3" id="PA3"><contentArea x="25mm" y="25mm" w="247mm" h="160mm"/><medium stock="a4" short="210mm" long="297mm" orientation="landscape"/></pageArea>
   </pageSet>
   <subform name="first" layout="tb">
-   <breakBefore target="#pageSet.Page3[0]" targetType="pageArea" startNew="1"/>
+   <breakBefore target="#pageSet.Page3[0]" targetType="pageArea"/>
    <overflow target="pageSet.#PA1"/>
    <breakAfter target="Page3" targetType="pageArea"/>
    <field name="f1" w="220mm" h="100mm"><ui><textEdit/></ui></field>
@@ -6181,10 +6512,10 @@ fn a_row_outside_a_table_keeps_its_minimum_height() {
 /// pages keep the field.
 #[test]
 fn a_script_hiding_master_content_on_one_page_hides_it_there_only() {
+    // The first section has no break: a startNew break there would open a blank first page.
     let section = |n: u32| {
-        format!(
-            r#"<subform name="s{n}" layout="tb"><breakBefore targetType="pageArea" startNew="1"/><field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#
-        )
+        let brk = if n == 1 { "" } else { r#"<breakBefore targetType="pageArea" startNew="1"/>"# };
+        format!(r#"<subform name="s{n}" layout="tb">{brk}<field name="f{n}" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>"#)
     };
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -8727,4 +9058,87 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
         "a zero-height line is horizontal: {:?}",
         lines[5]
     );
+}
+
+/// A form whose table has a narrow first column (18pt) holding, in its footer row, a button
+/// without a width ("Add service", as on Minnesota DHS forms; #5436), `nested` in a flowed cell
+/// that gives itself 81pt or else as the cell itself, with a text field after the table.
+fn narrow_cell_button_form(nested: bool) -> String {
+    let button = r#"<field name="btnAdd" minH="11pt"><ui><button/></ui>
+      <caption><value><text>Add service</text></value><font typeface="Helvetica" size="9pt"/></caption>
+      <margin leftInset="6pt" rightInset="6pt" topInset="5pt" bottomInset="4pt"/>
+     </field>"#;
+    let cell = if nested { format!(r#"<subform name="sfAdd" layout="tb" w="81pt">{button}</subform>"#) } else { button.to_string() };
+    format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="body" layout="tb" w="540pt">
+  <subform name="table" layout="table" columnWidths="18pt 300pt">
+   <subform name="row" layout="row">
+    <field name="n" h="20pt"><ui><textEdit/></ui></field>
+    <field name="service" h="20pt"><ui><textEdit/></ui></field>
+   </subform>
+   <subform name="foot" layout="row">
+    {cell}
+    <draw w="300pt" h="20pt"><value><text>Grand total</text></value></draw>
+   </subform>
+  </subform>
+  <field name="after" w="300pt" h="20pt"><ui><textEdit/></ui></field>
+ </subform>
+</subform></template>
+</xdp:xdp>"#
+    )
+}
+
+/// The rectangle of the widget named `name` in `xml`'s layout.
+fn widget_rect(xml: &str, name: &str) -> Rect {
+    let form = layout_xml(xml).unwrap();
+    let all: Vec<&Widget> = form.pages.iter().flat_map(widgets).collect();
+    all.iter().find(|w| w.name == name).map(|w| w.rect).unwrap_or_else(|| panic!("no {name} in {all:?}"))
+}
+
+#[test]
+fn a_button_in_a_narrow_table_cell_keeps_its_caption_width() {
+    // A button without a width is as wide as its caption (XFA 3.3, "Text Layout with Growable
+    // Width", p. 278), also in a table cell narrower than that: drawn at its column's width, it
+    // used to be squeezed to the column, its caption wrapping letter by letter and the button
+    // running down over what follows the table (#5436).
+    let xml = narrow_cell_button_form(true);
+    let (button, after) = (widget_rect(&xml, "btnAdd"), widget_rect(&xml, "after"));
+    assert!(button.w > 18.0, "the button {button:?} is squeezed into its 18pt column");
+    assert!(button.w > button.h, "the button {button:?} is taller than wide: its caption wraps");
+    assert!(button.bottom() <= after.y + 0.01, "the button {button:?} runs into the field after the table {after:?}");
+}
+
+#[test]
+fn a_button_that_is_a_narrow_table_cell_is_as_tall_as_its_caption_at_the_columns_width() {
+    // A button that is itself a cell is drawn at its column's width, as every cell is: its row
+    // must then hold its caption wrapped at that width. Measured at its caption's width
+    // instead, the row was one line tall and the caption didn't fit the button drawn in it.
+    let button = widget_rect(&narrow_cell_button_form(false), "btnAdd");
+    let one_line = widget_rect(&narrow_cell_button_form(true), "btnAdd");
+    assert!(button.w <= 18.0 + 0.01, "the button {button:?} leaves its 18pt column");
+    // Between its 6pt insets the button has 6pt, too little for any word of its caption.
+    assert!(button.h >= one_line.h + text::line_height(9.0) - 0.01, "the button {button:?} has room for one line of its caption ({one_line:?})");
+}
+
+mod relayout_widgets;
+
+#[test]
+fn live_form_shares_the_value_allowance_between_fields_and_draws() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="field1"><value><text>value</text></value></field>
+<draw name="label1"><value><text>label</text></value></draw></subform></template>"#;
+    let (tpl, _) = crate::parse::parse(xml).unwrap();
+    let ov = Overrides::default();
+    let uses = std::collections::HashMap::new();
+    let fit = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "valuelabel".len());
+    assert!(!fit.truncated && fit.root.children.len() == 2);
+    assert_eq!(fit.root.children[0].value, "value");
+    assert_eq!(fit.root.children[1].value, "label");
+    let limited = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "value".len());
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].value, "value");
+    assert!(limited.root.children[1].value.is_empty());
 }

@@ -29,6 +29,16 @@ pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
 pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
 
+/// A driver's per-job settings can contain credentials. Never include them in debug output.
+#[derive(Clone, PartialEq)]
+pub struct PrivateDriverSettings(pub spool::DriverSettings);
+
+impl std::fmt::Debug for PrivateDriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PrivateDriverSettings([redacted])")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintDraft {
     /// The unit the sheet size is shown in (Preferences).
@@ -73,6 +83,8 @@ pub struct PrintDraft {
     /// Print as image (Acrobat's Advanced Print Setup) at `dpi`.
     pub as_image: bool,
     pub dpi: f64,
+    /// Print colours as black: the pages go as pure black and white pictures at `dpi`.
+    pub black_only: bool,
     /// Index into the paper list: the standard sizes, then `custom_papers`.
     pub paper: usize,
     /// Paper sizes added with Custom…, kept with the settings.
@@ -83,6 +95,8 @@ pub struct PrintDraft {
     pub paper_before_label: Option<usize>,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
+    /// A remembered paper not yet available until this printer's catalog arrives.
+    pub pending_setup_paper: Option<(String, String)>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
     /// The sheet shown in the preview (0-based).
@@ -92,9 +106,13 @@ pub struct PrintDraft {
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
     pub driver_choices: std::collections::BTreeMap<String, String>,
+    /// Settings for this draft only, never persisted with printer setups.
+    pub driver_settings: Option<PrivateDriverSettings>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,
+    /// A per-job settings failure blocks printing until the choice is replaced or discarded.
+    pub driver_settings_error: Option<String>,
     /// Label: turn a further 180°.
     pub label_flip: bool,
     /// Label: each page's printed area and text direction, read when Label is chosen
@@ -150,19 +168,23 @@ impl Default for PrintDraft {
             orientation: Orientation::Auto,
             content: Content::DocumentAndMarkups,
             as_image: false,
+            black_only: false,
             dpi: 300.0,
             paper: 0,
             custom_papers: Vec::new(),
             custom_new: None,
             paper_before_label: None,
             paper_overridden: false,
+            pending_setup_paper: None,
             papers: default_papers(),
             sheet: 0,
             current_page: 0,
             driver_options: None,
             driver_choices: Default::default(),
+            driver_settings: None,
             show_driver_options: false,
             driver_error: None,
+            driver_settings_error: None,
             label_flip: false,
             crops: Vec::new(),
             crop_pages: None,
@@ -180,6 +202,20 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
+    pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
+        let Some(printer) = self.printer.as_deref() else { return Ok(false) };
+        let mut job = self.job("");
+        if dialog(&mut job)? {
+            let settings = job
+                .driver_settings
+                .filter(|s| s.printer() == printer)
+                .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+            self.driver_settings = Some(PrivateDriverSettings(settings));
+            return Ok(true);
+        }
+        Ok(false)
+    }
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -195,27 +231,26 @@ impl PrintDraft {
     /// printer's media sizes and default paper are still being read in the background off the GUI thread.
     pub fn papers_loading(&self) -> bool {
         let Some(p) = self.printer.as_deref() else { return false };
-        !self.paper_overridden && self.papers_loading.as_deref() == Some(p)
+        (!self.paper_overridden || self.pending_setup_paper.as_ref().is_some_and(|(printer, _)| printer == p))
+            && self.papers_loading.as_deref() == Some(p)
     }
 
-    /// Reset an automatically selected custom paper to a standard preset on printer change.
-    ///
-    /// If the currently selected paper does not match any standard preset and `paper_overridden` is false,
-    /// resets `paper` to 0 (the standard default preset) so printer A's custom paper does not
-    /// carry over when switching to printer B. Also resets `paper_before_label` if it refers to
-    /// an unoverridden custom paper. Explicit user overrides (`paper_overridden == true`) are preserved.
-    pub fn reset_unoverridden_custom_paper(&mut self) {
-        if !self.paper_overridden {
-            if print::matching_paper(self.paper_size()).is_none() {
-                self.paper = 0;
-            }
-            if let Some(idx) = self.paper_before_label {
-                let is_custom = self.papers.get(idx).is_none_or(|(_, s)| print::matching_paper(*s).is_none());
-                if is_custom {
-                    self.paper_before_label = Some(0);
-                }
-            }
+    /// Drop forms from the old printer, while keeping standard and app-added custom papers.
+    pub fn change_printer_papers(&mut self) {
+        let is_driver = |idx: usize| idx >= PAPERS.len() && idx < self.papers.len();
+        let current_driver = is_driver(self.paper);
+        let before_driver = self.paper_before_label.is_some_and(is_driver);
+        if current_driver {
+            self.paper = 0;
         }
+        if before_driver {
+            self.paper_before_label = Some(0);
+        }
+        if current_driver || (self.handling == Handling::Label && before_driver) {
+            self.paper_overridden = false;
+        }
+        self.pending_setup_paper = None;
+        self.apply_printer_papers(Vec::new());
     }
 
     /// Refresh `self.papers` with driver-reported media sizes, preserving the current selection.
@@ -352,6 +387,7 @@ impl PrintDraft {
     /// Apply paper size and orientation chosen in printer properties or page setup.
     pub fn apply_driver_paper(&mut self, name: String, size: (f64, f64)) {
         if let Some(pos) = self.find_or_add_paper(name, size) {
+            self.pending_setup_paper = None;
             self.paper_overridden = true;
             self.paper = pos;
             if size.0 > size.1 {
@@ -382,23 +418,31 @@ impl PrintDraft {
         }
     }
 
-    /// Remember this draft's paper, sizing and two-sided choice for its printer, after printing
-    /// to it (#2001). Save as PDF has none to remember.
+    /// Remember this draft's paper, sizing, two-sided and Reverse pages choices for its printer,
+    /// after printing to it (#2001). Save as PDF has none to remember.
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+            reverse: self.reverse,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices. While Label holds the
-    /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
-    /// off the list since leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
+    /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
+    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
+    /// gives back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        self.pending_setup_paper = None;
+        self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
@@ -413,8 +457,41 @@ impl PrintDraft {
             // The paper this printer was last printed on is a choice, as one made in the dialog:
             // the driver's default paper, read in the background (#5861), must not replace it.
             self.paper_overridden = true;
+        } else {
+            self.pending_setup_paper = Some((printer.to_owned(), setup.paper));
         }
         self.sheet = 0;
+    }
+
+    /// Resolve a remembered driver form only after this destination's catalog has arrived.
+    pub fn resolve_setup_paper(&mut self) {
+        let Some((printer, name)) = self.pending_setup_paper.clone() else { return };
+        if self.printer.as_deref() != Some(printer.as_str()) {
+            return;
+        }
+        if let Some(paper) = self.paper_index(&name) {
+            self.pending_setup_paper = None;
+            if self.handling == Handling::Label {
+                self.paper_before_label = Some(paper);
+            } else {
+                self.paper = paper;
+            }
+            self.paper_overridden = true;
+        }
+    }
+
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
+    /// the other remembered choices carry over from the session, but this one starts over with
+    /// each job, so the printer's own is what it opens with.
+    pub fn apply_setup_reverse(&mut self) {
+        self.reverse = self.remembered_reverse();
+    }
+
+    /// Whether the chosen printer was last printed with its pages reversed. A printer never
+    /// printed to, and Save as PDF, print in order.
+    fn remembered_reverse(&self) -> bool {
+        let Some(printer) = self.printer.as_deref() else { return false };
+        self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
     }
 
     /// The printer printed to last, while `printers` still lists it (#2001).
@@ -496,9 +573,15 @@ impl PrintDraft {
         })
     }
 
-    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for.
+    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
+    /// and white when colours print as black (which prints as image by itself).
     fn raster(&self) -> Option<print::Raster> {
-        self.as_image.then_some(print::Raster { dpi: self.dpi, grayscale: self.grayscale, colour: None })
+        (self.as_image || self.black_only).then_some(print::Raster {
+            dpi: self.dpi,
+            grayscale: self.grayscale,
+            black_only: self.black_only,
+            colour: None,
+        })
     }
 
     /// Whether multiple pages per sheet should be cut and stacked into sorted piles.
@@ -558,7 +641,69 @@ impl PrintDraft {
             // A user's custom label is not a keyword from the driver's media catalog.
             .chain(Some(print::paper_media_option((!self.paper_is_custom()).then(|| self.paper_name()).as_deref(), self.paper_size())))
             .collect(),
-            driver_settings: None,
+            driver_settings: self.driver_settings.as_ref().filter(|s| self.printer.as_deref() == Some(s.0.printer())).map(|s| s.0.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod private_driver_tests {
+    use super::*;
+
+    fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
+        let mut bytes = vec![marker; 228];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+        spool::DriverSettings::new(printer, spool::rgb::DevMode::from_bytes(bytes).unwrap())
+    }
+
+    #[test]
+    fn driver_dialog_carries_private_bytes_to_the_spooler_and_preserves_cancel() {
+        let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
+        let accepted = settings("Office", 0x5a);
+        draft
+            .driver_dialog_with(|job| {
+                job.driver_settings = Some(accepted.clone());
+                Ok(true)
+            })
+            .unwrap();
+        draft
+            .driver_dialog_with(|job| {
+                assert!(job.driver_settings.is_some());
+                job.driver_settings = None;
+                Ok(false)
+            })
+            .unwrap();
+        let mut sent = None;
+        let mut fake_spooler = |job: spool::Job| sent = Some(job);
+        fake_spooler(draft.job("fixture"));
+        let job = sent.unwrap();
+        assert!(job.driver_settings == Some(accepted.clone()));
+        assert_eq!(job.copies, 3);
+        assert_eq!(job.duplex, Some(spool::Duplex::LongEdge));
+        assert!(!job.options.is_empty());
+        assert!(!format!("{draft:?}").contains("90, 90"));
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = None;
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(
+            draft
+                .driver_dialog_with(|job| {
+                    job.driver_settings = Some(settings("Other", 1));
+                    Ok(true)
+                })
+                .is_err()
+        );
+        assert!(draft.job("fixture").driver_settings == Some(accepted));
+        draft.printer = Some("Other".into());
+        assert!(draft.job("fixture").driver_settings.is_none());
+        draft.printer = None;
+        assert!(draft.job("fixture").driver_settings.is_none());
+        assert!(PrintDraft::default().driver_settings.is_none());
     }
 }

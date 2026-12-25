@@ -6,18 +6,22 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use craft::behavior::{EditEvent, IconId, SelectionChange, keyed};
+use craft::behavior::{EditEvent, Flow, IconId, SelectionChange, keyed};
+use craft::host::target::WindowState;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
 use craft::ui::contract::{
-    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
+use craft::ui::display::Divider;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::runtime::windows::{self, WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
+use craft::window::policy::Frame;
 
 use crate::PdfCraftApp;
 use crate::panes::Place;
@@ -56,12 +60,14 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let source = keyed(&entries, |entry: &StripEntry| entry.key.clone()).with_text(|entry: &StripEntry| Cow::Borrowed(entry.label.as_str()));
     let item_count = entries.len();
     let entries_ref = &entries;
+    let wheel_viewport = ui.scope_id().with(("document tab wheel viewport", place));
     let make_strip = || {
         let mut strip = TabStrip::new(strip_label.clone())
+            .wheel_browse(wheel_viewport)
             .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<StripTab>, _| true))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
-            .drag_badge(false)
+            .drag_preview(RowPreview::None)
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -143,10 +149,10 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
         entries.push(StripEntry {
             key: StripTab::View(view.pane.key),
             label: name,
-            modified: doc.dirty,
+            modified: app.has_unsaved_work(index),
             closable: !view.pinned,
             tooltip,
-            icon: view.pinned.then(|| IconId::new("pin")),
+            icon: Some(IconId::new(if view.pinned { "pin" } else { "file-text" })),
         });
     }
 
@@ -172,6 +178,15 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     (entries, seen_groups, has_combine)
 }
 
+/// The strip's Open button shares the menu item's translation and drops its trailing ellipsis (#9220).
+fn open_button_label() -> String {
+    let label = crate::commands::control_label("file.open");
+    match label.strip_suffix('…') {
+        Some(text) => text.trim_end().to_owned(),
+        None => label,
+    }
+}
+
 fn show_strip_row<'a>(
     ui: &mut egui::Ui,
     place: Place,
@@ -188,32 +203,36 @@ fn show_strip_row<'a>(
         let memory = ui.scope_id().with("document-tabs-trailing-width");
         let held = ui.ctx().data_mut(|d| d.get_temp::<f32>(memory).unwrap_or(0.0));
         let slot = ui.allocate_exact_size(egui::vec2(held, strip.response.response.rect.height()), egui::Sense::hover()).0;
+        // The strip stands on the row's line; a plain allocation starts at the row's top.
+        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
         let all_show = strip.tab_rects.len() == item_count;
-        let after = match strip.tab_rects.last() {
-            Some((_, rect)) if all_show => Some(rect.right() + ui.spacing().item_spacing.x),
-            None => Some(strip.response.response.rect.left()),
-            _ => None,
+        let rtl = ui.layout().prefer_right_to_left();
+        // Reflect the input rectangles into left-to-right coordinates, then reflect the result back.
+        // This keeps the same room for the translated button on both sides of the title bar.
+        let flow = Flow::new(strip.response.response.rect, rtl);
+        let slot = flow.to_physical(slot);
+        let clip = flow.to_physical(ui.clip_rect());
+        let end = slot.right().min(clip.right().max(slot.left()));
+        let (room, align_end) = if all_show {
+            let start = flow.rect().left();
+            let after = strip.tab_rects.last().map_or(start, |(_, tab)| flow.to_physical(*tab).right() + ui.spacing().item_spacing.x);
+            let left = after.min(slot.left()).min(end - held).max(start);
+            (egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 400.0), slot.bottom())), false)
+        } else {
+            // Overflow pins Open to the visible end of the row while the tabs scroll.
+            (egui::Rect::from_min_max(egui::pos2(end - slot.width(), slot.top()), egui::pos2(end, slot.bottom())), true)
         };
-        let (room, layout) = match after {
-            Some(at) if !ui.layout().prefer_right_to_left() => {
-                let end = slot.right().min(ui.clip_rect().right().max(slot.left()));
-                let left = at.min(slot.left()).min(end - held).max(strip.response.response.rect.left());
-                (
-                    egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 400.0), slot.bottom())),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                )
-            }
-            _ => {
-                let end = slot.right().min(ui.clip_rect().right().max(slot.left()));
-                (
-                    egui::Rect::from_min_max(egui::pos2(end - slot.width(), slot.top()), egui::pos2(end, slot.bottom())),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                )
-            }
-        };
-        let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
+        let layout =
+            if rtl != align_end { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+        let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open").variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
+            Button::command("file.open")
+                .label(open_button_label())
+                .variant(craft::theme::Variant::GHOST)
+                .icon(IconId::new("plus"))
+                .show(ui)
+                .response
+                .rect
         });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
@@ -242,12 +261,19 @@ fn window_drag_gap(ui: &mut egui::Ui, strip: egui::Rect, occupied: egui::Rect) {
         return;
     }
     let host = WindowHost::of(ui.ctx());
-    if matches!(host.frame(), craft::window::policy::Frame::Integrated(_)) {
+    let frame = host.frame();
+    // An integrated (Windows, Linux) or inset (macOS) title bar is the app's own, so the strip's free space is its.
+    if matches!(frame, Frame::Integrated(_) | Frame::Inset(_)) {
         let handle = ui.interact(gap, ui.scope_id().with("document-strip-window-drag"), egui::Sense::click_and_drag());
+        let viewport = host.current();
         if handle.double_clicked() {
-            host.act(host.current(), WindowAction::ToggleMaximize);
+            // The same as a double click on the title bar: on macOS it follows the system setting.
+            let shell = windows::shell_of(ui.ctx(), viewport);
+            if let Some(action) = windows::double_click_action(&frame, shell.double_click, shell.window.state == WindowState::Maximized) {
+                host.act(viewport, action);
+            }
         } else if handle.drag_started_by(egui::PointerButton::Primary) {
-            host.act(host.current(), WindowAction::StartMove);
+            host.act(viewport, WindowAction::StartMove);
         }
     }
 }
@@ -313,7 +339,7 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 for key in keys {
                     select_strip_tab(app, key);
                 }
@@ -481,7 +507,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
                     if MenuItem::new(tl!("New group").to_string()).show(ui).ran {
                         chosen = Some(Action::AddToNewGroup(tab));
                     }
-                    ui.separator();
+                    Divider::horizontal().show(ui);
                     for g in &app.tab_groups {
                         if MenuItem::new(group_label(g)).show(ui).ran {
                             chosen = Some(Action::AddToGroup { tab, group_id: g.id });
@@ -491,7 +517,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             }
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         // Pinning (Edge standard)
         let pin_label = if is_pinned { tl!("Unpin tab") } else { tl!("Pin tab") }.to_string();
@@ -504,7 +530,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::Duplicate(tab));
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         if MenuItem::new(tl!("Close Tab").to_string()).show(ui).ran {
             chosen = Some(Action::Close(tab));
@@ -518,14 +544,14 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         if MenuItem::new(tl!("Reopen Closed Tab").to_string()).enabled(can_reopen).show(ui).ran {
             chosen = Some(Action::Reopen);
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: false });
         }
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran
             && let Some(id) = doc
         {
@@ -542,5 +568,29 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     }
     if let Some(action) = chosen {
         app.tab_action(ui.ctx(), action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_button_label;
+    use crate::i18n;
+
+    #[test]
+    fn open_button_uses_the_translated_command_label_without_its_ellipsis() {
+        let fixture = i18n::fixture_lang("x-open-strip", "@id\tfile.open\tÖffnen…\n");
+        i18n::set_current(fixture);
+        assert_eq!(crate::commands::control_label("file.open"), "Öffnen…");
+        assert_eq!(open_button_label(), "Öffnen");
+        i18n::set_current(i18n::Lang::EN);
+        assert_eq!(open_button_label(), "Open");
+    }
+
+    #[test]
+    fn open_button_follows_the_command_row_when_the_generic_open_differs() {
+        let fixture = i18n::fixture_lang("x-open-differs", "@id\tfile.open\tÖffnen…\n\tOpen\tGenerisch\n\tOpen…\tGenerisch…\n");
+        i18n::set_current(fixture);
+        assert_eq!(open_button_label(), "Öffnen", "the command's @id row, not the generic Open or Open… translation");
+        i18n::set_current(i18n::Lang::EN);
     }
 }

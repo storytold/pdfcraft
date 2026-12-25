@@ -239,9 +239,43 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
 /// Keep each result, including when input basenames repeat or an earlier run already used the name.
 /// The search is bounded and never falls back to an occupied destination.
 fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    // Anything at the path (a file, a folder, a link, even a dangling one, or a file that cannot be
+    // read) is taken: existence is not tested by reading, which would miss all but a readable
+    // file and let the write go through a link. The file service answers for what it holds (the
+    // host's own file system or a scripted one); the link test covers what it does not see. A path
+    // that cannot be checked at all (the folder cannot be searched, say) is no name to take or
+    // skip: the first such error ends the search and is the result, as the write would have failed
+    // with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    let check_error = std::cell::RefCell::new(None::<std::io::Error>);
+    #[cfg(not(target_arch = "wasm32"))]
+    let taken = |n: &str| {
+        let path = dir.join(n);
+        if files.exists(&path) {
+            return true;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                check_error.borrow_mut().get_or_insert(e);
+                // Stops the numbered search at once; the error is returned before any write.
+                false
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
     let taken = |n: &str| files.read(&dir.join(n)).is_ok();
-    let unique = unique_file_name(name, CopyNumbering::Parenthesized, taken);
+    let unique = unique_file_name(name, CopyNumbering::Parenthesized, |n| taken(n));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(e) = check_error.borrow_mut().take() {
+        return Err(e.to_string());
+    }
     if taken(&unique) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(e) = check_error.borrow_mut().take() {
+            return Err(e.to_string());
+        }
         return Err(crate::i18n::fmt(tl!("No free file name for {name}"), &[("name", name)]));
     }
     files.write(&dir.join(&unique), bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())

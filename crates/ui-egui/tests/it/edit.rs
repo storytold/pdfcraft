@@ -49,9 +49,9 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
     // Greek text containing phi (U+03C6) reported in issue #4978 ("γραφή").
     let greek_text = "γραφή (Greek text with φ)";
 
-    // Standard text without font_resource would be flagged as undrawable by first_undrawable.
+    // The default path draws Greek with bundled Inter (#9016); an explicit custom font still keeps its resource.
     let standard_attempt = AddedText { rect: [40.0, 195.0, 240.0, 220.0], text: greek_text.to_string(), ..Default::default() };
-    assert!(pdfcraft_engine::first_undrawable(&standard_attempt).is_some(), "standard font must refuse Greek phi");
+    assert_eq!(pdfcraft_engine::first_undrawable(&standard_attempt), None, "the default font draws Greek with bundled Inter");
 
     // With custom font_resource, first_undrawable returns None.
     let custom_added =
@@ -191,6 +191,10 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     assert!(h.execute("edit.edit_text"));
     h.state_mut().views[0].session.content.selected = Some((0, 0));
     h.run_steps(4);
+    // The font field is shut ("Loading fonts…") while the installed fonts are catalogued on a
+    // worker thread, and a list opened before then closes when the catalogue arrives. A runner
+    // that reads many fonts (Windows) is still at it after these frames.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
 
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     font_node.click();
