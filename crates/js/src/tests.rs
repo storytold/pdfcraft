@@ -3872,3 +3872,26 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+#[test]
+fn unavailable_form_data_calls_are_catchable_without_reading_options() {
+    let event = Event::doc("Console");
+    let out = go(
+        r#"
+        var options = { get cPath() { throw Error("read path"); }, toString: function() { throw Error("converted"); } };
+        var names = ["importAnFDF", "importAnXFDF", "importTextData", "importXFAData",
+                     "exportAsFDF", "exportAsFDFStr", "exportAsXFDF", "exportAsXFDFStr", "exportAsText", "exportXFAData"];
+        names.every(function(name) {
+            try { this[name](options); }
+            catch (e) { return e.name === "NotSupportedError" && e.message.indexOf("Doc." + name) !== -1; }
+            return false;
+        }, this);
+        "#,
+        &event,
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("true"));
+    assert!(out.requests.is_empty());
+    let error = go("this.importTextData()", &event).error.unwrap();
+    assert!(error.contains("NotSupportedError") && error.contains("Doc.importTextData"), "{error}");
+}
