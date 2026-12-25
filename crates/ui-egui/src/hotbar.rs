@@ -280,17 +280,19 @@ fn show_rail_over(app: &mut PdfCraftApp, ui: &mut egui::Ui, toolbar: &Tracked<Ve
         rail = rail.editing();
     }
     let output = rail.show_rail(ui, |ui, _footer| footer_controls(ui, app));
-    // A right click selects the slot's tool and opens its flyout; its command runs at the start of the next frame.
-    app.hotbar.context_pick = output.select.filter(|_| {
-        ui.input(|i| {
+    // A right click selects the slot's tool and opens its flyout; its command runs at the start of the next frame. A
+    // frame laid out twice shows the rail again without the click, and that pass keeps the pick.
+    if let Some(id) = output.select {
+        let context = ui.input(|i| {
             i.pointer.secondary_released()
                 || i.key_pressed(egui::Key::Menu)
                 || i.key_pressed(egui::Key::F10)
                 || i.events.iter().any(|event| {
                     matches!(event, egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::ShowContextMenu)
                 })
-        })
-    });
+        });
+        app.hotbar.context_pick = context.then_some(id);
+    }
     if let Some(next) = output.last_used {
         app.hotbar.last_used = next;
     }
