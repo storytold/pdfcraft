@@ -33,15 +33,9 @@ impl JoinedField<'_> {
         !self.others.is_empty()
     }
 
-    /// Whether the document holds this value and shows it: of several check boxes, other widgets than
-    /// those the value names can be on, and a box can hold another `/V` than the one that is on.
+    /// Whether the document holds this value and shows it, in every one of several check boxes.
     pub(crate) fn is_settled(&self, doc: &Document) -> bool {
-        let state = self.value.first();
-        // Not text (an unread stream) isn't known to be the value either.
-        let other = |v: &Object| text_of(v).is_none_or(|v| v != "Off" && !v.is_empty() && Some(&v) != state);
-        !self.is_joined()
-            || self.widgets.iter().enumerate().all(|(i, w)| self.widget_on(i) == (w.on_state.as_ref() == state))
-                && !self.boxes().any(|obj| holds(doc, obj, b"V", other))
+        !self.is_joined() || shows_value(doc, &self.field, self.boxes())
     }
 
     /// [`super::default_value_known`], of every check box of the name.
@@ -84,14 +78,18 @@ impl JoinedField<'_> {
     }
 }
 
-/// The longest text of a check box joined with others: a state's name is short, and one long text
-/// given to each of many boxes would fill the memory.
-const MAX_SHARED_TEXT: usize = 1024;
+/// Whether check box `f`, one of those sharing a name, holds and shows the value they are read
+/// with, that of the box that is on: another can be ticked too, or hold another `/V`.
+pub fn check_box_settled(doc: &Document, f: &Field) -> bool {
+    shows_value(doc, f, std::iter::once(f.obj))
+}
 
-/// Whether `f` is a check box that is one field with the others of its name.
-fn shares_its_name(f: &Field) -> bool {
-    let states = f.widgets.iter().filter_map(|w| w.on_state.as_ref().or(w.state.as_ref()));
-    f.kind == FieldKind::CheckBox && f.value.iter().chain(&f.default).chain(states).all(|text| text.len() <= MAX_SHARED_TEXT)
+/// Whether the widgets of `f` that are on are those its value names, and `boxes` hold no other `/V`.
+fn shows_value(doc: &Document, f: &Field, mut boxes: impl Iterator<Item = ObjRef>) -> bool {
+    let state = f.value.first();
+    // Not text (an unread stream) isn't known to be the value either.
+    let other = |v: &Object| text_of(v).is_none_or(|v| v != "Off" && !v.is_empty() && Some(&v) != state);
+    f.widgets.iter().enumerate().all(|(i, w)| f.widget_on(i) == (w.on_state.as_ref() == state)) && !boxes.any(|obj| holds(doc, obj, b"V", other))
 }
 
 /// Read the check boxes that share a name as one field: each widget with its on state and whether it
@@ -99,7 +97,7 @@ fn shares_its_name(f: &Field) -> bool {
 /// default of any of them could not be read.
 pub(crate) fn share_read_values(doc: &Document, fields: &mut [Field]) {
     let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, f) in fields.iter().enumerate().filter(|(_, f)| shares_its_name(f)) {
+    for (i, f) in fields.iter().enumerate().filter(|(_, f)| f.kind == FieldKind::CheckBox) {
         named.entry(f.name.as_str()).or_default().push(i);
     }
     let groups: Vec<Vec<usize>> = named.into_values().filter(|places| places.len() > 1).collect();
@@ -152,7 +150,7 @@ pub fn joined_fields<'a>(fields: impl IntoIterator<Item = &'a Field>) -> Vec<Joi
     let mut groups: Vec<Vec<&Field>> = Vec::new();
     let mut boxes: HashMap<&str, usize> = HashMap::new();
     for f in fields {
-        let place = if shares_its_name(f) { *boxes.entry(f.name.as_str()).or_insert(groups.len()) } else { groups.len() };
+        let place = if f.kind == FieldKind::CheckBox { *boxes.entry(f.name.as_str()).or_insert(groups.len()) } else { groups.len() };
         match groups.get_mut(place) {
             Some(group) => group.push(f),
             None => groups.push(vec![f]),

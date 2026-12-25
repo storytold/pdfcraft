@@ -8298,19 +8298,50 @@ fn reset_keeps_check_boxes_sharing_a_name_when_a_default_was_not_read() {
     }
 }
 
-/// The value of the box that is on is given to each box of the name only when it is short: one long
-/// name would take the memory of all of them together.
+/// Check boxes sharing a name are one field however long the name of a state is: every one of them
+/// clears, and takes the value.
 #[test]
-fn a_long_state_name_is_not_copied_to_the_check_boxes_sharing_a_name() {
-    let long = "n".repeat(1 << 16);
-    let on = format!("/V /{long} /AS /{long}");
-    let mut boxes = vec![("A", "/AS /Off"); 50];
-    boxes.push((&long, &on));
-    let mut doc = same_name_boxes(&boxes);
-    let held = |doc: &Document| fields(doc).iter().flat_map(|f| f.value.clone()).map(|v| v.len()).sum::<usize>();
-    assert_eq!(held(&doc), long.len());
-    set_value(&mut doc, "cap", &FieldValue::Text("A".into())).unwrap();
-    assert!(held(&doc) < 2 * long.len());
+fn a_check_box_with_a_long_state_name_is_one_field_with_the_others() {
+    let long = "n".repeat(1 << 12);
+    let boxes = || same_name_boxes(&[("A", "/V /A /AS /A"), (&long, &format!("/V /{long} /AS /{long}")), ("B", "")]);
+    for (value, on) in [
+        (FieldValue::Check(false), [false; 3]),
+        (FieldValue::Text("B".into()), [false, false, true]),
+        (FieldValue::Text(long.clone()), [false, true, false]),
+    ] {
+        let mut doc = boxes();
+        assert_eq!(joined_fields(&fields(&doc)).len(), 1);
+        set_value(&mut doc, "cap", &value).unwrap();
+        assert_eq!(caps(&doc).0, on);
+    }
+}
+
+/// A script that gives check boxes sharing a name the value they already read as clears a second
+/// box that is ticked in the file, or another `/V` one of them still holds.
+#[test]
+fn a_script_repeating_the_value_of_check_boxes_sharing_a_name_leaves_one_ticked() {
+    let stored = |doc: &Document| [6, 7].map(|n| doc.get(ObjRef::new(n, 0)).as_dict().and_then(|d| d.name(b"V").map(<[u8]>::to_vec)));
+    for tenant in ["/V /Tenant /AS /Tenant", "/V /Tenant /AS /Off"] {
+        let mut doc = same_name_boxes(&[("Owner", "/V /Owner /AS /Owner"), ("Tenant", tenant)]);
+        let to = FieldChange { name: "cap".into(), value: Some(vec!["Owner".into()]), ..FieldChange::default() };
+        apply_script_changes(&mut doc, &[to], &mut NoScripts).unwrap();
+        assert_eq!(caps(&doc).0, [true, false], "{tenant}");
+        assert_eq!(stored(&doc), [Some(b"Owner".to_vec()), Some(b"Owner".to_vec())], "{tenant}");
+    }
+}
+
+/// Read-only stops the user, not a script (ISO 32000-2 Table 227): a script can tick a read-only
+/// check box, whether it is the only field of its name or one of several.
+#[test]
+fn a_script_ticks_a_read_only_check_box_also_among_others_of_its_name() {
+    for others in [&[][..], &[("Owner", "/V /Owner /AS /Owner")]] {
+        let mut doc = same_name_boxes(&[others, &[("Tenant", "/Ff 1 /AS /Off")]].concat());
+        assert!(matches!(set_value(&mut doc, "cap", &FieldValue::Text("Tenant".into())), Err(FormError::ReadOnly(_))));
+        let to = FieldChange { name: "cap".into(), value: Some(vec!["Tenant".into()]), ..FieldChange::default() };
+        apply_script_changes(&mut doc, &[to], &mut NoScripts).unwrap();
+        let ticked: Vec<bool> = (0..=others.len()).map(|i| i == others.len()).collect();
+        assert_eq!(caps(&doc).0, ticked, "beside {} others", others.len());
+    }
 }
 
 /// `/Opt` export values name their own box among check box fields sharing a name, a

@@ -257,12 +257,13 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
 }
 
 /// Write the value `v` a script gave field `f` of `all`, without running its scripts. Check boxes
-/// sharing its name are one field, which takes the value. Returns whether it was written.
+/// sharing its name are one field, which takes the value. `/Ff` read-only stops a user, not a
+/// script, whichever box has the value. Returns whether it was written.
 fn write_script_value(doc: &mut Document, all: &[Field], f: &Field, v: &[String]) -> Result<bool, FormError> {
     let boxes = if f.kind == FieldKind::CheckBox { joined_fields(all.iter().filter(|x| x.kind == f.kind && x.name == f.name)) } else { Vec::new() };
     let joined = boxes.first();
     let f = joined.map_or(f, |boxes| boxes);
-    if f.value == v {
+    if f.value == v && joined.is_none_or(|boxes| boxes.is_settled(doc)) {
         return Ok(false);
     }
     let value = match f.kind {

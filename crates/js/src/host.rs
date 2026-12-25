@@ -293,13 +293,17 @@ pub(crate) fn assign(ctx: &Context, name: &FieldKey, vals: &[String]) -> JsResul
     };
     let freed = places.iter().filter_map(|&j| h.fields.get(j)).fold(0usize, |n, f| n.saturating_add(text_bytes(&f.value)));
     retain(&mut h, freed, text_bytes(vals).saturating_mul(places.len()))?;
-    let fields = Arc::make_mut(&mut h.fields);
+    let Host { fields, changed, .. } = &mut *h;
+    let shared = places.len() > 1;
     for j in places {
-        if let Some(f) = fields.get_mut(j) {
+        if let Some(f) = Arc::make_mut(fields).get_mut(j) {
             f.value = vals.to_vec();
+            f.value_written = shared;
+            if j == i || f.value_mixed {
+                changed.insert(j);
+            }
         }
     }
-    h.changed.insert(i);
     Ok(i)
 }
 
