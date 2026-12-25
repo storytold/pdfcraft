@@ -162,3 +162,25 @@ fn a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused() 
     assert!(!dir.join("stolen.pdf").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_rotated_page_is_cut_where_the_rectangle_lies_on_the_displayed_page() {
+    let content = "BT /F1 14 Tf 40 300 Td (KEEPMARK) Tj ET\nBT /F1 14 Tf 300 40 Td (DROPMARK) Tj ET\n";
+    let rotated = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Rotate 90 /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .obj(pdfcraft_testkit::stream_obj("", content.as_bytes()))
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .build();
+    let dir = workdir("rotated");
+    std::fs::write(dir.join("in.pdf"), rotated).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    // Turned 90 degrees clockwise, KEEPMARK shows at the top right and DROPMARK at the bottom left.
+    ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [250, 0, 400, 250], "path": "area.pdf" }));
+    let saved = recoverable(&std::fs::read(dir.join("area.pdf")).unwrap());
+    assert!(has(&saved, b"KEEPMARK"), "the text in the rectangle as displayed is kept");
+    assert!(!has(&saved, b"DROPMARK"), "the text elsewhere on the displayed page is gone");
+    let _ = std::fs::remove_dir_all(&dir);
+}

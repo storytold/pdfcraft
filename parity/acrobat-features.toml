@@ -7484,7 +7484,7 @@ milestone = "M10"
 status = "shipped"
 commands = []
 tools = ["doc_export_area_pdf"]
-evidence = ["crates/region/src/tests.rs::outside_content_is_gone_from_the_saved_file_and_inside_stays", "crates/region/src/tests.rs::content_too_far_away_to_cut_is_refused_not_kept", "crates/automation/tests/it/area_pdf.rs::the_saved_area_holds_no_text_or_image_data_from_outside_it", "crates/automation/tests/it/area_pdf.rs::the_area_draws_as_it_did_on_the_page_and_the_source_is_unchanged"]
+evidence = ["crates/region/src/tests.rs::outside_content_is_gone_from_the_saved_file_and_inside_stays", "crates/region/src/tests.rs::content_too_far_away_to_cut_is_refused_not_kept", "crates/automation/tests/it/area_pdf.rs::the_saved_area_holds_no_text_or_image_data_from_outside_it", "crates/automation/tests/it/area_pdf.rs::the_area_draws_as_it_did_on_the_page_and_the_source_is_unchanged", "crates/automation/tests/it/area_pdf.rs::a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused", "crates/automation/tests/it/area_pdf.rs::a_rotated_page_is_cut_where_the_rectangle_lies_on_the_displayed_page", "crates/region/src/tests.rs::nothing_but_the_page_travels_along"]
 notes = "headless only for now (no menu item yet); keeps vectors and text, cuts glyphs, paths and image pixels at the edge by redaction and proves nothing outside survives, drops metadata, attachments, links, outlines and other pages; refuses when content lies beyond about 8.5 million units from the page or the document forbids extraction; invisible text inside the area stays; unused layers are dropped by scanning the page content, which is a heuristic"
 
 [[feature]]
