@@ -18599,3 +18599,17 @@ fn an_svg_drawing_is_one_undo_step_and_needs_the_right_permission() {
     let assemble = pdfcraft_cos::Permissions { bits: 1024, owner: false, revision: 3 };
     assert_eq!(check_permission(&insert, &assemble), Ok(()));
 }
+
+#[test]
+fn placing_an_svg_says_where_it_went_and_what_was_not_carried() {
+    let (mut s, id) = session_with(1);
+    let drawn =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="1" y="9">hi</text><rect width="200" height="100"/></svg>"#;
+    let placed = s.place_svg(id, 0, Some([10.0, 20.0, 110.0, 70.0]), "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(placed.rect, [10.0, 20.0, 110.0, 70.0]);
+    assert_eq!(placed.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    let page = s.insert_svg_page(id, 1, "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(page.rect, [0.0, 0.0, 150.0, 75.0]);
+    assert_eq!(page.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    assert!(s.place_svg(id, 9, None, "d.svg".into(), Arc::new(drawn.to_vec())).is_err());
+}

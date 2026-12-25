@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's svg_import/emit.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer svg_import/emit.rs
 //! The tree walker: `usvg` nodes to content operators, forms and graphics
 //! states, following resvg's order of effects (clip, then mask, then
 //! opacity and blend, on an isolated layer).
@@ -8,12 +9,16 @@ use std::collections::HashMap;
 use craft_svg::tree::usvg::tiny_skia_path::{Path, PathBuilder};
 use craft_svg::tree::usvg::{self, BlendMode, ClipPath, FillRule, Group, Mask, MaskType, Node, Paint, PaintOrder, Transform};
 
-use super::objects::{Canvas, GroupKind, ObjectTable, Res, finish_form, name, real};
+use super::objects::{Canvas, GroupKind, ObjectTable, Res, finish_form, name, real, widen};
 use super::{ImportedSvg, SvgFeature, SvgImportError, SvgImportNotes};
 use pdfcraft_cos::{Dict, ObjRef, Object};
 
 /// The largest viewport side drawn, in pixels (a PDF page side is at most 14 400 units).
 const MAX_SIDE_PX: f64 = 19_200.0;
+
+/// What visiting one node costs the budget even when it draws nothing, so a `<use>` that
+/// re-walks a large invisible subtree many times is bounded.
+const NODE_COST: usize = 8;
 
 /// Whether paths are painted normally, or as opaque coverage for a clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +31,8 @@ pub(super) struct Emitter {
     pub(super) table: ObjectTable,
     pub(super) notes: SvgImportNotes,
     alpha_gs: HashMap<u32, ObjRef>,
+    /// Gradient stop functions already written, shared by every use of the gradient.
+    pub(super) functions: HashMap<super::paint::FunctionKey, Object>,
     pub(super) pattern_depth: usize,
     blended: bool,
 }
@@ -44,7 +51,8 @@ pub(super) fn emit_document(tree: &usvg::Tree, notes: SvgImportNotes) -> Result<
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && w <= MAX_SIDE_PX && h <= MAX_SIDE_PX) {
         return Err(SvgImportError::BadSize(w, h));
     }
-    let mut em = Emitter { table: ObjectTable::default(), notes, alpha_gs: HashMap::new(), pattern_depth: 0, blended: false };
+    let mut em =
+        Emitter { table: ObjectTable::default(), notes, alpha_gs: HashMap::new(), functions: HashMap::new(), pattern_depth: 0, blended: false };
     let base = Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, size.height());
     let mut canvas = Canvas::new(base, [0.0, 0.0, w, h]);
     em.group(tree.root(), Transform::identity(), &mut canvas, Mode::Normal)?;
@@ -59,6 +67,7 @@ impl Emitter {
     /// Emit each child of `g` under `t`, in document order.
     pub(super) fn children(&mut self, g: &Group, t: Transform, canvas: &mut Canvas, mode: Mode) -> Result<(), SvgImportError> {
         for child in g.children() {
+            self.table.charge(NODE_COST)?;
             match child {
                 Node::Group(sub) => self.group(sub, t, canvas, mode)?,
                 Node::Path(p) => self.path(p, t, canvas, mode)?,
@@ -67,8 +76,14 @@ impl Emitter {
                 // its `text` feature.
                 Node::Image(_) | Node::Text(_) => {}
             }
+            self.charge(canvas)?;
         }
         Ok(())
+    }
+
+    /// Count what was written to `canvas` since last time against the budget.
+    pub(super) fn charge(&mut self, canvas: &mut Canvas) -> Result<(), SvgImportError> {
+        self.table.charge(canvas.uncharged())
     }
 
     fn group(&mut self, g: &Group, ctm: Transform, canvas: &mut Canvas, mode: Mode) -> Result<(), SvgImportError> {
@@ -99,19 +114,24 @@ impl Emitter {
         } else {
             (1.0, BlendMode::Normal)
         };
-        let layer = opacity < 1.0 || blend != BlendMode::Normal || !smasks.is_empty() || (mode == Mode::Normal && g.isolate());
+        let layer = opacity < 1.0
+            || blend != BlendMode::Normal
+            || !smasks.is_empty()
+            || (mode == Mode::Normal && (g.isolate() || (!hard.is_empty() && blends_inside(g, 0))));
         if !layer {
             if hard.is_empty() {
                 return self.children(g, t, canvas, mode);
             }
             canvas.op("q");
             hard.iter().for_each(|c| clip_ops(canvas, c));
+            self.charge(canvas)?;
             self.children(g, t, canvas, mode)?;
             canvas.op("Q");
             return Ok(());
         }
         let mut sub = canvas.sibling();
         hard.iter().for_each(|c| clip_ops(&mut sub, c));
+        self.charge(&mut sub)?;
         self.children(g, t, &mut sub, mode)?;
         let mut form = finish_form(&mut self.table, sub, GroupKind::Isolated)?;
         // One soft mask per graphics state: extra ones wrap the layer.
@@ -120,11 +140,12 @@ impl Emitter {
             let gs = self.ext_gstate(1.0, BlendMode::Normal, Some(sm))?;
             let mut wrap = canvas.sibling();
             invoke(&mut wrap, gs, form);
+            self.charge(&mut wrap)?;
             form = finish_form(&mut self.table, wrap, GroupKind::Isolated)?;
         }
         let gs = self.ext_gstate(opacity, blend, smasks.pop())?;
         invoke(canvas, gs, form);
-        Ok(())
+        self.charge(canvas)
     }
 
     /// An alpha soft mask drawing the clip path's coverage (§11.6.5.2).
@@ -141,6 +162,7 @@ impl Emitter {
         let region = PathBuilder::from_rect(m.rect().to_rect());
         if let Some(path) = region.transform(canvas.base.pre_concat(t)) {
             clip_ops(&mut sub, &ClipGeom { path, rule: FillRule::NonZero });
+            self.charge(&mut sub)?;
         }
         self.children(m.root(), t, &mut sub, Mode::Normal)?;
         let luminance = m.kind() == MaskType::Luminance;
@@ -168,8 +190,8 @@ impl Emitter {
         d.set(b"Type".to_vec(), name(b"ExtGState"));
         if alpha < 1.0 {
             // §11.6.4.4: CA strokes, ca everything else.
-            d.set(b"CA".to_vec(), real(f64::from(alpha)));
-            d.set(b"ca".to_vec(), real(f64::from(alpha)));
+            d.set(b"CA".to_vec(), real(widen(alpha)));
+            d.set(b"ca".to_vec(), real(widen(alpha)));
         }
         if blend != BlendMode::Normal {
             self.blended = true;
@@ -189,7 +211,6 @@ impl Emitter {
         if !p.is_visible() {
             return Ok(());
         }
-        let before = canvas.out.len();
         // resvg does not fill a path with no area.
         let bounds = p.data().bounds();
         let fill = p.fill().filter(|_| bounds.width() > 0.0 && bounds.height() > 0.0);
@@ -215,7 +236,7 @@ impl Emitter {
                 self.paint_fill(p, f, ctm, canvas)?;
             }
         }
-        self.table.charge(canvas.out.len().saturating_sub(before))
+        Ok(())
     }
 
     fn paint_fill(&mut self, p: &usvg::Path, f: &usvg::Fill, ctm: Transform, canvas: &mut Canvas) -> Result<(), SvgImportError> {
@@ -234,20 +255,20 @@ impl Emitter {
         if !self.set_paint(s.paint(), s.opacity().get(), ctm, bbox, canvas, true)? {
             return Ok(());
         }
-        canvas.num(f64::from(s.width().get()));
+        canvas.num32(s.width().get());
         canvas.op("w");
         let (cap, join) = stroke_style(s, &mut self.notes);
         canvas.op(cap);
         canvas.op(join);
-        canvas.num(f64::from(s.miterlimit().get().max(1.0)));
+        canvas.num32(s.miterlimit().get().max(1.0));
         canvas.op("M");
         if let Some(dash) = s.dasharray() {
             canvas.out.push(b'[');
             for d in dash {
-                canvas.num(f64::from(*d));
+                canvas.num32(*d);
             }
             canvas.out.extend_from_slice(b"] ");
-            canvas.num(f64::from(s.dashoffset()));
+            canvas.num32(s.dashoffset());
             canvas.op("d");
         }
         canvas.path(p.data());
@@ -420,3 +441,15 @@ const fn blend_name(b: BlendMode) -> &'static [u8] {
         BlendMode::Luminosity => b"Luminosity",
     }
 }
+
+/// Whether a blend mode is used anywhere under `g`. A clip path makes its group an isolated
+/// layer in SVG, so a clipped group holding one must not be drawn straight into its parent.
+fn blends_inside(g: &Group, depth: usize) -> bool {
+    depth <= MAX_BLEND_SCAN_DEPTH
+        && g.children().iter().any(|n| match n {
+            Node::Group(c) => c.blend_mode() != BlendMode::Normal || blends_inside(c, depth.saturating_add(1)),
+            _ => false,
+        })
+}
+
+const MAX_BLEND_SCAN_DEPTH: usize = 160;

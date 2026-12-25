@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's svg_import/mod.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer svg_import/mod.rs
 //! pdfcraft-svg-import: an SVG drawing as vector PDF content (L4). See the README.
 //!
 //! [`import`] parses SVG/SVGZ through craft-svg's bounded parser and converts the simplified tree
@@ -66,6 +67,9 @@ impl ImportedSvg {
 
 /// How deep [`renumber`] follows nested arrays and dictionaries; the importer's own output is
 /// far shallower, so reaching it cannot happen for a value built here.
+/// Most objects one import may create.
+pub const MAX_OBJECTS: usize = 200_000;
+
 const MAX_NESTING: usize = 64;
 
 fn local(r: ObjRef, map: &[ObjRef]) -> ObjRef {
@@ -105,7 +109,7 @@ pub enum SvgImportError {
     #[error("not a usable SVG document: {0}")]
     Svg(String),
     /// The drawing needs more than [`MAX_CONTENT_BYTES`] of PDF content, or too many objects.
-    #[error("the drawing needs more than {limit} bytes of PDF content")]
+    #[error("the drawing is too complex: it needs more than {limit} bytes of PDF content or more than {MAX_OBJECTS} objects")]
     TooComplex {
         /// [`MAX_CONTENT_BYTES`].
         limit: usize,
@@ -123,7 +127,30 @@ pub enum SvgImportError {
 ///
 /// [`SvgImportError`] when the input is over a size, depth or output limit, or is not an SVG.
 pub fn import(bytes: &[u8]) -> Result<ImportedSvg, SvgImportError> {
-    let (tree, notes) = parse::parse(bytes)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // The tree walk recurses about 15 kB per level of nesting, and the caller's thread may
+        // have 1 MB of stack; a worker with its own stack makes the depth limit safe anywhere.
+        let worker = std::thread::Builder::new().name("svg-import".into()).stack_size(WORKER_STACK);
+        match std::thread::scope(|s| match worker.spawn_scoped(s, || run(bytes, parse::DEEP)) {
+            Ok(handle) => Some(handle.join().unwrap_or_else(|_| Err(SvgImportError::Svg("the importer stopped unexpectedly".into())))),
+            Err(_) => None,
+        }) {
+            Some(done) => done,
+            None => run(bytes, parse::SHALLOW),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    run(bytes, parse::SHALLOW)
+}
+
+/// Stack of the worker thread an import runs on: room for [`parse::DEEP`] levels at about
+/// 15 kB each, twice over.
+#[cfg(not(target_arch = "wasm32"))]
+const WORKER_STACK: usize = 16 << 20;
+
+fn run(bytes: &[u8], tree_depth: usize) -> Result<ImportedSvg, SvgImportError> {
+    let (tree, notes) = parse::parse(bytes, tree_depth)?;
     emit::emit_document(&tree, notes)
 }
 

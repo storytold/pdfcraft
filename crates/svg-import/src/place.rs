@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's SVG placement.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer verbs/place_svg.rs
 //! Put an imported drawing on a page of a document.
 
 use pdfcraft_cos::{Dict, Document, Object};

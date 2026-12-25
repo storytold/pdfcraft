@@ -1,6 +1,15 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, nest_rows, security, summary};
 use super::paths::{child, read_input, write_atomic};
+/// The notes of an SVG import as JSON: `skipped` and `approximated` map a feature's name to how
+/// many times it occurred, and `summary` is the same in words (empty when nothing was left out).
+fn svg_notes_json(n: &pdfcraft_engine::SvgImportNotes) -> Value {
+    let map = |m: &std::collections::BTreeMap<pdfcraft_engine::SvgFeature, usize>| -> Value {
+        Value::Object(m.iter().map(|(k, v)| (k.name().to_string(), json!(v))).collect())
+    };
+    json!({ "skipped": map(&n.skipped), "approximated": map(&n.approximated), "summary": n.summary() })
+}
+
 use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, TextBlock, Value, comments, file_access, json};
 
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
@@ -749,6 +758,17 @@ impl Automation {
         out["prepared_groups"] = json!(prepared.expanded);
         out["repaired_fonts"] = json!(prepared.repaired_fonts);
         out["refused_groups"] = json!(prepared.refused);
+        Ok(out)
+    }
+
+    /// `page_add_svg` and `page_insert_svg`: the drawing was placed by `session_call`; the result
+    /// is the document's summary plus where it went (`rect`, in points from the top-left of its
+    /// page) and `svg_notes`, what of the SVG was not carried or only approximated.
+    pub(crate) fn svg_applied(&mut self, a: &Args, placed: pdfcraft_engine::SvgPlaced, page_height: f64) -> Result<Value> {
+        let mut out = self.applied(a)?;
+        let r = placed.rect;
+        out["rect"] = json!([r[0], page_height - r[3], r[2], page_height - r[1]]);
+        out["svg_notes"] = svg_notes_json(&placed.notes);
         Ok(out)
     }
 

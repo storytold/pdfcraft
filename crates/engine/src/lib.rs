@@ -177,12 +177,13 @@ pub use history::{HistoryStep, Label};
 use layers::{apply_layer_state, print_layer_states, print_preview_layers, set_default_layer_state, use_layer_choices};
 pub use open::{OpenContext, PreparedDocument};
 pub use page_filter::{PageOrientation, PageParity, extract_page_range, filter_pages};
+pub use pdfcraft_svg_import::{SvgFeature, SvgImportNotes};
 pub use pictures::{MarkFile, image_dimensions};
 use pictures::{embed_image, fit_picture, mark_source, model_poster};
 use protection::unrestricted;
 pub use protection::{Changes, Printing, Protection, SecuritySummary};
 pub use rename::{RenameError, new_file_name, rename_target};
-pub use session::Session;
+pub use session::{Session, SvgPlaced};
 pub use sources::{CombineSource, Combined, combine_source_check, mark_source_check, office_to_pdf, source_page_count};
 use sources::{open_source, open_source_with};
 #[cfg(test)]

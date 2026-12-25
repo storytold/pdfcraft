@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; the parse step replaces pdfcer's svg_import prescan.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: replaces pdfcer svg_import/prescan.rs; the parser is craft-svg's
 //! Parsing through craft-svg's bounded entry point.
 
 use std::sync::Arc;
@@ -9,17 +10,22 @@ use craft_svg::tree::{self, Limits, usvg};
 use super::SvgImportError;
 use super::notes::{SvgFeature, SvgImportNotes};
 
-/// The limits an import parses within: the input (unpacked, if SVGZ), element nesting with
-/// references followed (the tree walk recurses that deep, so it is kept well inside a worker
-/// thread's stack), and the XML node count.
-fn limits() -> Limits {
-    Limits { bytes: 32 << 20, depth: 128, tree_depth: 128, xml_nodes: 500_000, ..Limits::default() }
+/// Nesting with references followed, when the stack is the importer's own 16 MiB worker: craft-svg
+/// puts the tree walk at about 15 kB a level, so 128 levels is 2 MB.
+pub(super) const DEEP: usize = 128;
+/// The same when the stack is the caller's, possibly 1 MB (about 34 levels).
+pub(super) const SHALLOW: usize = 24;
+
+/// The limits an import parses within: the input (unpacked, if SVGZ), element nesting, nesting
+/// with references followed (`tree_depth`), and the XML node count.
+fn limits(tree_depth: usize) -> Limits {
+    Limits { bytes: 32 << 20, depth: 128, tree_depth, xml_nodes: 500_000, ..Limits::default() }
 }
 
 /// Parse `bytes` and note what the tree already leaves out. Images are never read: a `data:`
 /// or linked `<image>` is counted and dropped.
-pub(super) fn parse(bytes: &[u8]) -> Result<(usvg::Tree, SvgImportNotes), SvgImportError> {
-    let limits = limits();
+pub(super) fn parse(bytes: &[u8], tree_depth: usize) -> Result<(usvg::Tree, SvgImportNotes), SvgImportError> {
+    let limits = limits(tree_depth);
     let text = tree::text(bytes, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
     let checked = tree::preflight(&text, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
     let mut notes = SvgImportNotes::default();

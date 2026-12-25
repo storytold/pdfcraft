@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; fixtures are hand-written.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: tests written for this crate; every fixture is hand-written.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
 
@@ -82,6 +83,27 @@ fn a_linear_gradient_is_an_axial_shading_pattern_with_a_stitched_function() {
 }
 
 #[test]
+fn a_radial_gradient_keeps_its_focal_radius() {
+    let (doc, root, _) = added(
+        r#"<defs><radialGradient id="g" cx="0.5" cy="0.5" r="0.5" fr="0.25"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let Some(Object::Dict(p)) = resource(&doc, root, b"Pattern").first().cloned() else { panic!("no pattern") };
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    let coords: Vec<f64> = sh.get(b"Coords").and_then(Object::as_array).map(|a| a.iter().filter_map(Object::as_f64).collect()).unwrap_or_default();
+    assert_eq!(coords.len(), 6, "{coords:?}");
+    assert!(coords[2] > 0.0 && coords[2] < coords[5], "inner radius {coords:?}");
+}
+
+#[test]
+fn a_blend_mode_inside_a_hard_clip_stays_inside_the_clipped_layer() {
+    let (doc, root, _) = added(
+        r#"<defs><clipPath id="c"><rect width="100" height="50"/></clipPath></defs><rect width="200" height="100" fill="yellow"/><g clip-path="url(#c)"><rect width="200" height="100" fill="blue" style="mix-blend-mode:multiply"/></g>"#,
+    );
+    let c = content(&doc, root);
+    assert!(c.contains(" Do") && !c.contains("W n"), "the clipped group is drawn as its own layer: {c}");
+}
+
+#[test]
 fn a_radial_gradient_is_a_radial_shading() {
     let (doc, root, _) = added(
         r#"<defs><radialGradient id="g" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
@@ -115,7 +137,7 @@ fn a_repeating_gradient_is_unrolled_over_whole_periods() {
 
 #[test]
 fn a_repeat_over_too_many_periods_is_not_unrolled() {
-    let (doc, root, _) = added(
+    let (doc, root, imported) = added(
         r##"<defs><linearGradient id="g" x1="0" x2="0.001" y1="0" y2="0" spreadMethod="repeat"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"##,
     );
     let mut widest = 0.0_f64;
@@ -129,6 +151,7 @@ fn a_repeat_over_too_many_periods_is_not_unrolled() {
         }
     }
     assert!(widest <= 64.0, "unrolled over {widest} periods");
+    assert_eq!(imported.notes().approximated.get(&SvgFeature::GradientSpread), Some(&1));
 }
 
 #[test]
@@ -252,11 +275,38 @@ fn a_gzipped_svg_is_read() {
     assert_eq!(imported.size_px(), (200.0, 100.0));
 }
 
-fn page_doc(w: f64, h: f64, rotate: i64) -> Document {
+fn rect_obj(r: [f64; 4]) -> Object {
+    Object::Array(r.iter().map(|v| Object::Real(*v)).collect())
+}
+
+/// A one-page document built by hand: catalog, page tree and a page with `extra` entries.
+fn page_with(media: [f64; 4], extra: &[(&[u8], Object)]) -> Document {
     let mut doc = Document::new_empty();
-    let page = pdfcraft_organize::insert_blank_page(&mut doc, 0, w, h).unwrap();
-    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(rotate))).unwrap();
+    let pages = doc.add(Object::Dict(Dict::new()));
+    let mut page = Dict::new();
+    page.set(b"Type".to_vec(), Object::name("Page"));
+    page.set(b"Parent".to_vec(), Object::Ref(pages));
+    page.set(b"MediaBox".to_vec(), rect_obj(media));
+    page.set(b"Resources".to_vec(), Object::Dict(Dict::new()));
+    for (k, v) in extra {
+        page.set(k.to_vec(), v.clone());
+    }
+    let page = doc.add(Object::Dict(page));
+    let mut tree = Dict::new();
+    tree.set(b"Type".to_vec(), Object::name("Pages"));
+    tree.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+    tree.set(b"Count".to_vec(), Object::Int(1));
+    doc.update_dict(pages, |d| *d = tree).unwrap();
+    let mut catalog = Dict::new();
+    catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+    catalog.set(b"Pages".to_vec(), Object::Ref(pages));
+    let catalog = doc.add(Object::Dict(catalog));
+    doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
     doc
+}
+
+fn page_doc(w: f64, h: f64, rotate: i64) -> Document {
+    page_with([0.0, 0.0, w, h], &[(b"Rotate", Object::Int(rotate))])
 }
 
 fn page_content(doc: &Document) -> String {
@@ -347,4 +397,127 @@ fn a_half_turned_page_moves_the_drawing_back_onto_the_page() {
 fn a_drawing_with_too_many_elements_is_refused() {
     let body = "<g/>".repeat(500_001);
     assert!(import(&svg(&body)).is_err());
+}
+
+#[test]
+fn a_cropped_page_takes_the_drawing_inside_the_crop_box() {
+    let mut doc = page_with([0.0, 0.0, 300.0, 400.0], &[(b"CropBox", rect_obj([50.0, 60.0, 250.0, 360.0]))]);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    place_svg(&mut doc, 0, Some([0.0, 0.0, 200.0, 100.0]), &imported).unwrap();
+    // The displayed page starts at the crop box's corner, so the drawing is moved there.
+    assert!(page_content(&doc).contains("1 0 0 1 50 60 cm"), "{}", page_content(&doc));
+}
+
+#[test]
+fn a_page_with_a_user_unit_gets_the_drawing_in_displayed_points() {
+    let mut doc = page_with([0.0, 0.0, 150.0, 200.0], &[(b"UserUnit", Object::Real(2.0))]);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    let rect = place_svg(&mut doc, 0, Some([0.0, 0.0, 200.0, 100.0]), &imported).unwrap();
+    assert_eq!(rect, [0.0, 0.0, 200.0, 100.0]);
+    // 200 displayed points are 100 user-space units.
+    assert!(page_content(&doc).contains("0.5 0 0 0.5 0 0 cm"), "{}", page_content(&doc));
+}
+
+#[test]
+fn a_big_viewbox_scaled_down_keeps_its_tiny_matrix_and_its_large_coordinates() {
+    // A map-sized drawing: the root form's scale is 1e-6 and the points run to 4e6.
+    let big = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200000000 100000000"><rect x="1234567.5" y="2" width="4000000" height="3000000"/></svg>"#;
+    let imported = import(big).unwrap();
+    let mut doc = Document::new_empty();
+    let root = imported.add_to(&mut doc);
+    let text = content(&doc, root);
+    assert!(text.contains("0.000001 0 0 -0.000001"), "{text}");
+    assert!(text.contains("1234567.5"), "{text}");
+}
+
+#[test]
+fn many_shapes_with_one_gradient_share_one_stop_function() {
+    let mut body = String::from(
+        r##"<defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="0.3" stop-color="lime"/><stop offset="0.6" stop-color="blue"/><stop offset="1" stop-color="red"/></linearGradient></defs>"##,
+    );
+    for i in 0..20 {
+        body.push_str(&format!(r##"<rect x="{i}" width="5" height="5" fill="url(#g)"/>"##));
+    }
+    let (doc, root, _) = added(&body);
+    let mut functions = std::collections::BTreeSet::new();
+    let patterns = resource(&doc, root, b"Pattern");
+    assert_eq!(patterns.len(), 20);
+    for pat in patterns {
+        let Object::Dict(p) = pat else { panic!("pattern") };
+        let sh = doc.resolve(p.get(b"Shading").unwrap()).as_dict().cloned().unwrap();
+        match sh.get(b"Function") {
+            Some(Object::Ref(r)) => functions.insert(r.num),
+            other => panic!("the function is written inline in every shading: {other:?}"),
+        };
+    }
+    assert_eq!(functions.len(), 1);
+}
+
+#[test]
+fn a_gradient_drawn_many_times_is_charged_by_what_it_weighs() {
+    // Nothing is rejected here, but the object table has to see more than 64 bytes per object.
+    let mut table = objects::ObjectTable::default();
+    let big = Object::Array(vec![Object::Real(0.5); 1_000_000]);
+    table.push(big).unwrap();
+    assert!(table.bytes > 1_000_000, "charged {}", table.bytes);
+}
+
+#[test]
+fn a_stream_is_charged_for_the_bytes_it_expands_to() {
+    let mut table = objects::ObjectTable::default();
+    let zeros = vec![0u8; MAX_CONTENT_BYTES + 1024];
+    let err = table.push_stream(Dict::new(), &zeros, 0).unwrap_err();
+    assert!(matches!(err, SvgImportError::TooComplex { .. }), "{err:?}");
+}
+
+#[test]
+fn the_object_count_is_capped() {
+    let mut table = objects::ObjectTable::default();
+    let mut refused = None;
+    for _ in 0..=MAX_OBJECTS {
+        if let Err(e) = table.push(Object::Null) {
+            refused = Some(e);
+            break;
+        }
+    }
+    let err = refused.expect("the cap is reached");
+    assert!(matches!(err, SvgImportError::TooComplex { .. }));
+    assert!(err.to_string().contains("objects"), "{err}");
+}
+
+#[test]
+fn clip_paths_used_many_times_are_charged_to_the_budget() {
+    // One clip of about 200 KB of path data, applied by 400 uses of one group: the clip operators
+    // alone are far past the budget, though no path is ever drawn inside the clip.
+    let mut d = String::from("M0 0");
+    for i in 0..20_000 {
+        d.push_str(&format!(" L{} {}", i % 190 + 3, (i * 7) % 90 + 3));
+    }
+    d.push_str(" Z");
+    let mut body = format!(
+        r#"<defs><clipPath id="c"><path d="{d}"/></clipPath><g id="u" clip-path="url(#c)"><rect width="1" height="1" fill="none"/></g></defs>"#
+    );
+    for _ in 0..400 {
+        body.push_str(r##"<use href="#u"/>"##);
+    }
+    match import(&svg(&body)) {
+        Err(e @ SvgImportError::TooComplex { .. }) => assert!(e.to_string().contains("too complex"), "{e}"),
+        other => panic!("not refused: {:?}", other.map(|i| i.object_count())),
+    }
+}
+
+#[test]
+fn a_drawing_just_under_the_depth_limit_imports_on_a_small_stack() {
+    let mut body = String::new();
+    for _ in 0..120 {
+        body.push_str(r#"<g opacity="0.9">"#);
+    }
+    body.push_str(r#"<rect width="1" height="1"/>"#);
+    for _ in 0..120 {
+        body.push_str("</g>");
+    }
+    let doc = svg(&body);
+    // The caller's stack is small; the importer brings its own.
+    let done = std::thread::Builder::new().stack_size(256 << 10).spawn(move || import(&doc).map(|i| i.object_count())).unwrap().join().unwrap();
+    assert!(done.is_ok(), "{done:?}");
 }

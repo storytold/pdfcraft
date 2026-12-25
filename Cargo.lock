@@ -6928,7 +6928,6 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-edit",
  "pdfcraft-model",
- "pdfcraft-organize",
  "thiserror 2.0.21",
 ]
 

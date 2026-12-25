@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's svg_import/mod.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer svg_import/mod.rs
 //! What an import left out or drew approximately.
 
 use std::collections::BTreeMap;

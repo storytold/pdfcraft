@@ -24,8 +24,9 @@ fn to_view(r: [f64; 4], ph: f64) -> [f64; 4] {
 pub(crate) fn rect_arg(a: &Args, key: &str) -> Result<Option<[f64; 4]>> {
     a.get(key)
         .map(|v| {
-            let r: Vec<f64> = v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            <[f64; 4]>::try_from(r).map_err(|_| bad(format!("{key} must be 4 numbers")))
+            let all: Vec<&Value> = v.as_array().map(|x| x.iter().collect()).unwrap_or_default();
+            let r: Vec<f64> = all.iter().filter_map(|x| x.as_f64()).collect();
+            <[f64; 4]>::try_from(r).ok().filter(|_| all.len() == 4).ok_or(()).map_err(|_| bad(format!("{key} must be 4 numbers")))
         })
         .transpose()
 }
@@ -212,7 +213,9 @@ impl Automation {
         let bytes = crate::read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let rect = rect_arg(a, "rect")?.map(|r| to_display(r, ph));
-        self.apply(a, Edit::PlaceSvg { page, rect, name, bytes: std::sync::Arc::new(bytes) })
+        let id = self.doc(a)?.id;
+        let placed = self.session.place_svg(id, page, rect, name, std::sync::Arc::new(bytes)).map_err(failed)?;
+        self.svg_applied(a, placed, ph)
     }
 
     fn item(&self, a: &Args) -> Result<(usize, usize, AddedContent, f64)> {

@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's svg_import/objects.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer svg_import/objects.rs
 //! The importer's local object table and the per-form content writer.
 
 use std::collections::HashMap;
@@ -7,28 +8,28 @@ use craft_svg::tree::usvg::Transform;
 use craft_svg::tree::usvg::tiny_skia_path::{Path, PathSegment, Point};
 use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
 
-use super::{MAX_CONTENT_BYTES, SvgImportError};
+use super::{MAX_CONTENT_BYTES, MAX_OBJECTS, SvgImportError};
 
-/// Most objects one import may create.
-const MAX_OBJECTS: usize = 200_000;
+/// How deep [`weight`] follows nested arrays and dictionaries; deeper counts as one scalar.
+const MAX_WEIGHT_DEPTH: usize = 64;
 
 /// The local object table plus the running output budget. Objects are numbered
 /// `index + 1` and renumbered into a document at the end (see `ImportedSvg::add_to`).
 #[derive(Debug, Default)]
 pub(super) struct ObjectTable {
     pub(super) objects: Vec<Object>,
-    bytes: usize,
+    pub(super) bytes: usize,
 }
 
 impl ObjectTable {
-    /// Add `obj`, charging its size against [`MAX_CONTENT_BYTES`]; refuses past that or past
-    /// the object-count ceiling.
+    /// Add `obj`, charging [`weight`] (an estimate of the bytes it is written as) against
+    /// [`MAX_CONTENT_BYTES`]; refuses past that or past the object-count ceiling.
     pub(super) fn push(&mut self, obj: Object) -> Result<ObjRef, SvgImportError> {
-        let size = match &obj {
-            Object::Stream(s) => s.raw.len().saturating_add(64),
-            _ => 64,
-        };
-        self.charge(size)?;
+        self.charge(weight(&obj))?;
+        self.store(obj)
+    }
+
+    fn store(&mut self, obj: Object) -> Result<ObjRef, SvgImportError> {
         let num = u32::try_from(self.objects.len().saturating_add(1)).map_err(|_| too_complex())?;
         if self.objects.len() >= MAX_OBJECTS {
             return Err(too_complex());
@@ -37,9 +38,12 @@ impl ObjectTable {
         Ok(ObjRef { num, generation: 0 })
     }
 
-    /// Add a stream holding `data`, Flate-encoded.
-    pub(super) fn push_stream(&mut self, dict: Dict, data: &[u8]) -> Result<ObjRef, SvgImportError> {
-        self.push(Object::Stream(Stream::flate(dict, data)))
+    /// Add a stream holding `data`, Flate-encoded. The budget is charged the uncompressed length
+    /// of `data` less the `charged` bytes of it already counted as they were written, before
+    /// anything is compressed: a stream that compresses well costs what it expands to.
+    pub(super) fn push_stream(&mut self, dict: Dict, data: &[u8], charged: usize) -> Result<ObjRef, SvgImportError> {
+        self.charge(weigh_dict(&dict, 0).saturating_add(data.len().saturating_sub(charged)))?;
+        self.store(Object::Stream(Stream::flate(dict, data)))
     }
 
     /// Count `bytes` of output against [`MAX_CONTENT_BYTES`].
@@ -51,6 +55,29 @@ impl ObjectTable {
 
 fn too_complex() -> SvgImportError {
     SvgImportError::TooComplex { limit: MAX_CONTENT_BYTES }
+}
+
+/// About how many bytes `obj` is written as, never less than a few: what an object costs the
+/// budget. A stream counts its stored bytes; [`ObjectTable::push_stream`] charges the unpacked ones.
+fn weight(obj: &Object) -> usize {
+    weigh(obj, 0)
+}
+
+fn weigh(obj: &Object, depth: usize) -> usize {
+    if depth > MAX_WEIGHT_DEPTH {
+        return 16;
+    }
+    match obj {
+        Object::Name(n) => n.len().saturating_add(2),
+        Object::Array(items) => items.iter().fold(8_usize, |sum, o| sum.saturating_add(weigh(o, depth.saturating_add(1))).saturating_add(1)),
+        Object::Dict(d) => weigh_dict(d, depth),
+        Object::Stream(s) => weigh_dict(&s.dict, depth).saturating_add(s.raw.len()),
+        _ => 16,
+    }
+}
+
+fn weigh_dict(d: &Dict, depth: usize) -> usize {
+    d.iter().fold(8_usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(3).saturating_add(weigh(v, depth.saturating_add(1))))
 }
 
 /// Which resource category a name lives in.
@@ -69,6 +96,15 @@ impl Res {
             Self::Pattern => b"Pattern",
             Self::XObject => b"XObject",
             Self::Shading => b"Shading",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::ExtGState => 0,
+            Self::Pattern => 1,
+            Self::XObject => 2,
+            Self::Shading => 3,
         }
     }
 
@@ -92,14 +128,25 @@ pub(super) struct Canvas {
     pub(super) out: Vec<u8>,
     pub(super) base: Transform,
     pub(super) bbox: [f64; 4],
+    /// How many leading bytes of `out` the budget has been charged for.
+    pub(super) charged: usize,
     names: HashMap<(Res, ObjRef), Vec<u8>>,
+    /// How many names each category has given out.
+    counts: [usize; 4],
     order: Vec<(Res, Vec<u8>, ObjRef)>,
 }
 
 impl Canvas {
     /// An empty content stream whose drawing starts from `base`.
     pub(super) fn new(base: Transform, bbox: [f64; 4]) -> Self {
-        Self { out: Vec::new(), base, bbox, names: HashMap::new(), order: Vec::new() }
+        Self { out: Vec::new(), base, bbox, charged: 0, names: HashMap::new(), counts: [0; 4], order: Vec::new() }
+    }
+
+    /// The bytes written since the last call, to charge to the budget.
+    pub(super) fn uncharged(&mut self) -> usize {
+        let fresh = self.out.len().saturating_sub(self.charged);
+        self.charged = self.out.len();
+        fresh
     }
 
     /// A fresh canvas in the same space as `self`.
@@ -112,8 +159,12 @@ impl Canvas {
         if let Some(n) = self.names.get(&(res, id)) {
             return n.clone();
         }
-        let count = self.order.iter().filter(|(r, _, _)| *r == res).count();
-        let name = format!("{}{}", res.prefix(), count.saturating_add(1)).into_bytes();
+        let slot = self.counts.get_mut(res.index());
+        let next = slot.as_ref().map_or(1, |c| c.saturating_add(1));
+        if let Some(slot) = slot {
+            *slot = next;
+        }
+        let name = format!("{}{next}", res.prefix()).into_bytes();
         self.names.insert((res, id), name.clone());
         self.order.push((res, name.clone(), id));
         name
@@ -156,10 +207,16 @@ impl Canvas {
         self.op(op);
     }
 
-    /// `a b c d e f cm`.
+    /// Append an operand that is a 32-bit float, in its shortest exact decimal form.
+    pub(super) fn num32(&mut self, v: f32) {
+        write_number32(&mut self.out, v);
+        self.out.push(b' ');
+    }
+
+    /// `a b c d e f cm`, every operand at full precision (a scale of 1e-6 stays 0.000001).
     pub(super) fn cm(&mut self, t: Transform) {
-        for v in matrix(t) {
-            self.num(v);
+        for v in [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty] {
+            self.num32(v);
         }
         self.op("cm");
     }
@@ -207,25 +264,37 @@ impl Canvas {
     }
 
     fn point(&mut self, p: Point) {
-        self.num(f64::from(p.x));
-        self.num(f64::from(p.y));
+        self.num32(p.x);
+        self.num32(p.y);
     }
 }
 
-/// A finite number in at most four decimals, no exponent; a non-finite one is written as 0.
+/// A finite number in its shortest exact decimal form, no exponent (Rust never writes one); a
+/// non-finite one is written as 0. Nothing is rounded: a drawing in a large viewBox is scaled
+/// down by a matrix with tiny entries that rounding would make 0.
 fn write_number(out: &mut Vec<u8>, v: f64) {
-    if !v.is_finite() || v.abs() >= 1e15 {
-        out.push(b'0');
-        return;
+    write_text(out, v.is_finite().then(|| v.to_string()));
+}
+
+fn write_number32(out: &mut Vec<u8>, v: f32) {
+    write_text(out, v.is_finite().then(|| v.to_string()));
+}
+
+fn write_text(out: &mut Vec<u8>, text: Option<String>) {
+    match text {
+        Some(t) if t != "-0" => out.extend_from_slice(t.as_bytes()),
+        _ => out.push(b'0'),
     }
-    let text = format!("{v:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    out.extend_from_slice(if text.is_empty() || text == "-0" { "0" } else { text }.as_bytes());
+}
+
+/// An `f32` as the `f64` of its shortest decimal form, so 0.3 stays 0.3.
+pub(super) fn widen(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or_else(|_| f64::from(v))
 }
 
 /// A tiny-skia transform as the six PDF matrix operands `[a b c d e f]`.
 pub(super) fn matrix(t: Transform) -> [f64; 6] {
-    [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from)
+    [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(widen)
 }
 
 /// `[a b c d e f]` as a PDF array.
@@ -283,5 +352,5 @@ pub(super) fn finish_form(table: &mut ObjectTable, canvas: Canvas, group: GroupK
         }
         d.set(b"Group".to_vec(), Object::Dict(g));
     }
-    table.push_stream(d, &canvas.out)
+    table.push_stream(d, &canvas.out, canvas.charged)
 }
