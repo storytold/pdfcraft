@@ -653,6 +653,9 @@ pub struct Field {
     pub item_values: Vec<String>,
     /// Choice lists: how the list opens.
     pub choice: ChoiceList,
+    /// Alternate text legends of a push-highlight button (XFA 3.3 p. 479).
+    pub down_caption: Option<String>,
+    pub rollover_caption: Option<String>,
     pub max_chars: Option<usize>,
     pub tooltip: Option<String>,
     pub access: Access,

@@ -841,6 +841,14 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
     let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
     let (items, item_values) = parse_items(n, warnings);
+    let push = kind == Ui::Button && ui_el.and_then(|e| e.attribute("highlight")) == Some("push");
+    let legend = |name| {
+        if !push {
+            return None;
+        }
+        let items = child(n, "items")?;
+        children(items, "text").take(MAX_ITEMS).find(|t| t.attribute("name") == Some(name)).map(text_of)
+    };
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
             let open = e.attribute("open").unwrap_or("onEntry");
@@ -874,6 +882,8 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         items,
         item_values,
         choice,
+        down_caption: legend("down"),
+        rollover_caption: legend("rollover"),
         max_chars,
         tooltip: child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         access: match n.attribute("access") {

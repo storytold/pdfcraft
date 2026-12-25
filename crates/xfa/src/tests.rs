@@ -2559,6 +2559,28 @@ fn script_buttons_carry_no_javascript_action_for_other_viewers() {
     assert!(add_row.get(b"A").is_none() && add_row.get(b"AA").is_none(), "no XFA source as a PDF JavaScript action");
 }
 
+#[test]
+fn push_button_legends_follow_their_names_in_the_generated_widget() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+    <subform name="form" layout="tb">
+    <field name="send" w="2in" h="0.5in"><ui><button highlight="push"/></ui>
+      <caption><value><text>Send</text></value></caption>
+      <items><text name="rollover">Review</text><text>unused</text><text name="down">Sending…</text></items>
+    </field>
+    <field name="plain" w="2in" h="0.5in"><ui><button highlight="none"/></ui>
+      <items><text name="down">unused</text></items>
+    </field></subform></template></xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let fields = top_fields(&doc);
+    let mk = |name| fields.iter().find(|(n, _)| n == name).unwrap().1.get(b"MK").unwrap().as_dict().unwrap();
+    let caption = |key: &[u8]| mk("send").get(key).and_then(Object::as_string).map(|s| s.to_text());
+    assert_eq!(caption(b"CA").as_deref(), Some("Send"));
+    assert_eq!(caption(b"AC").as_deref(), Some("Sending…"));
+    assert_eq!(caption(b"RC").as_deref(), Some("Review"));
+    assert!(!mk("plain").contains(b"AC") && !mk("plain").contains(b"RC"));
+}
+
 /// The generated fields' dictionaries by name (top-level fields only).
 fn top_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
     let root = doc.root().unwrap();
