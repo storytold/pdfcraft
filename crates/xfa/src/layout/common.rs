@@ -1,6 +1,6 @@
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -9,13 +9,16 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
-        // A date shows in its picture clause, as the field does (p. 221): the display picture,
-        // else the one it is edited in.
-        let date = (f.ui == Ui::DateTimeEdit)
-            .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
-            .flatten()
-            .map(|pattern| (pattern, data_date_letters(f)));
-        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
+        // Floating fields use the display picture, falling back to the edit picture (p. 221).
+        let picture = if is_time_field(f) && f.data_picture.is_none() {
+            // A bind picture may reorder the components, so only assume canonical data without one.
+            [&f.display_picture, &f.picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).map(EmbedPicture::Time)
+        } else if f.ui == Ui::DateTimeEdit {
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
+        } else {
+            None
+        };
+        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture };
         src.value = src.shown(data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -28,19 +31,25 @@ pub(super) struct EmbedSource {
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
-    /// A date field's display pattern and data pattern.
-    date: Option<(String, Option<String>)>,
+    picture: Option<EmbedPicture>,
+}
+
+enum EmbedPicture {
+    /// Display pattern and optional data pattern.
+    Date(String, Option<String>),
+    Time(String),
 }
 
 impl EmbedSource {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
-        match (data, &self.date) {
-            (Some(v), Some((pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+        match (data, &self.picture) {
+            (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
-            (None, Some((pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
+            (None, Some(EmbedPicture::Date(pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
             (None, None) => self.default.clone(),
         }
     }

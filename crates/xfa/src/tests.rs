@@ -324,6 +324,24 @@ fn embedded_fields_are_known_by_the_data_paths_scripts_write() {
     assert!(!crate::script::field_is_embedded(&tpl, "form[0].plain[0]"));
 }
 
+#[test]
+fn embedded_times_use_the_display_picture_for_data_and_defaults() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+ <field name="at" id="at" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>00:05:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+</subform></subform></template>
+<xfa:datasets><xfa:data><form><row><at>14:30:01</at></row><row><at>later</at></row><row/></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["Start 2:30 PM", "Start later", "Start 12:05 AM"]);
+}
+
 /// Text embedding a field shows the value the data gives it: each row of a repeating subform
 /// its own row's, a page area's field the value scripts write under the area, a multi-select
 /// list its picks, a date in its display picture (XFA 3.3 p. 221) in every row; a row without
