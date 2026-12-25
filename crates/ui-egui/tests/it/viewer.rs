@@ -621,6 +621,8 @@ fn layouts_fit_height_labels_and_system_theme() {
     h.run_steps(2);
     h.get(By::new().label(&format!("2/{}", labels.len())));
     assert!(!h.state_mut().views[0].go_to_typed("xx", &labels));
+    assert!(h.state_mut().views[0].go_to_typed("999", &labels));
+    assert_eq!(h.state().views[0].current(), labels.len() - 1, "a number past the end goes to the last page");
     // Follow the system theme.
     h.set_option("theme", "system").unwrap();
     assert_eq!(h.state().theme_preference, craft::theme::ModeChoice::System);
@@ -789,18 +791,41 @@ fn page_label_input_resolves_labels_numbers_and_restores_invalid_input() {
 /// A page's label and its position need not coincide (ISO 32000-2 §12.4.2). Typed in the page
 /// box, "(n)" goes to the nth page whatever its label, as print ranges take it, while a bare
 /// number is still a label first. On these pages (i, ii, 1, 2, 3) "1" is the third page and
-/// "(1)" the first; a position past the end, or anything else in parentheses, leaves the page.
+/// "(1)" the first; a position past the end goes to the last page, and anything else in
+/// parentheses leaves the page and says so.
 #[test]
 fn page_label_input_takes_a_position_in_parentheses() {
     let mut h = harness();
     restart_page_labels(&mut h);
     h.run_steps(3);
-    for (typed, page, displayed) in [("(1)", 0, "i"), ("1", 2, "1"), ("(4)", 3, "2"), ("( 2 )", 1, "ii"), ("(9)", 1, "ii"), ("(x)", 1, "ii")] {
-        type_page_input(&mut h, typed);
+    for (typed, page, displayed) in [
+        ("(1)", 0, "i"),
+        ("1", 2, "1"),
+        ("(4)", 3, "2"),
+        ("( 2 )", 1, "ii"),
+        ("", 1, "ii"),
+        ("   ", 1, "ii"),
+        ("(9)", 4, "3"),
+        ("999", 4, "3"),
+        ("0", 0, "i"),
+        ("(x)", 0, "i"),
+    ] {
+        if typed.is_empty() {
+            focus_page_input(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+        } else {
+            type_page_input(&mut h, typed);
+        }
+        assert_eq!(h.state().views[0].page_input, typed, "draft before Enter");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().views[0].current(), page, "{typed}");
         assert_eq!(h.state().views[0].page_input, displayed, "{typed}");
+        // Only nonblank text that names no page is answered with a notice.
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+        assert_eq!(cards, usize::from(typed == "(x)"), "{typed}");
     }
 }
 
@@ -1065,6 +1090,46 @@ fn two_page_view_steps_a_spread_at_a_time() {
     h.run_steps(4);
     let pages: Vec<usize> = [Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft, Key::ArrowLeft].map(|k| step(&mut h, k)).into();
     assert_eq!(pages, [1, 3, 1, 0]);
+}
+
+/// #7087: after End in two-page view, ↑ / ↓ still turn back and forward a spread, with the cover
+/// page off and on.
+#[test]
+fn up_and_down_still_turn_spreads_after_end() {
+    use egui::Key;
+    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    // Without a cover page 4 pages end on spread 3–4; with one, 5 pages end on spread 4–5.
+    for (pages, cover, back) in [(4, false, 0), (5, true, 1)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(pages)).unwrap();
+            app
+        });
+        crate::support::settle(&mut h);
+        {
+            let v = &mut h.state_mut().views[0].view;
+            v.fit = Fit::Page;
+            v.display = PageDisplay::TwoUp;
+            v.cover = cover;
+            // Two-page view a spread at a time, not scrolling.
+            v.continuous = false;
+        }
+        h.run_steps(4);
+        let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+            h.key_press(key);
+            h.run_steps(4);
+            h.state().views[0].current()
+        };
+        assert_eq!(press(&mut h, Key::ArrowDown), if cover { 1 } else { 2 }, "↓ turns a spread from the start (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End: the last page, the right-hand one (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "↑ goes back a spread (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), back + 2, "↓ comes forward again (cover {cover})");
+        assert_eq!(press(&mut h, Key::End), pages - 1, "End again (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowDown), pages - 1, "↓ at the end stays (cover {cover})");
+        assert_eq!(press(&mut h, Key::ArrowUp), back, "and ↑ still turns (cover {cover})");
+    }
 }
 
 #[test]
@@ -1643,6 +1708,42 @@ fn advanced_search_lists_results_with_context() {
     assert!(!h.state().views[i].find.as_ref().unwrap().in_panel);
 }
 
+/// The Search panel heads each page's results with the page's label, as the page box does.
+#[test]
+fn advanced_search_heads_results_with_page_labels() {
+    let mut h = harness();
+    let i = h.state().active.unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::NumberPages { from: 0, to: 1, style: pdfcraft_engine::LabelStyle::LowerRoman, prefix: String::new(), first: 1 },
+    );
+    h.run_steps(2);
+    let labels: Vec<String> = {
+        let s = h.state();
+        s.session.get(s.views[i].id).unwrap().info.pages.iter().map(|p| p.label.clone()).collect()
+    };
+    assert_eq!(labels, ["i", "ii"]);
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    // Background rendering and text extraction can take seconds on a loaded CI runner (FreeBSD VM).
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(2);
+    h.get_by_label("2 instances");
+    h.get_by_label("Page i");
+    h.get_by_label("Page ii");
+    for number in ["Page 1", "Page 2"] {
+        assert!(h.query_by_label(number).is_none(), "{number}: the label, not the page number");
+    }
+}
+
 #[test]
 fn optimizer_audits_space_usage() {
     let mut h = harness();
@@ -1711,13 +1812,23 @@ fn the_space_audit_never_shows_another_documents_figures() {
     h.state_mut().active = Some(other);
     h.run_steps(2);
     assert!(h.execute("optimize.audit"));
-    assert!(rows(&h).is_empty(), "the first document's figures are gone as soon as the other's measure starts");
+    let id = h.state().views[other].id;
+    let expected = h.state().session.get(id).unwrap().space_audit_job().run();
+    assert_ne!(expected, first, "the fixture distinguishes the two documents");
+    let current = rows(&h);
+    assert!(current.is_empty() || current == expected, "reopening may reuse only the active document's completed measurement");
     h.run_steps(1);
     if rows(&h).is_empty() {
         h.get_by_label("Measuring…");
     }
     assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
     assert_ne!(rows(&h), first, "the audit is the active document's");
+    // The rows can arrive after a frame is drawn and before the check above reads them, so that frame may still say
+    // "Measuring…": wait for the frame that shows them (#10110).
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the dialog shows the other document's audit"
+    );
     assert!(h.query_by_label("Measuring…").is_none());
 }
 
@@ -2391,6 +2502,42 @@ fn a_page_change_while_thumbnails_are_dragged_does_not_scroll_the_pages_panel() 
     assert_eq!(thumbnail_rect(&h, 1), first, "the panel stays put under the drag");
 }
 
+/// A view rotation turns the Pages panel's thumbnails too: a quarter turn makes a portrait card landscape.
+#[test]
+fn rotating_the_view_turns_the_pages_panel_thumbnails() {
+    let mut h = pages_panel_harness(&[(200, 300); 3]);
+    let before = thumbnail_rect(&h, 1);
+    assert!(before.height() > before.width(), "a portrait page makes a portrait card");
+    h.execute("view.rotate.cw");
+    h.run_steps(4);
+    let after = thumbnail_rect(&h, 1);
+    assert!(after.width() > after.height(), "the quarter-turned page makes a landscape card");
+}
+
+/// Turns the view a quarter `times`, letting the panel settle after each.
+fn turn(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
+    for _ in 0..times {
+        h.execute("view.rotate.cw");
+        h.run_steps(4);
+    }
+}
+
+/// Turning the view changes the card shape; the Pages panel scrolls the current page back into view.
+#[test]
+fn rotating_the_view_keeps_a_far_current_page_in_view_in_the_pages_panel() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    h.state_mut().views[0].go_to_page(24);
+    h.run_steps(4);
+    assert!(thumbnail_in_view(&h, 25));
+    turn(&mut h, 1);
+    assert_eq!(h.state().views[0].current(), 24);
+    assert!(thumbnail_in_view(&h, 25), "after 90");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 180");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 270");
+}
+
 /// #444, #186: a mouse-wheel notch scrolls as far as the scroll speed preference says;
 /// trackpad (point) scrolling keeps its own speed. The choice is saved.
 #[test]
@@ -2483,11 +2630,7 @@ fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
     let (px, mut h) = picture_harness();
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
@@ -2509,11 +2652,7 @@ fn a_picked_picture_that_is_deleted_in_edit_mode_loses_its_highlight() {
     let i = h.state().active.unwrap();
     let id = h.state().views[i].id;
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
     // Edit text & images: click the picture, delete it with the Delete key.
     assert!(h.execute("edit.edit_text"));
@@ -2538,11 +2677,7 @@ fn an_edit_clears_the_picked_picture_at_once() {
     let (_, mut h) = picture_harness();
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert!(h.state().views[i].session.picked_image.is_some(), "picked with the Select tool");
     let delete = pdfcraft_engine::Edit::EditPageImage { page: 0, index: 0, change: pdfcraft_engine::ImageEdit::Delete };
     let ctx_h = h.ctx.clone();
@@ -2568,8 +2703,33 @@ fn right_click_on_a_picture_copies_it_at_full_size() {
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
 }
 
+/// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
+/// pages.
+#[test]
+fn a_picture_copied_as_a_file_is_newer_than_the_copied_pages() {
+    let (_, mut h) = picture_harness();
+    assert!(h.execute("page.copy"));
+    // The picture is on a document with a name of its own, which names the copied file: no other test writes that file.
+    let (ctx, pdf) = (h.ctx.clone(), h.state().session.docs()[0].bytes.to_vec());
+    h.state_mut().open_bytes(&ctx, "photo.pdf", None, pdf).unwrap();
+    h.run_steps(4);
+    let at = h.state().views[1].page_screen_rect(0).expect("on screen").center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    h.get_by_label("Copy Image in Original Format").click();
+    h.run_steps(2);
+    assert!(h.state().last_copied_file.is_some(), "the picture was copied as a file");
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the older pages didn't open");
+    assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("The clipboard has no image or text"));
+}
+
 /// A picture drawn through grouped Form artwork with a caption over it (as Word, InDesign and
-/// scanners with OCR write them): one click still selects it, and ⌘C copies the picture.
+/// scanners with OCR write them): a deliberate pick still selects it, and ⌘C copies the picture.
 #[test]
 fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     let stream = |dict: &str, data: &[u8]| {
@@ -2615,11 +2775,7 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     let r = h.state().views[i].page_screen_rect(0).expect("on screen");
     // On the caption ("WWWWWWW" at y 130–170 of 300, from x 15).
     let at = egui::pos2(r.left() + 60.0 / 200.0 * r.width(), r.top() + (300.0 - 145.0) / 300.0 * r.height());
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    crate::support::pick_page_picture(&mut h, at);
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);

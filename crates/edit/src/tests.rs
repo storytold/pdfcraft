@@ -862,6 +862,44 @@ fn a_second_background_is_drawn_over_the_first() {
 }
 
 #[test]
+fn a_background_drawn_inside_earlier_content_is_not_buried_under_a_new_one() {
+    // Scaling a page wraps its marks into the content placed first, so its background is no
+    // longer among the leading streams; a new background would go under it and not show.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("replace the background")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+    add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, true).unwrap();
+    assert!(streams(&doc, 0).iter().any(|s| s.contains("0 1 0 rg")), "replacing still works");
+}
+
+#[test]
+fn a_watermark_behind_is_not_buried_under_a_background_drawn_inside_earlier_content() {
+    // The same layout as above: a new watermark behind the content would go under the opaque
+    // background and not show, so it is refused rather than added.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_watermark(&mut doc, &[0], &Watermark { text: "DRAFT".into(), behind: true, ..Watermark::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("watermark")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+}
+
+#[test]
 fn backgrounds_stay_below_watermarks_behind_the_content() {
     // Behind the content, backgrounds come first, in the order added, and then watermarks, so a
     // watermark added after a background shows and a later background doesn't cover it.
@@ -3724,6 +3762,7 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle {
         width: Some(520.0),
@@ -4641,6 +4680,7 @@ fn a_row_restyled_into_another_face_is_measured_in_that_face() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
@@ -5731,7 +5771,7 @@ fn a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it() {
     );
 }
 
-fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
+pub(crate) fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let c = p.dict.get(b"Contents").unwrap();
     match &*doc.resolve(c) {
@@ -5842,6 +5882,113 @@ fn form_page_with(content: &str) -> Document {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     Document::open(Arc::new(out)).unwrap()
+}
+
+/// One page drawing `/X0`, a 2×2 grey image or a Form, with its `/Subtype` written in place or as
+/// a reference to the name (#10134).
+fn subtype_page(form: bool, by_reference: bool) -> Document {
+    let subtype = match (form, by_reference) {
+        (false, false) => "/Image",
+        (true, false) => "/Form",
+        (false, true) => "6 0 R",
+        (true, true) => "7 0 R",
+    };
+    let xobject = if form {
+        stream(&format!("/Type /XObject /Subtype {subtype} /BBox [0 0 1 1]"), "0 0 1 1 re f")
+    } else {
+        stream(&format!("/Type /XObject /Subtype {subtype} /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"), "abcd")
+    };
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X0 5 0 R >> >> >>",
+        &stream("", "q 100 0 0 100 100 100 cm /X0 Do Q"),
+        &xobject,
+        "/Image",
+        "/Form",
+    ])
+}
+
+/// An image or Form whose `/Subtype` is a reference to the name is listed as when the name is
+/// written in place (#10134): by `page_images`, and for an image by `reading_images` too.
+#[test]
+fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
+    let listed = |images: Vec<images::PageImage>| images.into_iter().map(|i| (i.is_form, i.rect, i.width, i.height)).collect::<Vec<_>>();
+    for form in [false, true] {
+        let direct = listed(images::page_images(&subtype_page(form, false), 0).unwrap());
+        assert_eq!(direct.len(), 1, "form {form}");
+        assert_eq!(listed(images::page_images(&subtype_page(form, true), 0).unwrap()), direct, "form {form}");
+    }
+    let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
+    assert_eq!(direct.len(), 1);
+    assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
+/// A page-sized Form contains a sheared Form; an optional third Form keeps the shear as an
+/// ancestor clip. Both pictures intersect the BBox's bounds, but the first is outside its shape.
+fn pictures_inside_sheared_form(nested: bool, page_clip: &str) -> Document {
+    let art = "q 20 0 -15 15 -75 80 cm /Photo Do Q q 20 0 0 15 10 40 cm /Photo Do Q";
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Outer 5 0 R >> >> >>",
+        &stream("", &format!("{page_clip} /Outer Do")),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /Nested 6 0 R >> >>", "/Nested Do"),
+        &stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Matrix [1 0 1 1 100 100] /Resources << /XObject << /Inner 7 0 R /Photo 8 0 R >> >>",
+            if nested { "/Inner Do" } else { art },
+        ),
+        &stream("/Type /XObject /Subtype /Form /BBox [-100 -100 200 200] /Resources << /XObject << /Photo 8 0 R >> >>", art),
+        &stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "A"),
+    ])
+}
+
+/// #10318: the corner of a sheared Form's bounding rectangle is not part of its BBox clip.
+#[test]
+fn reading_images_form_bbox_rejects_a_clipped_away_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "the bounds alone do not reject this picture");
+        // This maps to [-80, 90] in the sheared Form: outside [0, 0, 100, 100].
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an invisible picture is not selectable");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_keeps_a_visible_picture() {
+    for nested in [false, true] {
+        let pictures = images::reading_images(&pictures_inside_sheared_form(nested, ""), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: a visible photo inside every Form remains selectable");
+        assert!(pictures.iter().all(|picture| !picture.has_editor_crop()), "a Form BBox is not an editor crop");
+    }
+}
+
+#[test]
+fn reading_images_form_bbox_preserves_an_exact_ancestor_clip() {
+    let pictures = images::reading_images(&pictures_inside_sheared_form(true, "0 0 600 800 re 160 140 10 15 re W* n"), 0).unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert!(!pictures[1].contains([165.0, 147.0]), "the ancestor's even-odd hole still clips the photo");
+    assert!(pictures[1].contains([156.0, 142.0]), "a visible corner outside the hole remains selectable");
+}
+
+/// #10318: resolving the BBox array is not enough; each coordinate may also be indirect.
+#[test]
+fn reading_images_form_bbox_resolves_indirect_coordinates() {
+    for nested in [false, true] {
+        let mut doc = pictures_inside_sheared_form(nested, "");
+        let zero = Object::Ref(doc.add(Object::Int(0)));
+        let hundred = Object::Ref(doc.add(Object::Int(100)));
+        let bbox = Object::Array(vec![zero.clone(), zero, hundred.clone(), hundred]);
+        let bbox = Object::Ref(doc.add(bbox));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| d.set(b"BBox".to_vec(), bbox)).unwrap();
+        let pictures = images::reading_images(&reopen(&doc), 0).unwrap();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!(pictures[0].visible_rect, Some([105.0, 180.0, 125.0, 195.0]), "indirect coordinates keep the bounding clip");
+        assert!(!pictures[0].contains([110.0, 190.0]), "nested {nested}: an indirect BBox keeps its exact clip too");
+        assert!(pictures[1].contains([165.0, 147.0]), "nested {nested}: the visible photo stays selectable");
+    }
 }
 
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
@@ -7915,6 +8062,52 @@ fn form_artwork_edits_only_the_selected_placement() {
     assert!(images::page_images(&doc, 0).unwrap().is_empty());
 }
 
+/// #6145: a Form whose /BBox gives its top first, [0 842 595 0] as some writers put it, is the
+/// same rectangle (ISO 32000-2 §7.9.5) and drawn just the same, so it is Form artwork like any:
+/// listed, moved and deleted. It used to be skipped as empty, so a logo and rules drawn through it
+/// could not be selected. Corners in any order are one box; one with no area is still skipped.
+#[test]
+fn form_artwork_with_its_bbox_corners_in_another_order_is_listed() {
+    for bbox in [[10, 70, 110, 20], [110, 20, 10, 70], [110, 70, 10, 20], [10, 20, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"1 0 0 rg 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 40 80 cm /Figure Do Q")));
+        let mut doc = reopen(&doc);
+        let imgs = images::page_images(&doc, 0).unwrap();
+        assert_eq!(imgs.len(), 1, "BBox {bbox:?}");
+        assert!(imgs[0].is_form && close(imgs[0].rect, [50.0, 100.0, 150.0, 150.0]), "BBox {bbox:?}: {:?}", imgs[0].rect);
+        let target = [60.0, 110.0, 160.0, 160.0];
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(imgs[0].rect, target))).unwrap();
+        let doc = reopen(&doc);
+        assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, target), "BBox {bbox:?}: moved");
+    }
+    // No area, in either order: still skipped.
+    for bbox in [[10, 20, 10, 70], [10, 70, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"0 g 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"/Figure Do")));
+        assert!(images::page_images(&reopen(&doc), 0).unwrap().is_empty(), "BBox {bbox:?}");
+    }
+}
+
 /// A page of [`fixture`] drawing Form artwork `form` (with `dict`'s entries and `content`) twice,
 /// then a caption, after `prefix`. Returns the document and the form's object.
 fn page_with_form(dict: &[(&str, Object)], content: &[u8], prefix: &str, page_states: Option<Dict>) -> (Document, pdfcraft_cos::ObjRef) {
@@ -9235,6 +9428,31 @@ fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
     let edited = lines.iter().find(|l| l.rect[1] > 700.0).expect("the edited row");
     assert!((edited.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], edited.rect[2]);
     assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
+}
+
+/// #10020: a row that fills the measure ends on the right margin only because it starts on the
+/// left one. Shortened, it must stay left-aligned, not jump to the right margin.
+#[test]
+fn a_full_width_one_row_paragraph_stays_left_aligned_when_shortened() {
+    let text = "Dear reader, this row is written long enough to fill the measure of the page";
+    let probe = text::text_lines(&text_page(&format!("BT /F1 12 Tf 0 700 Td ({text}) Tj ET")), 0).unwrap()[0].rect;
+    let width = probe[2] - probe[0];
+    // Horizontal scaling makes the row exactly the 528 pt measure, so its left edge is the
+    // left margin too: the full-width case the bug is about.
+    let tz = 528.0 / width * 100.0;
+    // A body row on the left margin: without a neighbour, `is_centred` reads a lone full-width
+    // row as centred and `right_anchored_row` is never reached.
+    let page = format!("BT /F1 12 Tf {tz} Tz 36 700 Td ({text}) Tj ET BT /F1 12 Tf 36 600 Td (Body text) Tj ET");
+    let edited = |lines: Vec<_>| lines.into_iter().find(|l: &text::TextLine| l.rect[1] > 650.0).expect("the edited row");
+    let before = edited(text::text_lines(&text_page(&page), 0).unwrap()).rect;
+    assert!((before[2] - 564.0).abs() < 0.5, "the row ends on the right margin: {before:?}");
+    assert!((before[0] - 36.0).abs() < 0.5, "and starts on the left margin: {before:?}");
+
+    let mut doc = text_page(&page);
+    text::replace_block(&mut doc, 0, 0, "Short").unwrap();
+    let line = edited(text::text_lines(&reopen(&doc), 0).unwrap());
+    assert_eq!(line.text, "Short", "the full-width row is the one edited");
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
 }
 
 /// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
@@ -10638,6 +10856,7 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let enlarged = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let above = "q 200 0 0 60 100 200 cm /Im0 Do Q";
@@ -11117,6 +11336,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: Some(true),
                 char_spacing: None,
                 scale: None,
+                rise: None,
             },
             RangeStyle {
                 range: b..b + 4,
@@ -11127,6 +11347,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: None,
                 char_spacing: Some(0.2),
                 scale: Some(90.0),
+                rise: None,
             },
         ],
         width: Some(300.0),
@@ -11156,6 +11377,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -11578,9 +11800,44 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("Only line"), &style).is_err());
+}
+
+/// #10108: each step down a sheared text matrix also moves along the baseline. Measure
+/// the saved rows in the baseline's frame, including a turn and shear in the content matrix.
+#[test]
+fn wrapped_rows_of_slanted_text_keep_their_alignment() {
+    let draft = "One two three four five six seven eight nine ten eleven twelve and a short end";
+    for (cm, tm) in [
+        ("1 0 0 1 0 0", "1 0 0 1"),
+        ("1 0 0 1 0 0", "1 0 0.5 1"),
+        ("1 0 0 1 0 0", "1 0 -0.5 1"),
+        // The text axes now have different lengths and the shear comes entirely from cm.
+        ("0 2 -1 0.5 600 0", "1 0 0 1"),
+    ] {
+        let page = text_page(&format!("q {cm} cm BT /F1 12 Tf {tm} 72 500 Tm (Original) Tj ET Q"));
+        for align in [Align::Left, Align::Center, Align::Right, Align::Justify] {
+            let mut doc = page.clone();
+            let style = text::BlockStyle { align: Some(align), width: Some(105.0), ..Default::default() };
+            text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+            let rows = text::text_lines(&reopen(&doc), 0).unwrap();
+            assert!(rows.len() >= 3, "expected several wraps: {rows:?}");
+            let anchor = |line: &text::TextLine| {
+                let [left, _, right, _] = line.frame_rect();
+                match align {
+                    Align::Left | Align::Justify => left,
+                    Align::Center => (left + right) / 2.0,
+                    Align::Right => right,
+                }
+            };
+            for row in &rows[1..] {
+                assert!((anchor(row) - anchor(&rows[0])).abs() < 0.1, "{cm} cm {tm} Tm {align:?}: {} vs {}", anchor(row), anchor(&rows[0]));
+            }
+        }
+    }
 }
 
 /// A paragraph drawn at a slant rewraps at the width its rows have along their baseline, as the
@@ -11851,6 +12108,7 @@ fn rows_the_edit_does_not_reach_keep_their_source_operators() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     text::rewrite_block(&mut doc, 0, block, Some(&draft), &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
     let bytes = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -13088,6 +13346,36 @@ fn vertical_text_lines_are_columns_and_editing_one_keeps_its_neighbour() {
         assert!(texts.contains(&(470.0, "ABCDEF")), "{texts:?}");
         assert!(texts.contains(&(300.0, "ABCD")), "{texts:?}");
     }
+}
+
+/// Colouring part of a vertical column is refused before anything changes: the styled layout
+/// set the column out as a squeezed row on one baseline (#7280). Colouring all of it still works.
+#[test]
+fn formatting_part_of_a_vertical_column_is_refused_and_keeps_it() {
+    let mut doc = vertical_page("BT /V1 20 Tf 500 720 Td <004100420043> Tj ET");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let range = text::RangeStyle {
+        range: 1..2,
+        family: None,
+        resource: None,
+        size: None,
+        color: Some([0.8, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
+    let error = text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap_err();
+    assert!(error.to_string().contains("vertical text"), "{error}");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "the refused edit changed the document");
+    let whole = text::BlockStyle { color: Some([0.8, 0.0, 0.0]), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, None, &whole).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let r = lines[0].rect;
+    assert!((r[0] - 490.0).abs() < 0.5 && (r[2] - 510.0).abs() < 0.5, "{r:?}");
+    assert!((r[1] - 660.0).abs() < 0.5 && (r[3] - 720.0).abs() < 0.5, "{r:?}");
 }
 
 /// Gives `/V1` an embedded CMap that uses itself: which way its glyphs advance can't be known.
@@ -14952,6 +15240,7 @@ fn carriage_returns_break_rows_on_the_styled_path() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for style in [text::BlockStyle::default(), text::BlockStyle { ranges: vec![red], ..Default::default() }] {
         let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
@@ -15056,6 +15345,7 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -15079,6 +15369,7 @@ fn a_reassigned_subset_space_keeps_its_own_underline() {
             underline: Some(true),
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -17191,6 +17482,31 @@ fn review_inside_scope_group_move_matches_direct_transform_under_outer_scale() {
     }
 }
 
+/// #6145: a paragraph whose gap after its bullet is a tab (drawn as a glyph with `/ActualText`
+/// U+0009, as Word writes a list) edits whatever is typed. No font has a tab glyph: the paragraph
+/// rewritten run by run handed the tab to a substitute font that can't show it either, and every
+/// edit was refused with "the source font cannot show the replacement text". It is written as a
+/// space, as the paragraph rewritten in one style writes it.
+#[test]
+fn a_paragraph_with_a_tab_edits_when_rewritten_run_by_run() {
+    // A subset with glyphs for a and b only (F2), as the reporter's file has a subset of Arial.
+    let content = "BT /F2 11 Tf 60 500 Td (ab) Tj /Span << /ActualText <feff0009> >> BDC (a) Tj EMC 14 0 Td (ba) Tj ET";
+    // Only the tab: U+000B and U+000C are row breaks, so they split the paragraph instead.
+    let control = '\t';
+    let mut doc = text_page(content);
+    let before = text::text_blocks(&doc, 0).unwrap();
+    assert!(before[0].text.contains('\t'), "the tab reads back: {:?}", before[0].text);
+    // A line break is rewritten run by run.
+    let replacement = format!("{}\nab{control}ba", before[0].text);
+    text::replace_block(&mut doc, 0, 0, &replacement).unwrap_or_else(|e| panic!("{control:?}: {e}"));
+    let doc = reopen(&doc);
+    let after: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(after.len(), 2, "{control:?}: {after:?}");
+    assert!(after.iter().all(|l| l.starts_with("ab") && l.ends_with("ba") && !l.contains(control)), "{control:?}: {after:?}");
+    // Written as a space, not dropped.
+    assert_eq!(after[1], "ab ba", "{control:?}: {after:?}");
+}
+
 /// A page that names one font under 300 resource names builds its metrics once: each alias
 /// used to build (and keep) a set of its own.
 #[test]
@@ -17387,6 +17703,7 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -18498,6 +18815,7 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for separator in ['\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}', '\u{001C}', '\u{001D}', '\u{001E}'] {
         let draft = format!("one{separator}two");

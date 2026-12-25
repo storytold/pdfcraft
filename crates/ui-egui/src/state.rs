@@ -54,6 +54,8 @@ pub enum RightPanel {
     Search,
     /// Compare files: the differences.
     Compare,
+    /// Properties of the selected object.
+    Properties,
 }
 
 /// Quick-action bar tools (the vertical floating strip).
@@ -126,23 +128,40 @@ pub struct CommentClip {
 }
 
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PageClip {
     /// The document the pages were copied from: pasting back into it keeps field names.
     pub from: DocId,
     pub name: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
-    pub password: Option<String>,
+    /// The password the bytes are read with. The clip outlives its tab, so the password is
+    /// overwritten when the clip is dropped, and `Debug` leaves it out.
+    pub password: Option<zeroize::Zeroizing<String>>,
     pub pages: Vec<usize>,
     /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
-    /// detect when newer text or image content was copied afterwards.
+    /// detect when newer text, image content or files were copied afterwards.
     pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
     /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
     /// Create ▸ Clipboard treats a page-copy marker on the system clipboard as the page copy
     /// rather than newer text.
     pub(crate) clipboard_marker: String,
-    /// Newer text or image copied inside PdfCraft since these pages were copied.
+    /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
     pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+}
+
+impl std::fmt::Debug for PageClip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageClip")
+            .field("from", &self.from)
+            .field("name", &self.name)
+            .field("bytes", &self.bytes.len())
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("pages", &self.pages)
+            .field("system_clip_at_copy", &self.system_clip_at_copy)
+            .field("clipboard_marker", &self.clipboard_marker)
+            .field("superseded_by_clip", &self.superseded_by_clip)
+            .finish()
+    }
 }
 
 impl PageClip {
@@ -297,6 +316,9 @@ pub struct PasswordPrompt {
     pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
     pub(crate) target_group: Option<crate::last_session::OpenGroup>,
+    /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) attachment: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

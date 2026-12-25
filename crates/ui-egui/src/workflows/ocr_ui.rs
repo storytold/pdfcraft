@@ -1194,7 +1194,7 @@ fn batch_summary(ok: usize, words: usize, skipped: usize, failed: &[String], not
 }
 
 /// "Recognize text failed: {e}", in the current language.
-fn failed(e: &str) -> String {
+pub(super) fn failed(e: &str) -> String {
     crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", tl!("Recognize text")), ("e", e)])
 }
 
@@ -1445,6 +1445,21 @@ mod tests {
         assert!(app.ocr_run.is_none(), "the run is over");
         let toast = posted(&mut app);
         assert!(toast.contains("the model file is damaged") && !toast.contains("discarded"), "{toast}");
+    }
+
+    /// Signing while a run is going changes what the signature covers: the words are not added after it.
+    #[test]
+    fn the_result_of_a_manual_run_is_discarded_after_a_signature() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(&app, &jobs, id, Ok(vec![one_word_page(None, Vec::new())]));
+        let bytes = app.session.save_bytes(id).unwrap();
+        app.session.mark_signed(id, bytes, None).unwrap();
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run is over");
+        assert_ne!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "its words were not applied");
+        assert!(posted(&mut app).contains("discarded"));
     }
 
     /// Saving, or changing how the pages are shown, leaves the pages as they were: the result of a run

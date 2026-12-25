@@ -48,6 +48,7 @@ pub mod ocr;
 mod open;
 pub mod open_parameters;
 pub mod optimizer;
+pub mod overlay;
 mod page_filter;
 mod pictures;
 pub mod print_raster;
@@ -91,8 +92,9 @@ pub use stamp_preview::{CommentLayer, StampPreview};
 pub use text_preview::{TextEditPreview, UnmarkedPages};
 
 pub use pdfcraft_organize::{
-    BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, SplitBy, Transition, TransitionSpec, mime_for_name,
-    split_ranges, unmapped as outline_unmapped, view_arity as outline_view_arity,
+    BoxSpec, FieldConflicts, MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, PageBox, ScaleMatch, ScaleMode, ScaleOrientation, ScaleRequest,
+    SharedMeasures, SharedScale, SplitBy, Transition, TransitionSpec, mime_for_name, split_ranges, unmapped as outline_unmapped,
+    view_arity as outline_view_arity,
 };
 
 pub use pdfcraft_organize::LabelStyle;
@@ -219,5 +221,7 @@ mod document_actions_tests;
 mod link_javascript_tests;
 #[cfg(test)]
 mod measurement_group_tests;
+#[cfg(test)]
+mod scale_shared_tests;
 #[cfg(test)]
 mod tests;

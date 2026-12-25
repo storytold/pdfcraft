@@ -14,6 +14,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::Span;
 use craft::ui::text::TextField;
+use pdfcraft_render::PageInfo;
 
 use super::right::PanelResult;
 use crate::PdfCraftApp;
@@ -56,7 +57,8 @@ impl ItemSource<Hit> for Results {}
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
-    let pages = app.session.get(id).map_or(0, |d| d.info.pages.len());
+    let page_info: &[PageInfo] = app.session.get(id).map_or(&[], |d| &d.info.pages);
+    let pages = page_info.len();
     let Some(view) = app.views.get_mut(index) else { return result };
     let searched = view.session.texts.len() + view.session.text_failed.len();
     let Some(find) = view.find.as_mut() else { return result };
@@ -119,7 +121,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .selection(Bind::given(current))
         .natural_height(true)
         .show_items(ui, &results, &mut |key, _| match key {
-            Hit::Page(p) => ListRow::new(crate::i18n::fmt(tl!("Page {label}"), &[("label", &(p + 1).to_string())])).section_heading(),
+            Hit::Page(p) => {
+                // The page's label (iv, A-1), as the page box and the other panels show it.
+                let label = page_info.get(*p).map_or_else(|| (p + 1).to_string(), |info| info.label.clone());
+                ListRow::new(crate::i18n::fmt(tl!("Page {label}"), &[("label", &label)])).section_heading()
+            }
             Hit::Match(i) => {
                 let Some(m) = matches.get(*i) else { return ListRow::new(Label::Empty) };
                 let Some(text) = view.session.texts.get(&m.page) else { return ListRow::new(Label::Empty) };

@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 
 use pdfcraft_content::{Matrix, contains, overlaps, parse};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
 use super::extract::{appearance_matrix, bbox_of, matrix_of, page_content, res_dict};
-use super::util::{Ctx, image_codec};
-use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS};
+use super::util::{Ctx, filter_names, image_codec, image_codec_name};
+use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS, MAX_STREAM, MAX_TOTAL_DECODED};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Finding {
@@ -431,12 +431,29 @@ fn axis_aligned_rect(pts: &[(f64, f64)]) -> Option<[f64; 4]> {
     (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
 }
 
+/// Is the last filter of `d` CCITT fax or JBIG2, with no other image codec before it?
+fn bilevel_codec(d: &Dict) -> bool {
+    let names = filter_names(d);
+    let is_fax = |n: &Vec<u8>| matches!(n.as_slice(), b"CCITTFaxDecode" | b"CCF");
+    match names.split_last() {
+        Some((last, before)) => (is_fax(last) || last.as_slice() == b"JBIG2Decode") && !before.iter().any(|n| image_codec_name(n)),
+        None => false,
+    }
+}
+
+/// Does `d` end in a CCITT fax filter?
+fn names_fax(d: &Dict) -> bool {
+    filter_names(d).last().is_some_and(|n| matches!(n.as_slice(), b"CCITTFaxDecode" | b"CCF"))
+}
+
 /// Are the samples of image `s` whose centres fall in `region` all clear (zero; for image masks,
 /// the sample that does not paint)? `Err` when the image can't be inspected.
 #[allow(clippy::result_unit_err)]
 pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix, region: [f64; 4]) -> Result<bool, ()> {
-    if image_codec(&s.dict) {
-        // Still encoded pixels: nothing was cleared.
+    // A fax or JBIG2 copy is decoded below, as the writer stores a cleared one-bit image that way;
+    // any other image codec still holds encoded pixels: nothing was cleared.
+    let bilevel_codec = bilevel_codec(&s.dict);
+    if image_codec(&s.dict) && !bilevel_codec {
         return Ok(false);
     }
     let (w, h) = (s.dict.int(b"Width").ok_or(())?, s.dict.int(b"Height").ok_or(())?);
@@ -471,9 +488,24 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
     if !matches!(bpc, 1 | 2 | 4 | 8 | 16) || ncomp == 0 || ncomp > 32 {
         return Err(());
     }
-    let data = ctx.decode(doc, s)?;
     let bits = ncomp.checked_mul(bpc).ok_or(())?;
     let row = w.checked_mul(bits).ok_or(())?.div_ceil(8);
+    let data = if bilevel_codec {
+        // Group 3 on bytes is not read the way the renderer draws it (as when clearing).
+        if names_fax(&s.dict) && doc.fax_params(s).is_none_or(|p| p.k >= 0 && p.encoded_byte_align) {
+            return Err(());
+        }
+        // The decoded raster plus a byte or so a pixel for the code before it, as when clearing.
+        let allowance = w.checked_mul(h).and_then(|n| n.checked_add(row.checked_mul(h)?)).and_then(|n| n.checked_add(h.checked_mul(4)?)).ok_or(())?;
+        // Charged to the proof's one decode allowance like `Ctx::decode`, a failure paying the cap.
+        let left = usize::try_from(MAX_TOTAL_DECODED.saturating_sub(ctx.decoded.get())).unwrap_or(usize::MAX);
+        let cap = allowance.saturating_add(4096).min(left).min(MAX_STREAM);
+        let result = ImageBudget::new(doc).decode(doc, s, cap);
+        ctx.decoded.set(ctx.decoded.get().saturating_add(result.as_ref().map_or(cap, Vec::len) as u64));
+        result.map_err(|_| ())?
+    } else {
+        ctx.decode(doc, s)?
+    };
     if data.len() < row.checked_mul(h).ok_or(())? {
         return Err(());
     }
