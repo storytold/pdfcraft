@@ -66,6 +66,36 @@ fn viewport_precedence_first_point_user_unit_and_roundtrip() {
     assert_eq!(scale_at(&reopened, 0, [25.0, 35.0]).unwrap().precision, 4);
 }
 #[test]
+fn dimension_text_breaks_the_line_at_its_midpoint_after_a_move() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: String::new() };
+    let m = new(Kind::Distance, vec![[300.0, 400.0], [100.0, 200.0]]);
+    add(&mut d, &m, &meta).unwrap();
+    pdfcraft_annot::move_annotation(&mut d, 0, 0, 20.0, 10.0, &meta).unwrap();
+    let (r, _) = annot(&d, 0, 0).unwrap();
+    pdfcraft_annot::set_appearance(&mut d, r).unwrap();
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    let ap = d.resolve(dict.get(b"AP").unwrap());
+    let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+    let label = list(&d).measurements[0].reading.label.clone();
+    assert_eq!(content.matches(&format!("({label}) Tj")).count(), 1, "{content}");
+    let (before, _) = content.split_once(" Tm").expect("the caption follows the line");
+    let mut numbers = before.split_whitespace().rev().map(|n| n.parse::<f64>().unwrap());
+    let y = numbers.next().unwrap();
+    let x = numbers.next().unwrap();
+    let strokes: Vec<_> = content.lines().filter(|s| s.ends_with(" l S") && s.matches(" l ").count() == 1).collect();
+    assert_eq!(strokes.len(), 2, "{content}");
+    let mid = [220.0, 310.0];
+    let width = pdfcraft_annot::appearance::text_width(&label, 10.0);
+    let offset = width / 2.0 / 2.0_f64.sqrt();
+    let center = [x + offset, y + offset];
+    assert!(distance(center, mid) < 5.0, "{content}");
+    assert!((center[0] + center[1] - mid[0] - mid[1]).abs() < 0.1, "{content}");
+}
+
+#[test]
 fn standard_annotations_captions_restyle_move_and_unknown_keys() {
     let mut d = fixture("", "", &[]);
     let meta = Meta { date: None, id: String::new() };
@@ -88,6 +118,8 @@ fn standard_annotations_captions_restyle_move_and_unknown_keys() {
     let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
     let stream = String::from_utf8(stream.decoded().unwrap()).unwrap();
     assert!(stream.contains("(10.000 m) Tj"), "{stream}");
+    // A line shorter than its label still has a visible shaft.
+    assert!(stream.lines().any(|s| s.ends_with(" l S") && s.matches(" l ").count() == 1), "{stream}");
     pdfcraft_annot::move_annotation(&mut d, 0, 0, 50.0, 60.0, &meta).unwrap();
     assert_eq!(list(&d).measurements[0].points, vec![[50.0, 60.0], [53.0, 64.0]]);
     close(list(&d).measurements[0].reading.value, 10.0);
