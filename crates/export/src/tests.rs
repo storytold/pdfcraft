@@ -1943,3 +1943,23 @@ fn checked_rtf_reports_omitted_pictures_once_per_page_without_dropping_text() {
     assert!(output.contains("Surviving last-page text"));
     assert_eq!(output, crate::rtf_with_title(&pages, "Partial"));
 }
+
+#[test]
+fn odt_keeps_blank_pages_and_their_sizes() {
+    let blank = varied_page(0);
+    let small = Page { width: 400.0, height: 500.0, ..blank.clone() };
+    for pages in [
+        vec![blank.clone(), page()],
+        vec![page(), blank.clone(), page()],
+        vec![page(), blank.clone()],
+        vec![page(), blank.clone(), blank.clone()],
+        vec![blank.clone(), blank],
+        vec![page(), small],
+    ] {
+        let (bytes, _) = odt(&pages, "", None).unwrap();
+        let doc = craft_odf::text::import(&bytes).unwrap();
+        let sizes: Vec<_> = document_sections(&doc).into_iter().map(|s| s.0).collect();
+        let expected: Vec<_> = pages.iter().map(|p| [p.width as f32, p.height as f32]).collect();
+        assert_eq!(sizes, expected);
+    }
+}
