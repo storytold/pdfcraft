@@ -1945,6 +1945,31 @@ fn node_at<'a>(live: &'a crate::script::FormNode, som: &str) -> Option<&'a crate
     live.children.iter().find_map(|c| node_at(c, som))
 }
 
+#[test]
+fn ordinal_date_pictures_round_trip_through_xfa_data() {
+    let xml = bound_date_template("<form><page><due>2024-060</due></page></form>").replace("date{YYYYMMDD}", "date{YYYY-JJJ}");
+    let form = layout_xml(&xml).unwrap();
+    let due = widgets(&form.pages[0]).into_iter().find(|w| w.name == "due").unwrap();
+    assert_eq!(due.value.as_deref(), Some("02/29/2024"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let live = form_tree(&tpl, parse_datasets(&xml).as_ref(), &Overrides::default());
+    assert_eq!(node_at(&live.root, "form[0].page[0].due[0]").unwrap().value, "2024-02-29");
+    for (pattern, iso, data) in [
+        ("yyyy-jjj", "2024-02-29", "2024-060"),
+        ("j/yyyy", "2023-03-01", "60/2023"),
+        ("yyjjj", "2000-12-31", "00366"),
+        ("jyyyy", "2024-01-03", "32024"),
+    ] {
+        assert_eq!(crate::data::iso_to_data(iso.into(), Some(pattern)), data);
+        assert_eq!(pattern_to_iso(data, pattern).as_deref(), Some(iso));
+    }
+    assert_eq!(crate::formatted_value("date{J}", "2024-02-29").as_deref(), Some("60"));
+    for invalid in ["2023-366", "2024-000", "2024-60", "2024-060x"] {
+        assert_eq!(crate::data::data_to_iso(invalid, Some("yyyy-jjj")), invalid);
+    }
+    assert_eq!(iso_to_pattern("2023-02-29", "yyyy-jjj"), "2023-02-29");
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]
