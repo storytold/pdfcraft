@@ -355,6 +355,9 @@ pub struct PageSession {
     pub(crate) presenter: presenter::Presenter,
     /// An edit requested by the view (organize toolbar, keys), applied by the app this frame.
     pub pending_edit: Option<Edit>,
+    /// A custom stamp dropped on a page from the stamps palette. The app applies it in the same frame, right after the edit
+    /// queued in that frame, so it neither replaces that edit nor is replaced by it.
+    pub(crate) dropped_stamp: Option<Edit>,
     /// The pending edit is a Fill & Sign signature or initials placed on this page: once it applies, the app notes
     /// the document as signed and selects the new mark there.
     pub(crate) fill_signature: Option<usize>,
@@ -477,6 +480,7 @@ impl PageSession {
             compare_marks: Vec::new(),
             presenter: Default::default(),
             pending_edit: None,
+            dropped_stamp: None,
             fill_signature: None,
             pending_page: None,
             pending_marks: None,
@@ -1502,6 +1506,10 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             session.pending_edit = Some(edit);
         }
         finish.apply(fill, area_mark, session, &tool_cx);
+        // A custom stamp dragged from the stamps palette and dropped on a page, whatever the tool; queued after the pass.
+        if let Some(edit) = crate::stamps_ui::take_page_drop(ui, body.rect, &map, cx.tools.author) {
+            session.dropped_stamp = Some(edit);
+        }
         if let Some(why) = finish.refused.take() {
             session.objects.notice = Some(why);
         }

@@ -634,6 +634,7 @@ impl PdfCraftApp {
 
     fn process_pending_edits_inner(&mut self, ctx: &egui::Context) -> bool {
         let Some(i) = self.active else { return true };
+        let before = self.views.get(i).and_then(|v| self.session.get(v.id)).map(|d| d.edit_generation());
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
@@ -656,6 +657,7 @@ impl PdfCraftApp {
         {
             view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
         }
+        let applied = self.apply_dropped_stamp(ctx, i, before) && applied;
         // After the queued edit: a value typed into the field the focus left has been taken (and
         // its change has run the field's exit) before the focus scripts run.
         self.run_focus_scripts(ctx, i);
@@ -729,6 +731,23 @@ impl PdfCraftApp {
         applied
     }
 
+    /// Apply the custom stamp dropped on a page of tab `i` this frame, as its own edit right after the frame's own one,
+    /// so neither replaces the other and it lands on the page it was dropped on. `before` is the
+    /// document's edit generation when the pass began: the form exits an earlier edit of the pass ran stay recorded.
+    fn apply_dropped_stamp(&mut self, ctx: &egui::Context, i: usize, before: Option<u64>) -> bool {
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let Some(edit) = view.session.dropped_stamp.take() else { return true };
+        view.session.pending_edit = Some(edit);
+        let id = view.id;
+        let edited = self.session.get(id).map(|d| d.edit_generation()) != before;
+        let exits = if edited { self.session.xfa_focus_exits(id) } else { None };
+        let applied = self.apply_pass_edit(ctx, i, true);
+        if let Some(exits) = exits {
+            self.session.preserve_xfa_focus_exits(id, exits);
+        }
+        applied
+    }
+
     /// Split view: apply the edit queued on the tab the other pane shows, with that tab active
     /// while it goes in (tab `i`, the active one, is active again afterwards). Left queued, it was
     /// lost when the next frame replaced that tab to follow a change made through tab `i`
@@ -739,7 +758,10 @@ impl PdfCraftApp {
         let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None, None) };
         let other = if place == Place::Main { Place::Second } else { Place::Main };
         let Some((k, key, id)) = self.panes.split.and_then(|_| self.pane_front(other)).filter(|&k| k != i).and_then(|k| {
-            self.views.get(k).filter(|v| v.session.pending_edit.is_some() || v.session.forms.scroll_commit.is_some()).map(|v| (k, v.view_key(), v.id))
+            self.views
+                .get(k)
+                .filter(|v| v.session.pending_edit.is_some() || v.session.forms.scroll_commit.is_some() || v.session.dropped_stamp.is_some())
+                .map(|v| (k, v.view_key(), v.id))
         }) else {
             return (true, None, None);
         };
@@ -759,6 +781,7 @@ impl PdfCraftApp {
         self.active = Some(k);
         let (own, _, scroll_refused) = self.apply_queued_edit(ctx, k);
         let applied = own && !scroll_refused;
+        let applied = self.apply_dropped_stamp(ctx, k, before) && applied;
         let opened = !modal && self.modal_open();
         self.active = Some(i);
         // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
@@ -2320,6 +2343,27 @@ mod revert_draft_tests {
         assert_eq!(value_of(&app, "name"), ["Typed"], "the field's commit, applied first, is a step of its own");
         app.undo(&ctx);
         assert!(value_of(&app, "name").is_empty());
+    }
+
+    /// A custom stamp dropped in the frame a field's edit is queued replaces nothing: both land, the drop last, each an
+    /// undo step of its own.
+    #[test]
+    fn a_dropped_stamp_and_the_frames_own_edit_both_land() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(6, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let file = pdfcraft_engine::MarkFile { name: "logo.png".into(), bytes: std::sync::Arc::new(png.into_inner()), page: 0 };
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Oslo".into()) });
+        session.dropped_stamp =
+            Some(Edit::AddCustomStamp { page: 0, rect: [100.0, 100.0, 160.0, 120.0], name: "logo".into(), file, author: String::new(), line: None });
+        let stamps = |app: &PdfCraftApp| app.session.get(app.views[0].id).unwrap().info.annotations.iter().filter(|a| a.subtype == "Stamp").count();
+        let before = stamps(&app);
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!((value_of(&app, "city"), stamps(&app)), (vec!["Oslo".to_owned()], before + 1));
+        app.undo(&ctx);
+        assert_eq!((value_of(&app, "city"), stamps(&app)), (vec!["Oslo".to_owned()], before), "the stamp is the last step");
     }
 
     /// A widget opened before the scroll commit applies starts with the old value.
