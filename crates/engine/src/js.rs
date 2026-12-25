@@ -575,6 +575,7 @@ impl JsRunner {
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
+            base_url: base_url(cos).unwrap_or_default(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
@@ -646,6 +647,22 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
         Request::Highlight(on) => Some(*on),
         _ => None,
     })
+}
+
+/// Match the link reader's UTF-8 and size checks for the catalog's /URI /Base.
+/// Only resolve references, so a large direct value is never cloned before checking it.
+fn base_url(cos: &pdfcraft_cos::Document) -> Option<String> {
+    use pdfcraft_cos::Object;
+    let indirect = |obj: &Object| matches!(obj, Object::Ref(_)).then(|| cos.resolve(obj));
+    let root = cos.get(cos.root()?);
+    let uri = root.as_dict()?.get(b"URI")?;
+    let resolved_uri = indirect(uri);
+    let base = resolved_uri.as_deref().unwrap_or(uri).as_dict()?.get(b"Base")?;
+    let resolved_base = indirect(base);
+    match resolved_base.as_deref().unwrap_or(base) {
+        Object::String(s) if s.bytes.len() <= pdfcraft_render::MAX_URI_BASE_BYTES => std::str::from_utf8(&s.bytes).ok().map(str::to_owned),
+        _ => None,
+    }
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).
@@ -2143,6 +2160,29 @@ thread_local! {
 #[cfg(test)]
 mod snapshot_review_tests {
     use super::*;
+
+    #[test]
+    fn script_base_url_comes_only_from_the_bounded_catalog_entry() {
+        use pdfcraft_cos::{Dict, Document, Object, PdfString};
+        let run = |pdf: &Document, script| {
+            let runner = JsRunner::new(pdf, "local.pdf", false);
+            pdfcraft_js::run(script, &pdfcraft_js::Event::doc("Console"), &runner.doc, &[], &[], Default::default())
+        };
+        let mut pdf = Document::new_empty();
+        assert_eq!(run(&pdf, "this.baseURL").result.as_deref(), Some(""));
+        let root = pdf.root().unwrap();
+        let mut catalog = pdf.get(root).as_dict().unwrap().clone();
+        let url = "https://example.test/forms/";
+        let base = pdf.add(Object::String(PdfString::text(url)));
+        let mut uri = Dict::new();
+        uri.set(b"Base".to_vec(), Object::Ref(base));
+        catalog.set(b"URI".to_vec(), Object::Ref(pdf.add(Object::Dict(uri))));
+        pdf.set(root, Object::Dict(catalog));
+        assert_eq!(run(&pdf, "this.baseURL").result.as_deref(), Some(url));
+        assert!(run(&pdf, "this.baseURL = 'other'").error.unwrap().contains("baseURL"));
+        pdf.set(base, Object::String(PdfString::text(&"a".repeat(pdfcraft_render::MAX_URI_BASE_BYTES + 1))));
+        assert_eq!(run(&pdf, "this.baseURL").result.as_deref(), Some(""));
+    }
 
     #[test]
     fn document_actions_use_the_document_realm_and_obey_javascript_setting() {
