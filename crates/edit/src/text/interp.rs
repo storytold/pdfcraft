@@ -131,6 +131,62 @@ impl TextState {
 pub(super) struct Paint {
     layers: Vec<Vec<u8>>,
     gs: Gs,
+    /// The clipping paths in force; text in different clips (table cells) is never one paragraph.
+    shape: Rc<Shape>,
+}
+
+/// One point of a clipping path: the byte of the operator that added it (`m`, `l`, `c`, `v`, `y`, `re`
+/// as `r`), so a curve never equals line segments through the same points, and its page-space position.
+type Pt = (u8, f64, f64);
+
+/// The most points one clip shape keeps. Past this a path is left out and only the bounds keep
+/// telling clips apart, so a stream that builds huge paths cannot grow every run it shows.
+const MAX_SHAPE_POINTS: usize = 1024;
+
+/// The clipping paths (`W`/`W*`) in force: their intersected page-space bounding box, and each path's
+/// fill rule and points. Two shapes are the same cell only when every path agrees, since equal bounds
+/// can still show different parts of a cell. Beside [`Clip`], which only decides what is visible.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Shape {
+    bounds: Option<[f64; 4]>,
+    paths: Vec<(bool, Vec<Pt>)>,
+}
+
+/// Whether two numbers are the same clip coordinate. The same clip computes the same numbers, so
+/// only rounding noise is tolerated: a wider tolerance would join clips that are slivers apart.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Whether two clipping paths have the same fill rule and the same points.
+fn same_path(a: &(bool, Vec<Pt>), b: &(bool, Vec<Pt>)) -> bool {
+    a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(p, q)| p.0 == q.0 && near(p.1, q.1) && near(p.2, q.2))
+}
+
+impl PartialEq for Shape {
+    fn eq(&self, other: &Shape) -> bool {
+        let same_bounds = match (self.bounds, other.bounds) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.iter().zip(&b).all(|(x, y)| near(*x, *y)),
+            _ => false,
+        };
+        same_bounds && self.paths.len() == other.paths.len() && self.paths.iter().zip(&other.paths).all(|(a, b)| same_path(a, b))
+    }
+}
+
+/// The points a path-construction operator adds, in page space.
+fn path_points(op: &Op, ctm: &Matrix) -> Vec<Pt> {
+    let tag = if op.op.as_slice() == b"re" { b'r' } else { op.op.first().copied().unwrap_or(0) };
+    let pts: Vec<(f64, f64)> = match op.op.as_slice() {
+        b"re" => match op.nums::<4>() {
+            Some([x, y, w, h]) => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
+            None => Vec::new(),
+        },
+        b"c" => op.nums::<6>().map_or_else(Vec::new, |[a, b, c, d, e, f]| vec![(a, b), (c, d), (e, f)]),
+        b"v" | b"y" => op.nums::<4>().map_or_else(Vec::new, |[a, b, c, d]| vec![(a, b), (c, d)]),
+        _ => op.nums::<2>().map_or_else(Vec::new, |[x, y]| vec![(x, y)]),
+    };
+    pts.into_iter().map(|(x, y)| ctm.apply(x, y)).map(|(x, y)| (tag, x, y)).collect()
 }
 
 /// The transparency parameters of the graphics state: what the `gs` operators have set, resolved,
@@ -346,6 +402,8 @@ pub(super) fn shows(r: [f64; 4], region: &Region) -> bool {
 #[derive(Clone)]
 pub(super) struct Ts {
     pub(super) ctm: Matrix,
+    /// The shapes of the clipping paths in force, which keep text of different table cells apart.
+    pub(super) shape: Rc<Shape>,
     /// The clip in force, if any, as what it leaves visible: the intersection of every
     /// rectangular content-stream clip (`re` `W`/`W*` `n`, ISO 32000-2 §8.5.4) and every enclosing
     /// form's `/BBox` ([`super::lines`]), each in the shape its matrix gives it. `q`/`Q` save and
@@ -449,6 +507,8 @@ pub(super) struct Shown {
     pub(super) extra_ops: Vec<usize>,
     /// Encoded glyphs, not bytes or Unicode characters (a ligature can represent several).
     pub(super) glyph_count: usize,
+    /// A glyph has an outline, or its font could not establish that it is empty.
+    pub(super) may_draw_outline: bool,
     /// Advance in text space, including spacing and TJ adjustments.
     pub(super) advance: f64,
     pub(super) tracking: f64,
@@ -475,6 +535,7 @@ pub(super) struct Shown {
     pub(super) size: f64,
     pub(super) bold: bool,
     pub(super) italic: bool,
+    pub(super) slanted: bool,
     pub(super) visual_order: bool,
     pub(super) decodable: bool,
     pub(super) scope: Option<usize>,
@@ -553,7 +614,10 @@ fn typical_tracking(gaps: &mut [f64], limit: f64) -> f64 {
     gaps.get(at).copied().filter(|n| n.is_finite() && *n <= limit).unwrap_or(0.0).max(0.0)
 }
 
-fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f64 {
+/// The tracking of one string or TJ array: its letter gaps are `spacing` (the positive `Tc`, see
+/// [`show_text`]) plus the TJ adjustments. `Tc` alone is tracking however wide it is or however
+/// few letters it spaces; only adjustments that take it back show a gap of `Tc` as a word space.
+fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64, spacing: f64) -> f64 {
     let mut gaps = Vec::new();
     let mut previous = false;
     let mut gap = 0.0;
@@ -565,13 +629,26 @@ fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64) -> f
                     gaps.push(gap);
                 }
                 previous = !blank;
-                gap = 0.0;
+                gap = spacing;
             }
         } else if let Some(n) = piece.as_f64() {
             gap += -n / 1000.0 * size * scale;
         }
     }
-    typical_tracking(&mut gaps, size * scale.abs() * 0.5)
+    if spacing > 0.0 && gaps.len() < 3 {
+        return gaps.iter().copied().fold(spacing, f64::min).max(0.0);
+    }
+    typical_tracking(&mut gaps, size * scale.abs() * 0.5 + spacing)
+}
+
+/// Reads a gap wide enough to show as a space: adds the space unless the text ends in one, and
+/// says whether it did.
+fn push_gap_space(text: &mut String, wide: bool) -> bool {
+    let add = wide && !text.ends_with(char::is_whitespace);
+    if add {
+        text.push(' ');
+    }
+    add
 }
 
 fn positioned_tracking(shown: &mut [Shown]) {
@@ -642,6 +719,7 @@ impl Carry {
         let ts = Ts {
             ctm: Matrix::IDENTITY,
             clip: None,
+            shape: Rc::default(),
             fill: Vec::new(),
             font: None,
             face: None,
@@ -800,8 +878,15 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         b"TJ" => op.operands.last().and_then(Object::as_array).cloned().unwrap_or_default(),
         _ => op.operands.last().cloned().into_iter().collect(),
     };
-    // Tc is already included in the pen advance; TJ may encode tracking instead.
-    let tracking = if op.is("TJ") { tj_tracking(&pieces, &m, ts.size, ts.scale) } else { 0.0 };
+    // The gap `Tc` opens after each glyph (§9.3.2), in text space. A negative `Tc` tightens the
+    // letters but never closes a word gap the adjustments open, so it counts as none, whichever
+    // way `Tz` runs the glyphs.
+    let char_gap = if ts.vertical.is_some() || ts.char_spacing <= 0.0 { 0.0 } else { (ts.char_spacing * ts.scale).max(0.0) };
+    let tracking = tj_tracking(&pieces, &m, ts.size, ts.scale, char_gap);
+    // A gap before the first glyph or after the last has no `Tc` in it, so only the
+    // adjustments' part of the tracking comes off it.
+    let edge_tracking = (tracking - char_gap).max(0.0);
+    let word_gap = (ts.size * ts.scale).abs() * 0.2;
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
     let mut text = String::new();
@@ -819,13 +904,36 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
     let mut gap_space = std::mem::take(&mut carry.gap_space);
     let mut glyph_count = 0_usize;
+    // Since the last glyph: whether there was one (its `Tc` starts the gap to the next), and the
+    // TJ adjustments, summed as `tj_tracking` sums them.
+    let mut after_glyph = false;
+    let mut adjust = 0.0;
+    let mut may_draw_outline = false;
     for p in &pieces {
         match p {
             Object::String(s) => {
                 for (code, len) in m.codes(&s.bytes) {
                     glyph_count = glyph_count.saturating_add(1);
+                    if (4..=7).contains(&ts.render_mode) && ts.size != 0.0 && ts.scale != 0.0 {
+                        may_draw_outline |= m.past_allowance || m.codespaces_dropped || m.has_outline(code) != Some(false);
+                    }
                     let shown = m.text_of(code);
                     let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+                    // A large gap inside TJ reads as a space, and so does `Tc` alone between two
+                    // words of one string: letter-spaced small caps (TeX's `\textsc`, `[(As) 378
+                    // (e) 378 (c)…] TJ` under a wide `Tc`) leave nothing else there.
+                    let (gap, tracked) = if after_glyph { (adjust + char_gap, tracking) } else { (adjust, edge_tracking) };
+                    if !blank {
+                        let wide = gap - tracked > word_gap;
+                        push_gap_space(&mut text, wide);
+                        // Tracking and kerning keep a word together; a larger jump
+                        // ends it (whatever the sign of the size or `Tz`).
+                        if wide || gap < -word_gap {
+                            in_word = false;
+                        }
+                    }
+                    after_glyph = true;
+                    adjust = 0.0;
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
@@ -886,21 +994,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         continue;
                     }
                     let dx = -n / 1000.0 * ts.size * ts.scale;
-                    // A large gap inside TJ reads as a space.
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 && !text.ends_with(' ') {
-                        text.push(' ');
-                        gap_space = true;
-                    }
-                    // Tracking and kerning keep a word together; a larger jump
-                    // ends it (whatever the sign of the size or `Tz`).
-                    if dx - tracking > (ts.size * ts.scale).abs() * 0.2 || dx < -(ts.size * ts.scale).abs() * 0.2 {
-                        in_word = false;
-                    }
+                    adjust += dx;
                     x_text += dx;
                 }
             }
         }
     }
+    // A large adjustment after the last glyph still reads as a space; its `Tc` alone doesn't.
+    gap_space |= push_gap_space(&mut text, adjust - edge_tracking > word_gap);
     *tm = Matrix([1.0, 0.0, 0.0, 1.0, x_text, y_text]).then(tm);
     let end = tm.then(&ts.ctm).apply(0.0, ts.rise);
     // The box from `a` to `b` along the run: from descent to ascent across it, or for
@@ -942,6 +1043,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         op: i,
         extra_ops: Vec::new(),
         glyph_count,
+        may_draw_outline,
         // Vertical text: the TJ adjustment that undoes the run is n = -1000 y / size; the
         // preview divides by size × `Tz`, so `Tz` is put back here.
         advance: if vertical.is_some() { y_text * ts.scale } else { x_text },
@@ -973,10 +1075,11 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         size: if size_user > 0.0 { size_user } else { ts.size },
         bold: m.bold,
         italic: m.italic,
+        slanted: m.slanted,
         visual_order: m.visual_order,
         decodable,
         scope: marked.regions.last().copied().flatten(),
-        paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone() },
+        paint: Paint { layers: marked.layers.iter().flatten().cloned().collect(), gs: ts.gs.clone(), shape: ts.shape.clone() },
         containers: Vec::new(),
         logical_order: false,
         actual_text: false,
@@ -1009,6 +1112,10 @@ pub(super) fn interpret(
     let mut stack: Vec<(Ts, Matrix, Matrix)> = std::mem::take(&mut carry.stack);
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
     let mut bt = 0usize;
+    // The path under construction (bounding box and points), and the fill rule when `W`/`W*` made it the next clip.
+    let mut path_box: Option<[f64; 4]> = None;
+    let mut path_pts: Vec<Pt> = Vec::new();
+    let mut shape_pending: Option<bool> = None;
     let mut marked =
         MarkedContent { regions: std::mem::take(&mut carry.marked), layers: std::mem::take(&mut carry.layers), ..MarkedContent::default() };
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
@@ -1109,6 +1216,31 @@ pub(super) fn interpret(
                 if let Some(m) = op.nums::<6>() {
                     ts.ctm = Matrix(m).then(&ts.ctm);
                 }
+            }
+            b"m" | b"l" | b"re" | b"c" | b"v" | b"y" => {
+                for (tag, x, y) in path_points(op, &ts.ctm) {
+                    path_box = Some(path_box.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+                    if path_pts.len() < MAX_SHAPE_POINTS {
+                        path_pts.push((tag, x, y));
+                    }
+                }
+            }
+            b"W" => shape_pending = Some(false),
+            b"W*" => shape_pending = Some(true),
+            b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                if let (Some(even_odd), Some(b)) = (shape_pending, path_box) {
+                    let shape = Rc::make_mut(&mut ts.shape);
+                    shape.bounds = Some(shape.bounds.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
+                    // A path already in force cannot change the clip, so setting it again keeps the shape.
+                    let new_path = (even_odd, std::mem::take(&mut path_pts));
+                    let known = shape.paths.iter().any(|p| same_path(p, &new_path));
+                    if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
+                        shape.paths.push(new_path);
+                    }
+                }
+                path_box = None;
+                path_pts.clear();
+                shape_pending = None;
             }
             b"BT" => {
                 tm = Matrix::IDENTITY;

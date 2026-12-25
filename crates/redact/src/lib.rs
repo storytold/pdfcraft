@@ -2,8 +2,9 @@
 //!
 //! Content is marked for redaction with Redact annotations (§12.5.6.23); `pdfcraft-annot`
 //! creates them. [`apply`] then removes everything under the marks, for good:
-//! - text glyphs (the rest of each line keeps its position), inline images, and paths that the
-//!   marks cover; images and vectors partly under a mark lose the covered part;
+//! - text glyphs (the rest of each line keeps its position), inline images and vector paths
+//!   that intersect a mark are removed; partially covered image XObjects and shadings are clipped
+//!   at the marks;
 //! - content inside form XObjects (rewritten as new objects, so pages sharing them keep theirs);
 //! - comments, links and form fields whose rectangle overlaps a mark;
 //! - the marks themselves, replaced by boxes in their fill colour (with their overlay text)
@@ -11,7 +12,8 @@
 //!
 //! A verification pass then re-reads every redacted page; if any glyph or inline image is still
 //! under a region the whole operation fails (callers keep the previous document: fail-closed).
-//! Finally, document metadata (`/Info` entries, XMP) that repeats the removed text is removed.
+//! Finally, document metadata (`/Info` entries, XMP) that repeats the removed text is removed, and
+//! so is the catalog's and pages' XMP that carries a thumbnail of a page as it was.
 //! Places it leaves as they are (bookmark titles, attachments, remaining comments, other XMP)
 //! are only counted when they still hold that text ([`Report::still_holding`]). Last, a shared
 //! JBIG2 symbol dictionary (`/JBIG2Globals`) that anything gone by then used leaves the file too:
@@ -35,6 +37,7 @@ mod pattern_guard;
 pub mod patterns;
 pub mod sanitize;
 mod tags;
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -58,6 +61,10 @@ pub enum RedactError {
     NothingToApply,
     #[error("page {0} has content that can't be read, so it can't be redacted safely")]
     Unreadable(usize),
+    /// The form's fields nest deeper than the action walk goes, so an `/A` below could be left in
+    /// the file while the removal reported success. The document may be partially modified.
+    #[error("the form's fields are nested too deeply to remove their actions; discard the partially modified document")]
+    FieldDepth,
     /// The page tree and the renderer count a different number of pages (a page repeated in
     /// `/Kids`, say), so a mark's page can't be matched to the page the renderer drew.
     #[error(
@@ -84,7 +91,7 @@ pub enum RedactError {
     #[error("{0}")]
     Undrawable(String),
     #[error(
-        "page {0} has vertical-writing text while a redaction mark is pending, and PdfCraft cannot tell whether that text lies under the mark yet, so nothing was changed"
+        "page {0} has vertical-writing text, and PdfCraft cannot tell whether that text lies under a redaction mark or off the page yet, so the operation was refused"
     )]
     VerticalText(usize),
     #[error(
@@ -269,7 +276,9 @@ pub struct Report {
     /// only streams a check for text left under the marks may skip: an input stream labelled
     /// like an overlay (`/PCMark /Redaction`) is checked like any other.
     pub overlays: Vec<ObjRef>,
-    /// Document information entries and XMP streams removed because they held redacted text.
+    /// Document information entries and XMP streams removed because they held redacted text,
+    /// and the catalog's and pages' XMP streams removed because they carried a thumbnail, a
+    /// picture of a page as it was (#7921).
     pub metadata: usize,
     /// What became of the PDF/A and PDF/UA identification when the catalog's XMP packet was
     /// removed: written back in a packet of its own, or lost (see [`Identification`]).
@@ -824,7 +833,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // 4. The boxes.
     for (pi, content) in overlays {
         if !content.is_empty() {
-            report.overlays.push(pdfcraft_edit::stamp(doc, pi, "Redaction", content)?);
+            report.overlays.push(pdfcraft_edit::stamp_redaction(doc, pi, "Redaction", content)?);
         }
     }
 
@@ -920,6 +929,13 @@ struct Applying {
     pruned_patterns: Vec<ObjRef>,
 }
 
+/// Whether a stream's `/PCHeaderFooter` entry `v` records the same header and footer as one of
+/// the entries taken off redacted streams (`raw`, and those of them that decode, `decoded`).
+fn same_settings(doc: &Document, raw: &[Object], decoded: &[pdfcraft_edit::HeaderFooter], v: &Object) -> bool {
+    let value = doc.resolve(v);
+    raw.iter().any(|r| *doc.resolve(r) == *value) || pdfcraft_edit::recorded_header_footer(doc, v).is_some_and(|hf| decoded.contains(&hf))
+}
+
 /// Step 1 for one page: rewrites its content so nothing readable stays under a mark, and cleans the tags it no longer shows.
 fn redact_page_content(
     doc: &mut Document,
@@ -969,6 +985,8 @@ fn redact_page_content(
     retired_properties.extend(out.retired_properties);
     let mut new_list = list.clone();
     let mut changed = false;
+    // Header and footer settings taken off a redacted stream (see below).
+    let mut redacted_settings: Vec<Object> = Vec::new();
     for (i, new) in out.streams.into_iter().enumerate() {
         let Some(bytes) = new else { continue };
         let mut dict = match &*doc.resolve(&list[i]) {
@@ -980,9 +998,31 @@ fn redact_page_content(
         // are redacted, keeping it would leave the redacted text in the file. The item stays
         // as plain drawn content but is no longer editable.
         dict.remove(b"PCAdded");
+        // A header and footer keeps its text templates in `/PCHeaderFooter` (#5785): the same goes.
+        // The mark stays as drawn content, which Update can only replace page-wide.
+        redacted_settings.extend(dict.remove(b"PCHeaderFooter"));
         // A new object: the original may be shared with other pages.
         new_list[i] = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes))));
         changed = true;
+    }
+    // A shrinking header's `cm` stream records the same settings but draws no text, so it is
+    // never rewritten above: take its copy of the templates away too.
+    // Matched by what the settings say, not how they are stored: a rewriting tool may make the
+    // entry indirect on one stream and leave it direct on the other.
+    // Only the entry goes: the stream's content is still what was read for it above.
+    let mut settings_only = Vec::new();
+    if !redacted_settings.is_empty() {
+        let decoded: Vec<pdfcraft_edit::HeaderFooter> =
+            redacted_settings.iter().filter_map(|v| pdfcraft_edit::recorded_header_footer(doc, v)).collect();
+        for (i, o) in new_list.iter_mut().enumerate() {
+            let mut stream = match &*doc.resolve(o) {
+                Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some_and(|v| same_settings(doc, &redacted_settings, &decoded, v)) => s.clone(),
+                _ => continue,
+            };
+            stream.dict.remove(b"PCHeaderFooter");
+            *o = Object::Ref(doc.add(Object::Stream(stream)));
+            settings_only.push(i);
+        }
     }
     if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
         let mut res = resources.clone();
@@ -999,14 +1039,17 @@ fn redact_page_content(
                 .iter()
                 .zip(&list)
                 .zip(&data)
-                .map(|((now, was), read)| match &*doc.resolve(now) {
-                    // Left as it was: what was read above, with its parameters by reference.
-                    _ if now == was => read.clone(),
-                    // Written above by `Stream::flate`, which leaves no `/DecodeParms`.
-                    Object::Stream(s) => s.decoded().unwrap_or_default(),
-                    _ => Vec::new(),
+                .enumerate()
+                .map(|(i, ((now, was), read))| match &*doc.resolve(now) {
+                    // Left as it was, or only its header settings taken off (keeping its
+                    // `/Filter` and `/DecodeParms`, perhaps by reference): what was read above.
+                    _ if now == was || settings_only.contains(&i) => Ok(read.clone()),
+                    // Written above by `Stream::flate`. One that won't decode is an error, not
+                    // empty content: `prune` would take that as drawing nothing.
+                    Object::Stream(s) => doc.with_direct_parms(s).decoded(),
+                    _ => Ok(Vec::new()),
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             interp::prune(doc, &mut budget, &mut xo, &out.replaced, &page_content)?;
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
