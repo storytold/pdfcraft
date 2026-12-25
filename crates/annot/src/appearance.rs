@@ -58,9 +58,21 @@ fn stamp_line_pieces(line: &str, fonts: &mut Dict) -> (Vec<Piece>, ShapedFonts) 
     (lines.pop().unwrap_or_default(), shaped)
 }
 
-/// The first character of a stamp's text `line` that is drawn as `?`.
-fn first_undrawable_in_stamp_line(line: &str) -> Option<char> {
-    let (pieces, _) = stamp_line_pieces(line, &mut Dict::new());
+/// The first character drawn as `?` in the text line of a dynamic or custom stamp laid out in
+/// `boxed`, the `/BBox` of its drawing. What a cut leaves out, and a line with no room, don't count.
+pub(crate) fn undrawable_in_stamp(d: &Dict, boxed: [f64; 4]) -> Option<char> {
+    // A typed signature's outlines are drawn without the line.
+    if d.get(b"PCOutline").and_then(Object::as_array).is_some() {
+        return None;
+    }
+    let (line, (ends, usual)) = if d.reference(b"PCPicture").is_some() {
+        (picture_line(d)?, picture_line_place(boxed))
+    } else {
+        let kind = crate::StampKind::from_name(d.name(b"Name")?)?;
+        (by_line(d)?, by_line_place(boxed, is_sign_here(kind)))
+    };
+    let (line, _) = fit_stamp_line(&line, ends, usual)?;
+    let (pieces, _) = stamp_line_pieces(&line, &mut Dict::new());
     pieces.iter().find_map(|p| match p {
         Piece::Latin(s) => first_undrawable(s),
         Piece::Shaped(_) => None,
@@ -92,21 +104,24 @@ fn cut_stamp_line(line: &str, size: f64, room: f64) -> String {
     keeping(fits)
 }
 
-/// Show a stamp's text `line` inside `BT … ET`, centred between `left` and `right` on the baseline `y`
-/// gives for its size: `usual`, or smaller to fit. A stamp with no room for a line gets none.
-fn show_stamp_line(out: &mut Vec<u8>, fonts: &mut Dict, line: &str, [left, right]: [f64; 2], usual: f64, y: impl Fn(f64) -> f64) {
-    let helvetica = pdfcraft_fonts::helvetica_width;
+/// A stamp's text `line` as it is drawn between `left` and `right`, and its size: `usual`, or smaller
+/// to fit, and cut where it would be too small. `None` when there is no room for a line.
+fn fit_stamp_line(line: &str, [left, right]: [f64; 2], usual: f64) -> Option<(String, f64)> {
     let room = right - left - 4.0;
     let smallest = (usual * SMALLEST_STAMP_LINE.0).min(SMALLEST_STAMP_LINE.1);
-    let (pieces, shaped) = stamp_line_pieces(&cut_stamp_line(line, smallest, room), fonts);
-    let mut size = usual;
-    let width = shaped_text::pieces_width(&pieces, size, 0.0, helvetica);
-    if width > room && width > 0.0 {
-        size *= (room / width).max(0.0);
-    }
-    if n(size) == "0" {
-        return;
-    }
+    let line = cut_stamp_line(line, smallest, room);
+    let width = stamp_line_width(&line, usual);
+    let size = if width > room && width > 0.0 { usual * (room / width).max(0.0) } else { usual };
+    (n(size) != "0").then_some((line, size))
+}
+
+/// Show a stamp's text `line` inside `BT … ET`, as [`fit_stamp_line`] fits it, centred between its
+/// `ends` on the baseline `y` gives for its size.
+fn show_stamp_line(out: &mut Vec<u8>, fonts: &mut Dict, line: &str, (ends, usual): ([f64; 2], f64), y: impl Fn(f64) -> f64) {
+    let Some((line, size)) = fit_stamp_line(line, ends, usual) else { return };
+    let helvetica = pdfcraft_fonts::helvetica_width;
+    let (pieces, shaped) = stamp_line_pieces(&line, fonts);
+    let [left, right] = ends;
     let x = left + (right - left - shaped_text::pieces_width(&pieces, size, 0.0, helvetica)) / 2.0;
     out.extend(format!("/Helv {} Tf\n", n(size)).bytes());
     shaped.show_line(out, &pieces, x, y(size), size, "Helv", win_ansi, |s| helvetica(s, size), &mut None);
@@ -137,7 +152,7 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 mod symbols;
 
 pub(crate) use symbols::display_stamp;
-use symbols::{CAPTION_SIZE, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
+use symbols::{CAPTION_SIZE, attach_icon, by_line_place, ellipse, line_caption, line_layout, note_icon, stamp};
 
 /// Length of an arrowhead for a line of width `w`.
 pub fn arrow_size(w: f64) -> f64 {
@@ -633,6 +648,38 @@ fn stamp_turn(d: &Dict) -> i64 {
     d.get(b"PCStampRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
 
+/// The box a stamp's label or text line is laid out in: `rect`, or for one turned back upright on a
+/// turned page the box that page displays, at the origin (a half-turned picture stamp keeps `rect`).
+fn stamp_box(d: &Dict, rect: [f64; 4]) -> [f64; 4] {
+    let picture = d.reference(b"PCPicture").is_some();
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    match if picture { picture_turn(d) } else { stamp_turn(d) } {
+        90 | 270 => [0.0, 0.0, h, w],
+        180 if !picture => [0.0, 0.0, w, h],
+        _ => rect,
+    }
+}
+
+/// A stamp's stated text line (`/PCByLine`).
+fn by_line(d: &Dict) -> Option<String> {
+    d.get(b"PCByLine").and_then(Object::as_string).map(PdfString::to_text)
+}
+
+/// A custom stamp's text line: a blank one is none.
+fn picture_line(d: &Dict) -> Option<String> {
+    by_line(d).filter(|l| !l.trim().is_empty())
+}
+
+/// Between which x the text line of a custom stamp laid out in `boxed` is centred, and its usual size.
+fn picture_line_place([x0, y0, x1, y1]: [f64; 4]) -> ([f64; 2], f64) {
+    ([x0, x1], (y1 - y0) * crate::CUSTOM_LINE_BAND * crate::CUSTOM_LINE_TEXT)
+}
+
+/// Whether a stamp of this `kind` is a tag pointing left.
+fn is_sign_here(kind: crate::StampKind) -> bool {
+    kind.group() == crate::StampGroup::SignHere
+}
+
 /// The page `/Rotate` a text box's or Fill & Sign text's lines are turned back by
 /// (`/PCTextRotate`, written when it is added to a turned page).
 pub(crate) fn text_turn(d: &Dict) -> i64 {
@@ -651,7 +698,7 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 /// they can't, which would come out as `?`: what it is (for the message) and the character. The
 /// text of a text box, callout or Fill & Sign text (whose Thai the Thai face draws, where this
 /// build has one), a line's caption, a measurement's label, a dynamic or custom stamp's text line
-/// (for what neither the Thai nor the Inter face draws), and a redaction mark's overlay text (drawn
+/// (for what is drawn of it and neither the Thai nor the Inter face has), and a redaction mark's overlay text (drawn
 /// when it is applied). `None` when all of it can be drawn.
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
@@ -661,7 +708,7 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
-            return Some(("the stamp's \"By\" line", first_undrawable_in_stamp_line(&text(b"PCByLine")?)?));
+            return Some(("the stamp's \"By\" line", undrawable_in_stamp(d, stamp_box(d, normalised_rect(d)?))?));
         }
         // Drawn in Helvetica when the redaction is applied: refused when it is marked.
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
@@ -1439,13 +1486,13 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         });
         // A text line (#1741) takes the bottom of the rectangle, and the picture keeps its
         // shape, centred above it. Without one the picture fills the rectangle.
-        let line = d.get(b"PCByLine").and_then(Object::as_string).map(PdfString::to_text).filter(|l| !l.trim().is_empty());
+        let line = picture_line(d);
         let turn = picture_turn(d);
         // A lined stamp on a quarter-turned page is laid out in its displayed box (the
         // rectangle with its sides swapped) and turned into `/Rect` by the `/Matrix` below.
         // Laid out in user space, the viewer's fit of the turned box to `/Rect` would scale
         // the two displayed axes differently and squash the picture and its line.
-        let bbox = if line.is_some() && matches!(turn, 90 | 270) { [0.0, 0.0, rect[3] - rect[1], rect[2] - rect[0]] } else { rect };
+        let bbox = if line.is_some() { stamp_box(d, rect) } else { rect };
         let [x0, y0, x1, y1] = bbox;
         let band = if line.is_some() { (y1 - y0) * crate::CUSTOM_LINE_BAND } else { 0.0 };
         let (w, h) = (x1 - x0, y1 - y0 - band);
@@ -1470,7 +1517,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             // Centred in the band, at its usual size unless the stamp was made narrower.
             let mut fonts = font_resources(pdfcraft_fonts::Std14::Helvetica);
             content.extend_from_slice(b"BT\n0.2 0.2 0.2 rg\n");
-            show_stamp_line(&mut content, &mut fonts, l, [x0, x1], band * crate::CUSTOM_LINE_TEXT, |size| y0 + (band - size * 0.72) / 2.0);
+            show_stamp_line(&mut content, &mut fonts, l, picture_line_place(bbox), |size| y0 + (band - size * 0.72) / 2.0);
             content.extend_from_slice(b"ET\n");
             res.set(b"Font".to_vec(), Object::Dict(fonts));
         }
@@ -1493,16 +1540,10 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     // mapped into `/Rect` the way the page maps display space into user space. Viewers
     // fit that box to `/Rect`; the page rotation then shows it the right way up.
     let turn = stamp_turn(d);
-    let draw = if turn == 0 {
-        rect
-    } else {
-        let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
-        let (dw, dh) = if matches!(turn, 90 | 270) { (rh, rw) } else { (rw, rh) };
-        if dw < 1.0 || dh < 1.0 {
-            return None;
-        }
-        [0.0, 0.0, dw, dh]
-    };
+    let draw = stamp_box(d, rect);
+    if turn != 0 && (draw[2] < 1.0 || draw[3] < 1.0) {
+        return None;
+    }
     let turned = |mut stream: Stream| {
         if turn != 0 {
             let m = pdfcraft_model::view_matrix_for(turn, rect);
@@ -1538,9 +1579,8 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
                 return None;
             }
             let kind = crate::StampKind::from_name(other)?;
-            let by = d.get(b"PCByLine").and_then(|o| o.as_string()).map(PdfString::to_text);
-            let sign_here = kind.group() == crate::StampGroup::SignHere;
-            return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
+            let by = by_line(d);
+            return Some(turned(stamp(kind.label(), is_sign_here(kind), draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
     }
     if turn != 0 {

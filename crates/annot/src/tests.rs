@@ -1607,6 +1607,54 @@ fn a_stamp_line_is_cut_only_when_too_small_to_read() {
     assert_eq!(dynamic_stamp_line("Ada", 12.0, 42.0), None, "no room: no line, rather than one at size 0 or mirrored");
 }
 
+/// A stamp is marked for a character drawn as `?`, and only for one that is drawn: a line with no
+/// room, or one whose cut removed the character, was reported too (review on #11067).
+#[test]
+fn a_stamp_is_marked_only_for_a_character_it_draws() {
+    let long = "Bartholomew ".repeat(10);
+    let (cut_out, kept) = (format!("{long}王 {long}"), format!("王 {long}{long}"));
+    // The name, the stamp's displayed size, and whether its line shows a `?`.
+    let cases = [("王", 160.0, 42.0, true), ("王", 3.0, 42.0, false), (&cut_out, 160.0, 42.0, false), (&kept, 160.0, 42.0, true)];
+    for turn in [0, 90, 180] {
+        let mut doc = fixture();
+        let page = page_ref(&doc, 0).unwrap();
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+        let picture = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), Vec::new())));
+        for (name, width, height, shown) in cases {
+            let (w, h) = if turn == 90 { (height, width) } else { (width, height) };
+            let rect = [100.0, 100.0, 100.0 + w, 100.0 + h];
+            let line = format!("By {name} at 10:37 pm, Dec 24, 2026");
+            let dynamic = Shape::Stamp { rect, stamp: StampKind::DynApproved, by: Some(line.clone()) };
+            let custom = Shape::CustomStamp { rect, name: "Logo".into(), picture, image: true, size: (width, 32.0), line: Some(line) };
+            for shape in [dynamic, custom] {
+                let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() };
+                let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+                let d = &list(&doc, 0)[i];
+                let case = format!("{name}, {width} wide, turned {turn}: {}", ap_content(&doc, d));
+                assert_eq!(ap_content(&doc, d).contains('?'), shown, "{case}");
+                assert_eq!(pdfcraft_fonts::undrawn_mark(d), shown.then_some('王'), "{case}");
+            }
+        }
+    }
+}
+
+/// A stamp keeps its drawing when it is resized, so one made too narrow for its line has room for it
+/// later: it can still be restyled, which draws the line and marks it.
+#[test]
+fn a_widened_stamp_that_had_no_line_can_be_restyled() {
+    let stamp =
+        Shape::Stamp { rect: [100.0, 100.0, 112.0, 142.0], stamp: StampKind::DynApproved, by: Some("By 王 at 10:37 pm, Dec 24, 2026".into()) };
+    let mut doc = fixture();
+    let new = NewAnnotation { page: 0, style: Style::default_for(&stamp), shape: stamp, contents: String::new(), author: "王".into() };
+    let i = add_annotation(&mut doc, &new, &meta("s")).unwrap();
+    set_rect(&mut doc, 0, i, [100.0, 100.0, 260.0, 142.0], &meta("")).unwrap();
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[i]), None, "still drawn without its line");
+    set_style(&mut doc, 0, i, StyleChange::new(Some([1.0, 0.0, 0.0]), None, None, None), &meta("")).expect("our own drawing");
+    let d = &list(&doc, 0)[i];
+    assert!(ap_content(&doc, d).contains("(By ? at"), "{}", ap_content(&doc, d));
+    assert_eq!(pdfcraft_fonts::undrawn_mark(d), Some('王'));
+}
+
 #[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};

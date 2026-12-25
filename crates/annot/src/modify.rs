@@ -15,12 +15,25 @@ use std::sync::Arc;
 
 use pdfcraft_fonts::Std14;
 
+/// Whether the drawing a stamp has shows none of the characters the fonts can't draw. A resized stamp
+/// keeps its drawing, so the line it was made with may have been cut or left out for lack of room.
+fn stamp_drawing_leaves_them_out(doc: &Document, d: &Dict) -> bool {
+    let boxed = || -> Option<[f64; 4]> {
+        let normal = doc.resolve(doc.resolve(d.get(b"AP")?).as_dict()?.get(b"N")?);
+        four(&normal.as_dict()?.get(b"BBox")?.as_array()?.iter().map(Object::as_f64).collect::<Option<Vec<_>>>()?)
+    };
+    d.name(b"Subtype") == Some(b"Stamp") && boxed().is_some_and(|boxed| appearance::undrawable_in_stamp(d, boxed).is_none())
+}
+
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
 /// replace those characters with `?`, so the edit is refused before the dictionary changes.
 pub(crate) fn refuse_foreign_text(doc: &Document, d: &Dict) -> Result<(), AnnotError> {
     let drawn_elsewhere =
         d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N"))) && pdfcraft_fonts::undrawn_mark(d).is_none();
-    if drawn_elsewhere && let Some((what, c)) = appearance::undrawable_text(d) {
+    if drawn_elsewhere
+        && !stamp_drawing_leaves_them_out(doc, d)
+        && let Some((what, c)) = appearance::undrawable_text(d)
+    {
         return Err(AnnotError::Undrawable(format!(
             "PdfCraft can't redraw this comment: the standard fonts can't draw \"{}\" (U+{:04X}) in {what}, which would then show as ? (the comment was left as it is)",
             c.escape_debug(),

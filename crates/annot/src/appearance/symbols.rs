@@ -273,6 +273,19 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
     if all_finite { out } else { plain }
 }
 
+/// How thick the frame of a rubber stamp `h` points high is.
+fn frame_width(h: f64) -> f64 {
+    (h * 0.07).clamp(1.0, 3.0)
+}
+
+/// Between which x the texts of a rubber stamp drawn in `rect` are centred, and the usual size of
+/// its "By … at …" line.
+pub(super) fn by_line_place([x0, y0, x1, y1]: [f64; 4], sign_here: bool) -> ([f64; 2], f64) {
+    let h = y1 - y0;
+    let margin = frame_width(h) * 2.0;
+    ([if sign_here { x0 + h * 0.45 } else { x0 + margin }, x1 - margin], h * 0.22)
+}
+
 /// A rubber stamp: a rounded frame (a pointed tag for sign-here stamps) with the label in bold
 /// capitals, and the dynamic stamps' "By … at …" line.
 pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: Option<&str>, opacity: f64, mut res: Dict) -> Stream {
@@ -282,7 +295,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     if opacity < 1.0 {
         c.push_str("/GS0 gs\n");
     }
-    let lw = (h * 0.07).clamp(1.0, 3.0);
+    let lw = frame_width(h);
     let inset = lw / 2.0 + 0.5;
     if sign_here {
         // A tag pointing left, filled, with white text.
@@ -350,21 +363,19 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
             n(b0)
         ));
     }
-    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * 0.22) } else { (h * 0.52, 0.0) };
-    let text_area = if sign_here { (x0 + h * 0.45, x1 - lw * 2.0) } else { (x0 + lw * 2.0, x1 - lw * 2.0) };
+    let title_h = if by.is_some() { h * 0.5 } else { h * 0.52 };
+    let place = by_line_place(rect, sign_here);
+    let ([left, right], _) = place;
     let mut size = title_h;
     let tw = text_width(label, size) * 1.12;
-    if tw > text_area.1 - text_area.0 - 4.0 {
-        size *= (text_area.1 - text_area.0 - 4.0) / tw;
+    if tw > right - left - 4.0 {
+        size *= (right - left - 4.0) / tw;
     }
     let tw = text_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
-    out.extend(
-        format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(text_area.0 + (text_area.1 - text_area.0 - tw) / 2.0), n(ty))
-            .bytes(),
-    );
+    out.extend(format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(left + (right - left - tw) / 2.0), n(ty)).bytes());
     out.extend(literal(&win_ansi(label)));
     out.extend_from_slice(b" Tj\n");
     let font = |base: &str| {
@@ -379,7 +390,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
     fonts.set(b"Helv".to_vec(), font("Helvetica"));
     if let Some(b) = by {
-        show_stamp_line(&mut out, &mut fonts, b, [text_area.0, text_area.1], by_h, |_| y0 + h * 0.18);
+        show_stamp_line(&mut out, &mut fonts, b, place, |_| y0 + h * 0.18);
     }
     out.extend_from_slice(b"ET\n");
     res.set(b"Font".to_vec(), Object::Dict(fonts));
