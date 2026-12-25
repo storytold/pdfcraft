@@ -84,6 +84,11 @@ pub(crate) fn range_of(pages: &[usize], count: usize) -> String {
     if pages.len() == count && pages.iter().enumerate().all(|(i, p)| i == *p) {
         return String::new();
     }
+    listed_range(pages)
+}
+
+/// Spell out a range even when the selection covers the entire document.
+pub(crate) fn listed_range(pages: &[usize]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
     while let Some(&start) = pages.get(i) {

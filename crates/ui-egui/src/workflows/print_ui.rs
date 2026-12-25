@@ -783,7 +783,7 @@ pub(crate) fn preview_rasters(
     paper_px: Option<egui::Vec2>,
 ) -> Vec<(usize, f32)> {
     let Some(pane) = paper_px.filter(|p| p.x.is_finite() && p.y.is_finite() && p.x >= 1.0 && p.y >= 1.0) else { return Vec::new() };
-    let Ok(settings) = d.settings(sizes.len(), labels) else { return Vec::new() };
+    let Ok(settings) = d.preview_settings(sizes.len(), labels) else { return Vec::new() };
     let Ok(sheets) = print::layout(sizes, &settings) else { return Vec::new() };
     if sheets.is_empty() {
         return Vec::new();
@@ -800,7 +800,7 @@ pub(crate) fn preview_rasters(
         if !(sw.is_finite() && sh.is_finite()) || sw < 1.0 || sh < 1.0 {
             continue;
         }
-        let k = (pane.x / sw).min(pane.y / sh);
+        let k = (pane.x / sw).min(pane.y / sh) * d.preview_scale();
         for pl in &sheet.placed {
             let [a, b, _, _, _, _] = pl.matrix.0;
             let placed = (a.hypot(b) as f32) * k * ppp;
@@ -1077,6 +1077,18 @@ mod tests {
         assert_eq!(rasters.first().map(|r| r.0), Some(5), "the sheet on screen comes first: {rasters:?}");
         let total: f64 = rasters.iter().map(|(_, s)| (2_000.0 * f64::from(*s)).ceil().powi(2) * 4.0).sum();
         assert!(total <= PREVIEW_BYTES || rasters.len() == 1, "{total} bytes for {rasters:?}");
+    }
+
+    #[test]
+    fn magnifying_the_preview_requests_more_detail_without_changing_the_job() {
+        let sizes = [(612.0, 792.0); 3];
+        let mut d = PrintDraft { which: Which::Preview, preview_pages: vec![2], ..Default::default() };
+        let whole = preview_rasters(&d, &sizes, &[], 1.0, 8192.0, PANE);
+        d.preview_region = Some([1, 0]);
+        let detail = preview_rasters(&d, &sizes, &[], 1.0, 8192.0, PANE);
+        assert_eq!(detail[0].0, 0, "the current sheet is still browsable");
+        assert!(detail[0].1 > whole[0].1);
+        assert_eq!(d.settings(sizes.len(), &[]).unwrap().pages, [2]);
     }
 
     #[test]

@@ -23,9 +23,9 @@ use files::CombineList;
 pub(crate) use files::Incoming;
 pub use files::{CombineFile, CombineView, ConflictPreview, Lock, SortKey};
 pub(crate) use files::{CombineKey, Preview, RowAction, UnlockAsk};
-pub(crate) use parts::range_of;
 #[cfg(test)]
 pub(crate) use parts::{Part, moved_order, moved_pages, removed_pages};
+pub(crate) use parts::{listed_range, range_of};
 #[cfg(test)]
 use parts::{title_of, utc_stamp};
 pub(crate) use table::columns_from_legacy;
