@@ -777,6 +777,7 @@ struct MarkedContent {
     edited: Vec<Option<usize>>,
     actual_text: Vec<Option<(usize, usize, usize, String)>>,
     actual_text_generation: usize,
+    // Only replacements from the current generation can still emit logical text.
     active_actual_text: usize,
 }
 
@@ -807,10 +808,11 @@ impl MarkedContent {
         // A confirmed image contributes no glyphs. Do not spend the text reader's
         // membership allowance on it unless an active logical replacement can
         // supply text for it. Forms and unknown XObjects retain visibility checks.
+        // Retain a line-continuation boundary in a visible enclosing scope;
+        // the text walk never enters this image or returns its content.
         let skip_image = draws_image && self.active_actual_text == 0;
         visibility.apply(doc, resources, op);
-        let visible =
-            visibility.visible() && (!draw || (!skip_image && op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name))));
+        let visible = visibility.visible() && (!draw || skip_image || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
         visibility.check_budget()?;
         let nonempty = |o: &Object| matches!(o, Object::String(s) if !s.bytes.is_empty());
         // A numeric-only TJ changes position, not the glyphs covered by ActualText.
@@ -823,6 +825,7 @@ impl MarkedContent {
         // A form can contain hidden text that a logical replacement would otherwise restore.
         if (reads_actual_text && draws_form) || (!visible && (shows_text || draw)) {
             self.actual_text_generation += 1;
+            self.active_actual_text = 0;
         }
         Ok(visible)
     }
@@ -858,12 +861,10 @@ impl MarkedContent {
         self.layers.pop();
         self.edited.pop();
         let logical = self.actual_text.pop().flatten();
-        if logical.is_some() {
-            self.active_actual_text -= 1;
-        }
         if let Some((start, open, generation, logical)) = logical
             && generation == self.actual_text_generation
         {
+            self.active_actual_text -= 1;
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
@@ -1510,6 +1511,56 @@ fn runs_on(previous: &[f64; 4], next: &[f64; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hidden glyphs have already discarded the outer logical replacement.
+    /// The unrelated image must not make the remaining ordinary text unreadable.
+    #[test]
+    fn discarded_actual_text_does_not_require_image_membership() {
+        let mut doc = crate::paragraph_spacing_tests::page("");
+        let mut group = Dict::new();
+        group.set(b"Type".to_vec(), Object::name("OCG"));
+        let hidden = doc.add(Object::Dict(group.clone()));
+        let image_group = doc.add(Object::Dict(group));
+        let mut config = Dict::new();
+        config.set(b"OFF".to_vec(), Object::Array(vec![Object::Ref(hidden)]));
+        let mut oc = Dict::new();
+        oc.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(hidden), Object::Ref(image_group)]));
+        oc.set(b"D".to_vec(), Object::Dict(config));
+        let root = doc.trailer().get(b"Root").and_then(Object::as_ref).unwrap();
+        doc.update_dict(root, |d| d.set(b"OCProperties".to_vec(), Object::Dict(oc))).unwrap();
+        let mut image = Dict::new();
+        image.set(b"Type".to_vec(), Object::name("XObject"));
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(1));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        image.set(b"OC".to_vec(), Object::Ref(image_group));
+        let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        let mut objects = Dict::new();
+        objects.set(b"Im".to_vec(), Object::Ref(image));
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut resources = doc.dict(&Object::Ref(page)).unwrap().get(b"Resources").and_then(|o| doc.dict(o)).unwrap();
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        let mut properties = Dict::new();
+        properties.set(b"Hidden".to_vec(), Object::Ref(hidden));
+        resources.set(b"Properties".to_vec(), Object::Dict(properties.clone()));
+        let read = |content: &[u8]| {
+            let mut carry = Carry::new();
+            carry.visibility = Some(Visibility::with_test_work(&doc, 1));
+            let ops = pdfcraft_content::parse(content).ops;
+            interpret(&doc, &ops, &resources, &mut HashMap::new(), &mut carry, None, Some(&properties))
+        };
+        let shown = read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Im Do BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        // The newer replacement can emit logical text, then close; the old
+        // parent remains discarded and the subsequent image is unrelated.
+        let shown = read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Span <</ActualText (New)>> BDC BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC /Im Do BT /F1 12 Tf 40 660 Td (More) Tj ET EMC").unwrap();
+        assert_eq!(shown.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["New", "More"]);
+        // A newly opened replacement remains eligible inside the invalidated
+        // parent and therefore still requires membership for its image.
+        assert!(read(b"/Span <</ActualText (Logical)>> BDC /OC /Hidden BDC BT /F1 12 Tf 40 700 Td (Hidden) Tj ET EMC /Span <</ActualText (New)>> BDC /Im Do BT /F1 12 Tf 40 680 Td (Visible) Tj ET EMC EMC").is_err());
+    }
 
     /// Original one-pixel image and ordinary text, using a tiny injected work allowance.
     /// Image membership cannot affect text outside an ActualText replacement.

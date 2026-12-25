@@ -416,6 +416,34 @@ mod tests {
         assert!(!is_type3_fallback(&other));
     }
 
+    /// An ordinary visible one-pixel image is a boundary between compatible
+    /// runs in the reading-order line reader, even though it contributes no text.
+    #[test]
+    fn ordinary_image_keeps_reading_line_boundary() {
+        use crate::paragraph_spacing_tests::page;
+        let content = |draw: &str| format!("BT /F1 12 Tf 40 700 Td (A) Tj ET {draw} BT /F1 12 Tf 48 700 Td (B) Tj ET");
+        let control = page(&content(""));
+        let (joined, _) = lines::reading_lines(&control, 0).unwrap();
+        assert_eq!(joined.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["AB"]);
+        let mut doc = page(&content("/Im Do"));
+        let mut image = Dict::new();
+        image.set(b"Type".to_vec(), Object::name("XObject"));
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(1));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let image = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(image, &[128])));
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut resources = doc.dict(&Object::Ref(page)).unwrap().get(b"Resources").and_then(|o| doc.dict(o)).unwrap();
+        let mut objects = Dict::new();
+        objects.set(b"Im".to_vec(), Object::Ref(image));
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        let (reading, _) = lines::reading_lines(&doc, 0).unwrap();
+        assert_eq!(reading.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+    }
+
     /// A line remembers a hidden run (`3 Tr`) whichever side of the join it is on, on both the
     /// plain line reader and the reading-order one (#8880 review).
     #[test]
