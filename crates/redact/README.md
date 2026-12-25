@@ -213,9 +213,10 @@ success, with `RedactError::PageRefused`, which names the page, or `Refused` for
 page the page list stops short of. That is so when something that may draw it can't be read to its
 end, and when the page tree has a page that the page list doesn't. Two kinds of leftover aren't
 found: one that something other than resources names (a private key, say), and one drawn only by a
-pattern or soft mask that the page lists and doesn't use. The Type 3 font cleanup doesn't read page
-templates: a glyph that only a template shows leaves, and so does a leftover that only that glyph
-draws.
+pattern or soft mask that the page lists and doesn't use, or by an unused glyph of a Type 3 font that
+only a pattern lists. When the Type 3 font cleanup picks the glyphs to remove, it
+reads neither page templates nor glyph programs: a glyph that only one of those shows leaves, and so
+does a leftover that only that glyph draws.
 
 ## Remove hidden information / Sanitize
 

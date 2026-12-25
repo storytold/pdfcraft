@@ -754,3 +754,74 @@ fn a_page_the_model_does_not_list_refuses_the_redaction() {
     redact(&mut doc).unwrap();
     assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the page listed twice draws the image");
 }
+
+/// Two pages: the first, with the mark, lists `/Im0` (object 10) and doesn't draw it. The second has
+/// `second` in its resources and shows `content`. `/T1` is object 9, a font of the glyphs A, object
+/// 11, and B, the program object 12 that draws `/Im0`. `more` are the objects from 13 on.
+fn image_left_over(catalog: &str, second: &str, content: &[u8], more: Vec<Vec<u8>>) -> Document {
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page(5, "/Resources << /Font << /F1 7 0 R >> /XObject << /Im0 10 0 R >> >>"),
+        page(6, &format!("/Resources << {second} >>")),
+        stream_obj("", GROUP),
+        stream_obj("", content),
+        FONT.into(),
+        b"null".to_vec(),
+        type3(11, 12),
+        stream_obj(IMAGE, b"DRAWNIMAGE!"),
+        stream_obj("", b"1 0 d0 0 0 1 1 re f"),
+        stream_obj("", b"1 0 d0 /Im0 Do"),
+    ];
+    objs.extend(more);
+    open(objs)
+}
+
+/// The other page draws the image through a glyph that its own text doesn't show: a form shows it,
+/// which another glyph's program draws, or the soft mask of a shading pattern does. The image stays.
+#[test]
+fn an_image_drawn_through_a_glyph_inside_a_glyph_or_a_soft_mask_stays() {
+    let outer = stream_obj(&form("/Resources 14 0 R"), b"BT /T1 9 Tf 20 20 Td (B) Tj ET");
+    let resources = b"<< /Font << /T1 9 0 R >> /XObject << /Im0 10 0 R >> >>".to_vec();
+    let mut doc = image_left_over(
+        "",
+        "/Font << /T2 15 0 R >> /XObject << /Outer 13 0 R >>",
+        b"BT /T2 9 Tf 20 20 Td (A) Tj ET",
+        vec![outer.clone(), resources.clone(), type3(16, 11), stream_obj("", b"1 0 d0 /Outer Do")],
+    );
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "a glyph draws the form whose glyph draws the image");
+    assert!(saved_holds(&doc, b"/Im0 Do"), "the inner glyph is still there");
+
+    let pattern =
+        "/PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >>";
+    let mask = "/ExtGState << /SMask << /S /Luminosity /G 15 0 R >> >>";
+    let mut doc = image_left_over(
+        "",
+        &format!("/Pattern << /P0 << {pattern} {mask} >> >> /XObject << /Outer 13 0 R >>"),
+        b"/Pattern cs /P0 scn 200 200 50 50 re f",
+        vec![outer.clone(), resources, outer],
+    );
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the pattern's soft mask shows the glyph that draws the image");
+}
+
+/// A page template shows the glyph that draws the image. A form that the other page only lists
+/// shows it too, so the font keeps it, and the image stays for the template.
+#[test]
+fn an_image_that_a_page_templates_glyph_draws_stays() {
+    let mut doc = image_left_over(
+        "/Names << /Templates << /Names [(More) 14 0 R] >> >>",
+        "/XObject << /Fm1 13 0 R >>",
+        b"",
+        vec![
+            stream_obj(&form("/Resources << /Font << /T1 9 0 R >> >>"), b"BT /T1 9 Tf 20 20 Td (B) Tj ET"),
+            b"<< /Type /Template /MediaBox [0 0 300 300] /Contents 15 0 R /Resources << /Font << /T1 9 0 R >> /XObject 16 0 R >> >>".to_vec(),
+            stream_obj("", b"BT /T1 9 Tf 20 20 Td (B) Tj ET"),
+            b"<< /Im0 10 0 R >>".to_vec(),
+        ],
+    );
+    redact(&mut doc).unwrap();
+    assert!(saved_holds(&doc, b"/Im0 Do"), "the font keeps the glyph");
+    assert!(saved_holds(&doc, b"DRAWNIMAGE!"), "the template's glyph draws the image");
+}

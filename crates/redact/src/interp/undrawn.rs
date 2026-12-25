@@ -87,7 +87,8 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize], unshown: 
         });
     }
     let known: HashSet<ObjRef> = pages.iter().map(|p| p.obj).collect();
-    if !left.is_empty() && resource_holders(doc).0.iter().flat_map(|(_, users)| users).any(|page| !known.contains(page)) {
+    let (holders, _, cut) = resource_holders(doc);
+    if !left.is_empty() && (cut || holders.iter().flat_map(|(_, users)| users).any(|page| !known.contains(page))) {
         return Err(RedactError::Refused("the page tree has pages that can't be reached, and they may draw what was removed".into()));
     }
 
@@ -114,7 +115,7 @@ pub(crate) fn unlink_leftovers(doc: &mut Document, redacted: &[usize], unshown: 
 
 /// The pages that the name dictionary's `/Templates` and `/Pages` trees name and that `pages`
 /// doesn't have (ISO 32000-2, 7.7.4): forms add pages from them, so what they draw is drawn.
-fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
+pub(crate) fn named_pages(doc: &Document, pages: &[Page]) -> Vec<Page> {
     let names = doc.root().and_then(|root| doc.get(root).as_dict().map(|d| res_dict(doc, d, b"Names"))).unwrap_or_default();
     let mut seen: HashSet<ObjRef> = pages.iter().map(|p| p.obj).collect();
     let mut nodes: Vec<Object> = [b"Templates".as_slice(), b"Pages"].iter().filter_map(|tree| names.get(tree).cloned()).collect();
