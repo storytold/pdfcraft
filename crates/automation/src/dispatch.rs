@@ -781,6 +781,7 @@ impl Automation {
             "redact_apply" => self.redact_apply(&a)?,
             "redact_clear" => self.redact_clear(&a)?,
             "doc_hidden_info" => self.doc_hidden_info(&a)?,
+            "doc_stored_passwords" => self.doc_stored_passwords(&a)?,
             "printers" => self.printers()?,
             "print_color_profiles" => self.print_color_profiles()?,
             "printer_options" => self.printer_options(&a)?,

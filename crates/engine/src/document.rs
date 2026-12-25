@@ -888,6 +888,17 @@ impl Document {
         self.editor.as_ref().map(|e| pdfcraft_redact::sanitize::scan_only(&e.cos, which)).unwrap_or_default()
     }
 
+    /// Password-field values the saved file still stores in any of its revisions: field names and
+    /// revision numbers, never the values. Reads the file as saved, not unsaved edits, because
+    /// only a saved revision holds anything.
+    pub fn stored_password_values(&self) -> pdfcraft_redact::revision_passwords::PasswordValueScan {
+        let (bytes, password) = (self.file_bytes(), self.password.as_deref());
+        let open = |b: &[u8]| pdfcraft_cos::Document::open_with_password(Arc::new(b.to_vec()), password).ok();
+        // A file that does not open, or opens with no saved revision to list, is one revision.
+        let ends = open(&bytes).map(|d| d.revision_ends()).filter(|e| !e.is_empty()).unwrap_or_else(|| vec![bytes.len()]);
+        pdfcraft_redact::revision_passwords::scan_stored_password_values(&bytes, &ends, open)
+    }
+
     /// Verification: faux redactions (opaque covers over extractable text) and redaction
     /// marks that were never applied. Fails closed: any read error is returned, never an
     /// empty list.

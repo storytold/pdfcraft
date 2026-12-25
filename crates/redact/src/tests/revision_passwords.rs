@@ -1,0 +1,137 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+//! Password-field values that an earlier saved revision still stores: found by field name and
+//! revision, never by value, and a file that cannot be read in full is disclosed, not guessed at.
+
+use super::*;
+use crate::revision_passwords::{MAX_REVISIONS, StoredPasswordValue, scan_stored_password_values};
+
+/// A one-page form with a password text field named `pin`, `/V` set to `value` when given.
+/// Returns the file and where its xref starts.
+fn base(value: Option<&str>, flags: u32) -> (Vec<u8>, usize) {
+    let v = value.map_or(String::new(), |v| format!(" /V ({v})"));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".to_owned(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /Ff {flags} /T (pin) /Rect [10 10 100 30] /P 3 0 R{v} >>"),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref_at = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for off in offs {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n").as_bytes());
+    (out, xref_at)
+}
+
+const PASSWORD: u32 = 8192;
+
+/// `base` with an incremental update that redefines the field with `/V` = `value`.
+fn with_update(value: Option<&str>) -> Vec<u8> {
+    let (mut file, prev) = base(Some("hunter2"), PASSWORD);
+    let v = value.map_or(String::new(), |v| format!(" /V ({v})"));
+    let off = file.len();
+    file.extend_from_slice(
+        format!("4 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /Ff {PASSWORD} /T (pin) /Rect [10 10 100 30] /P 3 0 R{v} >>\nendobj\n").as_bytes(),
+    );
+    let xref_at = file.len();
+    file.extend_from_slice(
+        format!(
+            "xref\n0 1\n0000000000 65535 f \n4 1\n{off:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref_at}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    file
+}
+
+fn open(bytes: &[u8]) -> Option<Document> {
+    Document::open_with_password(Arc::new(bytes.to_vec()), None).ok()
+}
+
+fn scan(bytes: &[u8]) -> crate::revision_passwords::PasswordValueScan {
+    let ends = open(bytes).map(|d| d.revision_ends()).filter(|e| !e.is_empty()).unwrap_or_else(|| vec![bytes.len()]);
+    scan_stored_password_values(bytes, &ends, open)
+}
+
+#[test]
+fn a_value_an_earlier_revision_stores_is_found_after_a_later_one_withholds_it() {
+    let found = scan(&with_update(None));
+    assert_eq!(found.revisions, 2);
+    assert_eq!(found.unreadable_revisions, 0);
+    assert_eq!(found.stored, vec![StoredPasswordValue { field: "pin".into(), revision: 0 }]);
+    assert_eq!((found.in_superseded().count(), found.in_latest().count()), (1, 0));
+}
+
+#[test]
+fn a_value_in_the_revision_a_reader_opens_is_reported_as_latest() {
+    let found = scan(&base(Some("hunter2"), PASSWORD).0);
+    assert_eq!(found.revisions, 1);
+    assert_eq!((found.in_latest().count(), found.in_superseded().count()), (1, 0));
+}
+
+#[test]
+fn a_file_that_never_stored_a_value_reports_nothing() {
+    assert!(scan(&base(None, PASSWORD).0).stored.is_empty());
+    assert!(scan(&base(Some(""), PASSWORD).0).stored.is_empty(), "an empty /V holds nothing");
+}
+
+#[test]
+fn a_plain_text_field_is_not_a_password_field() {
+    assert!(scan(&base(Some("hunter2"), 0).0).stored.is_empty());
+}
+
+#[test]
+fn a_revision_that_does_not_open_is_counted_not_guessed() {
+    let file = with_update(None);
+    let ends = open(&file).unwrap_or_else(unreachable_fixture).revision_ends();
+    let mut calls = 0;
+    let found = scan_stored_password_values(&file, &ends, |b| {
+        calls += 1;
+        if calls == 1 { None } else { open(b) }
+    });
+    assert_eq!((found.revisions, found.unreadable_revisions), (2, 1));
+    assert!(found.stored.is_empty(), "the unopened revision's fields are unknown, not assumed");
+    // An end past the file's own length is counted too.
+    let past = scan_stored_password_values(&file, &[file.len() + 10], open);
+    assert_eq!((past.revisions, past.unreadable_revisions), (1, 1));
+}
+
+fn unreachable_fixture() -> Document {
+    open(&base(None, 0).0).expect("the fixture opens")
+}
+
+#[test]
+fn an_absurd_count_of_revisions_is_bounded_and_disclosed() {
+    let file = with_update(None);
+    let ends = vec![file.len(); MAX_REVISIONS * 4];
+    let mut opened = 0;
+    let found = scan_stored_password_values(&file, &ends, |b| {
+        opened += 1;
+        open(b)
+    });
+    assert_eq!(found.revisions, MAX_REVISIONS * 4);
+    assert!(opened <= MAX_REVISIONS, "opened {opened}");
+    assert!(found.unreadable_revisions >= MAX_REVISIONS * 3);
+}
+
+#[test]
+fn hostile_input_never_panics() {
+    const CYCLIC: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [2 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /FT /Tx /Ff 8192 /T (p) /V (x) /Kids [3 0 R] /Parent 3 0 R >>\nendobj\ntrailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n0\n%%EOF\n";
+    for n in 0..CYCLIC.len() {
+        let cut = CYCLIC.get(..n).unwrap_or(&[]);
+        assert!(scan(cut).revisions >= 1);
+    }
+    assert!(scan(CYCLIC).revisions >= 1);
+    assert_eq!(scan(b"").revisions, 1);
+    let noise: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    let _ = scan(&noise);
+    // No ends at all: nothing to open, nothing found.
+    assert_eq!(scan_stored_password_values(CYCLIC, &[], open), Default::default());
+}

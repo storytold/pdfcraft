@@ -35,6 +35,7 @@ mod metadata;
 mod overlay;
 mod pattern_guard;
 pub mod patterns;
+pub mod revision_passwords;
 pub mod sanitize;
 mod tags;
 
