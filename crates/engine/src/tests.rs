@@ -16584,6 +16584,27 @@ fn xfa_reset_requests_are_bounded_by_scans_of_the_form() {
     assert_eq!(value(&s, id, "price"), vec!["9".to_string()]);
 }
 
+/// `event.target.resetForm` with names is a scan of the form too, and counts against the same
+/// [`MAX_RESETS_PER_EVENT`] as `xfa.host.resetData`: a script calling it in a loop past the
+/// count leaves the later resets undone, and the event says so.
+#[test]
+fn xfa_event_target_reset_form_calls_count_against_the_reset_budget() {
+    let calls = crate::xfa::MAX_RESETS_PER_EVENT;
+    let script = format!(r#"for (var i = 0; i != {calls}; i++) {{ event.target.resetForm("qty"); }} event.target.resetForm("price");"#);
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, &script);
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&tpl));
+    // Raised time limits: a busy machine does not skip the resets on the clock instead.
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("resets.pdf", None, bytes, None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("9".into()) }).unwrap();
+    let _ = s.take_js_output(id);
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    let limit = format!("more than {} resets", crate::xfa::MAX_RESETS_PER_EVENT);
+    assert!(out.error.as_ref().is_some_and(|e| e.contains(&limit)), "{out:?}");
+    let price = s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value.clone();
+    assert_eq!(price, vec!["9".to_string()], "the reset past the count is not applied");
+}
+
 /// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may
 /// set values, but not make a field read-only, required or hidden, which the property editor
 /// refuses too; optimizing (a rewrite that removes data) is refused; bookmarks from the
