@@ -27,9 +27,11 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
   the whole comic, saying why. The picture data of a JPEG or JPEG 2000 isn't checked, so damage
   inside it isn't noticed; most are embedded as they are. WebP is read here too: a lossy page
   without transparency becomes a JPEG of quality 92, as its unpacked pixels would take many times
-  the space. Limits: 20,000 entries, 20,000 pages, 128 MiB an image, 1 GiB for all images and as much
-  for what they take in the PDF, and 8.1 billion pixels to compress again; on the web 256 MiB and 500
-  million pixels. In a solid RAR the files that aren't pages count too. `ComicInfo.xml` is not read;
+  the space. Limits: 20,000 entries, 20,000 pages, 128 MiB an image, 1 GiB for all images, as much
+  for what they take in the PDF and for the pixels of one image or one TIFF, and 8.1 billion pixels
+  to compress again; on the web 256 MiB and 500 million pixels. A page too large is refused by its
+  header, before it is decoded. In a solid RAR the files that aren't pages count too. `ComicInfo.xml`
+  is not read;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,

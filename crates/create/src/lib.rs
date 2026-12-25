@@ -321,18 +321,31 @@ fn png_declared_bytes(bytes: &[u8]) -> Option<u64> {
 /// allocated for it. Interlacing adds under 15%; the factor leaves room for it.
 const PNG_MAX_EXPANSION: u64 = 1200;
 
-fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
+/// `limits`, or what is left of a comic's when that is less, so that a page is refused by its header.
+fn within(comic: Option<comic::Limits>, limits: craft_image_codecs::Limits) -> craft_image_codecs::Limits {
+    comic.map_or(limits, |left| craft_image_codecs::Limits {
+        max_pixels: limits.max_pixels.min(left.pixels),
+        max_alloc: limits.max_alloc.min(left.total_bytes),
+        ..limits
+    })
+}
+
+/// Why an image can't be decoded, in a comic's own words when it is larger than the comic may be.
+fn undecodable(name: &str, e: craft_image_codecs::CodecError, comic: Option<comic::Limits>) -> CreateError {
+    let too_large = comic.is_some() && matches!(e, craft_image_codecs::CodecError::LimitExceeded(_));
+    CreateError::Image(name.into(), if too_large { TOO_LARGE.into() } else { e.to_string() })
+}
+
+fn png_image(name: &str, bytes: &[u8], comic: Option<comic::Limits>) -> Result<Embedded, CreateError> {
     let bad = |m: String| CreateError::Image(name.into(), m);
     if png_declared_bytes(bytes).is_some_and(|declared| declared > (bytes.len() as u64).saturating_mul(PNG_MAX_EXPANSION).saturating_add(1 << 20)) {
         return Err(bad("image too large: its header declares far more pixels than the file holds".into()));
     }
-    let opts = craft_image_codecs::DecodeOptions {
-        keep_orientation: true,
-        limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
-    };
+    let limits = craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() };
+    let opts = craft_image_codecs::DecodeOptions { keep_orientation: true, limits: within(comic, limits) };
     let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, bytes, &opts).map_err(|e| match e {
-        craft_image_codecs::CodecError::LimitExceeded(m) => bad(format!("image too large: {m}")),
-        other => bad(other.to_string()),
+        craft_image_codecs::CodecError::LimitExceeded(m) if comic.is_none() => bad(format!("image too large: {m}")),
+        other => undecodable(name, other, comic),
     })?;
     let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
     let icc = img.icc.clone();
@@ -411,7 +424,7 @@ fn rgba_image(rgba: &[u8], (w, h): (u32, u32), dpi: (f64, f64)) -> Embedded {
 
 /// BMP and GIF (the first frame), through `craft-image-codecs`. Their resolution is not read:
 /// 72 dpi, as for images without one.
-fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format) -> Result<Embedded, CreateError> {
+fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format, comic: Option<comic::Limits>) -> Result<Embedded, CreateError> {
     // A GIF's first frame is painted on a canvas the size of its logical screen, however small
     // the frame: a few bytes can ask for hundreds of MB.
     if format == craft_image_codecs::Format::Gif
@@ -420,8 +433,8 @@ fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format) -> Resu
     {
         return Err(CreateError::Image(name.into(), "the GIF's screen is larger than 4096×4096 pixels".into()));
     }
-    let img = craft_image_codecs::decode_as_with(format, bytes, &craft_image_codecs::DecodeOptions::default())
-        .map_err(|e| CreateError::Image(name.into(), e.to_string()))?;
+    let opts = craft_image_codecs::DecodeOptions { limits: within(comic, Default::default()), ..Default::default() };
+    let img = craft_image_codecs::decode_as_with(format, bytes, &opts).map_err(|e| undecodable(name, e, comic))?;
     let dims = (img.width(), img.height());
     let raw = img.to_rgba8();
     Ok(rgba_image(&raw, dims, (72.0, 72.0)))
@@ -430,9 +443,9 @@ fn decoded(name: &str, bytes: &[u8], format: craft_image_codecs::Format) -> Resu
 /// The first frame of a WebP, at 72 dpi. A lossy one without transparency becomes a JPEG: repacked
 /// without loss, its pixels take some 17 times the space of the file. Any other keeps every pixel,
 /// and its colour profile unless it is all gray.
-fn webp(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
-    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::WebP, bytes, &craft_image_codecs::DecodeOptions::default())
-        .map_err(|e| CreateError::Image(name.into(), e.to_string()))?;
+fn webp(name: &str, bytes: &[u8], comic: Option<comic::Limits>) -> Result<Embedded, CreateError> {
+    let opts = craft_image_codecs::DecodeOptions { limits: within(comic, Default::default()), ..Default::default() };
+    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::WebP, bytes, &opts).map_err(|e| undecodable(name, e, comic))?;
     let options = craft_image_codecs::EncodeOptions { jpeg_quality: upright_image::QUALITY, embed_metadata: false, ..Default::default() };
     if is_lossy_webp(bytes)
         && img.layout() == craft_image_codecs::ChannelLayout::Rgb
@@ -557,38 +570,42 @@ fn tiff_page_is_bilevel(bytes: &[u8], ifd_offset: u64) -> bool {
 }
 
 /// The first `wanted` pages of a TIFF (multi-page scans become multi-page PDFs).
-fn tiff_pages(name: &str, bytes: &[u8], wanted: usize, comic: bool) -> Result<Vec<Embedded>, CreateError> {
+fn tiff_pages(name: &str, bytes: &[u8], wanted: usize, comic: Option<comic::Limits>) -> Result<Vec<Embedded>, CreateError> {
     tiff_pages_within(name, bytes, wanted, comic, MAX_DECODED_TOTAL)
 }
 
-/// [`tiff_pages`], refused once the pages kept take more than `budget` bytes.
-fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, comic: bool, budget: usize) -> Result<Vec<Embedded>, CreateError> {
-    use craft_image_codecs::ChannelLayout as L;
+/// [`tiff_pages`], refused once the pages kept take more than `budget` bytes, or more than a comic may.
+fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, comic: Option<comic::Limits>, budget: usize) -> Result<Vec<Embedded>, CreateError> {
+    use craft_image_codecs::{ChannelLayout as L, TiffPageKind};
     let bad = |m: String| CreateError::Image(name.into(), m);
     let info = craft_image_codecs::tiff_info(bytes).map_err(|e| bad(e.to_string()))?;
     let damaged = || bad("the TIFF is damaged: some of its pages can't be read".into());
-    if comic && !info.complete {
-        return Err(damaged());
+    let mut budget = budget;
+    if let Some(left) = comic {
+        if !info.complete {
+            return Err(damaged());
+        }
+        // Before any page is decoded, which can take days for thousands of large ones.
+        let pages = info.pages.iter().filter(|p| p.kind != TiffPageKind::ReducedResolution);
+        let pixels = pages.clone().fold(0u64, |sum, p| sum.saturating_add(u64::from(p.width) * u64::from(p.height)));
+        if pages.count() > left.pages || pixels > left.pixels {
+            return Err(bad(TOO_LARGE.into()));
+        }
+        budget = budget.min(usize::try_from(left.total_bytes).unwrap_or(usize::MAX));
     }
-    // Before any is decoded: each page's directory is found by going through all of them.
-    if comic && info.pages.len() > wanted {
-        return Err(bad(TOO_LARGE.into()));
-    }
-    let opts = craft_image_codecs::DecodeOptions {
-        keep_orientation: true,
-        limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
-    };
+    let limits = craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() };
+    let opts = craft_image_codecs::DecodeOptions { keep_orientation: true, limits: within(comic, limits) };
     let mut out = Vec::new();
     let mut kept = 0usize;
     for (idx, p) in info.pages.iter().enumerate() {
         if out.len() >= wanted {
             break;
         }
-        if p.kind == craft_image_codecs::TiffPageKind::ReducedResolution {
+        if p.kind == TiffPageKind::ReducedResolution {
             continue;
         }
-        let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| bad(e.to_string()))?;
-        if comic && img.warnings.iter().any(|w| matches!(w, craft_image_codecs::DecodeWarning::Truncated { .. })) {
+        let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| undecodable(name, e, comic))?;
+        if comic.is_some() && img.warnings.iter().any(|w| matches!(w, craft_image_codecs::DecodeWarning::Truncated { .. })) {
             return Err(bad("the TIFF is cut short, so part of a page is missing".into()));
         }
         let (w, h) = (img.width(), img.height());
@@ -645,11 +662,12 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, comic: bool, budge
         };
         kept = kept.saturating_add(page.data.len()).saturating_add(page.smask.as_ref().map_or(0, |(_, alpha)| alpha.len()));
         if kept > budget {
-            return Err(bad(format!("the TIFF's pages take more than {} MiB together", budget >> 20)));
+            let why = format!("the TIFF's pages take more than {} MiB together", budget >> 20);
+            return Err(bad(if comic.is_some() { TOO_LARGE.into() } else { why }));
         }
         out.push(page);
     }
-    if comic && out.is_empty() {
+    if comic.is_some() && out.is_empty() {
         return Err(damaged());
     }
     Ok(out)
@@ -755,27 +773,34 @@ pub fn source_kind(name: &str, bytes: &[u8]) -> Option<SourceKind> {
 }
 
 /// Detect the image format from its bytes; a TIFF may hold several pages, of which the first
-/// `wanted` are read. For the pages of a comic (`comic`), WebP is read too, and a TIFF is refused when
-/// it has more pages than `wanted` or any of them can't be read whole.
-fn embed(name: &str, bytes: &[u8], wanted: usize, comic: bool) -> Result<Vec<Embedded>, CreateError> {
+/// `wanted` are read. `comic` is for a page of a comic, and what is left of the comic's limits: WebP
+/// is read too, a TIFF is refused when any of its pages can't be read whole, and so is what is too
+/// large, before it is decoded.
+fn embed(name: &str, bytes: &[u8], wanted: usize, comic: Option<comic::Limits>) -> Result<Vec<Embedded>, CreateError> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
         Ok(vec![jpeg(name, &upright_image::upright(bytes))?])
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Ok(vec![png_image(name, bytes)?])
+        Ok(vec![png_image(name, bytes, comic)?])
     } else if is_tiff(bytes) {
         tiff_pages(name, bytes, wanted, comic)
     } else if bytes.starts_with(b"BM") {
-        Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), craft_image_codecs::Format::Bmp)?])
+        Ok(vec![decoded(name, &pdfcraft_xfa::image::bmp_with_pixel_offset(bytes), craft_image_codecs::Format::Bmp, comic)?])
     } else if is_gif(bytes) {
-        Ok(vec![decoded(name, bytes, craft_image_codecs::Format::Gif)?])
-    } else if comic && is_webp(bytes) {
-        Ok(vec![webp(name, bytes)?])
+        Ok(vec![decoded(name, bytes, craft_image_codecs::Format::Gif, comic)?])
+    } else if comic.is_some() && is_webp(bytes) {
+        Ok(vec![webp(name, bytes, comic)?])
     } else if is_pcx(bytes) {
+        if let (Some(_), Some((w, h))) = (comic, craft_image_codecs::pcx_dimensions(bytes)) {
+            let limits = within(comic, Default::default());
+            limits
+                .check(w, h, craft_image_codecs::ChannelLayout::Rgb, craft_image_codecs::SampleType::U8)
+                .map_err(|e| undecodable(name, e, comic))?;
+        }
         Ok(vec![pcx(name, bytes)?])
     } else if is_jpx(bytes) {
         Ok(vec![jpx(name, bytes)?])
     } else {
-        let readable = if comic { "PNG, JPEG, JPEG 2000, WebP, TIFF, GIF or BMP" } else { "PNG, JPEG, JPEG 2000, TIFF, GIF or BMP" };
+        let readable = if comic.is_some() { "PNG, JPEG, JPEG 2000, WebP, TIFF, GIF or BMP" } else { "PNG, JPEG, JPEG 2000, TIFF, GIF or BMP" };
         Err(CreateError::Image(name.into(), format!("use a {readable} image")))
     }
 }
@@ -783,7 +808,7 @@ fn embed(name: &str, bytes: &[u8], wanted: usize, comic: bool) -> Result<Vec<Emb
 /// Embed an image file (its first page, for TIFFs) as an image XObject in `doc`. Returns the
 /// object and the image's natural size in points (from its resolution).
 pub fn image_xobject(doc: &mut Document, name: &str, bytes: &[u8]) -> Result<(ObjRef, (f64, f64)), CreateError> {
-    let img = embed(name, bytes, 1, false)?.into_iter().next().ok_or_else(|| CreateError::Image(name.into(), "the file has no image".into()))?;
+    let img = embed(name, bytes, 1, None)?.into_iter().next().ok_or_else(|| CreateError::Image(name.into(), "the file has no image".into()))?;
     let size = (img.px.0 as f64 * 72.0 / img.dpi.0, img.px.1 as f64 * 72.0 / img.dpi.1);
     Ok((add_image(doc, img, &mut Added::default()), size))
 }
@@ -903,11 +928,11 @@ fn image_pages<N: AsRef<str>, B: AsRef<[u8]>>(
         let (name, bytes) = image?;
         let (name, bytes) = (name.as_ref(), bytes.as_ref());
         let too_large = || CreateError::Image(name.into(), TOO_LARGE.into());
-        let left = comic.map_or(usize::MAX, |most| most.pages.saturating_sub(tree.kids.len()));
-        if left == 0 {
+        let left = comic.map(|most| most.less(tree.kids.len(), pixels));
+        if left.is_some_and(|left| left.pages == 0) {
             return Err(too_large());
         }
-        for img in embed(name, bytes, left, comic.is_some())? {
+        for img in embed(name, bytes, usize::MAX, left)? {
             if let Some(most) = comic {
                 // A JPEG or JPEG 2000 costs little when it is embedded as it is; a sideways photo is
                 // turned and compressed again. A profile is unpacked with the pixels.

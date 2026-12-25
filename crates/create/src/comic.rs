@@ -27,11 +27,19 @@ pub(crate) struct Limits {
     /// One page image, unpacked.
     page_bytes: u64,
     /// All page images, unpacked, and as much again for what is made of them, which the PDF holds
-    /// twice while it is written.
+    /// twice while it is written. Also the pixels of one image, or of all pages of one TIFF, as they
+    /// are in memory together.
     pub(crate) total_bytes: u64,
     /// The pixels that are compressed again: of all pages but JPEG and JPEG 2000 ones that are
     /// embedded as they are.
     pub(crate) pixels: u64,
+}
+
+impl Limits {
+    /// What is left of them after `pages` pages and `pixels` pixels.
+    pub(crate) fn less(self, pages: usize, pixels: u64) -> Self {
+        Self { pages: self.pages.saturating_sub(pages), pixels: self.pixels.saturating_sub(pixels), ..self }
+    }
 }
 
 /// 600 pages of 3000×4500 pixels, or what a browser tab can bear: it has 4 GiB for everything and
@@ -188,10 +196,10 @@ fn zip_pages<'a>(name: &'a str, bytes: &'a [u8], most: Limits) -> Result<Box<dyn
     })))
 }
 
-/// The name of a RAR member. Old RARs store it in a code page they don't name: each byte then stands
-/// for itself, so that two names stay two and keep their order.
-fn member_name(raw: &[u8]) -> String {
-    std::str::from_utf8(raw).map_or_else(|_| raw.iter().map(|&b| char::from(b)).collect(), str::to_owned)
+/// The name of a RAR member. Old RARs store names in a code page they don't name: unless all of an
+/// archive's are UTF-8 (`utf8`), each byte stands for itself, so that two names stay two.
+fn member_name(raw: &[u8], utf8: bool) -> String {
+    if utf8 { String::from_utf8_lossy(raw).into_owned() } else { raw.iter().map(|&b| char::from(b)).collect() }
 }
 
 fn rar_pages(name: &str, bytes: &[u8], most: Limits) -> Result<Vec<Page>, CreateError> {
@@ -218,9 +226,10 @@ fn rar_pages(name: &str, bytes: &[u8], most: Limits) -> Result<Vec<Page>, Create
     if archive.truncation().is_some_and(|cut| !cut.members_complete) {
         return Err(CreateError::Invalid(format!("{name}: the comic is cut short, so pages may be missing")));
     }
+    let utf8 = archive.members().all(|m| std::str::from_utf8(m.meta.name_bytes()).is_ok());
     let mut names = std::collections::BTreeMap::new();
     for (index, member) in archive.members().enumerate() {
-        let page = member_name(member.meta.name_bytes());
+        let page = member_name(member.meta.name_bytes(), utf8);
         if !is_page(&page) || member.meta.is_directory {
             continue;
         }

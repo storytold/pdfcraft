@@ -1651,11 +1651,8 @@ fn gray_tiff(pages: usize, unreadable: bool) -> Vec<u8> {
 #[test]
 fn tiff_pages_are_decoded_within_a_total_budget() {
     let tif = gray_tiff(3, false);
-    assert!(
-        matches!(tiff_pages_within("t.tif", &tif, usize::MAX, false, 10_000), Err(CreateError::Image(..))),
-        "12 KiB of pages past a 10 KB budget"
-    );
-    assert_eq!(tiff_pages_within("t.tif", &tif, usize::MAX, false, 20_000).unwrap().len(), 3);
+    assert!(matches!(tiff_pages_within("t.tif", &tif, usize::MAX, None, 10_000), Err(CreateError::Image(..))), "12 KiB of pages past a 10 KB budget");
+    assert_eq!(tiff_pages_within("t.tif", &tif, usize::MAX, None, 20_000).unwrap().len(), 3);
     let tif = gray_tiff(1, true);
     let mut doc = Document::new_empty();
     assert!(image_xobject(&mut doc, "t.tif", &tif).is_ok(), "the unreadable last page is never decoded");

@@ -232,6 +232,13 @@ fn folders_in_an_old_code_page_stay_apart() {
         rar.add_bytes(name.to_vec(), png(page * 10), None, None).unwrap();
     }
     assert_eq!(open("a.cbr", &write(&rar)).unwrap(), [10.0, 20.0, 30.0, 40.0]);
+
+    // The first is "é" in UTF-8, the second is "é" in Latin-1.
+    let mut rar = Builder::new(ArchiveVersion::Rar20);
+    for (page, name) in [(1, &b"\xc3\xa9/1.png"[..]), (3, b"\xe9/1.png"), (2, b"\xc3\xa9/2.png"), (4, b"\xe9/2.png")] {
+        rar.add_bytes(name.to_vec(), png(page * 10), None, None).unwrap();
+    }
+    assert_eq!(open("a.cbr", &write(&rar)).unwrap(), [10.0, 20.0, 30.0, 40.0]);
 }
 
 /// A RAR 5 of `entries` whose name `from` is changed to `to`, which the RAR writer may refuse. The
@@ -451,6 +458,11 @@ fn a_comic_that_takes_too_much_is_refused() {
     for pages_allowed in [3, 4] {
         assert!(refused(&pages, Limits { pages: pages_allowed, ..LIMITS }), "5 pages in 3 files, {pages_allowed} allowed");
     }
+    let mut scan = tiff(2, 0);
+    let second = scan.windows(4).rposition(|w| w == [0xFE, 0, 4, 0]).unwrap() + 8;
+    scan[second] = 1;
+    let with_a_thumbnail = [("1.png", png(10)), ("2.tif", scan)];
+    assert_eq!(read(&with_a_thumbnail, Limits { pages: 2, ..LIMITS }).unwrap().len(), 2, "a thumbnail is no page");
 
     let tagged = |last| {
         let mut image = Image::from_u8(2, 1, ChannelLayout::Rgb, vec![1, 2, 3, 4, 5, 6]).unwrap();
@@ -461,6 +473,51 @@ fn a_comic_that_takes_too_much_is_refused() {
     assert!(read(&[("1.png", tagged(1)), ("2.png", tagged(1))], most).is_ok(), "one profile, kept once");
     assert!(refused(&[("1.png", tagged(1)), ("2.png", tagged(2))], most), "two profiles");
     assert!(refused(&[("1.png", tagged(1))], Limits { pixels: 50_000, ..LIMITS }), "unpacking a profile is work too");
+}
+
+/// What a page unpacks to is told by its header, so nothing is unpacked that will not fit. These
+/// pages are damaged: a refusal for their size shows that they were not decoded first.
+#[test]
+fn a_page_that_would_not_fit_is_refused_before_it_is_decoded() {
+    let refused = |page: (&str, &[u8]), most| {
+        let error = open_within("a.cbz", &cbz(&[(page.0, page.1.to_vec())]), most).unwrap_err();
+        assert!(error.contains(page.0), "{error}");
+        error.contains("too large to convert")
+    };
+    let drawing = Image::from_u8(1000, 1000, ChannelLayout::Rgb, (0..3_000_000u32).map(|i| (i % 251) as u8).collect()).unwrap();
+    let lossy = EncodeOptions { webp_lossless: false, ..Default::default() };
+    let pages = [
+        ("1.png", encode(&drawing, Format::Png, &EncodeOptions::default()).unwrap()),
+        ("1.bmp", encode(&drawing, Format::Bmp, &EncodeOptions::default()).unwrap()),
+        ("1.webp", encode(&drawing, Format::WebP, &lossy).unwrap()),
+        ("1.pcx", [pcx_header(5, 8, 3, 1000, 1000, 1000), vec![0x55; 3_000_000]].concat()),
+    ];
+    for (name, whole) in &pages {
+        let half = (*name, &whole[..whole.len() / 2]);
+        assert!(refused(half, Limits { total_bytes: 2_999_999, ..LIMITS }), "{name}");
+        assert!(refused(half, Limits { pixels: 999_999, ..LIMITS }), "{name}");
+        assert!(!refused(half, LIMITS), "{name}");
+    }
+
+    // Three pages of 1.28 million gray pixels, packed 64 to 1. The last one lies past the end of the file.
+    use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value, tags};
+    let mut ifd = IfdBuilder::new()
+        .with(tags::IMAGE_WIDTH, Value::Long(vec![1280]))
+        .with(tags::IMAGE_LENGTH, Value::Long(vec![1000]))
+        .with(tags::BITS_PER_SAMPLE, Value::Short(vec![8]))
+        .with(tags::COMPRESSION, Value::Short(vec![32773]))
+        .with(tags::PHOTOMETRIC, Value::Short(vec![1]))
+        .with(tags::SAMPLES_PER_PIXEL, Value::Short(vec![1]));
+    ifd.set_image(ImageData::Strips { rows_per_strip: 1000, strips: vec![[0x81, 9].repeat(10_000)] });
+    let mut tiff = TiffWriter::new(ByteOrder::Little, false).write(&[ifd.clone(), ifd.clone(), ifd]).unwrap();
+    assert_eq!(open("a.cbz", &cbz(&[("1.tif", tiff.clone())])).unwrap().len(), 3);
+    let last_strip = tiff.windows(4).rposition(|w| w == [0x11, 1, 4, 0]).unwrap() + 8;
+    tiff[last_strip..last_strip + 4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    let tiff = ("1.tif", &tiff[..]);
+    assert!(refused(tiff, Limits { total_bytes: 2_559_999, ..LIMITS }), "two pages at once");
+    assert!(refused(tiff, Limits { total_bytes: 1_279_999, ..LIMITS }), "one page");
+    assert!(refused(tiff, Limits { pixels: 3_839_999, ..LIMITS }), "all pages, from the directories");
+    assert!(!refused(tiff, LIMITS));
 }
 
 /// Only the pages count towards the limits, except in a solid RAR, where each needs the files before.
