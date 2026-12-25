@@ -1547,10 +1547,11 @@ pub(super) fn filled_rects_with_context(
         w.record_image_error("incomplete page content parse".into());
     }
     if let Some(error) = decode_error {
-        // Keep the hard budget error unless the fully decoded prefix established covers.
-        // In that case, retain only that evidence and still report the audit as incomplete.
+        // A budget refusal is still a hard audit failure. Classify it as incomplete
+        // image analysis so the caller can retain findings from earlier pages.
+        // When the prefix established covers, retain only that evidence.
         if decode_refused && w.out.is_empty() {
-            return Err(error);
+            return Err(AuditError::Image(error.to_string()));
         }
         let reason = match error {
             AuditError::Image(reason) => reason,

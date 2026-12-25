@@ -2653,6 +2653,24 @@ fn insufficient_decode_allowance_keeps_the_readable_prefix() {
 }
 
 #[test]
+fn refused_page_without_readable_prefix_reports_incomplete_images() {
+    // A small valid stream and an injected allowance, not a document exhausting the production bound.
+    let doc = open(one_page(b"0 g 30 30 20 20 re f", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let result = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(1, 1),
+        Default::default(),
+    );
+    assert!(matches!(result, Err(crate::AuditError::Image(_))));
+}
+
+#[test]
 fn report_limit_retains_only_admitted_findings_and_diagnostic_omits_text() {
     // A small internal allowance, not a document that exhausts the production budget.
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f 94 689 122 42 re f", ""));
