@@ -260,6 +260,10 @@ impl CharacterPreparation<'_> {
                     chars.push((if crlf { '\r' } else { '\n' }, index, source.font.clone()));
                     continue;
                 }
+                // No font has a glyph for a tab, a form feed or other control white space (a list's
+                // tab after its bullet reads back as one, #6145): written as a space, as the
+                // paragraph rewritten in one style writes it, not handed to a font that can't show it.
+                let ch = if ch.is_whitespace() && ch.is_control() { ' ' } else { ch };
                 let text = ch.to_string();
                 let requested = overrides.get(&index).and_then(|range| range.resource.as_deref()).or(style.resource.as_deref());
                 let name = if let Some(name) = outline_name.as_ref().or(program_name.as_ref()) {
@@ -371,6 +375,9 @@ impl FallbackBuilder {
         Ok(String::new())
     }
 }
+
+/// The smallest size, in points, that rewritten text is drawn at.
+const MIN_SIZE: f64 = 0.1;
 
 struct StyledLines<'a> {
     lines: Vec<TextLine>,
@@ -598,6 +605,32 @@ fn line_nominal_width(
     metrics: &std::collections::BTreeMap<String, Metrics>,
     space_of: &impl Fn(&str, &Metrics) -> f64,
 ) -> Option<f64> {
+    // A line joined across several resources of one font (#3661) is measured run by run, in
+    // each one's own encoding and widths: the first resource alone may not encode the others'
+    // letters, which then measured nothing and stretched the rewrite up to `200 Tz` (#5769).
+    // A space joining put between two runs is measured in the line's font. A run whose font
+    // has no metrics leaves the line uncalibrated rather than measured in a font that may not
+    // encode it. A row restyled into another face keeps the runs it was read from, but is
+    // written in that face (`apply_range_styles`): it is measured whole in it, as before.
+    let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
+    if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
+        return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font)| {
+            let measure = |font: &str, text: &str| {
+                metrics.get(font).map(|m| {
+                    source_width(
+                        m,
+                        text,
+                        source.origin.state.font.as_ref().map_or(1.0, |(_, s)| *s),
+                        space_of(font, m),
+                        source.origin.state.char_spacing,
+                        source.origin.state.word_spacing,
+                    )
+                })
+            };
+            let gap = if *spaced { measure(&source.font, " ")? } else { 0.0 };
+            Some(width + gap + measure(font, text)?)
+        });
+    }
     let font_name = metrics
         .get(&source.font)
         .filter(|m| source_encodes(m, &source.text))
@@ -633,6 +666,12 @@ fn line_nominal_width(
     })
 }
 
+/// The horizontal scale that makes each source line, rewritten in its own font and text state,
+/// as wide as it is drawn (TJ kerning and justification are not in the text state), clamped to
+/// 50–200 %. A line joined across several resources of one font is measured run by run, each run
+/// in its own resource (see `line_nominal_width`). A line moved to a document font, or given a
+/// family, a resource or another weight or slant by its own range (`changed_faces`), keeps factor 1. No factor is worked out for a line
+/// whose measured width is not positive, or one with a run in a font that has no metrics.
 fn calibration_factors(
     lines: &[TextLine],
     chars: &[(char, usize, String)],
@@ -646,9 +685,9 @@ fn calibration_factors(
     for (index, source) in lines.iter().enumerate() {
         if let Some(nominal) = line_nominal_width(index, source, chars, metrics, &space_of) {
             let nominal = nominal * source.origin.state.scale * across(source);
-            let paragraph_resource = overrides.get(&index).and_then(|range| range.resource.as_deref()).is_none()
-                && style.resource.as_deref().is_some_and(|resource| resource != source.font);
-            let changed_face = paragraph_resource || changed_faces.contains(&index);
+            let changed_face = style.resource.is_some()
+                || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some())
+                || changed_faces.contains(&index);
             let factor = if nominal > 0.0 && !changed_face { ((source.rect[2] - source.rect[0]) / nominal).clamp(0.5, 2.0) } else { 1.0 };
             calibration.insert(index, factor);
         }
@@ -679,7 +718,8 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     let invalid_range = ranges.iter().any(|range| {
         range.range.start >= range.range.end
             || draft.get(range.range.clone()).is_none()
-            || [range.size, range.char_spacing, range.scale].iter().flatten().any(|value| !value.is_finite())
+            || [range.size, range.char_spacing, range.scale, range.rise].iter().flatten().any(|value| !value.is_finite())
+            || range.rise.is_some_and(|value| value.abs() > 14_400.0)
             || range.size.is_some_and(|value| value <= 0.0 || value > 14_400.0)
             || range.color.is_some_and(|color| color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)))
     });
@@ -727,10 +767,15 @@ fn page_font_metrics(
             metrics.insert(key, Metrics::from_dict(doc, font));
         }
     }
-    // The paragraph's runs, the ranges' faces and the selected resources have metrics however
-    // many fonts the page lists.
-    let runs = block.lines.iter().filter_map(|index| lines.get(*index)).map(|line| &line.font);
-    for name in runs.chain(synthesized.keys()) {
+    // The paragraph's own fonts, the ranges' faces and the selected resources have metrics even past
+    // the 256-font cap: each line's font, and each of its runs' (a line can join several resources of
+    // one font, #3661).
+    let shown = block
+        .lines
+        .iter()
+        .filter_map(|index| lines.get(*index))
+        .flat_map(|line| std::iter::once(&line.font).chain(line.runs.iter().map(|run| &run.3)));
+    for name in shown.chain(synthesized.keys()) {
         if metrics.contains_key(name) {
             continue;
         }
@@ -763,7 +808,7 @@ fn thai_face_missing(choice: &str) -> EditError {
     ))
 }
 
-fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -776,8 +821,9 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
+    let (dx, dy) = axes.apply(dx, dy);
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -945,6 +991,7 @@ fn apply_range_styles<'a>(
     ranges: &[&'a RangeStyle],
     style: &BlockStyle,
     page: &PageFaces<'_>,
+    phrase_size: Option<f64>,
 ) -> Result<StyledLines<'a>, EditError> {
     let mut styled_lines = lines.to_vec();
     let mut styled_spans = Vec::new();
@@ -979,6 +1026,7 @@ fn apply_range_styles<'a>(
                     underline: None,
                     char_spacing: None,
                     scale: None,
+                    rise: None,
                 };
                 let range = selected.unwrap_or(&default_range);
                 let original = lines.get(source).unwrap_or(first);
@@ -1067,17 +1115,17 @@ fn apply_range_styles<'a>(
                     // A chosen face is always the standard one, even when the source names the same
                     // face with its own widths, so a range's font is measured as the new face it is.
                     let base = family.base_font(bold, italic);
-                    face_changed =
-                        range.family.is_some() || base != original.base_font || bold != original_style.bold || italic != original_style.italic;
+                    // Only a weight or slant the range itself sets, other than the paragraph's: one
+                    // from the paragraph alone keeps the row's width, as without ranges.
+                    face_changed = (range.bold.is_some() || range.italic.is_some())
+                        && block != Some((family, bold, italic))
+                        && (base != original.base_font || bold != original_style.bold || italic != original_style.italic);
                     line.font = page.range_face_name(base);
                     line.base_font = base.to_owned();
                     line.bold = bold;
                     line.italic = italic;
                 }
                 if let Some(resource) = &range.resource {
-                    if *resource != original.font {
-                        face_changed = true;
-                    }
                     line.font = resource.clone();
                 } else if face.is_some() {
                     synthesized.insert(line.font.clone(), line.base_font.clone());
@@ -1094,6 +1142,13 @@ fn apply_range_styles<'a>(
                 // drawn at the range's (with its override). Writing them here would make
                 // calibration shrink the run by exactly what the range widened it, cancelling the
                 // request (#7275).
+                if let Some(rise) = range.rise {
+                    // The baseline read is the raised one; keep the line's own baseline where it was.
+                    let unraised = line.origin.baseline - line.rise();
+                    let drawn = range.size.or(style.size).or(phrase_size).unwrap_or(line.size);
+                    line.origin.state.rise = text_space_rise(&line, drawn, rise)?;
+                    line.origin.baseline = unraised + line.rise();
+                }
                 index = styled_lines.len();
                 styled_lines.push(line);
                 if face_changed {
@@ -1110,6 +1165,24 @@ fn apply_range_styles<'a>(
         }
     }
     Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, changed_faces, synthesized })
+}
+
+/// The `Ts` operand that raises `line` by `rise` points, drawn at `size` points, the size the run ends up with. An error when the
+/// page can't hold it: numbers are written rounded, so a rise or a text matrix too small is
+/// written as zero, a `Tf` size scaled into text space written as zero, and a size under [`MIN_SIZE`] is drawn larger than asked.
+fn text_space_rise(line: &TextLine, size: f64, rise: f64) -> Result<f64, EditError> {
+    if rise == 0.0 {
+        return Ok(0.0);
+    }
+    let written = |value: f64| pdfcraft_content::num(value).as_f64().unwrap_or(0.0);
+    let operand = rise / line.rise_scale();
+    let [_, _, c, d, _, _] = line.origin.tm;
+    let tf = size.max(MIN_SIZE) / line.origin.k.max(1e-6);
+    let lost = !operand.is_finite() || written(operand) == 0.0 || written(tf) == 0.0 || (written(c) == 0.0 && written(d) == 0.0);
+    if lost || size < MIN_SIZE {
+        return Err(EditError::Invalid("the text is too small to raise or lower".into()));
+    }
+    Ok(operand)
 }
 
 /// Select one existing subset of the exact source face for a Thai span. Never replace its
@@ -2146,6 +2219,13 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// Bounds in layout coordinates. The page rotation only interchanges or reverses axes.
+fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
+    let (x0, y0) = axes.apply(rect[0], rect[1]);
+    let (x1, y1) = axes.apply(rect[2], rect[3]);
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 pub(crate) fn rewrite_styled_block(
@@ -2157,7 +2237,8 @@ pub(crate) fn rewrite_styled_block(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
     let draft = replacement_text(block, text)?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
@@ -2165,18 +2246,49 @@ pub(crate) fn rewrite_styled_block(
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
     let sources = draft_sources(block, draft, style)?;
+    let source_lines = lines;
+    let source_block = block;
     let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let page_fonts = res.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned()).unwrap_or_default();
-    let (faces, cached_metrics) = resource_faces(doc, &page_fonts, first, lines, &sources, style);
-    let styled = apply_range_styles(first, lines, sources, &ranges, style, &faces)?;
+    let (faces, cached_metrics) = resource_faces(doc, &page_fonts, source_first, lines, &sources, style);
+    let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style, &faces, block.phrase_size())?;
+    let mut crop = p.crop(doc);
+    let mut axes = Matrix::IDENTITY;
+    let mut layout_block = std::borrow::Cow::Borrowed(block);
+    if style.resource.is_some() && block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
+        let rotation = p.rotation(doc);
+        let inverse_rotation = (360 - rotation) % 360;
+        // Pure rotation keeps the existing PDF units. With a nonzero crop origin
+        // the transformed crop and all the transformed baselines still agree.
+        axes = Matrix(pdfcraft_model::view_matrix_for(inverse_rotation, [0.0; 4]));
+        let upright_on_screen = block.lines.iter().filter_map(|i| lines.get(*i)).all(|line| {
+            let (x, y) = line.direction();
+            let (x, y) = axes.apply(x, y);
+            (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
+        });
+        if !upright_on_screen {
+            return Err(EditError::Invalid("choosing a document font requires text that is upright on the displayed page".into()));
+        }
+        crop = turned_bounds(axes, crop);
+        layout_block.to_mut().rect = turned_bounds(axes, block.rect);
+        // Rows and widths use display axes. Keep the actual PDF matrices for
+        // emitting glyphs, restoring graphics state and covering the source ink.
+        for line in &mut styled.lines {
+            line.rect = turned_bounds(axes, line.rect);
+            (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
+        }
+    }
+    let block = layout_block.as_ref();
     let lines = styled.lines.as_slice();
+    // apply_range_styles starts with the original lines in their source order.
+    let first = &lines[first_index];
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
     let changed_faces = styled.changed_faces;
     let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines, &styled.synthesized);
-    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2195,7 +2307,7 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
-        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(0.1) / source.origin.k.max(1e-6)
+        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(MIN_SIZE) / source.origin.k.max(1e-6)
     };
     // A source run may carry TJ kerning/justification that is absent from its text state.
     // Keep its measured advance when rebuilding the run instead of making it wrap on entry.
@@ -2285,7 +2397,7 @@ pub(crate) fn rewrite_styled_block(
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
     // would make a kept following row depend on that position.
-    let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
+    let anchor = rewrite_anchor(source_block, source_lines, source_first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
     // What is in force where the rewrite is drawn, and what the text after it expects.
@@ -2298,8 +2410,9 @@ pub(crate) fn rewrite_styled_block(
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
     let n = pdfcraft_content::num;
     let mut block_ops = vec![Op::new("q", vec![])];
-    block_ops.extend(reveal_ops(block, lines, style, o.ctm)?);
-    let back = Matrix([o.ctm[0], o.ctm[1], o.ctm[2], o.ctm[3], 0.0, 0.0])
+    block_ops.extend(reveal_ops(source_block, source_lines, style, o.ctm)?);
+    let layout_ctm = Matrix(o.ctm).then(&axes).0;
+    let back = Matrix([layout_ctm[0], layout_ctm[1], layout_ctm[2], layout_ctm[3], 0.0, 0.0])
         .invert()
         .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it cannot be edited in".into()))?;
     let (tx, ty) = back.apply(dx, dy);
@@ -2311,7 +2424,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let crop = p.crop(doc);
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
@@ -2332,8 +2444,14 @@ pub(crate) fn rewrite_styled_block(
     const LINE_EM: f64 = 1.2;
     let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
-    // This path lays rows out along user-space baselines, so the paragraph is upright here.
-    let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
+    let reach = crate::Reach {
+        rect: source_block.rect,
+        offset: style.offset.unwrap_or_default(),
+        width: widest,
+        rows: rows.len(),
+        pitch,
+        upright: first.upright(),
+    };
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
@@ -2434,8 +2552,10 @@ pub(crate) fn rewrite_styled_block(
                 }
                 let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
                 let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
+                // Under the run where it is drawn: a raised or lowered run's underline moves with it.
+                let y = baseline + source.rise() - layout_ctm[5] - underline_size * 0.12;
+                let (x0, y0) = back.apply(from - layout_ctm[4], y);
+                let (x1, y1) = back.apply(to - layout_ctm[4], y);
                 block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
                 block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
                 block_ops.push(Op::new("m", vec![n(x0), n(y0)]));

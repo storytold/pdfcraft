@@ -32,6 +32,7 @@ fn styled(spacing: f64) -> text::BlockStyle {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     text::BlockStyle { paragraph_spacing: Some(spacing), ranges: vec![range], ..Default::default() }
 }
@@ -120,6 +121,7 @@ fn a_new_styled_paragraph_gets_half_the_size_when_no_spacing_is_set() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let mut doc = page(&rows(&["One", "Three"]));
@@ -149,6 +151,7 @@ fn styled_source_rows_keep_their_steps_when_no_spacing_is_set() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let mut doc = page(&rows(&["One", "Two"]));

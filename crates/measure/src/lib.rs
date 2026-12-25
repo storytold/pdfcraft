@@ -5,6 +5,7 @@
 
 pub mod angle;
 pub mod circle;
+pub mod groups;
 pub mod length;
 pub mod number_format;
 pub mod snap;
@@ -154,6 +155,18 @@ impl Scale {
         out.ratio = format!("{} {} = {} {unit}", ratio_number(page), page_unit.label(), ratio_number(real));
         out.validate()?;
         Ok(out)
+    }
+    /// This scale with its ratio worded per display point: one point on the page stands for
+    /// `per_point` of the unit. [`Scale::new`] and [`Scale::calibrate`] take the factor per
+    /// user-space unit and word it as that, which reads `/UserUnit` times too big on a page
+    /// whose user-space unit is not a point. The stored factors do not change.
+    pub fn worded_per_point(mut self, per_point: f64) -> Result<Self> {
+        if !per_point.is_finite() || per_point <= 0.0 {
+            return Err(invalid("a scale needs a finite, positive length per point"));
+        }
+        self.ratio = format!("1 pt = {per_point} {}", self.unit);
+        self.validate()?;
+        Ok(self)
     }
     pub fn validate(&self) -> Result<()> {
         for f in [self.x, self.y, self.distance_factor, self.area_factor] {
@@ -643,18 +656,7 @@ fn read_measurement(
     // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
     // point when it is read, which a viewport added since can change.
     let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
-    let o = doc.resolve(d.get(vertex_key(kind)).ok_or_else(|| invalid("measurement has no vertices"))?);
-    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
-    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
-        return Err(invalid("invalid measurement vertex count"));
-    }
-    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
-    let mut points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
-    // A saved angle's first three vertices are the measured points; the rest draw its arc.
-    if kind == Kind::Angle {
-        points.truncate(3);
-    }
-    validate_geometry(kind, &points)?;
+    let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
@@ -670,6 +672,66 @@ fn read_measurement(
         scale,
         reading,
     })
+}
+/// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
+/// circle was fitted to, or an angle's arm, apex and arm.
+fn vertices(doc: &Document, d: &Dict, kind: Kind) -> Result<Vec<Point>> {
+    let o = doc.resolve(d.get(vertex_key(kind)).ok_or_else(|| invalid("measurement has no vertices"))?);
+    let a = o.as_array().ok_or_else(|| invalid("invalid measurement vertices"))?;
+    if a.len() % 2 != 0 || a.len() > MAX_POINTS * 2 {
+        return Err(invalid("invalid measurement vertex count"));
+    }
+    let v: Vec<f64> = a.iter().map(|n| doc.resolve(n).as_f64().ok_or_else(|| invalid("invalid vertex"))).collect::<Result<_>>()?;
+    let mut points: Vec<Point> = v.as_chunks::<2>().0.to_vec();
+    // A saved angle's first three vertices are the measured points; the rest draw its arc.
+    if kind == Kind::Angle {
+        points.truncate(3);
+    }
+    validate_geometry(kind, &points)?;
+    Ok(points)
+}
+/// A saved measurement's kind as its keys claim it, or `None` for any other annotation: a line
+/// dimension whose subject names a radius or diameter is taken at its word, without fitting its
+/// points. [`saved_kind`] checks the claim.
+pub(crate) fn claimed_kind(doc: &Document, d: &Dict) -> Option<Kind> {
+    let it = d.get(b"IT").map(|o| doc.resolve(o));
+    match it.as_deref().and_then(Object::as_name) {
+        Some(b"LineDimension") => {
+            let subject = d.get(b"Subj").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()));
+            Some(subject.and_then(|s| Kind::from_name(&s)).filter(|k| circle::is_circular(*k)).unwrap_or(Kind::Distance))
+        }
+        Some(b"PolyLineDimension") => Some(Kind::Perimeter),
+        Some(b"PolygonDimension") => Some(Kind::Area),
+        _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
+            Some(Kind::Angle)
+        }
+        _ => None,
+    }
+}
+/// A saved measurement's kind, or `None` for any other annotation: a line dimension is a radius
+/// or diameter only while its fitted points still put its leader where it is, and otherwise a
+/// distance. The fit is charged to `work` first; `None` too once `work` would pass `limit`.
+pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut circle::Fits, work: &mut usize, limit: usize) -> Option<Kind> {
+    let kind = claimed_kind(doc, d)?;
+    if !circle::is_circular(kind) {
+        return Some(kind);
+    }
+    let fitted = circle::saved_kind(doc, d, fits, work, limit);
+    (*work <= limit).then(|| fitted.unwrap_or(Kind::Distance))
+}
+/// The work reading `d` as a measurement does, charged before it runs: an area's boundary check
+/// compares every pair of edges; a radius or diameter fits its points twice (checking, then
+/// measuring); an angle without `/Measure` looks up its scale among the page's viewports; other
+/// kinds read their vertices once.
+pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
+    let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
+    let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
+    match kind {
+        Kind::Area => n.saturating_mul(n),
+        Kind::Radius | Kind::Diameter => circle::fit_work(n.max(1)).saturating_mul(2),
+        Kind::Angle if !d.contains(b"Measure") => n.max(1).saturating_add(MAX_VIEWPORTS),
+        _ => n.max(1),
+    }
 }
 /// Every measurement annotation. One that can't be read is reported in `unsupported`
 /// rather than failing the whole list.
@@ -699,40 +761,24 @@ pub fn list(doc: &Document) -> Listing {
             }
             let o = doc.resolve(a);
             let Some(d) = o.as_dict() else { continue };
-            let it = d.get(b"IT").map(|o| doc.resolve(o));
-            let kind = match it.as_deref().and_then(Object::as_name) {
-                Some(b"LineDimension") => circle::saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK).unwrap_or(Kind::Distance),
-                Some(b"PolyLineDimension") => Kind::Perimeter,
-                Some(b"PolygonDimension") => Kind::Area,
-                _ if d.get(angle::KIND_KEY).map(|o| doc.resolve(o)).as_deref().and_then(Object::as_name) == Some(angle::KIND_VALUE.as_bytes()) => {
-                    Kind::Angle
+            let Some(kind) = saved_kind(doc, d, &mut fits, &mut work, MAX_LISTED_WORK) else {
+                if work > MAX_LISTED_WORK {
+                    out.truncated = true;
+                    return out;
                 }
-                _ => continue,
+                continue;
             };
-            // An area's boundary check compares every pair of edges: charge it before reading the
-            // vertices, so a listing stops at its work bound rather than at a stall. Other kinds
-            // read their vertices once.
-            let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
-            let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
             // An area's boundary check compares every pair of edges: charge it before reading the
             // vertices, so a listing stops at its work bound rather than at a stall. The scale is
             // resolved first, as `read_measurement` reads it: one that is rejected reads nothing at
             // all, so it must not spend the work that later, valid measurements need.
-            if kind == Kind::Area {
-                if let Err(e) = scale_of(doc, d, &mut scales) {
-                    out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
-                    continue;
-                }
-                work = work.saturating_add(n.saturating_mul(n));
-            } else if kind == Kind::Angle && !d.contains(b"Measure") {
-                // Its scale is looked up among the page's viewports.
-                work = work.saturating_add(n.max(1)).saturating_add(MAX_VIEWPORTS);
-            } else if circle::is_circular(kind) {
-                // Reading a radius or diameter fits its points twice (checking, then measuring).
-                work = work.saturating_add(circle::fit_work(n.max(1)).saturating_mul(2));
-            } else {
-                work = work.saturating_add(n.max(1));
+            if kind == Kind::Area
+                && let Err(e) = scale_of(doc, d, &mut scales)
+            {
+                out.unsupported.push(Unsupported { page, index, reason: e.to_string() });
+                continue;
             }
+            work = work.saturating_add(geometry_work(doc, d, kind));
             if work > MAX_LISTED_WORK {
                 out.truncated = true;
                 return out;
@@ -801,7 +847,7 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
             }
         }
     }
-    Scale::new(p.user_unit(doc) * per_point, unit, 2)
+    Scale::new(p.user_unit(doc) * per_point, unit, 2)?.worded_per_point(per_point)
 }
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
