@@ -100,7 +100,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut asked = Asked::default();
     let mut open = true;
     let out = {
-        let PdfCraftApp { sign_draft, digital_ids, signature, .. } = &mut *app;
+        let PdfCraftApp { sign_draft, digital_ids, signature, sign_presets, .. } = &mut *app;
         let Some(draft) = sign_draft.as_mut() else { return };
         let ids: &[DigitalIdEntry] = digital_ids;
         let extras = extra_buttons(draft, ids);
@@ -116,7 +116,12 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 match d.step {
                     SignStep::Choose => choose(ui, d, ids, &mut asked),
                     SignStep::Configure => configure(ui, d, &mut asked),
-                    SignStep::SignAs => sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked),
+                    SignStep::SignAs => {
+                        if d.rect.is_some() || d.field.is_some() {
+                            sign_presets.controls(ui, d, signature.as_ref());
+                        }
+                        sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked);
+                    }
                 }
                 true
             })

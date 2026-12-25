@@ -251,6 +251,7 @@ impl PdfCraftApp {
                 slots
             }),
             sign_graphic: Some(self.sign_graphic.clone()),
+            sign_presets: self.sign_presets.snapshot(),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
@@ -674,6 +675,7 @@ impl PdfCraftApp {
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();
+        self.sign_presets = crate::sign_ui::presets::Presets::restore(s.sign_presets.as_ref());
         if let Some(ids) = &s.digital_ids {
             self.digital_ids = ids.clone();
         }
