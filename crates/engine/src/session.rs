@@ -14,9 +14,9 @@ use crate::{
     ImageResolution, LOW_RESOLUTION_PRINT_DPI, Label, ObjectKind, OptimizeReport, RecoverySnapshot, SignOptions, SourceKind, SplitPart,
     StatusCaptions, SummarySort, TrustStore, XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, apply_layer_state, carry_verdict_marks, check_reopens,
     comment_list, comment_summary, decode_text, display_bytes, display_config, editor_signatures, guard, info_fields, js, local_utc_offset,
-    note_warnings, office_to_pdf, open_source, open_source_with, optimize, outline_rows, parse_ymd, print, print_layer_states, print_raster,
-    render_threads, scan_colours, set_default_layer_state, shown_under_redactions, source_kind, sync_xfa_state, undrawn_notices, use_layer_choices,
-    writable, xfa, xfa_sync_datasets,
+    note_warnings, open_source, open_source_with, optimize, outline_rows, parse_ymd, print, print_layer_states, print_raster, render_threads,
+    scan_colours, set_default_layer_state, shown_under_redactions, source_kind, sync_xfa_state, undrawn_notices, use_layer_choices, writable, xfa,
+    xfa_sync_datasets,
 };
 
 mod editing;
@@ -57,6 +57,10 @@ pub struct Session {
     /// What the XFA scripts' time limits are multiplied by (`None`: 1); see
     /// [`Session::with_xfa_time_scale`].
     pub(crate) xfa_time_scale: Option<u32>,
+    /// Office documents never go to LibreOffice, even where it is installed: Word, PowerPoint and
+    /// Excel files are converted natively, and other Office formats are refused (see
+    /// [`Session::without_libreoffice`]).
+    pub(crate) no_libreoffice: bool,
     /// The answers the next XFA event takes for its message boxes, set by the caller running it
     /// (`js_run`'s answers, an app's button click) and taken by that event's edit.
     pub(crate) xfa_answers: Option<crate::xfa::XfaAnswers>,
