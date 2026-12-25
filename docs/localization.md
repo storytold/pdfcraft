@@ -103,7 +103,7 @@ Error details that come from the operating system, and faults rather than mistak
 
 The Preferences dropdown, the system-language match and the translation gaps report then pick it up.
 
-CI and releases pin craft-fonts `c1db6d1a8ed772191241c3d185e2104be84d8691`, which includes craft-fonts#21: Noto Sans faces for nine Indian scripts (the two commits after #21 change only craft-fonts' own CI). It supplies the Arabic, Hebrew, Thai, Devanagari and Telugu (`Telu`) faces the web payload keeps; native builds also embed its Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Oriya and Tamil faces. `telugu_ui_text_uses_craft_fonts` (`tests/it/fonts.rs`) checks that Telugu text gets its glyphs from a Telugu face in every font family, and that its conjuncts are shaped.
+CI and releases pin craft-fonts `c1db6d1a8ed772191241c3d185e2104be84d8691`, which includes craft-fonts#21: Noto Sans faces for nine Indian scripts (the two commits after #21 change only craft-fonts' own CI). It supplies the Arabic, Hebrew, Thai, Devanagari and Telugu (`Telu`) faces the web payload keeps; native builds also embed its Bengali, Gujarati, Gurmukhi, Kannada, Malayalam, Oriya and Tamil faces. `telugu_ui_text_uses_craft_fonts` (`tests/it/fonts.rs`) checks that every font family includes a Telugu face and has glyphs for Telugu text, and that its conjuncts are shaped.
 
 ## Revision history
 
