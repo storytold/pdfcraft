@@ -755,6 +755,25 @@ fn a_line_takes_its_scale_through_xfdf_or_is_named() {
     assert!(!named(&dst, "map").contains(b"Measure"));
 }
 
+/// A measured line whose file gives an appearance nothing can be drawn from (its last `/N` is a
+/// number) is drawn, as one that comes without an appearance is, and keeps its scale.
+#[test]
+fn a_measured_line_with_an_unusable_appearance_is_drawn() {
+    let ap = r#"<DICT KEY="AP"><STREAM KEY="N"><DATA/></STREAM><INT KEY="N" VAL="0"/></DICT>"#;
+    let ap = base64::engine::general_purpose::STANDARD.encode(ap);
+    let keys = common::esc(&format!("<< /Measure {SCALE} >>"));
+    let line = r##"<line page="0" name="wall" rect="10,10,110,60" start="20,20" end="100,20" color="#FF0000" IT="LineDimension""##;
+    let line = format!(r#"{line} pdfcraft:keys="{keys}"><appearance>{ap}</appearance></line>"#);
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="{}"><annots>{line}</annots></xfdf>"#, xfdf::PDFCRAFT_NS);
+    let mut dst = pages(1);
+    let report = import(&mut dst, xml.as_bytes()).unwrap();
+    assert!(report.skipped.is_empty(), "the appearance was read: {:?}", report.skipped);
+    let wall = named(&dst, "wall");
+    assert_eq!(wall.get(b"Measure"), Some(&parsed(SCALE)));
+    let normal = sub_dict(&dst, &wall, b"AP").get(b"N").map(|n| dst.resolve(n));
+    assert!(matches!(normal.as_deref(), Some(Object::Stream(_))), "drawn: {wall:?}");
+}
+
 /// What is said of a measurement's scale is said of the record that stays: one replaced by a later
 /// record of its name is not named, whether the later one has a scale, lacks one or isn't a
 /// measurement.

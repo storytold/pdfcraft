@@ -1427,8 +1427,9 @@ pub(crate) fn import_xfdf_with(
             // An angle needs no scale, but one that has a scale PdfCraft can't read isn't read.
             let scaled_angle = has_scale && d.name(b"PCMeasureKind") == Some(b"Angle".as_slice());
             // Another program's measurement (no `/PCMeasureValue`) is not redrawn once it has a
-            // scale, so one that comes without its appearance is drawn before it gets the scale.
-            let scale_after = if d.contains(b"PCMeasureValue") || d.contains(b"AP") { None } else { d.remove(b"Measure") };
+            // scale, so one that comes without a usable appearance is drawn before it gets the scale.
+            let drawn = d.contains(b"PCMeasureValue") || super::appearance::has_appearance(doc, &d);
+            let scale_after = if drawn { None } else { d.remove(b"Measure") };
             let r = place(doc, page, d)?;
             if let Some(scale) = scale_after {
                 doc.update_dict(r, |d| d.set(b"Measure".to_vec(), scale))?;
