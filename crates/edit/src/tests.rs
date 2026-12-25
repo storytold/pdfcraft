@@ -4774,6 +4774,24 @@ fn justified_rows_that_end_in_a_space_line_up_when_aligned() {
     }
 }
 
+/// Character spacing can take the whole width of a no-break space away: its row has nothing to
+/// scale to the gap, keeps its letters' width and still lines up when aligned.
+#[test]
+fn a_no_break_space_without_a_width_keeps_its_row_measurable() {
+    let glyphs = [(32, "space", 250), (97, "a", 500), (98, "b", 500), (160, "uni00A0", 250)];
+    let content = r"BT /F1 20 Tf 72 700 Td -5 Tc 5 Tw [(ab\240) -900 (ba )] TJ 0 -24 Td (ba ab ba ab ba ab ) Tj ET";
+    let mut doc = type3_subsets(content, 0, &[&glyphs]);
+    let before = first_line_words(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { align: Some(crate::added::Align::Right), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let after = first_line_words(&doc);
+    let width = |words: &[(String, [f64; 2])]| words[1].1[1] - words[1].1[0];
+    assert!((width(&after) - width(&before)).abs() < 0.1, "{before:?} {after:?}");
+    let ends: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().map(|line| line.ink.last().unwrap()[2]).collect();
+    assert!((ends[0] - ends[1]).abs() < 0.1, "{ends:?}");
+}
+
 /// Spaces drawn in another font than the letters around them, as in Korean or Chinese mixed with
 /// Latin, are written in the letters' font, whose own space is wider here: the words stay in place.
 #[test]

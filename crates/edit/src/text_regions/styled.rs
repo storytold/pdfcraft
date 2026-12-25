@@ -693,8 +693,13 @@ fn fit_line(source: &TextLine, whole: f64, words: f64, blank: impl Fn(char) -> f
     }
     // The space a row ends in is not widened with the ones between its words.
     let (end, text) = if gaps.is_empty() { (right, source.text.as_str()) } else { (last.1, source.text.trim_end()) };
+    let natural = blanks(text);
+    // White space without a width of its own has nothing to scale.
+    if !(natural.is_finite() && natural > 0.0) {
+        return LineFit::of_letters(letters);
+    }
     let room = (end - source.rect[0] - drawn) / (unit * letters) - spacing * count.max(1.0);
-    let spaces = (room / blanks(text)).max(0.0);
+    let spaces = (room / natural).max(0.0);
     LineFit { letters, spaces, end_spaces: if gaps.is_empty() { spaces } else { 1.0 } }
 }
 
