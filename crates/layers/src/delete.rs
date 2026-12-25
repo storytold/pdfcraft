@@ -11,7 +11,7 @@ use crate::LayerError;
 use crate::config::{edit_dict_entry, edit_entry, edit_object, forget_in_catalog};
 use crate::require_layer;
 use crate::scan::{Plan, scan};
-use crate::scrub::{Names, Refusal, Scrubbed, scrub};
+use crate::scrub::{Carry, Names, Refusal, Scrubbed, scrub};
 
 /// Most decoded content bytes read in one delete.
 const MAX_DECODED: usize = 256 << 20;
@@ -50,7 +50,10 @@ pub struct DeleteOutcome {
 /// Refused, with the document unchanged, when `layer` is not one of the document's layers; a
 /// visibility rule names it with other layers or in a way that is not the layer alone; with
 /// `RemoveContent`, a form field widget sits on it or a content stream can't be rewritten without
-/// moving what stays. With `KeepUnlayered`, a stream whose marked content can't be taken out is
+/// moving what stays (including text that follows removed text across a page's content streams).
+/// Also refused, in both modes, when a rule is written inside a page's own dictionaries or a rule
+/// or list is too large or deeply nested to read. With `KeepUnlayered`, a stream whose marked
+/// content can't be taken out is
 /// left as it is: its markers then name nothing, and what they mark shows as it always did.
 pub fn delete_layer(doc: &mut Document, layer: ObjRef, policy: ContentPolicy) -> Result<DeleteOutcome, LayerError> {
     require_layer(doc, layer)?;
@@ -97,39 +100,84 @@ fn is_alias(doc: &Document, rule: ObjRef, layer: ObjRef) -> bool {
     !groups.is_empty() && groups.iter().all(|g| *g == layer)
 }
 
-/// Rewrite the content streams that use the layer's names; returns how many changed.
+/// Rewrite the content streams that use the layer's names; returns how many changed. With
+/// `remove`, a page's streams go through in reading order, each given what the one before left.
 fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usize, Scrubbed), LayerError> {
-    let mut budget = DecodeBudget::new(MAX_DECODED, 0);
-    let mut changed = 0usize;
-    let mut total = Scrubbed::default();
-    for (stream, names) in &plan.streams {
-        if names.is_empty() {
-            continue;
-        }
-        match scrub_stream(doc, &mut budget, *stream, names, remove) {
-            Ok(Some((new, done))) => {
-                doc.set_existing(*stream, new).map_err(|e| LayerError::Damaged(e.to_string()))?;
-                changed = changed.saturating_add(1);
-                total.sections = total.sections.saturating_add(done.sections);
-                total.paints = total.paints.saturating_add(done.paints);
-                total.calls = total.calls.saturating_add(done.calls);
+    let mut run = Run { budget: DecodeBudget::new(MAX_DECODED, 0), changed: 0, total: Scrubbed::default() };
+    let mut after: BTreeMap<ObjRef, (Option<ObjRef>, Carry)> = BTreeMap::new();
+    if remove {
+        for sequence in &plan.sequences {
+            let mut carry = Carry::default();
+            let mut before = None;
+            for stream in sequence {
+                let names = plan.streams.get(stream).filter(|n| !n.is_empty());
+                // `scan` gives every stream of a page the same names, so a page's streams are all named or none is.
+                let Some(names) = names else { break };
+                // A stream drawn after different streams on different pages would need two rewrites.
+                if let Some((known, left)) = after.get(stream) {
+                    if *known != before {
+                        return Err(LayerError::ContentNotRewritable(
+                            stream.num,
+                            stream.generation,
+                            "it follows different content on different pages",
+                        ));
+                    }
+                    carry = left.clone();
+                } else {
+                    run.one(doc, *stream, names, true, &mut carry)?;
+                    after.insert(*stream, (before, carry.clone()));
+                }
+                before = Some(*stream);
             }
-            Ok(None) => {}
-            Err(why) if remove => return Err(LayerError::ContentNotRewritable(stream.num, stream.generation, why)),
-            Err(_) => {}
         }
     }
-    Ok((changed, total))
+    for (stream, names) in plan.streams.iter().filter(|(s, n)| !n.is_empty() && !after.contains_key(*s)) {
+        run.one(doc, *stream, names, remove, &mut Carry::default())?;
+    }
+    Ok((run.changed, run.total))
 }
 
-fn scrub_stream(doc: &Document, budget: &mut DecodeBudget, at: ObjRef, names: &Names, remove: bool) -> Result<Option<(Stream, Scrubbed)>, Refusal> {
+struct Run {
+    budget: DecodeBudget,
+    changed: usize,
+    total: Scrubbed,
+}
+
+impl Run {
+    /// Rewrite one stream. A stream that can't be (and `remove` is set) refuses the delete; with
+    /// `KeepUnlayered` it is left as it is.
+    fn one(&mut self, doc: &mut Document, stream: ObjRef, names: &Names, remove: bool, carry: &mut Carry) -> Result<(), LayerError> {
+        match scrub_stream(doc, &mut self.budget, stream, names, remove, carry) {
+            Ok(Some((new, done))) => {
+                doc.set_existing(stream, new).map_err(|e| LayerError::Damaged(e.to_string()))?;
+                self.changed = self.changed.saturating_add(1);
+                self.total.sections = self.total.sections.saturating_add(done.sections);
+                self.total.paints = self.total.paints.saturating_add(done.paints);
+                self.total.calls = self.total.calls.saturating_add(done.calls);
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(why) if remove => Err(LayerError::ContentNotRewritable(stream.num, stream.generation, why)),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+fn scrub_stream(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    at: ObjRef,
+    names: &Names,
+    remove: bool,
+    carry: &mut Carry,
+) -> Result<Option<(Stream, Scrubbed)>, Refusal> {
     let object = doc.get(at);
     let Object::Stream(stream) = &*object else { return Ok(None) };
     if stream.dict.contains(b"F") {
         return Err("it is stored outside the file");
     }
     let data = budget.decode_strict(doc, stream).map_err(|_| "it can't be decoded")?;
-    let Some((new, done)) = scrub(&data, names, remove)? else { return Ok(None) };
+    let Some((new, done)) = scrub(&data, names, remove, carry)? else { return Ok(None) };
     let mut dict = stream.dict.clone();
     dict.remove(b"DL");
     Ok(Some((Stream::flate(dict, &new), done)))

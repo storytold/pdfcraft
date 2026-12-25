@@ -133,3 +133,12 @@ fn delete_and_merge_arguments_are_checked() {
     let list = ok(&mut a, "doc_list", json!({}));
     assert_eq!(list["documents"][0]["dirty"], json!(false), "{list}");
 }
+
+#[test]
+fn delete_and_merge_advertise_that_they_are_destructive() {
+    let tools = pdfcraft_automation::tools();
+    for name in ["layer_delete", "layer_merge"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        assert!(tool.destructive && !tool.read_only, "{name} removes layers");
+    }
+}

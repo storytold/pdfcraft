@@ -2,6 +2,7 @@
 //! for it, and leaves the other layers alone.
 
 mod delete_merge;
+mod delete_safety;
 
 use std::sync::Arc;
 

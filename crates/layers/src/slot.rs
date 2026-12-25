@@ -35,7 +35,8 @@ pub(crate) fn chase(doc: &Document, head: ObjRef) -> Option<(ObjRef, Arc<Object>
 /// [`Self::everything`].
 pub(crate) struct Shared {
     all: bool,
-    objects: HashSet<ObjRef>,
+    /// Object numbers: a repaired file can reach one object under two generations.
+    objects: HashSet<u32>,
 }
 
 impl Shared {
@@ -60,9 +61,9 @@ impl Shared {
         let mut note = |entry: Option<&Object>| {
             if let Some(Object::Ref(head)) = entry
                 && let Some((at, _)) = chase(doc, *head)
-                && !seen.insert(at)
+                && !seen.insert(at.num)
             {
-                shared.insert(at);
+                shared.insert(at.num);
             }
         };
         let mut whole = true;
@@ -88,7 +89,7 @@ impl Shared {
     }
 
     fn holds(&self, object: ObjRef) -> bool {
-        self.all || self.objects.contains(&object)
+        self.all || self.objects.contains(&object.num)
     }
 }
 

@@ -1157,7 +1157,7 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
-        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, whether it shows when the file opens (visible; it is saved with the file and does not change what the open session shows, though a layer whose print state follows its view state may print differently; layer_set changes the current view), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, whether it shows when the file opens (visible; it is saved with the file. Changing a layer's default also shows or hides it in the open session, though the other layers keep the view they have; layer_set changes only the current view and leaves the file alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
             .with(schema(
                 json!({
                     "doc": doc(),
@@ -1183,6 +1183,7 @@ pub fn tools() -> Vec<ToolDef> {
                 &["doc", "name"],
             )),
         t("layer_delete", "Delete layer", "Delete layers (optional content groups): they leave the document's layer lists, the layer panel and every configuration. content is keep (default: what the layer drew stays on the page, on no layer) or remove (the layer's drawing, its annotations and the objects on it go too; refused for a form field on the layer, or when removing text would move text that stays). A visibility rule that names the layer with others also refuses the delete. layer picks layers as layer_set does. The file's edit can be undone.")
+            .destructive()
             .with(schema(
                 json!({
                     "doc": doc(),
@@ -1192,6 +1193,7 @@ pub fn tools() -> Vec<ToolDef> {
                 &["doc", "layer"],
             )),
         t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
+            .destructive()
             .with(schema(
                 json!({
                     "doc": doc(),
