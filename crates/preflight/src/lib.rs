@@ -18,15 +18,19 @@
 //! - images: no `Interpolate`, no `Alternates`, no OPI; no PostScript XObjects;
 //! - embedded files: PDF/A-2 only allows embedded PDF/A files; PDF/A-3 needs `AFRelationship`.
 //!
-//! [`convert`] fixes what can be fixed without changing how pages look (XMP, the sRGB output
+//! [`convert`] fixes what can be fixed without changing how pages look (the sRGB output
 //! intent, forbidden actions, annotation flags, Interpolate, NeedAppearances, encryption) and
-//! returns what remains. Fonts that aren't embedded can't be fixed here.
+//! returns what remains. It identifies the file as PDF/A in its XMP only when nothing remains;
+//! otherwise the catalog keeps the metadata it had. Fonts that aren't embedded can't be fixed
+//! here.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod gstate;
 mod header;
 pub mod icc;
+mod inks;
+mod intents;
 mod limits;
 mod part4;
 mod spot;
@@ -36,6 +40,7 @@ mod xmp;
 mod xmp_extension;
 mod xmp_types;
 
+pub use inks::{Ink, InkList, MAX_INKS, inks};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 /// The PDF/A part and conformance level.
@@ -206,6 +211,7 @@ pub const WORDINGS: &[&str] = &[
     "The file identifier (ID) in the trailer isn't two non-empty strings",
     "The document is encrypted",
     "An integer is outside the 32-bit range",
+    "Content nests graphics states (q) more than 28 deep",
     "A real number is outside ±3.403 × 10³⁸, or nonzero but within ±1.175 × 10⁻³⁸",
     "A CMap maps a character code to a CID above 65535",
     "A string is longer than 32767 bytes",
@@ -231,6 +237,10 @@ pub const WORDINGS: &[&str] = &[
     "The halftone for the colorant {} has no transfer function",
     "A graphics state has the rendering intent {}, which isn't a standard one",
     "A graphics state has a rendering intent that isn't a name",
+    "An image has the rendering intent {}, which isn't a standard one",
+    "An image has a rendering intent that isn't a name",
+    "Content sets the rendering intent {}, which isn't a standard one",
+    "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
     "Some content could not be read for device colour",
     // Pages, actions, annotations and fields.
@@ -1383,6 +1393,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     }
     check_spots(doc, &objs, &mut issue);
     check_graphics_states(doc, level, &mut issue);
+    check_intents(doc, &objs, &mut issue);
     if level == Level::A4f {
         part4::embedded_files_named(doc, &catalog(doc), &mut issue);
     }
@@ -1408,7 +1419,9 @@ fn check_identification(
         Some(x) => {
             let part = xmp::identifier(&x, xmp::PDFA_ID, "part");
             let conf = xmp::identifier(&x, xmp::PDFA_ID, "conformance");
-            if part.as_deref() != Some(&level.part().to_string()) || conf.as_deref().map(str::to_uppercase).as_deref() != Some("B") {
+            // 6.6.4: the conformance is one of the capital letters A, B and U, and a level A or U
+            // file meets every level B requirement too, so any of the three is identified at level b.
+            if part.as_deref() != Some(&level.part().to_string()) || !matches!(conf.as_deref(), Some("A" | "B" | "U")) {
                 issue("6.6.4", "The metadata doesn't identify the file as {}", Some(level.label().to_owned()), None, true);
             }
             if let Some(title) = info(doc, "Title")
@@ -1839,6 +1852,9 @@ fn check_limits(
     if over.name {
         issue("6.1.13", "A name is longer than 127 bytes", None, None, false);
     }
+    if over.q_depth {
+        issue("6.1.13", "Content nests graphics states (q) more than 28 deep", None, None, false);
+    }
     for (i, p) in pages.iter().enumerate() {
         if limits::page_box_out_of_range(doc, &p.dict) {
             issue("6.1.13", "Page {} has a boundary smaller than 3 or larger than 14400 units", Some((i + 1).to_string()), Some(i), false);
@@ -1893,11 +1909,34 @@ fn check_graphics_states(doc: &Document, level: Level, issue: &mut impl FnMut(&'
     for colorant in gs.missing_transfer {
         issue("6.2.5", "The halftone for the colorant {} has no transfer function", Some(colorant), None, false);
     }
+    // 6.2.6: rendering intents, in graphics states and everywhere else.
     for intent in gs.intents {
-        issue("6.2.5", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+        issue("6.2.6", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
     }
     if gs.intent_not_name {
-        issue("6.2.5", "A graphics state has a rendering intent that isn't a name", None, None, false);
+        issue("6.2.6", "A graphics state has a rendering intent that isn't a name", None, None, false);
+    }
+}
+
+/// 6.2.6: the rendering intents images and content give. Neither can be fixed without rewriting
+/// the image or the content.
+fn check_intents(
+    doc: &Document,
+    objs: &[(ObjRef, std::sync::Arc<Object>)],
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
+    let found = intents::check(doc, objs, &referenced_content(doc, objs));
+    for intent in found.image {
+        issue("6.2.6", "An image has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+    }
+    if found.image_not_name {
+        issue("6.2.6", "An image has a rendering intent that isn't a name", None, None, false);
+    }
+    for intent in found.content {
+        issue("6.2.6", "Content sets the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+    }
+    if found.content_not_name {
+        issue("6.2.6", "Content sets a rendering intent that isn't a name", None, None, false);
     }
 }
 
@@ -2001,6 +2040,11 @@ fn is_annotation(doc: &Document, dict: &Dict, ty: Option<&[u8]>, subtype: Option
         || (subtype.is_some() && dict.get(b"Rect").is_some_and(|r| doc.resolve(r).as_array().is_some()) && (on_page || dict.get(b"P").is_some()))
 }
 
+/// An annotation's flags, `/F` given directly or by reference: 0 without them.
+fn annotation_flags(doc: &Document, d: &Dict) -> i64 {
+    d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0)
+}
+
 fn check_annotation(
     doc: &Document,
     level: Level,
@@ -2016,7 +2060,7 @@ fn check_annotation(
         issue("6.3.1", "{} annotations aren't allowed", Some(name), page, true);
         return true;
     }
-    let flags = dict.int(b"F").unwrap_or(0);
+    let flags = annotation_flags(doc, dict);
     // Invisible, Hidden and NoView, and for PDF/A-4 ToggleNoView too (ISO 32000-2 Table 167).
     let hiding = if part4 { 1 | 2 | 32 | 256 } else { 1 | 2 | 32 };
     if subtype != Some(b"Popup") && (flags & 4 == 0 || flags & hiding != 0) {
@@ -2389,7 +2433,7 @@ fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option
     let mut changed = strip_actions(doc, nd);
     *actions += changed as usize;
     if is_annot && sub != Some(b"Popup") {
-        let f = nd.int(b"F").unwrap_or(0);
+        let f = annotation_flags(doc, nd);
         let want = (f | 4) & !(1 | 2 | 32);
         if want != f {
             nd.set(b"F".to_vec(), Object::Int(want));
@@ -2439,7 +2483,9 @@ fn convert_direct_page_annots(
     Ok(())
 }
 
-/// Make `doc` conform to `level` as far as possible, then re-check it.
+/// Make `doc` conform to `level` as far as possible, then re-check it. The XMP identification
+/// is kept only when that check finds nothing; otherwise the earlier metadata is put back and
+/// the problems returned are those of the document as left.
 ///
 /// PDF/A-4 levels are verified only: for them nothing is changed, and the report holds what
 /// [`verify`] finds.
@@ -2505,6 +2551,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         cat.set(b"OutputIntents".to_vec(), Object::Array(list));
         fixed.push("Added an sRGB output intent".into());
     }
+    // The catalog's metadata as it was, put back if problems remain: the claim is written only
+    // for a file that then passes the checks (#6845).
+    let earlier_metadata = cat.get(b"Metadata").cloned();
     let x = xmp::packet(doc, level);
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
@@ -2598,7 +2647,25 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             fixed.push(format!("{n}: {what}"));
         }
     }
-    let remaining = verify(doc, level);
+    // Checked with the identification in place, to learn whether the file can carry it.
+    let mut remaining = verify(doc, level);
+    if !remaining.is_empty() {
+        // Archives trust the identification, so a file that doesn't conform must not carry one
+        // this run wrote (#6845): the catalog keeps the metadata it had before.
+        doc.update_dict(root, |c| match earlier_metadata {
+            Some(earlier) => c.set(b"Metadata".to_vec(), earlier),
+            None => {
+                c.remove(b"Metadata");
+            }
+        })?;
+        doc.free(m);
+        let claim = format!("Identified the file as {} in its XMP metadata", level.label());
+        fixed.retain(|f| *f != claim);
+        // The list is taken from the document as it now is, without the identification a failed
+        // conversion takes back, so it names every problem the saved file has. When nothing
+        // remained the document is unchanged and the first check stands.
+        remaining = verify(doc, level);
+    }
     Ok(Report { fixed, remaining })
 }
 
