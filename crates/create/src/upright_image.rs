@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use craft_image_codecs::jpeg_probe::{JpegVisit, jfif_dpi, walk_jpeg_segments};
 
 /// Quality of a re-encoded JPEG (the camera's own is rarely higher).
-const QUALITY: u8 = 92;
+pub(crate) const QUALITY: u8 = 92;
 /// Larger photos are embedded as they are: turning them would take hundreds of MB.
 const MAX_PIXELS: u64 = 64 << 20;
 

@@ -21,11 +21,15 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
 - `from_comic(name, bytes, page)`: a comic book archive (`.cbz`, `.cbr`), one page per image. ZIP
   (`craft-zip`) or RAR (the read-only `rars` crate, RAR 1.5 to 7) is told by the first bytes, not
   the extension. Pages are in name order, folder by folder, numbers by value (`2.jpg` before
-  `10.jpg`); hidden files, `__MACOSX` and files that aren't images are left out. A page that can't
-  be read, a page that is only a link, a password, one volume of a set or two files of one name in
-  a ZIP refuses the whole comic, saying why. The picture data of a JPEG or JPEG 2000 is embedded
-  without being decoded, so damage inside it isn't noticed. Limits: 20,000 entries, 128 MiB a page,
-  1 GiB together. `ComicInfo.xml` is not read;
+  `10.jpg`). An image is told by its extension; `._` files, `__MACOSX`, thumbnail folders and files
+  that aren't images are left out. A page that can't be read whole, a page that is only a link, a
+  password, a RAR that is cut short, one volume of a set or two files of one name in a ZIP refuses
+  the whole comic, saying why. The picture data of a JPEG or JPEG 2000 isn't checked, so damage
+  inside it isn't noticed; most are embedded as they are. WebP is read here too: a lossy page
+  without transparency becomes a JPEG of quality 92, as its unpacked pixels would take many times
+  the space. Limits: 20,000 entries, 20,000 pages, 128 MiB an image, 1 GiB for all images and as much
+  for what they take in the PDF, and 8.1 billion pixels to compress again; on the web 256 MiB and 500
+  million pixels. In a solid RAR the files that aren't pages count too. `ComicInfo.xml` is not read;
 - `from_text(text, …)`: plain text set in Helvetica, wrapped and paginated. Text Helvetica
   can't draw is set in the bundled Inter face instead (Latin, Greek and Cyrillic letters), with
   the same page, margins, wrapping and form feeds; text Inter can't draw either is refused,
@@ -63,8 +67,8 @@ sections, pictures and external cell references point at a local listener made n
 with or without the Writer and Calc settings (LibreOffice 26.8.1, Windows, 2026-10-26), so the settings are a
 second line of defence rather than a measured fix.
 
-`IMAGE_EXTENSIONS`, `TEXT_EXTENSIONS` and `OFFICE_EXTENSIONS` are what the app's file pickers
-offer, so detection and pickers agree.
+`IMAGE_EXTENSIONS`, `TEXT_EXTENSIONS`, `COMIC_EXTENSIONS` and `OFFICE_EXTENSIONS` are what the app's
+file pickers offer, so detection and pickers agree.
 
 Image export and Save Image As apply each lossless image's Decode pair before converting its color components.
 JBIG2 images and masks are decoded through `pdfcraft_cos::ImageBudget` (`pdfcraft_filters::decode_jbig2_within`), behind

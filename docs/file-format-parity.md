@@ -65,7 +65,7 @@ features total).
 |---|---|---|---|---|
 | JPEG, PNG, TIFF (multipage, and BigTIFF), GIF, BMP, JPEG 2000 | yes | yes (ICC profiles kept; DPI choices) | good | `create.from-images`, `create.from-multipage-tiff`, `bigtiff_images_become_pages` |
 | PCX | yes | yes: 8-bit with 1 or 3 planes and 1-bit with 1 to 4 planes; other layouts are refused | good | `pcx_images_become_pages`, `a_pcx_run_may_cross_planes_but_not_scanlines` (#6396, #7378); not yet named in `create.from-images` |
-| Comic book archive (CBZ, CBR) | no | yes: one page per image in name order, ZIP or RAR told by its bytes; password-protected and multi-volume archives are refused | good | `crates/create/src/comic/tests.rs` (#1556; not an Acrobat feature) |
+| Comic book archive (CBZ, CBR) | no | yes: one page per image in name order, ZIP or RAR told by its bytes; password-protected and multi-volume archives are refused | good | `create.from-comic` (#1556; not an Acrobat feature) |
 | Plain text | yes | yes | good | `create.from-text` |
 | Clipboard (image or text) | yes | yes | good | `create.from-clipboard` |
 | Screenshot | yes | no | none | `create.from-screenshot` planned |

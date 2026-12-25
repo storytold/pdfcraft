@@ -55,6 +55,17 @@ fn batch_recurses_preserves_paths_continues_errors_and_never_replaces_outputs() 
     assert!(dir.path().join("input/output/a (2).pdf").exists());
 }
 
+/// A folder's comics are converted with its images and texts; this one is no archive, and says so.
+#[test]
+fn batch_convert_takes_the_comics_in_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("input")).unwrap();
+    std::fs::write(dir.path().join("input/book.cbz"), b"7z").unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let said = result(&mut auto, json!({"paths":["input"],"steps":["convert"],"out_dir":"out"})).to_string();
+    assert!(said.contains("book.cbz") && said.contains("ZIP or RAR"), "{said}");
+}
+
 #[test]
 fn batch_is_nonrecursive_by_default_and_stop_reports_unprocessed_files() {
     let dir = tempfile::tempdir().unwrap();
