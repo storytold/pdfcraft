@@ -1,6 +1,7 @@
 use super::{
     Arc, DocId, Document, EditError, Keys, OpenError, RecoverySnapshot, RenderPool, SaveOptions, Session, SignOptions, StatusCaptions, TrustStore,
-    display_bytes, display_config, guard, render_threads, signatures_of, writable, write_full, write_incremental, xfa_sync_datasets,
+    check_reopens, display_bytes, display_config, editor_signatures, guard, render_threads, writable, write_full, write_incremental,
+    xfa_sync_datasets,
 };
 
 impl Session {
@@ -57,8 +58,7 @@ impl Session {
     pub fn check_save(&self, id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
-        pdfcraft_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        pdfcraft_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))
+        check_reopens(bytes, editor.keys.reopen.as_deref(), doc.password.as_deref(), Some(doc.info.pages.len()))
     }
 
     /// Record a successful save of `bytes` (to `path`, if any): rebase editing on the saved file
@@ -85,11 +85,29 @@ impl Session {
             pdfcraft_forms::restore_password_values(&mut editor.cos, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
-                let _ = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets);
+                // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
+                match xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
+                    Ok(warnings) if warnings.is_empty() => {}
+                    // The warnings can name form fields, so only their number is printed.
+                    Ok(warnings) => {
+                        let _ = std::io::Write::write_fmt(
+                            &mut std::io::stderr(),
+                            format_args!("syncing the XFA datasets after saving was incomplete: {} warning(s)\n", warnings.len()),
+                        );
+                    }
+                    Err(e) => {
+                        let _ =
+                            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("syncing the XFA datasets after saving failed: {e}\n"));
+                    }
+                }
             }
+            editor.file = bytes.clone();
             editor.saved = bytes;
+            editor.saved_redaction_lineage = editor.redaction_lineage.clone();
             editor.saved_keys = keys;
             editor.unsaved_file = false;
+            // The saved file holds what opening appended: from now on it is the file.
+            editor.as_opened = None;
         }
         if let Some(p) = path {
             doc.name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
@@ -126,7 +144,7 @@ impl Session {
         reopen_as_owner(&editor.cos, &mut editor.keys);
         // Other states with the same restricted access are unlocked too; states opened with
         // other passwords (protection changed and saved since) stay as they are.
-        for (_, cos, keys, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+        for (_, cos, keys, _, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
             if cos.permissions().is_some_and(|p| !p.owner) && cos.unlock(password).is_ok() {
                 reopen_as_owner(cos, keys);
             }
@@ -152,6 +170,7 @@ impl Session {
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
         editor.cos = cos;
         editor.keys = keys;
+        editor.redaction_lineage = editor.saved_redaction_lineage.clone();
         editor.undo.clear();
         editor.redo.clear();
         Self::adopt_keys(doc);
@@ -159,6 +178,7 @@ impl Session {
         // The changes whose exits ran are gone with the rest: skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
         // Reverting reopens the saved file, in a fresh realm: its opening scripts run again,
         // as they do on opening it (#269).
@@ -180,7 +200,8 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
+        let (name, path, generation, content_generation, reload_generation) =
+            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -195,58 +216,43 @@ impl Session {
             doc.config.hide_comments = old.config.hide_comments;
             doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         }
-        // Caches keyed by the edit generation (edit lines, images, measurements) must see a new
-        // one; there is nothing new to autosave.
+        // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
-        doc.snapshot_generation = doc.generation;
+        doc.content_generation = content_generation + 1;
+        doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
         Ok(())
     }
 
-    /// Whether a changed document still needs a recovery snapshot. This does not consume it.
-    pub fn has_pending_autosave(&self) -> bool {
-        self.docs.iter().any(|d| d.dirty && d.generation != d.snapshot_generation)
+    /// Every open document with its edit generation and whether it has unsaved changes: what the
+    /// autosave timer decides from. The timer, not the session, tracks what was already written.
+    pub fn autosave_docs(&self) -> impl Iterator<Item = (DocId, u64, bool)> + '_ {
+        self.docs.iter().map(|d| (d.id, d.generation, d.dirty))
     }
 
-    /// Documents with unsaved changes made since the last call: their current working file,
-    /// for crash recovery. Encrypted documents stay encrypted in the snapshot.
-    pub fn autosave_snapshots(&mut self) -> Vec<RecoverySnapshot> {
-        let mut out = Vec::new();
-        for d in &mut self.docs {
-            if d.dirty && d.generation != d.snapshot_generation {
-                // The working bytes hold typed Password-field values (#3926, #3944): a recovery file
-                // is written from a copy without them, and none is written if that copy fails.
-                let bytes =
-                    match d.editor.as_ref().filter(|e| pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values(&e.cos)) {
-                        Some(e) => match writable(&e.cos)
-                            .and_then(|c| write_incremental(&c, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string())))
-                        {
-                            Ok(b) => Arc::new(b),
-                            Err(_) => continue,
-                        },
-                        None => d.bytes.clone(),
-                    };
-                d.snapshot_generation = d.generation;
-                out.push(RecoverySnapshot {
-                    doc: d.id,
-                    name: d.name.clone(),
-                    path: d.path.clone(),
-                    bytes,
-                    encrypted: d.info.encrypted || d.editor.as_ref().is_some_and(|e| e.cos.security().is_some()),
-                });
+    /// The recovery snapshot of document `id`: its current working file, encrypted documents
+    /// staying encrypted. `None` for a clean or unknown document. Nothing is marked as written.
+    pub fn recovery_snapshot(&self, id: DocId) -> Option<RecoverySnapshot> {
+        let d = self.get(id).filter(|d| d.dirty)?;
+        // The working bytes hold typed Password-field values (#3926, #3944): a recovery file
+        // is written from a copy without them, and none is written if that copy fails.
+        let bytes = match d.editor.as_ref().filter(|e| pdfcraft_forms::has_password_values(&e.cos) || pdfcraft_xfa::has_password_values(&e.cos)) {
+            Some(e) => {
+                match writable(&e.cos).and_then(|c| write_incremental(&c, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))) {
+                    Ok(b) => Arc::new(b),
+                    Err(_) => return None,
+                }
             }
-        }
-        out
-    }
-
-    /// The snapshot [`Self::autosave_snapshots`] handed out for `id` could not be stored: the
-    /// document is due again, so the next autosave tries it again.
-    pub fn autosave_failed(&mut self, id: DocId) {
-        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
-            // Any generation but the current one leaves it due.
-            d.snapshot_generation = d.generation.wrapping_sub(1);
-        }
+            None => d.bytes.clone(),
+        };
+        Some(RecoverySnapshot {
+            doc: d.id,
+            name: d.name.clone(),
+            path: d.path.clone(),
+            bytes,
+            encrypted: d.info.encrypted || d.editor.as_ref().is_some_and(|e| e.cos.security().is_some()),
+        })
     }
 
     /// Mark a document opened from a recovery file: it has unsaved changes and belongs at
@@ -259,7 +265,6 @@ impl Session {
                 e.unsaved_file = true;
             }
             d.generation += 1;
-            d.snapshot_generation = d.generation; // its bytes are already in the recovery store
         }
     }
 
@@ -268,11 +273,44 @@ impl Session {
         &self.trust.certs
     }
 
-    /// Replace the trusted certificates, revalidate every open document's signatures,
-    /// and rebuild its display copy and renderer to match (working file untouched,
-    /// generation/dirty unchanged: trust alone is not an edit).
+    /// Change the trust store, revalidate every open document's signatures, and rebuild its
+    /// display copy and renderer to match (working file untouched, generation/dirty unchanged:
+    /// trust alone is not an edit). This happens once, however many changes `change` makes:
+    /// revalidating runs chain building and signature verification for every signature, against
+    /// every certificate of every trust list.
+    pub fn update_trust(&mut self, change: impl FnOnce(&mut TrustStore)) {
+        let mut trust = (*self.trust).clone();
+        change(&mut trust);
+        self.trust = Arc::new(trust);
+        self.revalidate_signatures();
+    }
+
+    /// Replace the trusted certificates (see [`Session::update_trust`]).
     pub fn set_trusted_certificates(&mut self, certs: Vec<pdfcraft_sign::Certificate>) {
-        self.trust = Arc::new(TrustStore { certs });
+        self.update_trust(|trust| trust.certs = certs);
+    }
+
+    /// The trust lists the user loaded (e.g. the EU Trusted Lists' qualified CAs), none by default.
+    /// They are not part of [`Session::trusted_certificates`].
+    pub fn trust_lists(&self) -> &[pdfcraft_sign::trust::TrustList] {
+        &self.trust.lists
+    }
+
+    /// Load `list` (replacing a list of the same name) and revalidate every open document.
+    pub fn add_trust_list(&mut self, list: pdfcraft_sign::trust::TrustList) {
+        self.update_trust(|trust| trust.add_list(list));
+    }
+
+    /// Remove the trust list called `name` and revalidate every open document.
+    pub fn remove_trust_list(&mut self, name: &str) {
+        self.update_trust(|trust| trust.remove_list(name));
+    }
+
+    fn revalidate_signatures(&mut self) {
+        #[cfg(test)]
+        {
+            self.revalidations += 1;
+        }
         for doc in &mut self.docs {
             Self::revalidate(doc, self.trust.clone());
         }
@@ -287,7 +325,7 @@ impl Session {
             return;
         }
         let Some(editor) = doc.editor.as_mut() else { return };
-        let mut signatures = signatures_of(&editor.cos, &doc.bytes, &doc.trust, &doc.sig_cache);
+        let mut signatures = editor_signatures(editor, &doc.bytes, &doc.trust, &doc.sig_cache);
         doc.display = display_bytes(Some(editor), &doc.bytes, &mut signatures, &doc.captions);
         doc.signatures = Arc::new(signatures);
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
@@ -335,6 +373,14 @@ impl Session {
         format!("{stamp}{sign}{:02}'{:02}'", m / 60, m % 60)
     }
 
+    /// The repaired-file refusal [`Session::sign`] makes, asked on its own so signing can be
+    /// refused when it starts, before a digital ID, password and save path are chosen. A document
+    /// that can't be edited passes here; signing it says why.
+    pub fn check_signable(&self, doc: DocId) -> Result<(), EditError> {
+        let d = self.get(doc).ok_or(EditError::NoDocument)?;
+        d.editor.as_ref().map_or(Ok(()), |editor| shows_what_is_signed(d, &editor.cos))
+    }
+
     /// Sign the document's current state with `id` (Use a certificate ▸ Digitally sign). Returns
     /// the signed file; the caller saves it and then calls [`Session::mark_signed`]. An empty
     /// `opts.date` takes the session clock.
@@ -342,6 +388,7 @@ impl Session {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         // Encrypted documents are signed under their permissions (the signer checks them).
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        shows_what_is_signed(d, &editor.cos)?;
         if opts.date.is_empty() {
             opts.date = self.signing_date();
         }
@@ -361,6 +408,7 @@ impl Session {
     ) -> Result<Arc<Vec<u8>>, EditError> {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        shows_what_is_signed(d, &editor.cos)?;
         if opts.date.is_empty() {
             opts.date = self.signing_date();
         }
@@ -376,6 +424,7 @@ impl Session {
     pub fn timestamp_document(&self, doc: DocId, tsa: &dyn pdfcraft_sign::TimestampAuthority, date: String) -> Result<Arc<Vec<u8>>, EditError> {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        shows_what_is_signed(d, &editor.cos)?;
         let date = if date.is_empty() { self.signing_date() } else { date };
         let cos = writable(&editor.cos)?;
         let stamped = Arc::new(pdfcraft_sign::timestamp_document(&cos, tsa, &date)?);
@@ -388,6 +437,8 @@ impl Session {
     pub fn embed_ltv(&self, doc: DocId, evidence: &pdfcraft_sign::dss::Evidence) -> Result<Arc<Vec<u8>>, EditError> {
         let d = self.get(doc).ok_or(EditError::NoDocument)?;
         let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        // It writes the rebuilt graph too, so it is held to what the page shows, as signing is.
+        shows_what_is_signed(d, &editor.cos)?;
         let cos = writable(&editor.cos)?;
         let embedded = Arc::new(pdfcraft_sign::dss::embed(&cos, evidence)?);
         self.check_save(doc, &embedded)?;
@@ -399,12 +450,44 @@ impl Session {
     pub fn mark_signed(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         self.mark_saved(id, bytes, path)?;
         let doc = self.doc_mut(id)?;
+        // A signature fixes the pages: a recognition that started before it must not add its words after it.
+        doc.content_generation += 1;
         if let Some(e) = doc.editor.as_mut() {
             e.undo.clear();
             e.redo.clear();
         }
         Ok(())
     }
+}
+
+/// Refuse to sign a rebuilt file whose page can show an object the signed file leaves out (#6759).
+/// The page is drawn from the damaged bytes, which the renderer rebuilds on its own, while signing
+/// writes the object graph rebuilt here in full. The check sees them differ where the document
+/// reaches two generations of one object number, each with a plain `N G obj` header
+/// ([`pdfcraft_cos::Document::rebuilt_with_unsettled_generations`]): the renderer draws both, and
+/// the graph keeps one. Any other rebuilt file, such as one with no cross-reference table at all,
+/// signs as before.
+///
+/// It compares plain headers only, so one case is not seen: with a broken cross-reference table,
+/// an object stream holding `3 0` and a later plain `3 1 obj` holding another version. The
+/// renderer shows the first, the writer saves the second, and nothing flags it. That belongs to
+/// the rebuild in craft-libs (`craft_pdf::cos`, its reader's `reconstruct`), which should follow
+/// the renderer there or set the flag; it is not fixed here.
+///
+/// Saving the file clears the flag: from then on the page shows the rewrite that is signed. An
+/// edit does not, because the page the signer saw can still be the damaged file's: the signing
+/// step itself can make the first edit (a field value typed while the save picker was open, or a
+/// form script run before signing) with no redraw before the signature.
+fn shows_what_is_signed(d: &Document, cos: &pdfcraft_cos::Document) -> Result<(), EditError> {
+    if !cos.rebuilt_with_unsettled_generations() {
+        return Ok(());
+    }
+    if d.is_signed() {
+        return Err(EditError::SignedRewrite("Signing this repaired file".into()));
+    }
+    Err(EditError::Sign(
+        "this file was damaged and was repaired when it was opened: save it first, then sign the saved file, so the signature covers the repaired file the page shows".into(),
+    ))
 }
 
 /// `cos` with its form fields drawn, when the signature about to be made is the document's first

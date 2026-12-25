@@ -40,7 +40,8 @@ pub struct FieldChange {
     /// Optional exact object target for malformed forms with duplicate field names.
     pub object: Option<ObjRef>,
     pub value: Option<Vec<String>>,
-    /// This value came from a Calculate script; redraw it through the field's Format script.
+    /// This value came from a Calculate script or a `field.value` assignment; redraw it through
+    /// the field's Format script.
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
@@ -130,7 +131,12 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
         apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
         if !r.rc {
-            return Err(FormError::Invalid(r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name))));
+            let message = r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name));
+            // A keystroke refusal is about the typing; a validate refusal is about the value.
+            return Err(match event {
+                FieldEvent::Validate => FormError::Rejected(message),
+                _ => FormError::Invalid(message),
+            });
         }
         v = r.value;
     }
@@ -644,9 +650,9 @@ pub struct PageScript {
 /// Most annotations of one page whose actions are read.
 const MAX_PAGE_ANNOTATIONS: usize = 10_000;
 
-/// The JavaScript page `page` (0-based) runs for `event`, in the order it runs: the page's own
-/// action (`/AA /O` or `/C`), then each annotation's, in the page's `/Annots` order (`/AA /PO`
-/// then `/PV` as the page opens, `/PC` then `/PI` as it closes). Other kinds of action, and
+/// The JavaScript page `page` (0-based) runs for `event`, in execution order. On open, its own
+/// `/AA /O` precedes each annotation's `/PO` then `/PV` in the page's `/Annots` order. On close,
+/// each annotation's `/PC` then `/PI` precedes the page's own `/C`. Other kinds of action, and
 /// actions chained with `/Next`, are left out.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
@@ -659,10 +665,13 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
     let mut out = Vec::new();
-    if let Some(action) = additional(pd).and_then(|aa| aa.get(own).cloned())
-        && let Some(script) = javascript(doc, &action, &mut budget)
-    {
-        out.push(PageScript { field: None, script });
+    let own_script = |budget: &mut pdfcraft_cos::DecodeBudget| {
+        let action = additional(pd).and_then(|aa| aa.get(own).cloned())?;
+        let script = javascript(doc, &action, budget)?;
+        Some(PageScript { field: None, script })
+    };
+    if event == PageEvent::Open {
+        out.extend(own_script(&mut budget));
     }
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for item in annots.iter().take(MAX_PAGE_ANNOTATIONS) {
@@ -680,6 +689,9 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
                 out.push(PageScript { field: field.clone(), script });
             }
         }
+    }
+    if event == PageEvent::Close {
+        out.extend(own_script(&mut budget));
     }
     out
 }
