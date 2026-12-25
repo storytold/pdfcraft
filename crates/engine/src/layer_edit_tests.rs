@@ -126,3 +126,26 @@ fn deleting_or_merging_layers_needs_the_comments_permission() {
         assert_eq!(check_permission(edit, &both), Ok(()));
     }
 }
+
+/// Two layers called alike, the second hidden: undoing the deletion of the first, or its merge
+/// into the second, brings the first back and leaves the second hidden. Their numbers are
+/// unchanged, so this is no renumbering to follow by name.
+#[test]
+fn undoing_a_delete_or_merge_keeps_each_same_named_layer_its_own_visibility() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /Order [4 0 R 5 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /OCG /Name (Walls) >>")
+        .obj("<< /Type /OCG /Name (Walls) >>")
+        .build();
+    let (mut s, id) = open(pdf);
+    s.set_layer_visible(id, 1, false);
+    for edit in [Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }, Edit::MergeLayers { target: (5, 0), merged: vec![(4, 0)] }] {
+        s.apply(id, edit).unwrap();
+        s.undo(id).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!(d.info.layers.iter().map(|l| (l.id, l.visible)).collect::<Vec<_>>(), [((4, 0), true), ((5, 0), false)]);
+        assert!(d.config.layers.contains(&(5, 0, false)) && !d.config.layers.contains(&(4, 0, false)), "{:?}", d.config.layers);
+    }
+}

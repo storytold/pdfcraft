@@ -665,10 +665,16 @@ impl Session {
     /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. The history survives a
     /// full save, which renumbers the objects, so the graph may name the layers by other numbers
     /// than the open document's: the user's layer choices then follow their layers by name, as
-    /// after the save itself, and the layer list is read again whatever `scope` was.
+    /// after the save itself, and the layer list is read again whatever `scope` was. A layer set
+    /// that only gained or lost layers, in order, is a delete, merge or their undo, not a
+    /// renumbering; no edit renumbers and changes the layer set in one step.
     fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
-        let renumbered =
-            !doc.info.layers.is_empty() && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id)));
+        let renumbered = !doc.info.layers.is_empty()
+            && doc.editor.as_ref().is_some_and(|e| {
+                let restored = layer_ids(&e.cos);
+                let shown: Vec<(u32, u16)> = doc.info.layers.iter().map(|l| l.id).collect();
+                restored != shown && !is_subsequence(&restored, &shown) && !is_subsequence(&shown, &restored)
+            });
         if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
     }
 
@@ -1016,6 +1022,14 @@ fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
         }
     }
     ids
+}
+
+/// Whether `small` is `big` with some entries left out, in order: one list is a layer set that
+/// grew or shrank (a layer deleted or merged, or that edit undone) rather than the same layers
+/// under other numbers.
+fn is_subsequence(small: &[(u32, u16)], big: &[(u32, u16)]) -> bool {
+    let mut rest = big.iter();
+    small.iter().all(|id| rest.any(|b| b == id))
 }
 
 /// Give `new`, the layers of a file whose objects were renumbered, the visibility the user chose on

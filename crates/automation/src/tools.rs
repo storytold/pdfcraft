@@ -1182,7 +1182,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "name"],
             )),
-        t("layer_delete", "Delete layer", "Delete layers (optional content groups): they leave the document's layer lists, the layer panel and every configuration. content is keep (default: what the layer drew stays on the page, on no layer) or remove (the layer's drawing, its annotations and the objects on it go too; refused for a form field on the layer, or when removing text would move text that stays). A visibility rule that names the layer with others also refuses the delete. layer picks layers as layer_set does. The file's edit can be undone.")
+        t("layer_delete", "Delete layer", "Delete layers (optional content groups): they leave the document's layer lists, the layer panel and every configuration. content is keep (default: what the layer drew stays on the page, on no layer) or remove (the layer's drawing, its annotations and the objects on it go too; refused for a form field on the layer, or when removing text would move text that stays). Refused, with the file unchanged, in either mode when a visibility rule names the layer with others or is written inside a page's own dictionaries, when the pages name the layer under two generations of one object, or when a rule or list is too big or too deeply nested to read; with remove also when an annotation has an appearance on the layer and another that is not, when a content stream can't be rewritten (stored outside the file, undecodable, a marked section not closed in its own stream, an unclear inline image, removed text that adds to the clipping path, a stream drawn after different content on different pages, or graphics states saved too deeply across a page's streams). layer picks layers as layer_set does. The file's edit can be undone.")
             .destructive()
             .with(schema(
                 json!({
@@ -1192,7 +1192,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "layer"],
             )),
-        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
+        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a rule names the layer in a way that isn't the layer alone or sits inside a page's own dictionaries, when the pages name a layer under two generations of one object, or when a rule or list is too big to read. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
             .destructive()
             .with(schema(
                 json!({
