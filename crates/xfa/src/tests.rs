@@ -2035,6 +2035,31 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn saving_a_note_preserves_a_neutral_check_box_until_it_is_checked() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <field name="answer" w="1in" h="0.3in"><ui><checkButton/></ui><items><text>Yes</text><text>No</text><text>Pending</text></items></field>
+ <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><answer>Pending</answer><note>old</note></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let answer = fields.iter().position(|f| f.name == "answer").unwrap();
+    assert_eq!(fields[answer].data, FieldData::Check(false));
+    fields.iter_mut().find(|f| f.name == "note").unwrap().data = FieldData::Text("edited".into());
+    for (checked, expected) in [(false, "Pending"), (true, "Yes"), (false, "No")] {
+        fields[answer].data = FieldData::Check(checked);
+        let write = write_datasets(&mut doc, &fields).unwrap();
+        assert!(write.written && write.warnings.is_empty(), "{write:?}");
+        let data = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.text_at(&som_to_path("form.answer")), Some(expected));
+        assert_eq!(data.text_at(&som_to_path("form.note")), Some("edited"));
+    }
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();

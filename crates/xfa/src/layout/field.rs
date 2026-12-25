@@ -305,7 +305,14 @@ impl Layouter<'_> {
             _ => (f.ui == Ui::DateTimeEdit).then(|| f.display_picture.as_deref().and_then(crate::data::date_letters)).flatten(),
         };
         let items: Vec<String> = match &kind {
-            WidgetKind::CheckBox { on, .. } => vec![on.clone(), f.items.get(1).cloned().unwrap_or_default()],
+            WidgetKind::CheckBox { on, .. } => {
+                let mut items = vec![on.clone(), f.items.get(1).cloned().unwrap_or_default()];
+                if let Some(neutral) = f.items.get(2) {
+                    items.push(neutral.clone());
+                    self.warn_once("check boxes with a neutral value show it as unchecked and can only be set on or off");
+                }
+                items
+            }
             WidgetKind::Radio { on, .. } => vec![on.clone()],
             _ => Vec::new(),
         };
