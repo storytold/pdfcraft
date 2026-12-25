@@ -44,11 +44,13 @@ struct Retag<'a> {
     role_map: Dict,
     /// Indirect elements under the table still to look at.
     queue: Vec<ObjRef>,
-    /// Indirect arrays of children already walked, mapped to the extra nesting depth reached
-    /// inside them (0 while being walked): one listed again, or listing itself, is not walked
-    /// again, so a shared array costs one walk instead of one per listing (#10460), while still
-    /// enforcing `MAX_DEPTH` on its descendants.
+    /// Indirect arrays of children already walked whose walk did not hit an in-progress ancestor,
+    /// mapped to the extra nesting depth reached inside them: one listed again is not walked again,
+    /// so a shared array costs one walk instead of one per listing (#10460), while still enforcing
+    /// `MAX_DEPTH` on its descendants.
     arrays: HashMap<ObjRef, usize>,
+    /// Indirect arrays currently being walked (for cycle termination).
+    active: HashSet<ObjRef>,
     /// How many elements changed.
     changed: usize,
 }
@@ -105,7 +107,7 @@ impl Retag<'_> {
         self.drop_table_attributes(&mut out);
         let mut max_depth = depth;
         if let Some(kids) = kids {
-            let (kids, kids_depth) = self.convert_kids(&kids, depth + 1)?;
+            let (kids, kids_depth, _) = self.convert_kids(&kids, depth + 1)?;
             max_depth = kids_depth;
             out.set(b"K".to_vec(), kids);
         }
@@ -116,8 +118,8 @@ impl Retag<'_> {
     /// Children `k` with direct table parts converted and indirect elements queued (references
     /// stay references; an indirect array of children is written out only when a direct table
     /// part in it changed, and only where it is first listed). Also returns the deepest nesting
-    /// reached inside `k`.
-    fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<(Object, usize), LayoutTableError> {
+    /// reached inside `k` and whether that walk hit an in-progress array cycle.
+    fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<(Object, usize, bool), LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
         }
@@ -125,17 +127,19 @@ impl Retag<'_> {
             Object::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 let mut max_depth = depth;
+                let mut cycled = false;
                 for i in items {
-                    let (item, d) = self.convert_kids(i, depth)?;
+                    let (item, d, c) = self.convert_kids(i, depth)?;
                     max_depth = max_depth.max(d);
+                    cycled |= c;
                     out.push(item);
                 }
-                Ok((Object::Array(out), max_depth))
+                Ok((Object::Array(out), max_depth, cycled))
             }
             Object::Ref(r) => match &*self.doc.get(*r) {
                 Object::Dict(d) if d.contains(b"S") => {
                     self.queue.push(*r);
-                    Ok((k.clone(), depth))
+                    Ok((k.clone(), depth, false))
                 }
                 array @ Object::Array(_) => {
                     let child_depth = depth + 1;
@@ -144,24 +148,30 @@ impl Retag<'_> {
                         if reached > MAX_DEPTH {
                             return Err(LayoutTableError::TooLarge);
                         }
-                        return Ok((k.clone(), reached));
+                        return Ok((k.clone(), reached, false));
                     }
                     if child_depth > MAX_DEPTH {
                         return Err(LayoutTableError::TooLarge);
                     }
-                    self.arrays.insert(*r, 0);
-                    let (converted, reached) = self.convert_kids(array, child_depth)?;
-                    self.arrays.insert(*r, reached - child_depth);
+                    if !self.active.insert(*r) {
+                        return Ok((k.clone(), child_depth, true));
+                    }
+                    let walked = self.convert_kids(array, child_depth);
+                    self.active.remove(r);
+                    let (converted, reached, cycled) = walked?;
+                    if !cycled {
+                        self.arrays.insert(*r, reached - child_depth);
+                    }
                     let out = if converted == *array { k.clone() } else { converted };
-                    Ok((out, reached))
+                    Ok((out, reached, cycled))
                 }
-                _ => Ok((k.clone(), depth)),
+                _ => Ok((k.clone(), depth, false)),
             },
             Object::Dict(d) if d.contains(b"S") => match self.convert(d, false, depth)? {
-                (Some(block), max_depth) => Ok((Object::Dict(block), max_depth)),
-                (None, max_depth) => Ok((k.clone(), max_depth)),
+                (Some(block), max_depth) => Ok((Object::Dict(block), max_depth, false)),
+                (None, max_depth) => Ok((k.clone(), max_depth, false)),
             },
-            _ => Ok((k.clone(), depth)),
+            _ => Ok((k.clone(), depth, false)),
         }
     }
 
@@ -209,7 +219,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), changed: 0 };
+    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), active: HashSet::new(), changed: 0 };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
@@ -478,6 +488,32 @@ mod tests {
             objects.push(format!("[{} 0 R]", n + 1));
         }
         objects.push(format!("[{a} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // K=[Y, F], Y=[X, Q], X=[Y], Q holds 100 nested arrays, F reaches X at depth 200.
+        // Walking Y cuts the cycle at Y, so X must not be cached with a short height of 1; when F
+        // reaches X, the true path through X -> Y -> Q exceeds MAX_DEPTH.
+        let y = 5u32;
+        let x = 6u32;
+        let q_first = 7u32;
+        let q_last = q_first + 99;
+        let f_first = q_last + 1;
+        let f_last = f_first + 199;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            format!("<< /S /Table /K [{y} 0 R {f_first} 0 R] >>"),
+            format!("[{x} 0 R {q_first} 0 R]"),
+            format!("[{y} 0 R]"),
+        ];
+        for n in q_first..q_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push("[]".to_string());
+        for n in f_first..f_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{x} 0 R]"));
         let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
     }
