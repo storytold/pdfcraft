@@ -398,16 +398,20 @@ impl PdfCraftApp {
         }
     }
 
-    /// Shows the first notice the last edit left on document `id`, if any.
+    /// Shows the first notice the last edit left on document `id`, if any, and those of scripts
+    /// that came with inserted pages, which no other notice may hide (#8731).
     fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
-        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-            self.notify(match &n {
+        let notices = self.session.get(id).map(|d| d.edit_notices.clone()).unwrap_or_default();
+        let (scripts, others): (Vec<_>, Vec<_>) = notices.into_iter().partition(|n| matches!(n, pdfcraft_engine::EditNotice::DocumentScripts { .. }));
+        for n in others.iter().take(1).chain(&scripts) {
+            self.notify(match n {
                 pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
                 pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
                 pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
                 pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                     crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                 }
+                pdfcraft_engine::EditNotice::DocumentScripts { name, scripts } => crate::js_dialogs::inserted_scripts_message(name, scripts),
             });
         }
     }
@@ -990,9 +994,11 @@ impl PdfCraftApp {
         let at = self.views[i].target_pages().into_iter().max().map_or(0, |p| p + 1);
         let count = pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
-        // its fields keep their names. Pasting into another document renames colliding ones.
-        let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
-        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
+        // its fields keep their names, and the scripts they call are there. Pasting into another
+        // document is an insert from a file: colliding names are renamed, and scripts come along.
+        let other = self.views[i].id != from;
+        let field_conflicts = if other { pdfcraft_engine::FieldConflicts::Rename } else { pdfcraft_engine::FieldConflicts::Merge };
+        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts, document_scripts: other }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
         }
     }

@@ -2093,7 +2093,7 @@ fn inserting_a_file_brings_its_bookmarks_under_one_named_after_it() {
     let mut host = open(fixture());
     add_bookmark(&mut host, &[], 0, "Start", 0).unwrap();
     add_bookmark(&mut host, &[], 1, "End", 2).unwrap();
-    insert_file_pages(&mut host, &doc_c(), "annex", &[0, 1], 1, FieldConflicts::Rename).unwrap();
+    insert_file_pages(&mut host, &doc_c(), "annex", &[0, 1], 1, FieldConflicts::Rename, Some(true)).unwrap();
     let host = save_and_reopen(&host);
     assert_eq!(labels(&host), ["Page 1", "C1", "C2", "Page 2", "Page 3"]);
     let marks = bookmarks(&host);
@@ -2104,12 +2104,12 @@ fn inserting_a_file_brings_its_bookmarks_under_one_named_after_it() {
     // Inserted last, after every bookmark; a bookmark to a page left out stays behind with it.
     let mut host = open(fixture());
     add_bookmark(&mut host, &[], 0, "Start", 0).unwrap();
-    insert_file_pages(&mut host, &doc_c(), "annex", &[0], 9, FieldConflicts::Rename).unwrap();
+    insert_file_pages(&mut host, &doc_c(), "annex", &[0], 9, FieldConflicts::Rename, Some(true)).unwrap();
     let marks = bookmarks(&host);
     assert_eq!(titles(&marks), ["Start", "annex[Chapter one]"], "Section's page was left out");
     // A file without bookmarks adds none, and a host without an outline gets one only when needed.
     let mut host = open(fixture());
-    insert_file_pages(&mut host, &doc_b(), "plain", &[0], 0, FieldConflicts::Rename).unwrap();
+    insert_file_pages(&mut host, &doc_b(), "plain", &[0], 0, FieldConflicts::Rename, Some(true)).unwrap();
     assert!(bookmarks(&host).is_empty());
     assert!(!catalog(&host).contains(b"Outlines"));
 }
@@ -4641,7 +4641,7 @@ fn an_import_shares_the_resources_it_added_wherever_they_are_numbered() {
         duplicate_pages(&mut doc, &[0], None).unwrap();
         assert_eq!(labels(&doc), ["Page 1", "Page 1", "Page 2", "Page 3"], "{what}");
         assert_eq!(count_fonts(&doc), count_fonts(&plain), "{what}: the copy shares the font, as it does in the plain fixture");
-        insert_file_pages(&mut doc, &open(fixture()), "Inserted", &[2], 0, FieldConflicts::Rename).unwrap();
+        insert_file_pages(&mut doc, &open(fixture()), "Inserted", &[2], 0, FieldConflicts::Rename, Some(true)).unwrap();
         assert_eq!(labels(&doc), ["Page 3", "Page 1", "Page 1", "Page 2", "Page 3"], "{what}");
         assert_eq!(count_fonts(&doc), count_fonts(&plain), "{what}: the inserted page shares the font too");
         let after = doc.object_numbers();
@@ -5704,4 +5704,5 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
     }
 }
 
+mod document_scripts;
 mod separation;

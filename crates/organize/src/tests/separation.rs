@@ -241,7 +241,7 @@ fn a_page_with_two_accepted_generations_is_not_counted_as_two_pages_copied() {
     objects.push("<< /Title (Left behind) /Parent 15 0 R /Dest [4 0 R /Fit] >>".into());
     let src = with_header_generation(&objects, 3);
     let mut dst = plates(false);
-    insert_file_pages(&mut dst, &src, "src", &[0], 0, FieldConflicts::default()).unwrap();
+    insert_file_pages(&mut dst, &src, "src", &[0], 0, FieldConflicts::default(), Some(true)).unwrap();
     assert!(bookmarks(&dst).iter().all(|b| b.page.is_some()), "no bookmark without a page");
 }
 

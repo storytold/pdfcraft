@@ -377,6 +377,9 @@ pub(crate) struct EditCtx {
     /// Fields the edit renamed to keep imported names separate (old → new), for the repair
     /// log and the undo label.
     pub(crate) renamed_fields: Vec<(String, String)>,
+    /// The files the edit inserted pages from, and what became of the document-level scripts of
+    /// each, for the edit's notices.
+    pub(crate) document_scripts: Vec<(String, pdfcraft_organize::DocumentScripts)>,
     /// The overlay streams the edit's applied redactions added, which alone the renderer's check
     /// leaves out.
     pub(crate) redaction_overlays: Vec<pdfcraft_cos::ObjRef>,
@@ -447,6 +450,7 @@ impl EditCtx {
             count: 0,
             rng: getrandom::fill,
             renamed_fields: Vec::new(),
+            document_scripts: Vec::new(),
             redaction_overlays: Vec::new(),
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
@@ -716,7 +720,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             scale_pages(doc, pages, request.clone())?
         }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
-        Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
+        Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts, document_scripts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             let pages = match pages {
                 Some(p) => p.clone(),
@@ -724,8 +728,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             // The file's bookmarks come along under one named after it, as in Combine Files.
             let title = std::path::Path::new(name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts)?;
+            // Adding a script needs the right to change the document (as `SetDocumentScript` does),
+            // which a password that allows adding pages may withhold.
+            let scripts = document_scripts.then_some(cx.permissions.as_ref().is_none_or(|p| p.modify()));
+            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts, scripts)?;
             cx.renamed_fields = outcome.renamed_fields;
+            cx.document_scripts.push((name.clone(), outcome.document_scripts));
             invalidate_form_script_snapshot(cx);
         }
         Edit::AddBookmark { parent, index, title, page, left, top } => {
@@ -1409,6 +1417,10 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;
+        // Scripts that came along are gone once an edit after them took the document's out.
+        if cx.document_scripts.iter().any(|(_, scripts)| scripts.carried > 0) && pdfcraft_forms::document_script_entries(doc).0.is_empty() {
+            cx.document_scripts.retain(|(_, scripts)| scripts.carried == 0);
+        }
         if let Some(js) = cx.js.as_mut() {
             if js.refused.is_some() {
                 break;

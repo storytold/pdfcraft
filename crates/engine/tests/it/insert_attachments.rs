@@ -99,7 +99,14 @@ fn assert_destination_retained(doc: &Document) {
 }
 
 fn insert(bytes: Arc<Vec<u8>>) -> Edit {
-    Edit::InsertPagesFrom { name: "Facilities Compliance Annex.pdf".into(), bytes, pages: None, at: 1, field_conflicts: FieldConflicts::Rename }
+    Edit::InsertPagesFrom {
+        name: "Facilities Compliance Annex.pdf".into(),
+        bytes,
+        pages: None,
+        at: 1,
+        field_conflicts: FieldConflicts::Rename,
+        document_scripts: true,
+    }
 }
 
 #[test]
@@ -196,6 +203,7 @@ fn selecting_no_pages_does_not_import_catalog_attachments() {
                 pages: Some(Vec::new()),
                 at: 1,
                 field_conflicts: FieldConflicts::Rename,
+                document_scripts: true,
             },
         )
         .unwrap();

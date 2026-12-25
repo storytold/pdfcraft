@@ -3,6 +3,28 @@ use super::json::{Args, one_based, summary};
 use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
+/// The `document_scripts` of a result: how many document-level scripts came along with the pages,
+/// which of them were renamed ([old, new]) and how many stayed behind.
+fn scripts_json(scripts: &pdfcraft_engine::DocumentScripts) -> Value {
+    json!({ "carried": scripts.carried, "renamed": scripts.renamed, "left_behind": scripts.left_behind })
+}
+
+/// The `document_scripts` of a combine's result: the totals, and `files` with each file that has
+/// document-level scripts; `None` when none has. `at` gives each file's index in `paths` (a file
+/// split around others: its first entry's), as two files can share a name.
+fn combined_scripts_json(files: &[(String, pdfcraft_engine::DocumentScripts)], at: impl Iterator<Item = usize>) -> Option<Value> {
+    let (mut carried, mut left_behind, mut listed) = (0usize, 0usize, Vec::new());
+    for ((name, scripts), at) in files.iter().zip(at).filter(|((_, scripts), _)| !scripts.is_empty()) {
+        carried += scripts.carried;
+        left_behind += scripts.left_behind;
+        let mut file = scripts_json(scripts);
+        file["name"] = json!(name);
+        file["index"] = json!(at + 1);
+        listed.push(file);
+    }
+    (!listed.is_empty()).then(|| json!({ "carried": carried, "left_behind": left_behind, "files": listed }))
+}
+
 impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
@@ -248,7 +270,15 @@ impl Automation {
         let bytes = read_input(&path)?;
         let pages = a.opt_ints("pages")?.map(|p| one_based(&p)).transpose()?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: pdfcraft_organize::FieldConflicts::Rename })
+        let field_conflicts = pdfcraft_organize::FieldConflicts::Rename;
+        let mut out = self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts, document_scripts: true })?;
+        // Also among the warnings, in words.
+        for notice in &self.doc(a)?.edit_notices {
+            if let pdfcraft_engine::EditNotice::DocumentScripts { scripts, .. } = notice {
+                out["document_scripts"] = scripts_json(scripts);
+            }
+        }
+        Ok(out)
     }
 
     /// Write freshly created bytes to `out` and/or open them as a new document.
@@ -295,8 +325,13 @@ impl Automation {
             let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok((title, pdf, range))
         });
-        let bytes = self.session.combine_each(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
-        self.deliver(a, "Combined", bytes)
+        let combined =
+            self.session.combine_each_reporting(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
+        let mut result = self.deliver(a, "Combined", combined.bytes)?;
+        if let Some(scripts) = combined_scripts_json(&combined.document_scripts, 0..) {
+            result["document_scripts"] = scripts;
+        }
+        Ok(result)
     }
 
     /// One PDF per file, written into `out_dir`; a file that fails doesn't stop the others.
@@ -457,6 +492,10 @@ impl Automation {
             sources.push((name, bytes, range));
         }
         let passwords: Vec<Option<&str>> = passwords.iter().map(Option::as_deref).collect();
+        // Where each file the combine copies is in `paths`: a group is one file, at its first entry.
+        let mut seen = std::collections::HashSet::new();
+        let at: Vec<usize> =
+            (0..sources.len()).filter(|i| groups.as_ref().and_then(|g| g.get(*i).copied().flatten()).is_none_or(|g| seen.insert(g))).collect();
         let combined = match groups {
             None => self.session.combine_unlocked_reporting(&sources, &passwords, field_conflicts),
             Some(groups) => {
@@ -480,6 +519,9 @@ impl Automation {
         let mut result = self.deliver(a, "Combined", combined.bytes)?;
         if !combined.renamed_fields.is_empty() {
             result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
+        }
+        if let Some(scripts) = combined_scripts_json(&combined.document_scripts, at.into_iter()) {
+            result["document_scripts"] = scripts;
         }
         Ok(result)
     }

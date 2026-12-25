@@ -36,30 +36,49 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
     if entries.is_empty() {
         return Ok(());
     }
-    // Names are compared and numbered as text, and a renamed key keeps the encoding it came in:
-    // " (2)" is appended as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
-    // PDFDocEncoding one, so a name with an accent or Chinese letters never gets ASCII bytes
-    // appended to it and the rest of the key stays byte for byte as the file wrote it.
     if uniquify {
-        let reserved: std::collections::HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
-        let mut seen = std::collections::HashSet::new();
-        for (k, _) in entries.iter_mut() {
-            let base = key_text(k);
-            if seen.insert(base.clone()) {
-                continue;
-            }
-            let mut n = 2;
-            let suffix = loop {
-                let suffix = format!(" ({n})");
-                n += 1;
-                let text = format!("{base}{suffix}");
-                if !reserved.contains(&text) && seen.insert(text) {
-                    break suffix;
-                }
-            };
-            append_in_encoding(k, &suffix);
-        }
+        number_duplicates(entries, 0);
     }
+    write_name_tree(dst, b"EmbeddedFiles", entries)
+}
+
+/// Give each name-tree key that is taken by an earlier entry a number (" (2)"…), leaving the
+/// first `kept` entries as they are. Returns the renamed ones in order: their index, and their
+/// name before and after.
+///
+/// Names are compared and numbered as text, and a renamed key keeps the encoding it came in:
+/// " (2)" is appended as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
+/// PDFDocEncoding one, so a name with an accent or Chinese letters never gets ASCII bytes
+/// appended to it and the rest of the key stays byte for byte as the file wrote it.
+pub(super) fn number_duplicates(entries: &mut [(Vec<u8>, Object)], kept: usize) -> Vec<(usize, String, String)> {
+    let reserved: HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
+    let mut seen = HashSet::new();
+    // The next number to try for each name, so many entries of one name don't each start over.
+    let mut next: HashMap<String, usize> = HashMap::new();
+    let mut renamed = Vec::new();
+    for (i, (k, _)) in entries.iter_mut().enumerate() {
+        let base = key_text(k);
+        if seen.insert(base.clone()) || i < kept {
+            continue;
+        }
+        let n = next.entry(base.clone()).or_insert(2);
+        let (suffix, text) = loop {
+            let suffix = format!(" ({n})");
+            *n += 1;
+            let text = format!("{base}{suffix}");
+            if !reserved.contains(&text) && seen.insert(text.clone()) {
+                break (suffix, text);
+            }
+        };
+        append_in_encoding(k, &suffix);
+        renamed.push((i, base, text));
+    }
+    renamed
+}
+
+/// Write `entries` as the flat, sorted tree `key` of the catalog's `/Names`, in place of the one
+/// there; the other trees stay.
+pub(super) fn write_name_tree(dst: &mut Document, key: &[u8], entries: &mut [(Vec<u8>, Object)]) -> Result<(), OrganizeError> {
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut names = Vec::new();
     for (k, v) in entries.iter() {
@@ -71,11 +90,11 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
     let tree = dst.add(tree);
     let root = dst.root().ok_or(OrganizeError::NoPageTree)?;
     // `/Names` may be an indirect dictionary (Acrobat writes it so): update it where it is, so
-    // its other trees (/Dests, /JavaScript…) stay.
+    // its other trees (/Dests, /Templates…) stay.
     if let Some(Object::Ref(names)) = dst.get(root).as_dict().and_then(|c| c.get(b"Names").cloned())
         && dst.get(names).as_dict().is_some()
     {
-        dst.update_dict(names, |n| n.set(b"EmbeddedFiles".to_vec(), Object::Ref(tree)))?;
+        dst.update_dict(names, |n| n.set(key.to_vec(), Object::Ref(tree)))?;
         return Ok(());
     }
     dst.update_dict(root, |c| {
@@ -83,7 +102,7 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
             Some(Object::Dict(d)) => d.clone(),
             _ => Dict::new(),
         };
-        n.set(b"EmbeddedFiles".to_vec(), Object::Ref(tree));
+        n.set(key.to_vec(), Object::Ref(tree));
         c.set(b"Names".to_vec(), Object::Dict(n));
     })?;
     Ok(())

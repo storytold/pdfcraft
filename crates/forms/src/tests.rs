@@ -8896,3 +8896,23 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }
+
+#[test]
+fn one_long_name_shared_by_many_scripts_is_not_copied_for_each() {
+    // 2,000 scripts take their name from one 256 KiB string: copied for each, half a gigabyte.
+    let mut doc = Document::new_empty();
+    let dict = |entries: Vec<(&[u8], Object)>| -> Object { Object::Dict(entries.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()) };
+    let name = doc.add(Object::String(pdfcraft_cos::PdfString::literal("n".repeat(256 << 10))));
+    let action = doc.add(dict(vec![
+        (b"S", Object::Name(b"JavaScript".to_vec())),
+        (b"JS", Object::String(pdfcraft_cos::PdfString::literal("var ready = true;"))),
+    ]));
+    let pairs = (0..2_000).flat_map(|_| [Object::Ref(name), Object::Ref(action)]).collect();
+    let catalog = doc.add(dict(vec![(b"Names", dict(vec![(b"JavaScript", dict(vec![(b"Names", Object::Array(pairs))]))]))]));
+    doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+    let (entries, whole) = crate::document_script_entries(&doc);
+    assert!(!whole, "cut short, and said so");
+    let held: usize = entries.iter().map(|(name, _)| name.len()).sum();
+    assert!(held < 64 << 20, "{held} bytes of names");
+    assert_eq!(document_scripts_named(&doc).len(), entries.len());
+}

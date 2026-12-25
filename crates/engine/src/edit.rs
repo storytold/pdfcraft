@@ -98,6 +98,9 @@ pub enum Edit {
         at: usize,
         /// How a form field whose name the document already uses is kept separate.
         field_conflicts: pdfcraft_organize::FieldConflicts,
+        /// Bring the document-level scripts the pages' fields may call, if the document may be
+        /// changed. Off for pages of this same document, which has them already.
+        document_scripts: bool,
     },
     /// Add a bookmark to `page` as child `index` of the bookmark at `parent` (`[]` = top level).
     /// It goes to the user-space point (`left`, `top`) of the page at the reader's zoom, and

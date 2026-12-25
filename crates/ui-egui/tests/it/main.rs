@@ -41,6 +41,7 @@ mod create;
 mod date_format;
 mod dialog_chrome;
 mod document_links;
+mod document_scripts;
 mod edit;
 mod editing;
 mod editor_taps;

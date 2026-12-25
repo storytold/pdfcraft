@@ -106,8 +106,8 @@ impl PdfCraftApp {
                 }
             }
         });
-        let bytes = match session.combine_each(sources) {
-            Ok(Some(bytes)) => bytes,
+        let combined = match session.combine_each_reporting(sources) {
+            Ok(Some(combined)) => combined,
             Ok(None) => {
                 self.notify_tr("None of those files can be made into a PDF; use PDFs, images or .txt files");
                 return;
@@ -127,9 +127,7 @@ impl PdfCraftApp {
         } else {
             crate::i18n::fmt(tl!("Created a PDF from {n} files"), &[("n", &n)])
         };
-        let before = self.views.len();
-        self.open_created("Combined.pdf", bytes, &message);
-        if self.views.len() > before
+        if self.open_combined(combined, &message)
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
         {
             view.open_organize();
