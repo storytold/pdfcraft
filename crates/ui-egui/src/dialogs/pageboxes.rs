@@ -1,10 +1,11 @@
 //! Set Page Boxes (Acrobat: Organize pages ▸ Set page boxes / Crop pages ▸ double-click), M4.4.
 //!
 //! Choose a box (crop, trim, bleed, art, media), margins from the media box in points, inches,
-//! millimetres or centimetres, and the pages. A preview shows the current page's media box and the new box.
+//! millimetres or centimetres, and the pages, even or odd ones only if wanted (#10104). A preview shows the current
+//! page's media box and the new box.
 
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
-use craft::pages::{PageRange, PageScope};
+use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::dialog_id;
@@ -101,6 +102,8 @@ impl BoxesDraft {
         self.which = PageBox::Crop;
         self.unit = unit;
         self.range.scope = PageScope::Current;
+        // The page drawn on is the one cropped, whatever subset was chosen before.
+        self.range.subset = Subset::All;
         self.margins = [r[0] - m[0], r[1] - m[1], m[2] - r[2], m[3] - r[3]]
             .map(|v| if v.is_finite() { (v.max(0.0) * user_unit * 100.0).round() / 100.0 } else { 0.0 });
         self.seeded = Some((page, PageBox::Crop));
@@ -278,7 +281,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
         .full_width()
         .companions(MARGIN_KEYS),
     );
-    rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
+    rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::Current));
     if let Some(media) = media {
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
         rows.push(
@@ -325,6 +328,7 @@ impl PdfCraftApp {
         d.seeded = Some((current, d.which));
         if current_only {
             d.range.scope = PageScope::Current;
+            d.range.subset = Subset::All;
         }
         self.show_page_boxes(ctx, id, current);
     }
@@ -418,9 +422,15 @@ impl PdfCraftApp {
             d.range = range;
         }
         let pages = d.range.pages(count, current, &[]);
-        let edit = d.edit(pages, &user_units);
         d.seeded = None;
-        self.apply_edit(ctx, edit);
+        // A subset can leave none (Odd only on page 2 alone): say so rather than add an undo step that changes nothing.
+        let edit = (!pages.is_empty()).then(|| d.edit(pages, &user_units));
+        match edit {
+            Some(edit) => {
+                self.apply_edit(ctx, edit);
+            }
+            None => self.notify_tr("There are no pages in that range"),
+        }
     }
 }
 
@@ -530,6 +540,8 @@ mod tests {
     fn a_drawn_crop_rectangle_seeds_margins_for_its_page_alone() {
         let mut d = BoxesDraft { which: PageBox::Trim, ..Default::default() };
         d.range.scope = PageScope::All;
+        // Odd pages only, chosen before, would leave out the page drawn on (page 4).
+        d.range.subset = Subset::Odd;
         // A rectangle drawn backwards, past the media box's left edge, on an off-origin page.
         d.seed_crop_rect(3, [10.0, 20.0, 310.0, 420.0], [250.333, 380.0, -5.0, 60.0], 1.0, Unit::Millimetres);
         assert_eq!(d.which, PageBox::Crop);
