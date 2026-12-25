@@ -272,7 +272,7 @@ impl<'a> Copier<'a> {
             if let Some(action) = d.get(b"A").cloned() {
                 let action = self.src.resolve(&action);
                 if let Some(ad) = action.as_dict() {
-                    if ad.name(b"S") == Some(b"GoTo") {
+                    if ad.get(b"S").is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if n.as_slice() == b"GoTo")) {
                         let target = ad.get(b"D").map(|x| self.src.resolve(x));
                         match target.and_then(|t| self.map_dest(&t)) {
                             Some(nd) => {

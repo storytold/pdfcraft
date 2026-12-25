@@ -215,10 +215,9 @@ struct Indexed {
 // keys and parsed views, including candidates that might be dropped later.
 const MAX_INDEX_BYTES: usize = 64 << 20;
 // Only the fallback for a source too large to index is subject to this limit.
-// Size planning and final split output deliberately share this job-wide allowance:
-// separate allowances would raise the total work bound, while retaining every
-// scanned window would remove the memory bound. Exhaustion refuses the entire
-// split; smaller groups or separate Extract jobs can still be used.
+// Size planning and final split output each use a fresh bounded extractor.
+// Exhaustion in either phase refuses the entire split; smaller groups or
+// separate Extract jobs can still be used.
 const MAX_FALLBACK_SCANS: usize = 128;
 
 pub(super) struct SplitDestinations {
