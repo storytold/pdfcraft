@@ -19438,6 +19438,8 @@ fn path_clipped_paragraphs_report_the_clip_before_growth_or_movement() {
     session.commit(&mut doc, Some(draft), &Default::default()).unwrap();
     let grown = text::text_blocks(&reopen(&doc), 0).unwrap();
     assert!(grown.iter().any(|block| block.text.contains("Banner heading") && block.path_clipped));
+    let text = grown.iter().flat_map(|block| block.text.split_whitespace()).collect::<Vec<_>>();
+    assert!(text.starts_with(&draft.split_whitespace().collect::<Vec<_>>()), "{text:?}");
     let heading_index = text::text_blocks(&doc, 0).unwrap().iter().position(|block| block.text.contains("Banner heading")).unwrap();
     let moved = text::TextSession::open(&doc, 0, heading_index).unwrap();
     assert!(moved.source().path_clipped);
@@ -19485,6 +19487,9 @@ fn path_clip_warning_survives_stream_boundaries_and_actual_text() {
     let refs = pieces.into_iter().map(|b| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b))))).collect();
     doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(refs))).unwrap();
     let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].text, "Clipped");
+    assert_eq!(blocks[1].text, "Unclipped");
     assert!(blocks[0].path_clipped);
     assert!(!blocks[1].path_clipped);
     // ActualText may join several drawings. A clip in a later drawing must not be lost.
