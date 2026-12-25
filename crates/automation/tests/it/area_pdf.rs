@@ -77,10 +77,10 @@ fn recoverable(bytes: &[u8]) -> Vec<u8> {
     let mut all = bytes.to_vec();
     let doc = Document::open(Arc::new(bytes.to_vec())).unwrap();
     for (_, obj) in doc.scan_objects() {
-        if let Object::Stream(s) = &*obj {
-            if let Ok(d) = s.decoded() {
-                all.extend_from_slice(&d);
-            }
+        if let Object::Stream(s) = &*obj
+            && let Ok(d) = s.decoded()
+        {
+            all.extend_from_slice(&d);
         }
     }
     all
