@@ -110,8 +110,8 @@ pub use picture::typed_date;
 pub use script::{
     FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, embedded_fields,
     field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_format_tests,
-    has_scripts, overrides, page_area_uses, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_field, template_of,
-    value_overridden,
+    has_scripts, overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_field,
+    template_of, value_overridden,
 };
 
 #[derive(Debug, thiserror::Error)]

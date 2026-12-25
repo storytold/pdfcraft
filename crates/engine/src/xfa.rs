@@ -25,6 +25,10 @@ const MAX_RELAYOUTS_PER_EVENT: usize = 50;
 const MAX_ALERTS_PER_EVENT: usize = 100;
 const MAX_CONSOLE_PER_EVENT: usize = 1_000;
 const MAX_ERRORS_PER_EVENT: usize = 100;
+/// Most resets one event carries out, each a scan of the whole form: consecutive
+/// `xfa.host.resetData` calls are applied together, in one scan, and count once.
+pub(crate) const MAX_RESETS_PER_EVENT: usize = 1_000;
+
 /// Time the scripts of one event may take in all before the rest are skipped: opening (and
 /// the calculations every change runs) is held tighter than a click.
 const OPEN_BUDGET_MS: u64 = 3_000;
@@ -149,6 +153,8 @@ pub(crate) struct XfaRun<'a> {
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
+    /// A script removed a repeat instance, so one of its SOM paths may now name another instance.
+    pub instances_removed: &'a mut Vec<String>,
 }
 
 /// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
@@ -292,10 +298,13 @@ struct ResetRun {
     /// may pass hundreds of thousands).
     seen: HashSet<String>,
     whole: bool,
+    /// The `resetData` calls this run holds.
+    calls: usize,
 }
 
 impl ResetRun {
     fn add(&mut self, names: &[String]) {
+        self.calls += 1;
         if self.whole {
             return;
         }
@@ -312,9 +321,70 @@ impl ResetRun {
         }
     }
 
+    /// A call that will not be applied (the event's resets are spent): counted, its names
+    /// left unprepared.
+    fn skip(&mut self) {
+        self.calls += 1;
+    }
+
     /// The names to reset; none for the whole form.
     fn names(&self) -> &[String] {
         if self.whole { &[] } else { &self.names }
+    }
+}
+
+/// The resets one event may still carry out, and the `resetData` calls it left undone. A run
+/// of consecutive calls is one scan of the form and counts once against
+/// [`MAX_RESETS_PER_EVENT`] (which holds where the clock can't, in the browser); a run past
+/// that, or past the event's time budget, is skipped whole, and the event says so.
+#[derive(Default)]
+struct ResetBudget {
+    scans: usize,
+    /// Calls skipped past [`MAX_RESETS_PER_EVENT`].
+    over_count: usize,
+    /// Calls skipped because the clock was spent, and its budget then (the clock is swapped
+    /// before the event ends).
+    timed_out: usize,
+    budget_ms: Option<u64>,
+}
+
+impl ResetBudget {
+    /// Is the event out of resets: past the count, or (`late`) past its time budget?
+    fn spent(&self, late: bool) -> bool {
+        late || self.scans >= MAX_RESETS_PER_EVENT
+    }
+
+    /// May a run of `calls` consecutive resets scan the form? If not, its calls are counted as
+    /// skipped, for [`Self::report`].
+    fn admit(&mut self, calls: usize, late: bool, budget_ms: u64) -> bool {
+        if late {
+            self.timed_out += calls;
+            self.budget_ms = Some(budget_ms);
+            false
+        } else if self.scans >= MAX_RESETS_PER_EVENT {
+            self.over_count += calls;
+            false
+        } else {
+            self.scans += 1;
+            true
+        }
+    }
+
+    /// The event's errors for the calls left undone.
+    fn report(&self, errors: &mut Vec<String>) {
+        if self.over_count > 0 {
+            errors.push(format!(
+                "Resets were skipped: more than {MAX_RESETS_PER_EVENT} resets were asked for; {} more resets were skipped, and the scripts' other changes were kept",
+                self.over_count
+            ));
+        }
+        if let (true, Some(ms)) = (self.timed_out > 0, self.budget_ms) {
+            errors.push(format!(
+                "The form's scripts were stopped: the scripts took more than {} seconds; {} more resets were skipped",
+                ms / 1000,
+                self.timed_out
+            ));
+        }
     }
 }
 
@@ -343,8 +413,9 @@ fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a Fo
     n.children.iter().find_map(|c| find_container(c, som, depth + 1))
 }
 
-fn has_node(n: &FormNode, som: &str, depth: usize) -> bool {
-    depth <= 64 && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
+/// Whether the node and every container above it are eligible for event processing.
+fn has_active_node(n: &FormNode, som: &str, depth: usize) -> bool {
+    depth <= 64 && n.presence != "inactive" && (n.som == som || n.children.iter().any(|c| has_active_node(c, som, depth + 1)))
 }
 
 fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
@@ -367,8 +438,18 @@ fn indexed_som_tail(som: &str) -> Option<(&str, usize)> {
     Some((prefix, index.parse().ok()?))
 }
 
-/// Adjust a pending focus when a sibling is deleted and its later instances are renumbered.
-fn shift_focus_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
+/// Keep a queued SOM target on the same occurrence after each preceding removal.
+pub(crate) fn som_after_removals(som: &str, removals: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+    let mut target = Some(som.to_owned());
+    for removed in removals {
+        let (prefix, index) = indexed_som_tail(removed.as_ref())?;
+        shift_som_after_removal(&mut target, prefix, index);
+    }
+    target
+}
+
+/// Adjust a pending target when a sibling is deleted and its later instances are renumbered.
+fn shift_som_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
     let Some((index, suffix)) = target
         .as_deref()
         .and_then(|som| som.strip_prefix(prefix)?.strip_prefix('[')?.split_once(']'))
@@ -505,6 +586,8 @@ struct Runner<'a, 'b> {
     clock: Clock,
     runs: usize,
     skipped: usize,
+    /// The resets this event carried out, and the `resetData` calls it left undone.
+    resets: ResetBudget,
     relayouts: usize,
     relayouts_skipped: bool,
     /// The form was laid out again since its layout:ready scripts last ran: they run once more
@@ -521,6 +604,7 @@ struct Runner<'a, 'b> {
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
+    pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -561,6 +645,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             clock: Clock::start(budget_ms),
             runs: 0,
             skipped: 0,
+            resets: ResetBudget::default(),
             relayouts: 0,
             relayouts_skipped: false,
             laid_out: false,
@@ -572,6 +657,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             pending: Vec::new(),
+            pending_removals: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -636,7 +722,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             if live.truncated && !self.truncated_warned {
                 self.truncated_warned = true;
                 self.error(format!(
-                    "The form has more than {} objects or 20000 scripted events; its scripts see only the first ones",
+                    "The form exceeded a limit on its objects ({}), scripted events (20000), or stored values and event text (64 MiB); scripts may see incomplete data",
                     pdfcraft_xfa::MAX_FORM_NODES
                 ));
             }
@@ -723,7 +809,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+        // A bound non-interactive field draws its data as text, with no widget to update: a new
+        // value there is drawn only by laying the form out again.
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -787,6 +875,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             let r = pdfcraft_xfa::write_data_ops(self.doc, &ops, self.run.datasets).map_err(|e| e.to_string())?;
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
+            }
+            let mut candidates = std::mem::take(&mut self.pending_removals).into_iter();
+            for path in r.removed {
+                if let Some((_, som)) = candidates.find(|(candidate, _)| *candidate == path) {
+                    self.run.instances_removed.push(som);
+                }
             }
             self.console(r.warnings);
             wrote = true;
@@ -923,7 +1017,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -996,11 +1090,12 @@ impl<'a, 'b> Runner<'a, 'b> {
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
                             for (_, target) in &mut self.focus_requests {
-                                shift_focus_after_removal(target, prefix, removed);
+                                shift_som_after_removal(target, prefix, removed);
                             }
                         }
                         let mut path = parent;
                         path.push((name, index));
+                        self.pending_removals.push((path.clone(), som.clone()));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
@@ -1010,10 +1105,24 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::ResetData(names) => {
                     // A script resetting several subforms in a row (`resetData` once for each)
                     // resets them together: the same fields end up at their defaults.
-                    pending_reset.get_or_insert_with(ResetRun::default).add(names);
+                    // A script may ask for thousands of resets with other changes between them, each
+                    // a scan of the form: past [`MAX_RESETS_PER_EVENT`] scans or the event's time
+                    // budget a run is skipped ([`ResetBudget`]). Once the event is out of resets, a
+                    // call's names are not prepared.
+                    let run = pending_reset.get_or_insert_with(ResetRun::default);
+                    if self.resets.spent(self.clock.spent()) {
+                        run.skip();
+                    } else {
+                        run.add(names);
+                    }
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        self.reset(run.names())?;
+                        // The deadline may have passed while the names were gathered or the pending
+                        // changes were written (flushed first, as `reset` would): it is checked after.
+                        self.flush()?;
+                        if self.resets.admit(run.calls, self.clock.spent(), self.clock.budget_ms) {
+                            self.reset(run.names())?;
+                        }
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
@@ -1040,17 +1149,16 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(relayout)
     }
 
-    /// Run one event script against the form as it is now. `None`: it was skipped (the
-    /// event's budget is spent).
+    /// Run one event script against the form as it is now. `None`: it was skipped because
+    /// the event's budget is spent, or its target is absent or inactive.
     fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
         if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
             self.skipped += 1;
             return Ok(None);
         }
-        // An event listed before a script relaid the form out can name an object that is gone
-        // (a page the form no longer fills, a row removed): it isn't run, rather than run with
-        // `this` at some other object.
-        if !has_node(&self.live().root, &ev.som, 0) {
+        // A preceding script can remove the object or make it or an ancestor inactive.
+        // Check the current tree when firing each event, including queued calculations.
+        if !has_active_node(&self.live().root, &ev.som, 0) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1230,6 +1338,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             };
             self.run.out.errors.push(format!("The form's scripts were stopped: {why}; {} more were skipped", self.skipped));
         }
+        self.resets.report(&mut self.run.out.errors);
         if self.dropped_output > 0 {
             self.run.out.errors.push(format!("The form's scripts produced too much output; {} more messages were left out", self.dropped_output));
         }
@@ -1275,8 +1384,8 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 }
 
 /// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list or check box is embedded in rich text (a floating field, whose value that text
-/// shows). The datasets must
+/// choice list, check box or radio group is embedded in rich text (a floating field, whose value
+/// that text shows) or shares its data with a field drawn as text. The datasets must
 /// already hold the final values, including calculation results. Fixed-height fields keep
 /// their existing geometry; forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
@@ -1293,7 +1402,7 @@ pub(crate) fn relayout_changed_text(
         .iter()
         .filter(|f| {
             use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
+            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
         })
         .filter_map(|f| {
             let object = current.get(f.obj);
@@ -1311,7 +1420,11 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let reflow = changed.any(|som| pdfcraft_xfa::field_grows_with_text(&template, &som) || pdfcraft_xfa::field_is_embedded(&template, &som));
+    let reflow = changed.any(|som| {
+        pdfcraft_xfa::field_grows_with_text(&template, &som)
+            || pdfcraft_xfa::field_is_embedded(&template, &som)
+            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+    });
     drop(changed);
     if !reflow {
         return Ok(None);
@@ -1642,7 +1755,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.
@@ -1705,6 +1818,33 @@ mod tests {
         assert!(first.names().is_empty());
     }
 
+    /// An event's resets are bounded by scans of the form, not by calls: past
+    /// [`MAX_RESETS_PER_EVENT`] runs, or once the time budget is spent, a run is refused, and
+    /// the event reports each refused call under its cause.
+    #[test]
+    fn reset_runs_past_the_count_or_the_time_budget_are_skipped_and_reported() {
+        let mut b = ResetBudget::default();
+        assert!(b.admit(1_500, false, 5_000), "a long run of calls is one scan");
+        for _ in 1..MAX_RESETS_PER_EVENT {
+            assert!(b.admit(1, false, 5_000));
+        }
+        assert!(b.spent(false));
+        assert!(!b.admit(3, false, 5_000), "one scan more than the count");
+        let mut errors = Vec::new();
+        b.report(&mut errors);
+        assert!(
+            errors.len() == 1 && errors[0].contains(&format!("more than {MAX_RESETS_PER_EVENT} resets")) && errors[0].contains("3 more"),
+            "{errors:?}"
+        );
+
+        let mut late = ResetBudget::default();
+        assert!(late.spent(true));
+        assert!(!late.admit(2, true, 5_000), "a run past the deadline");
+        let mut errors = Vec::new();
+        late.report(&mut errors);
+        assert!(errors.len() == 1 && errors[0].contains("more than 5 seconds") && errors[0].contains("2 more"), "{errors:?}");
+    }
+
     /// Adding a name to a run costs the same however many it holds: two runs of 60,000
     /// distinct names merge at once (comparing each name with every kept one is 3.6 billion
     /// comparisons).
@@ -1752,7 +1892,7 @@ mod tests {
             ("form[0].row[2].amount[0]", Some("form[0].row[1].amount[0]")),
         ] {
             let mut target = Some(before.to_owned());
-            shift_focus_after_removal(&mut target, prefix, index);
+            shift_som_after_removal(&mut target, prefix, index);
             assert_eq!(target.as_deref(), after);
         }
         assert!(indexed_som_tail("form[0].row[bad]").is_none());

@@ -20,7 +20,7 @@ use craft::platform::autosave::Autosave;
 use craft::platform::autosave::RecoveryStore;
 use craft::platform::clipboard::Clipboard;
 use craft::platform::open::FileIntake;
-use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::runtime::env::{RootEnv, Scale, WheelSpeed};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::shell::embed;
 
@@ -32,6 +32,8 @@ mod frame;
 mod input;
 mod keys;
 mod links;
+#[cfg(any(target_os = "macos", test))]
+mod metal_fullscreen;
 pub(crate) mod picks;
 mod prefs;
 // Reloading a document whose file changed on disk; the web watches no files.
@@ -39,8 +41,11 @@ mod prefs;
 pub(crate) mod reload;
 pub mod settings;
 mod window;
+#[cfg(target_os = "macos")]
+pub(crate) use metal_fullscreen::MetalFullscreen;
 
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
+pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
@@ -175,6 +180,8 @@ impl PdfCraftApp {
     pub fn with_intake(ctx: &egui::Context, intake: FileIntake) -> Self {
         let services = AppServices::system(ctx, intake);
         let (files, panels) = craft::dialogs::service::FileService::new(services.wake.clone());
+        // An agent's request in the open window reaches only the agent folders, also through the window's own saves.
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
         let host = Host::builder(APP_INFO).files(Arc::new(files)).i18n(i18n::host_catalogs()).build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.file_panels = Some(panels);
@@ -255,6 +262,7 @@ impl PdfCraftApp {
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
+            text_copies_inline: cfg!(target_arch = "wasm32"),
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
             ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
             ocr_batches: queue(&host, &wake, "pdfcraft-ocr-files"),
@@ -268,6 +276,7 @@ impl PdfCraftApp {
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
             host,
             host_date_language: None,
+            ui_font_language: None,
             wake,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
@@ -283,6 +292,7 @@ impl PdfCraftApp {
             dock_shown: Default::default(),
             command_states: Default::default(),
             rail_side: craft::behavior::DockSide::End,
+            rail_controls_top: false,
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
@@ -302,13 +312,18 @@ impl PdfCraftApp {
             show_form_field_reminder: true,
             highlight_fields: true,
             units: Default::default(),
+            show_page_boxes: false,
             blank_paper: crate::paper::Paper::system(),
             mode_override: None,
             left: LeftPanel::AllTools,
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
-            window_narrow: false,
+            toolbar_tools_at_start: true,
+            toolbar_margin: None,
+            toolbar_restored: true,
+            place_toolbar: false,
+            default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
@@ -326,7 +341,9 @@ impl PdfCraftApp {
             theme_preference: craft::theme::ModeChoice::System,
             suite: craft::theme_store::SuiteClient::memory(),
             reading_colors: Default::default(),
+            custom_reading_colors: None,
             show_page_edge_shadows: true,
+            show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
@@ -335,6 +352,7 @@ impl PdfCraftApp {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
+            requires_native_frame: false,
             applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
@@ -356,6 +374,7 @@ impl PdfCraftApp {
             default_paper_source: None,
             printer_papers_source: None,
             spooler: None,
+            driver_dialog: None,
             two_sided_source: None,
             palette_open: false,
             all_tools_expanded: false,
@@ -373,12 +392,21 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            last_update_prompt_day: None,
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
+            #[cfg(target_os = "windows")]
+            window_frame: None,
+            #[cfg(target_os = "windows")]
+            raise_window: None,
             startup_time: None,
+            #[cfg(target_os = "macos")]
+            metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            show_signature_badges: true,
             text_links: true,
+            selection_footer_percent: 0,
             always_default_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,
@@ -404,6 +432,8 @@ impl PdfCraftApp {
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
             script_messages_dropped: 0,
+            script_failure: None,
+            script_failure_shown: None,
             script_shown: None,
             posted_notices: Vec::new(),
             last_edit_refusal: None,
@@ -413,6 +443,8 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            screen_mode_before_full_screen: Default::default(),
+            host_save: None,
             host_dirty: None,
             os_events: None,
             close_guard: None,
@@ -467,6 +499,8 @@ impl PdfCraftApp {
             custom_stamps: Vec::new(),
             stamp_dialog: None,
             optimize_run: None,
+            reduce_quality: Default::default(),
+            reduce_target: None,
             scan_clean_draft: scan_clean_ui::ScanCleanDraft::default(),
             scan_clean_run: None,
             page_clipboard: None,
@@ -486,6 +520,8 @@ impl PdfCraftApp {
             recovered,
             autosave,
             recovered_paths: Default::default(),
+            attachment_zones: Default::default(),
+            attachment_tabs: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
             window_title: String::new(),
@@ -494,6 +530,12 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
             control_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            agent_guard: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_folders: None,
+            agent_input: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),
@@ -504,7 +546,10 @@ impl PdfCraftApp {
             marks_draft: Default::default(),
             marks_preview: None,
             attachment_description: None,
+            page_scale_doc: None,
+            page_scale_shared: None,
             export_draft: Default::default(),
+            export_folders: Default::default(),
             export_status: None,
             signature: None,
             initials: None,
@@ -528,6 +573,10 @@ impl PdfCraftApp {
             startup_files: Vec::new(),
             community_card_closed: false,
             embedded: false,
+            renderer: None,
+            build_commit: None,
+            build_date: None,
+            build_version: None,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -592,11 +641,16 @@ impl PdfCraftApp {
             .mode(self.theme_preference)
             .density(craft::theme::Size::Comfortable)
             .direction(direction)
-            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
+            .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)))
+            // Wheel notches scale through the canvas's wheel line; touchpad points through this gain (#1904).
+            .wheel_speed(WheelSpeed::new(1.0, self.scroll_speed.touchpad_gain()));
         if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
             root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
+        // Windows caption buttons and the free title band keep the normal arrow while remaining draggable.
+        #[cfg(windows)]
+        root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));
         // PdfCraft's looks, opt-in over the framework's defaults: the filled dropdown triangle, shrinking document
@@ -741,7 +795,9 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.prepare_raw_input(ctx, raw);
+        // The commands the keys and clicks an agent queued fire here, held to its folders.
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
     }
 
     /// The preferences go to the settings store, which writes them when they changed.
@@ -773,13 +829,16 @@ impl eframe::App for PdfCraftApp {
         self.begin_logic();
         #[cfg(not(target_arch = "wasm32"))]
         self.update_logic(ctx);
-        self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(ctx, |app| app.logic_unguarded(ctx)));
         self.run_close_path(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), frame);
+        #[cfg(target_os = "macos")]
+        self.metal_fullscreen.apply(ui.ctx(), frame);
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
@@ -789,7 +848,9 @@ impl eframe::App for PdfCraftApp {
             panels.pump_with(&mut self.dialogs, Some(&*frame));
         }
         let ctx = ui.ctx().clone();
-        self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
+        self.settle_agent_input(&ctx);
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -836,10 +897,6 @@ impl PdfCraftApp {
         // PLAN: assumed PdfCraftApp::open_intake(&mut self, &egui::Context), which opens what the intake holds (pdf-shell-w13).
         self.open_intake(ctx);
         self.present_portfolios(ctx);
-        if let Some((_, id)) = self.active_ids() {
-            let out = self.session.take_js_output(id);
-            self.handle_js(ctx, id, out);
-        }
         self.script_tick(ctx);
         self.control_logic(ctx);
         self.autosave_tick(ctx, web_time::Instant::now());
@@ -899,12 +956,13 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
-        // The chosen language becomes the current one; when it changes, its fonts are installed with it (the
-        // runtime installed the starting language's fonts at creation, L-227).
+        // The preference can change the translation language immediately. Track font installation
+        // separately so that the next frame also uses the new language's font order.
         let lang = i18n::Lang::from_pref(&self.language);
-        if i18n::current().code() != lang.code() {
-            i18n::set_current(lang);
+        i18n::set_current(lang);
+        if self.ui_font_language != Some(lang.code()) {
             crate::fonts::ui_fonts(lang).install(&ctx);
+            self.ui_font_language = Some(lang.code());
         }
         // Another tool lets go of a click whose picture is still being found.
         if self.quick_tool != QuickTool::Select {
