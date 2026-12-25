@@ -1309,28 +1309,29 @@ fn ink_rect_for_width(d: &Dict, old_w: f64, w: f64) -> Option<[f64; 4]> {
 pub fn set_style(doc: &mut Document, page: usize, index: usize, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     // Check the target and every partner before annot_ref can promote an inline target: a
     // refused restyle must not add an object or rewrite /Annots.
-    let entry = annots(doc, page_ref(doc, page)?).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    let listing = page_ref(doc, page)?;
+    let entry = annots(doc, listing).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let target = doc.resolve(&entry).as_dict().cloned().filter(crate::lookup::is_comment_dict).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    check_style(doc, &target, &change)?;
+    check_style(doc, &target, listing, &change)?;
     let others = replace_text_partners(doc, page, &entry)?;
     for &o in &others {
         // A partner the change leaves alone is checked for its lock only, as before.
         unlocked(doc, o)?;
         let part = partner_change(doc, o, &change);
         if !part_unchanged(&part) {
-            check_style(doc, &annot_dict(doc, o), &part)?;
+            check_style(doc, &annot_dict(doc, o), listing, &part)?;
         }
     }
     let (_, r) = annot_ref(doc, page, index)?;
     let before: Vec<(ObjRef, Dict)> = others.iter().map(|&o| (o, annot_dict(doc, o))).collect();
     let mut done: Vec<(ObjRef, Dict)> = vec![(r, annot_dict(doc, r))];
-    style_one(doc, r, change.clone(), meta)?;
+    style_one(doc, r, listing, change.clone(), meta)?;
     for (o, d) in before {
         let part = partner_change(doc, o, &change);
         if part_unchanged(&part) {
             continue;
         }
-        if let Err(e) = style_one(doc, o, part, meta) {
+        if let Err(e) = style_one(doc, o, listing, part, meta) {
             // Put the members already restyled back, the target included.
             for (o, d) in done.into_iter().rev() {
                 doc.set(o, Object::Dict(d));
@@ -1371,14 +1372,15 @@ fn part_unchanged(part: &StyleChange) -> bool {
     part.color.is_none() && part.opacity.is_none() && part.width.is_none()
 }
 
-/// Whether [`style_one`] would refuse `change` on the annotation `d`, without changing anything.
-fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), AnnotError> {
+/// Whether [`style_one`] would refuse `change` on the annotation `d`, which page `page` lists,
+/// without changing anything.
+fn check_style(doc: &Document, d: &Dict, page: ObjRef, change: &StyleChange) -> Result<(), AnnotError> {
     if annotation_flags(doc, d) & FLAG_LOCKED != 0 {
         return Err(AnnotError::Invalid("the comment is locked".into()));
     }
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     // A stale appearance would contradict the new style.
-    if !crate::draw::can_draw(doc, d) {
+    if !crate::draw::can_draw(doc, d, page) {
         return Err(AnnotError::Unsupported(subtype));
     }
     let StyleChange { color, opacity, width, endings } = change;
@@ -1395,10 +1397,10 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     refuse_foreign_text(doc, d)
 }
 
-/// [`set_style`] on one annotation.
-fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
+/// [`set_style`] on one annotation, `r`, which page `page` lists.
+fn style_one(doc: &mut Document, r: ObjRef, page: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
-    check_style(doc, &d, &change)?;
+    check_style(doc, &d, page, &change)?;
     let StyleChange { color, opacity, width, endings } = change;
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     let free_text = subtype == "FreeText";
@@ -1545,7 +1547,7 @@ pub fn set_fill(doc: &mut Document, page: usize, index: usize, fill: Option<Rgb>
         return Err(AnnotError::Invalid("only rectangles, ovals, polygons and text boxes can be filled".into()));
     }
     // Check before changing anything: a stale appearance would contradict the new fill.
-    if !crate::draw::can_draw(doc, &d) {
+    if !crate::draw::can_draw(doc, &d, page_ref(doc, page)?) {
         return Err(AnnotError::Unsupported(subtype));
     }
     if fill.is_some_and(|c| !finite(&c)) {
@@ -1586,7 +1588,7 @@ pub fn set_part_opacity(doc: &mut Document, page: usize, index: usize, fill: Opt
         return Err(AnnotError::Invalid("invalid opacity".into()));
     }
     // Check before changing anything: a stale appearance would contradict the new opacity.
-    if !crate::draw::can_draw(doc, &d) {
+    if !crate::draw::can_draw(doc, &d, page_ref(doc, page)?) {
         return Err(AnnotError::Unsupported(subtype));
     }
     refuse_foreign_text(doc, &d)?;

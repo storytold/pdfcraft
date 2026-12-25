@@ -2354,7 +2354,8 @@ fn restyling_a_replace_text_pair_restyles_both_members() {
     let (_, sr) = crate::lookup::annot_ref(&mut measured, 0, s).unwrap();
     let measure = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))]));
     measured.update_dict(sr, |d| d.set(b"Measure".to_vec(), measure)).unwrap();
-    assert!(!crate::draw::can_draw(&measured, &crate::lookup::annot_dict(&measured, sr)), "a measured strikeout can't be redrawn");
+    let listing = page_refs(&measured).unwrap()[0];
+    assert!(!crate::draw::can_draw(&measured, &crate::lookup::annot_dict(&measured, sr), listing), "a measured strikeout can't be redrawn");
     set_style(&mut measured, 0, c, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
 }
 
@@ -4121,6 +4122,26 @@ fn a_cloudy_callout_keeps_its_place_after_its_rect_is_widened() {
     let end: Vec<f64> = leader.last().expect("a leader line").split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
     let gap = gap_to_outline(&cloud.join("\n"), (end[0], end[1]));
     assert!(gap <= 0.0, "the leader line ends {gap} pt short of the cloud: {leader:?}");
+}
+
+/// A cloudy callout that can be drawn on its page can be restyled. Its cloud is placed in the
+/// appearance's box, which takes in a leader line reaching past `/Rect`, but the check an edit
+/// makes first built it without the page, in `/Rect` alone: in a `/Rect` 1.5 pt high the cloud
+/// had no room there, so the restyle was refused and the comment reported as not restylable,
+/// although on the page its inner rectangle is 1.125 pt high and it is drawn.
+#[test]
+fn a_cloudy_callout_drawn_on_its_page_can_be_restyled() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [0 0 100 1.5] /DA (/Helv 1 Tf 0 g) /Contents (x) \
+          /BS << /W 0.5 >> /BE << /S /C /I 1 >> /CL [50 0.75 50 20] >>",
+    ]);
+    assert!(with_missing_appearances(&doc).is_some_and(|shown| list(&shown, 0)[0].contains(b"AP")), "drawn on its page");
+    assert!(crate::info::props(&doc, 0, 0).is_some_and(|p| p.restylable), "reported as restylable");
+    set_style(&mut doc, 0, 0, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).expect("restyled");
+    set_fill(&mut doc, 0, 0, Some([1.0, 1.0, 0.0]), &meta("")).expect("filled");
 }
 
 /// Table 180: `/RD` gives the differences between "the left, top, right, and bottom coordinates
