@@ -707,6 +707,7 @@ impl PdfCraftApp {
         let busy = self.modal_open();
         if !busy
             && !self.drop_edit_waiting()
+            && !self.drop_open_waiting()
             && let Some((doc, key)) = self.portfolio_initial.take()
             && self.active_ids().is_some_and(|(_, id)| id == doc)
             && let Some(index) = self.portfolio_attachment(doc, &key)

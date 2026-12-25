@@ -358,6 +358,11 @@ impl PdfCraftApp {
         })
     }
 
+    /// A drop accepted for opening must arrive before automatic portfolio presentation.
+    pub(crate) fn drop_open_waiting(&self) -> bool {
+        !self.pending_drops.opens.is_empty() || self.pending_drops.batches.iter().any(|(mode, _)| matches!(mode, DropMode::Open))
+    }
+
     /// A modal (including Save changes) may open while the browser is still reading a drop.
     /// Hold only these window drops: a file picker belonging to the modal must still answer.
     pub(crate) fn process_window_drops(&mut self, ctx: &egui::Context) {
@@ -369,9 +374,11 @@ impl PdfCraftApp {
                 continue;
             }
             let Some((mode, batch)) = self.pending_drops.batches.pop_front() else { break };
+            #[cfg(not(any(target_arch = "wasm32", test)))]
+            let DropFiles::Ready(reads) = batch;
+            #[cfg(any(target_arch = "wasm32", test))]
             let reads = match batch {
                 DropFiles::Ready(reads) => reads,
-                #[cfg(any(target_arch = "wasm32", test))]
                 DropFiles::Reading(receiver) => match receiver.try_recv() {
                     Ok(reads) => reads.into_iter().map(|read| read.map(CapturedDrop::read)).collect(),
                     Err(TryRecvError::Disconnected) => continue,
@@ -672,6 +679,24 @@ mod browser_drop_tests {
         assert_eq!(app.session.get(source).unwrap().added().len(), 1);
         app.present_portfolios(&ctx);
         assert!(app.portfolio_initial.is_none());
+    }
+
+    #[test]
+    fn browser_open_drop_defers_initial_portfolio_attachment() {
+        let (mut app, ctx, _, pdf) = fixture();
+        let source = app.views[0].id;
+        let (send, receive) = mpsc::channel();
+        app.pending_drops.batches.push_back((DropMode::Open, DropFiles::Reading(receive)));
+        app.portfolio_initial = Some((source, "pending.pdf".into()));
+        app.process_window_drops(&ctx);
+        app.present_portfolios(&ctx);
+        assert!(app.portfolio_initial.is_some(), "the accepted open must complete before automatic presentation");
+        send.send(vec![Ok(pdf)]).unwrap();
+        app.process_window_drops(&ctx);
+        app.present_portfolios(&ctx);
+        assert!(app.portfolio_initial.is_none());
+        assert_eq!(app.views.len(), 2);
+        assert_eq!(app.active_ids().unwrap().1, app.views[1].id);
     }
 
     #[test]
