@@ -1613,8 +1613,12 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
             return None;
         }
-        // `None` with a cloud too when none fits round the text box; the callout is then not drawn.
-        callout_cloud = context.cloud.and_then(|intensity| cloud_round(full, rect, Some(rect), cloud_bump(cw, intensity), cw));
+        // The bumps keep inside the appearance's box, `/Rect` widened to take in the leader
+        // line ([`point_reach`]): saving stores that box as `/Rect`, with `/RD` keeping the text
+        // box ([`widened_rd`]), so the cloud is placed the same before and after. Kept inside the
+        // narrower `/Rect` alone, it moved by its margin on the next restyle. `None` with a cloud
+        // too when none fits round the text box; the callout is then not drawn.
+        callout_cloud = context.cloud.and_then(|intensity| cloud_round(bbox, rect, Some(rect), cloud_bump(cw, intensity), cw));
         // The leader line, for a callout (Table 177 `/IT`; [`is_callout`]).
         if is_callout(d) {
             let end = match d.get(b"LE") {

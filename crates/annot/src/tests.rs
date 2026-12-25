@@ -4076,6 +4076,53 @@ fn a_cloudy_callout_leader_line_reaches_the_cloud_moved_in_from_its_text_box() {
     assert!(kept.contains("170 280 m\n120 200 l\n210 200 l\nS"), "the callout line as it was: {kept}");
 }
 
+/// A cloudy callout keeps its cloud and text where they are when it is restyled again. Saving
+/// widens `/Rect` to take in the leader line and grows `/RD` so the text box stays (Table 177
+/// `/RD`); the cloud, kept inside the `/Rect` it was drawn in, moved left and up by its margin on
+/// the next restyle, 13.5 pt on the cloudy callout of the public CTAN pdfcomment example
+/// (PDFBOX-3353, `CTAN-example-Annotations.pdf`, whose values these are). It is now kept inside
+/// the widened box from the first draw, still round the text box, and the leader line still
+/// reaches it.
+#[test]
+fn a_cloudy_callout_keeps_its_place_after_its_rect_is_widened() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /C [1 .7 0] /DA (/Helv 8.96635 Tf 1 0 0 rg) /Contents (This one was placed) /F 4 /Q 0 \
+          /BS << /W 1.99998 /S /S /D [3 3] >> /BE << /S /C /I 1.3 >> /IT /FreeTextCallout /CL [170 515 120 460 200 460] /LE /ClosedArrow \
+          /Rect [198.425 430.866 453.543 484.724] >>",
+    ]);
+    let drawn = |doc: &Document| {
+        let d = &list(doc, 0)[0];
+        let ops = ap_content(doc, d);
+        let cloud: Vec<String> = ops.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).map(String::from).collect();
+        let leader: Vec<String> =
+            ops.lines().skip_while(|l| !l.ends_with(" w 1 J 1 j")).skip(1).take_while(|l| *l != "S").map(String::from).collect();
+        // The text is laid out in the box it is clipped to.
+        let text: Vec<String> = ops.lines().filter(|l| l.ends_with(" re W n")).map(String::from).collect();
+        (cloud, leader, text, nums_of(d, b"Rect"), nums_of(d, b"RD"))
+    };
+    let mut draws = Vec::new();
+    for c in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.6, 0.0]] {
+        set_style(&mut doc, 0, 0, StyleChange::new(Some(c), None, None, None), &meta("")).unwrap();
+        draws.push(drawn(&doc));
+    }
+    let (cloud, leader, text, r, rd) = &draws[0];
+    assert!(!text.is_empty(), "the text box is drawn: {text:?}");
+    assert!(r[0] <= 120.0 && r[3] >= 515.0 && rd[0] > 0.0 && rd[3] > 0.0, "the first save widened /Rect, /RD keeping the text box: {r:?} {rd:?}");
+    for later in &draws[1..] {
+        assert_eq!(&draws[0], later, "the cloud, leader line, text and box stay where the first save put them");
+    }
+    assert!(cloud.get(1).is_some_and(|l| l.starts_with("198.425 ")), "the cloud goes round the text box, not moved in from it: {cloud:?}");
+    let e = extent(&cloud.join("\n"));
+    assert!(e[0] >= r[0] && e[1] >= r[1] && e[2] <= r[2] && e[3] <= r[3], "inside the widened /Rect: {e:?} {r:?}");
+    assert!(e[2] < 453.543, "and inside the right edge, which did not widen: {e:?}");
+    let end: Vec<f64> = leader.last().expect("a leader line").split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
+    let gap = gap_to_outline(&cloud.join("\n"), (end[0], end[1]));
+    assert!(gap <= 0.0, "the leader line ends {gap} pt short of the cloud: {leader:?}");
+}
+
 /// Table 180: `/RD` gives the differences between "the left, top, right, and bottom coordinates
 /// of Rect and those of the square or circle, respectively"; a cloudy square's bumps sit on that
 /// inner square.
