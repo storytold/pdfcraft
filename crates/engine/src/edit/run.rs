@@ -82,7 +82,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("comments"))
             }
         }
-        Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldImage { .. } | Edit::SetFieldImageTarget { .. } | Edit::ApplyScriptChanges { .. } | Edit::XfaEvent { .. } => {
+        Edit::SetFieldValue { .. } | Edit::ResetForm { .. } | Edit::SetFieldImage { .. } | Edit::SetFieldImageTarget { .. } | Edit::ApplyScriptChanges { .. } | Edit::XfaEvent { .. } | Edit::XfaFocus { .. } => {
             if p.fill_forms() {
                 Ok(())
             } else {
@@ -947,7 +947,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
         },
-        Edit::XfaEvent { som, activity } => {
+        Edit::XfaEvent { .. } | Edit::XfaFocus { .. } => {
             let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
             let highlight = cx.highlight();
             let mut run = xfa::XfaRun {
@@ -961,10 +961,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 relaid: false,
                 instances_removed: &mut cx.xfa_instances_removed,
             };
-            let ran = if matches!(activity.as_str(), "enter" | "exit") {
-                xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
-            } else {
-                xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
+            let ran = match edit {
+                Edit::XfaFocus { targets, focus } => xfa::on_focus(doc, &tpl, targets, focus.activity(), &mut run).map(|changes| changes.is_empty()),
+                Edit::XfaEvent { som, activity } if matches!(activity.as_str(), "enter" | "exit") => {
+                    xfa::on_focus(doc, &tpl, std::slice::from_ref(som), activity, &mut run).map(|changes| changes.is_empty())
+                }
+                Edit::XfaEvent { som, activity } => xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false),
+                _ => return Err(EditError::Invalid("expected an XFA event".into())),
             };
             cx.xfa_datasets = run.datasets;
             cx.xfa_ran_away |= run.ran_away;
@@ -1389,7 +1392,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
     // value edits run afterwards (change, exit) would interleave, an exit running twice.
-    if edits.iter().any(|e| matches!(e, Edit::XfaEvent { .. })) {
+    if edits.iter().any(|e| matches!(e, Edit::XfaEvent { .. } | Edit::XfaFocus { .. })) {
         return Err(EditError::Invalid("a form script event can't be part of a batch of edits".into()));
     }
     // Only contiguous resets immediately preceding script value writeback can

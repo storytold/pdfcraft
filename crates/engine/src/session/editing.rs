@@ -328,7 +328,7 @@ impl Session {
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
-        if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
+        if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. } | Edit::XfaFocus { .. }) {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }

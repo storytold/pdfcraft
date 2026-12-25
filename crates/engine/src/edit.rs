@@ -531,6 +531,11 @@ pub enum Edit {
         som: String,
         activity: String,
     },
+    /// One side of a focus transition, in the order the field and its subforms receive it.
+    XfaFocus {
+        targets: Vec<String>,
+        focus: crate::js::FieldFocus,
+    },
     /// Scan & OCR ▸ Recognize text: put recognised words on `page` as invisible text over the
     /// image (from [`ocr::OcrJob::run`](crate::ocr::OcrJob::run)).
     AddOcrText {

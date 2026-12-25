@@ -102,6 +102,15 @@ pub enum FieldFocus {
     Exit,
 }
 
+impl FieldFocus {
+    pub(crate) fn activity(self) -> &'static str {
+        match self {
+            Self::Enter => "enter",
+            Self::Exit => "exit",
+        }
+    }
+}
+
 /// What scripts produced for the viewer since it last looked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JsOutput {
@@ -946,6 +955,20 @@ impl Session {
     /// [`Session::field_focus`] for the field object `target` ([`field_object_id`]) when given:
     /// of fields sharing `name`, the one that gained or lost focus runs its own script.
     pub fn field_focus_target(&mut self, id: DocId, name: &str, target: Option<u64>, widget: usize, focus: FieldFocus) -> Result<bool, EditError> {
+        self.field_focus_between(id, name, target, widget, focus, None)
+    }
+
+    /// One end of a focus move. The other widget, when present, identifies the subforms
+    /// the focus stayed inside. A single enter or exit from automation crosses the form boundary.
+    pub fn field_focus_between(
+        &mut self,
+        id: DocId,
+        name: &str,
+        target: Option<u64>,
+        widget: usize,
+        focus: FieldFocus,
+        other: Option<(&str, Option<u64>, usize)>,
+    ) -> Result<bool, EditError> {
         if self.js_off {
             return Ok(false);
         }
@@ -959,28 +982,24 @@ impl Session {
             return self.field_trigger_target(id, name, target, widget, trigger);
         };
         let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
-        let Some(som) = doc
-            .form
-            .iter()
-            .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
-            .and_then(|f| crate::xfa::widget_som(cos, f, widget))
-        else {
+        let som_of = |name: &str, target: Option<u64>, widget: usize| {
+            doc.form
+                .iter()
+                .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
+                .and_then(|f| crate::xfa::widget_som(cos, f, widget))
+        };
+        let Some(som) = som_of(name, target, widget) else {
             return Ok(false);
         };
-        let activity = match focus {
-            FieldFocus::Enter => "enter",
-            FieldFocus::Exit => "exit",
-        };
-        if !crate::xfa::has_event(cos, &tpl, &som, activity) {
-            doc.xfa_exited.remove(&som);
-            return Ok(false);
-        }
-        // Gaining focus starts afresh; losing it runs the exit unless the change just did.
-        if doc.xfa_exited.remove(&som) && focus == FieldFocus::Exit {
+        let other = other.and_then(|(name, target, widget)| som_of(name, target, widget));
+        // A change can already have run the field's exit, but not its subforms' exits.
+        let skip_field = doc.xfa_exited.remove(&som) && focus == FieldFocus::Exit;
+        let targets = crate::xfa::focus_targets(cos, &tpl, &som, other.as_deref(), focus, skip_field);
+        if targets.is_empty() {
             return Ok(false);
         }
         let before = doc.generation;
-        self.apply(id, Edit::XfaEvent { som, activity: activity.into() })?;
+        self.apply(id, Edit::XfaFocus { targets, focus })?;
         Ok(self.get(id).is_some_and(|d| d.generation != before))
     }
 
