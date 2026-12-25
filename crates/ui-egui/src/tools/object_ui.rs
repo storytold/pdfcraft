@@ -840,7 +840,8 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                     && draft.is_some()
                     && let Some(saved) = saved_draft
                 {
-                    session.applied_draft = Some((saved, saved_select_added, saved_identity));
+                    let page_object = doc.page_objects().and_then(|objects| objects.get(saved.page).copied());
+                    session.applied_draft = Some((saved, saved_select_added, saved_identity, page_object));
                 }
                 let commit = paragraph.or(draft);
                 leave_single(session);

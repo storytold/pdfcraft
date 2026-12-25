@@ -386,7 +386,7 @@ impl PdfCraftApp {
                     }
                     // An added-text box that couldn't be committed keeps its typing too.
                     if edits.iter().copied().any(|e| matches!(e, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }))
-                        && let Some((draft, select_added, _)) = view.session.applied_draft.take()
+                        && let Some((draft, select_added, _, _)) = view.session.applied_draft.take()
                     {
                         view.session.content.draft = Some(TextDraft { focus: true, ..draft });
                         view.session.content.select_added = select_added;
@@ -1320,23 +1320,31 @@ impl PdfCraftApp {
         view.session.pending_text_open = None;
         view.session.pending_edit = None;
         view.session.fill_signature = None;
-        if let Some((draft, select_added, identity)) = saved_draft {
+        if let Some((mut draft, select_added, identity, page_object)) = saved_draft {
+            // The other pane can have moved or removed pages: follow the draft's page by identity.
+            let page = match page_object {
+                Some(object) => doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object)),
+                None => Some(draft.page),
+            };
             // The queued copy holds the unremapped draft; it must not overwrite the remap below.
             view.session.content.queued = None;
-            let remapped = match draft.index {
-                None => (draft.page < doc.info.pages.len()).then_some(None),
-                Some(index) => {
-                    let items: Vec<_> = doc.added().iter().filter(|a| a.page == draft.page).collect();
-                    let found = match identity {
-                        Some(obj) => items.iter().position(|a| a.obj == obj && matches!(a.content, pdfcraft_engine::AddedContent::Text(_))),
-                        None => items.get(index).filter(|a| matches!(a.content, pdfcraft_engine::AddedContent::Text(_))).map(|_| index),
-                    };
-                    found.map(Some)
+            if let Some(page) = page {
+                draft.page = page;
+                let remapped = match draft.index {
+                    None => (draft.page < doc.info.pages.len()).then_some(None),
+                    Some(index) => {
+                        let items: Vec<_> = doc.added().iter().filter(|a| a.page == draft.page).collect();
+                        let found = match identity {
+                            Some(obj) => items.iter().position(|a| a.obj == obj && matches!(a.content, pdfcraft_engine::AddedContent::Text(_))),
+                            None => items.get(index).filter(|a| matches!(a.content, pdfcraft_engine::AddedContent::Text(_))).map(|_| index),
+                        };
+                        found.map(Some)
+                    }
+                };
+                if let Some(index) = remapped {
+                    view.session.content.draft = Some(TextDraft { index, focus: true, ..draft });
+                    view.session.content.select_added = select_added;
                 }
-            };
-            if let Some(index) = remapped {
-                view.session.content.draft = Some(TextDraft { index, focus: true, ..draft });
-                view.session.content.select_added = select_added;
             }
         }
         let draft = view.session.forms.committed.take();
@@ -2489,6 +2497,36 @@ mod revert_draft_tests {
             app.session.apply(id, Edit::DeletePages { pages: vec![deleted] }).unwrap();
             assert!(app.discard_stale_split_edit(0, Some(before), None, None));
             let restored = app.views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+            assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
+        }
+    }
+
+    #[test]
+    fn a_stale_split_edit_restores_a_text_draft_on_its_own_page() {
+        use crate::content_ui::{TextDraft, default_style};
+        let ctx = egui::Context::default();
+        // Moving page 1 to the front, or deleting page 0, shifts the draft's page to index 0;
+        // deleting the draft's own page drops it.
+        let cases = [
+            (Edit::MovePages { pages: vec![1], to: 0 }, Some(0)),
+            (Edit::DeletePages { pages: vec![0] }, Some(0)),
+            (Edit::DeletePages { pages: vec![1] }, None),
+        ];
+        for (edit, expected) in cases {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            let page_object = app.session.get(id).unwrap().page_objects().and_then(|objects| objects.get(1).copied());
+            assert!(page_object.is_some());
+            let mut draft = TextDraft::new(1, None, [0.0; 4], "kept".into(), default_style());
+            draft.focus = true;
+            app.views[0].session.applied_draft = Some((draft, None, None, page_object));
+            app.views[0].session.pending_edit = Some(Edit::DeleteContent { page: 1, index: 0 });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, edit).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let restored = app.views[0].session.content.draft.as_ref().map(|d| (d.page, d.text.clone()));
             assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
         }
     }

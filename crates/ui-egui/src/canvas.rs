@@ -152,7 +152,7 @@ pub type PageMarks = Vec<(usize, Vec<[f64; 8]>)>;
 
 /// The added-text box whose edit was queued, the item it edits (page and index) and the original
 /// item identity.
-pub(crate) type AppliedDraft = (crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>);
+pub(crate) type AppliedDraft = (crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>, Option<pdfcraft_cos::ObjRef>);
 
 /// One document tab: what the page view shows ([`PageViewState`]), the data its page source reads, the records the
 /// last pass left for readers between frames, and the [`PageSession`] the page body works on.
