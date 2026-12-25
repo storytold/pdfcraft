@@ -255,13 +255,21 @@ impl Automation {
 
     /// Which listed keys still name a paragraph of their page as it is now, per page: capture it
     /// before an undo or redo, so `refresh_listings_after_restore` can tell a number the restored
-    /// operation changed from one that was already stale.
+    /// operation changed from one that was already stale. A listing that does not name the page
+    /// (object and save epoch) now at its position has no live keys, even when that page, a twin
+    /// moved there, happens to hold the same paragraphs.
     pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<bool>> {
         let Some(current) = self.session.get(doc) else { return std::collections::HashMap::new() };
+        let pages = current.page_objects();
+        let save = current.save_generation();
         self.listed
             .iter()
             .filter(|((d, _), _)| *d == doc)
             .map(|((_, page), l)| {
+                let page_object = pages.as_ref().and_then(|p| p.get(*page).copied());
+                if !l.names(page_object, save, true) {
+                    return (*page, vec![false; l.keys.len()]);
+                }
                 let blocks = current.text_blocks(*page);
                 (*page, l.keys.iter().map(|key| key.find_unique(&blocks).is_some()).collect())
             })

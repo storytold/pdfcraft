@@ -15741,6 +15741,28 @@ fn edit_undo_does_not_rebind_a_listing_to_a_twin_page() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A listing made stale by a line edit must stay stale when a page move puts an identical twin of
+/// the old page at the listed position and an undo then brings the edited page back: the twin is
+/// not the page the listing names, so its keys are not live and are not re-stamped onto the
+/// edited page's fresh paragraphs.
+#[test]
+fn undoing_a_twin_page_move_does_not_revive_a_stale_paragraph_number() {
+    let dir = workdir("text-edit-listing-undo-twin-stale");
+    std::fs::write(dir.join("p.pdf"), twin_pages_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"line":1,"text":"Gamma line rewritten."}));
+    ok(&mut a, "page_move", json!({"doc":doc,"pages":[2],"to":1}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let before = page_text(&mut a, doc);
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":1,"text":"Changed."}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert_eq!(page_text(&mut a, doc), before, "no page was rewritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undoing an unrelated edit must not revive a number that was already stale: a line edit changed
 /// paragraph 1 without updating the listing, so undoing a later paragraph 2 edit keeps 1 refused.
 #[test]
