@@ -15571,8 +15571,8 @@ fn a_supplied_script_too_long_to_run_keeps_the_document_timers() {
     let id = s.open("order.pdf", None, bytes, None).unwrap();
     s.run_javascript(id, "app.setTimeOut(\"getField('total').readonly = true\", 10);", Some("price")).unwrap();
     let long = " ".repeat(262_145);
-    let run = s.run_supplied_javascript(id, &long, Some("price"), None, &[]).map(|_| ());
-    assert_ne!(run, Err(EditError::NotPermitted("timers from input the caller supplies")));
+    let run = s.run_supplied_javascript(id, &long, Some("price"), None, &[]).expect("the script's own error, not a refusal");
+    assert!(run.error.as_deref().is_some_and(|e| e.contains("too long")), "{:?}", run.error);
     let fired = s.run_timers(id, 2_000.0);
     assert_eq!((fired.ran, fired.output.errors.len()), (1, 0), "{:?}", fired.output.errors);
     assert!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "the document's timer fired");
