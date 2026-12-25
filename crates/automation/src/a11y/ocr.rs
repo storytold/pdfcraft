@@ -6,28 +6,12 @@ impl Automation {
     /// schema says. An unknown engine, strategy or mode is an honest error, never a silent
     /// fallback: a tool run must not quietly do something other than what it was asked.
     pub(crate) fn ocr_settings(&self, a: &Args) -> Result<pdfcraft_engine::ocr::OcrSettings> {
-        use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OutputMode};
+        use pdfcraft_engine::ocr::{MergeStrategy, OutputMode};
         let mut settings = pdfcraft_engine::ocr::OcrSettings::default();
         if let Some(d) = a.opt_num("dpi")? {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
-        if let Some(l) = a.opt_str("language")? {
-            if !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
-                return Err(ToolError::InvalidArgs(format!(
-                    "unsupported language {l:?} (supported: {})",
-                    pdfcraft_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
-                )));
-            }
-            settings.language = l.into();
-        }
-        if let Some(e) = a.opt_str("engine")? {
-            settings.engine = match e.trim().to_ascii_lowercase().as_str() {
-                "ocrs" => EngineChoice::Ocrs,
-                "tesseract" => EngineChoice::Tesseract,
-                "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
-                other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
-            };
-        }
+        self.ocr_engine_args(a, &mut settings)?;
         settings.strategy = match a.opt_str("strategy")? {
             Some(s) => match s.trim().to_ascii_lowercase().as_str() {
                 "primary" | "primary-only" | "primary_only" => MergeStrategy::PrimaryOnly,
@@ -147,7 +131,7 @@ impl Automation {
         // names in the error.
         let mut collisions = std::collections::BTreeSet::new();
         for name in names {
-            if child(&folder, &name).exists() {
+            if name_taken(&folder, &name) {
                 collisions.insert(name);
             }
         }
@@ -163,7 +147,7 @@ impl Automation {
             )));
         }
         // The engines are built (and named if they cannot be) before the first file is read.
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         // Each file opens in its own session; it keeps this one's JavaScript preference.
         let javascript = self.session.javascript();
         let mut out = Vec::new();
@@ -194,8 +178,12 @@ impl Automation {
                         out.push(json!({ "path": p, "skipped": r.file_skipped, "skipped_pages": skipped_pages }));
                         continue;
                     }
-                    let target = child(&folder, &name);
-                    write_atomic(&target, &r.bytes)?;
+                    let Some(target) = publish_output(&folder, &name, &r.bytes)? else {
+                        out.push(json!({ "path": p, "error": format!(
+                            "a file named {name} appeared in the output folder while the batch ran: it was left as it is, and this copy was not written"
+                        ) }));
+                        continue;
+                    };
                     ok += 1;
                     words += r.words();
                     let mut entry = json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped_pages });
@@ -265,10 +253,11 @@ impl Automation {
         };
         // Honest up front: the engines are built (and named if they cannot be) before anything
         // is read or written.
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         match out {
             None => {
-                let (found, out) = self.session.with_own_js_output(id, |s| s.recognize_text(id, &pages, settings)).map_err(failed)?;
+                let (found, out) =
+                    self.session.with_own_js_output(id, |s| s.recognize_text_with(id, &pages, settings, &recognizers)).map_err(failed)?;
                 let warnings = out.errors;
                 let words = found.iter().map(|p| p.words.len()).sum::<usize>();
                 Ok(with_warnings(json!({ "words": words, "pages": Self::ocr_pages_json(&found, copy) }), warnings))
@@ -310,7 +299,7 @@ impl Automation {
         if retain && !self.ocr_reviews.contains_key(&id) && self.ocr_reviews.len() >= 8 {
             return Err(failed("at most 8 OCR reviews may be retained; discard one first"));
         }
-        let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        let recognizers = pdfcraft_engine::ocr::recognizers_within(&settings, Some(&self.addon_roots().0), &|p| self.readable(p)).map_err(failed)?;
         let job = self.session.ocr_job(id, &pages, settings.clone()).ok_or_else(|| failed("the document could not be read"))?;
         let infos: std::collections::HashMap<usize, pdfcraft_render::PageInfo> =
             self.session.get(id).map(|d| d.info.pages.clone()).unwrap_or_default().into_iter().enumerate().collect();
@@ -506,6 +495,11 @@ impl Automation {
         let mut input = String::new();
         match std::fs::File::open(&path) {
             Ok(file) => {
+                // An update reads the existing words and returns them, so the file must also be
+                // readable: a write root alone may create a dictionary, never read one (#7889).
+                if writing {
+                    self.check_roots(a.str("path")?, &path, crate::file_access::Access::Read)?;
+                }
                 file.take((dictionary::MAX_BYTES + 1) as u64).read_to_string(&mut input).map_err(|e| failed(format!("OCR dictionary: {e}")))?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && writing => {}
@@ -572,6 +566,57 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
         }
     }
     groups.into_values().filter(|(count, _)| *count > 1).flat_map(|(_, spellings)| spellings).collect()
+}
+
+/// Whether `name` is taken in `folder`, by a file or by a link, one that leads nowhere included:
+/// the output is never written through a link, so the pre-flight counts it as the writer does
+/// and the batch stops up front, naming it.
+fn name_taken(folder: &std::path::Path, name: &str) -> bool {
+    child(folder, name).symlink_metadata().is_ok()
+}
+
+/// Write one output of a batch as a new file in `folder`. The pre-flight found no file of that
+/// name, but recognition can take minutes: one created meanwhile is refused, not replaced
+/// (#10331), as the editable output is. It has the permissions of any new file, not a staging
+/// file's owner-only ones. `None` when it was refused.
+fn publish_output(folder: &std::path::Path, name: &str, bytes: &[u8]) -> Result<Option<std::path::PathBuf>> {
+    crate::batch::write_new_first(folder, [child(folder, name)], bytes)
+}
+
+#[cfg(test)]
+mod publish_output_tests {
+    use super::*;
+
+    /// #10331: a file that appears in the output folder after the pre-flight is left as it is,
+    /// and the batch says so; a free name is written.
+    #[test]
+    fn an_output_never_replaces_a_file_created_during_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scan.pdf"), b"made meanwhile").unwrap();
+        assert_eq!(publish_output(dir.path(), "scan.pdf", b"%PDF-recognized").unwrap(), None);
+        assert_eq!(std::fs::read(dir.path().join("scan.pdf")).unwrap(), b"made meanwhile");
+        let written = publish_output(dir.path(), "other.pdf", b"%PDF-recognized").unwrap();
+        assert_eq!(written, Some(dir.path().join("other.pdf")));
+        assert_eq!(std::fs::read(dir.path().join("other.pdf")).unwrap(), b"%PDF-recognized");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "no staging file is left behind: {left:?}");
+        // A link that leads nowhere is a taken name for the pre-flight too, as for the writer.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("dangling.pdf")).unwrap();
+            assert!(name_taken(dir.path(), "dangling.pdf"), "a dangling link is a taken name");
+            assert_eq!(publish_output(dir.path(), "dangling.pdf", b"%PDF").unwrap(), None);
+            std::fs::remove_file(dir.path().join("dangling.pdf")).unwrap();
+        }
+        assert!(!name_taken(dir.path(), "free.pdf"));
+        // The output can be read by whoever can read a file made the usual way there.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir.path().join("other.pdf")), mode(&dir.path().join("scan.pdf")), "the permissions of a new file");
+        }
+    }
 }
 
 #[cfg(test)]
