@@ -78,6 +78,27 @@ fn enhance_scanned_file_cleans_the_chosen_pages_and_says_what_it_did() {
     assert_eq!(doc.comment_props(0, 0).map(|p| p.author), Some("Tester".to_string()), "the sticky note stays");
 }
 
+/// A text box still being typed when the clean-up starts is applied first. Applied during the run,
+/// it changed the document under the clean-up, whose result was then thrown away.
+#[test]
+fn finishing_a_text_box_during_the_run_keeps_the_clean_up() {
+    let (mut h, jobs) = harness();
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 20.0, 120.0, 40.0], "Typed".into(), Default::default());
+    h.state_mut().views[0].session.content.draft = Some(draft);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_scan_clean(&ctx);
+    // Putting the tool down applies an open text box.
+    assert!(h.execute("view.select_tool"));
+    h.run_steps(3);
+    run_jobs(&mut h, &jobs);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.added().len(), 1, "the text is on the page");
+    assert_eq!(doc.undo_depth(), 2, "the text and the clean-up are a step each");
+}
+
 #[test]
 fn nothing_to_enhance_is_said_not_done() {
     let (mut h, jobs) = harness();

@@ -24,7 +24,7 @@ fn page_size(s: &PdfCraftApp, i: usize) -> Option<egui::Vec2> {
 /// The label of the unsaved-changes dialog's "don't keep the changes" answer on this OS, as the
 /// framework words it.
 fn dont_save() -> String {
-    "Don't save".to_owned()
+    "Don't Save".to_owned()
 }
 
 /// `pages` portrait pages (300 × 400) with a line of text each.
@@ -201,6 +201,27 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     h.run_steps(1);
     assert!(page_size(h.state(), second).is_none(), "the second pane's page is being drawn again");
     wait(&mut h, "both panes drawn again", |s| portrait(s, first) && portrait(s, second));
+}
+
+/// Save reads a view's Apply redactions count, so both panes of a document share it: Save from
+/// either pane asks where, across the frames that bring the other pane up to date.
+#[test]
+fn both_panes_of_a_document_share_the_apply_redactions_count() {
+    let mut h = harness(&["a.pdf"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 2);
+    assert!(h.execute("redact.pages"));
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
+    h.run_steps(4);
+    assert!(h.state().views.iter().all(|v| v.redactions_applied == 1), "both panes count the step");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(h.state().views.iter().all(|v| v.redactions_applied == 0), "both panes count the Undo");
 }
 
 #[test]

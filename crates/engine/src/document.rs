@@ -8,8 +8,8 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 use crate::history::Editor;
 use crate::{
     CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, SecuritySummary,
-    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, guard, js, measure, optimize, renderer_password,
-    signatures_of, unrestricted,
+    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password, signatures_of,
+    unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -32,6 +32,13 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    pub(crate) xfa_removal_epoch: u64,
+    pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
+    /// by a save or a change of how the pages are shown.
+    pub(crate) content_generation: u64,
+    /// Changes when reload replaces this document while retaining its id.
+    pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -374,6 +381,12 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
+    /// the page cannot be read.
+    pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -420,6 +433,12 @@ impl Document {
         crate::guard(|| pdfcraft_edit::text::forms::grouped_text_at(&editor.cos, page, index)).is_ok_and(|r| r.is_ok_and(|yes| yes))
     }
 
+    /// The page objects in document order, for checking edit targets across page-tree changes.
+    pub fn page_objects(&self) -> Option<Vec<pdfcraft_cos::ObjRef>> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
+    }
+
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
@@ -430,6 +449,18 @@ impl Document {
     pub fn measurements(&self) -> Result<measure::Listing, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
+    }
+    /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
+    /// and leave on others, each with the existing scales the scaled pages could use instead.
+    pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::edit::check_measures_rescale(&e.cos, pages, request).map_err(|e| e.to_string())?;
+        pdfcraft_organize::shared_measures(&e.cos, pages, request).map_err(|e| e.to_string())
+    }
+    /// The document's measurement groups and the measurements in each.
+    pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::groups::groups(&e.cos))
     }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
@@ -475,6 +506,23 @@ impl Document {
         self.generation
     }
 
+    /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
+    /// revert, reload or signing. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
+    /// Identities of redaction edits present in the working state, restored by undo and redo.
+    pub fn redaction_lineage(&self) -> Arc<Vec<u64>> {
+        self.editor.as_ref().map_or_else(|| Arc::new(Vec::new()), |editor| editor.redaction_lineage.clone())
+    }
+
+    /// Identifies the current loaded incarnation of this document id.
+    pub fn reload_generation(&self) -> u64 {
+        self.reload_generation
+    }
+
     /// The styles the document's text is set in, the largest first, for bookmarks from text
     /// styles (#1693).
     /// Empty when the document doesn't allow copying: the samples are its text.
@@ -500,6 +548,35 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// Advances when an XFA script removes an instance and may reassign SOM paths.
+    pub fn xfa_removal_epoch(&self) -> u64 {
+        self.xfa_removal_epoch
+    }
+
+    pub(crate) fn record_xfa_removals(&mut self, removals: Vec<String>) {
+        if removals.is_empty() {
+            return;
+        }
+        self.xfa_removal_epoch = self.xfa_removal_epoch.wrapping_add(1);
+        if self.xfa_recent_removals.len() == 8 {
+            self.xfa_recent_removals.pop_front();
+        }
+        self.xfa_recent_removals.push_back(removals);
+    }
+
+    /// Follow the same instance through all removals since `epoch`; a removed instance has no successor.
+    pub fn xfa_som_after_removals(&self, epoch: u64, som: &str) -> Option<String> {
+        let recent = &self.xfa_recent_removals;
+        let count = usize::try_from(self.xfa_removal_epoch.wrapping_sub(epoch)).ok()?;
+        let start = recent.len().checked_sub(count)?;
+        crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
+    }
+
+    /// Generated XFA fields indexed by their current SOM paths. Instance removals can renumber the paths.
+    pub fn xfa_field_objects(&self) -> std::collections::HashMap<String, (String, pdfcraft_cos::ObjRef)> {
+        self.editor.as_ref().filter(|_| self.xfa.is_some()).map(|editor| pdfcraft_xfa::field_objects_by_som(&editor.cos)).unwrap_or_default()
+    }
+
     /// The form's calculation order: its calculated fields in the order they calculate, what each
     /// formula reads, what is wrong with the order, and the order Fix order writes.
     pub fn calculation_order(&self) -> CalculationOrder {
@@ -516,14 +593,35 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::figures(&e.cos)).unwrap_or_default()
     }
 
+    /// [`Self::figures`], and whether the structure tree was too large to read whole.
+    pub fn figure_listing(&self) -> a11y::Listing<a11y::Figure> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::figure_listing(&e.cos))
+    }
+
     /// Reachable indirect structure tags, in document order.
     pub fn tags(&self) -> Vec<a11y::TagInfo> {
         self.editor.as_ref().map(|e| a11y::tags(&e.cos)).unwrap_or_default()
     }
 
+    /// [`Self::tags`], and whether the structure tree was too large to read whole.
+    pub fn tag_listing(&self) -> a11y::Listing<a11y::TagInfo> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tag_listing(&e.cos))
+    }
+
     /// Marked-content items directly owned by one reachable indirect structure tag.
     pub fn tag_content(&self, object: pdfcraft_cos::ObjRef) -> Result<Vec<a11y::TagContentItem>, a11y::TagError> {
         self.editor.as_ref().map(|e| a11y::tag_content(&e.cos, object)).unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited and
+    /// `NotPermitted` when its permissions forbid the edit.
+    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&Edit::MarkUntaggedArtifact { pages: Vec::new() }, &p)?;
+        }
+        a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
@@ -556,6 +654,23 @@ impl Document {
 
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
+    }
+
+    /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
+    /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
+    /// object model another. A page edit, Extract or Split names pages as they are shown and acts
+    /// on the tree the editor walks, so it would rotate, delete or copy another page than the one
+    /// picked, or save a document with pages missing. Nothing is changed.
+    pub(crate) fn check_page_tree(&self) -> Result<(), EditError> {
+        let Some(editor) = self.editor.as_ref() else { return Ok(()) };
+        let shown = self.info.pages.len();
+        let walked = pdfcraft_model::pages(&editor.cos).len();
+        if shown == walked {
+            return Ok(());
+        }
+        Err(EditError::Invalid(format!(
+            "this document's page tree is damaged: it shows {shown} page(s), but its page tree leads to {walked}, so this change could act on another page than the one picked or leave pages out (nothing was changed)"
+        )))
     }
 
     /// Signed: at least one signature field holds a signature.
@@ -620,6 +735,16 @@ impl Document {
     /// How many steps Undo can take back: a step still at this depth is still the last one.
     pub fn undo_depth(&self) -> usize {
         self.editor.as_ref().map_or(0, |e| e.undo.len())
+    }
+
+    /// Which step Undo would take back (see [`crate::HistoryStep`]).
+    pub fn undo_step(&self) -> Option<crate::HistoryStep> {
+        self.editor.as_ref().and_then(|e| e.undo.last()).map(|s| s.5)
+    }
+
+    /// Whether `step` is still in this document's history, to undo or to redo.
+    pub fn holds_step(&self, step: crate::HistoryStep) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.undo.iter().chain(&e.redo).any(|s| s.5 == step))
     }
 
     /// What Undo would undo, in parts, for an interface that says it in another language.
@@ -851,6 +976,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
     }
 
+    /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
+    pub fn defined_page_boxes(&self) -> Vec<[Option<[f64; 4]>; 3]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_organize::defined_page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
     /// Every page's `/UserUnit`: points per user-space unit, read as Acrobat reads it (1 when absent or invalid).
     pub fn page_user_units(&self) -> Vec<f64> {
         self.editor.as_ref().map(|e| pdfcraft_model::pages(&e.cos).iter().map(|p| p.user_unit(&e.cos)).collect()).unwrap_or_default()
@@ -906,9 +1036,24 @@ impl Document {
         self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.saved.clone())
     }
 
+    /// The file where the document belongs as it is on disk: as opened, then as last saved.
+    /// Unlike [`Self::saved_bytes`], it never holds a revision that opening appended in memory
+    /// (an XFA form's layout, a page tree recovered by scanning), so a save that keeps it as
+    /// its first bytes is the one that is incremental.
+    pub fn file_bytes(&self) -> Arc<Vec<u8>> {
+        self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.file.clone())
+    }
+
     /// Notes about damage repaired while opening (Document Properties ▸ Advanced, notices).
     pub fn repair_log(&self) -> Vec<String> {
         self.editor.as_ref().map(|e| e.cos.repair_log().to_vec()).unwrap_or_default()
+    }
+
+    /// Whether the repair log records something read other than the file says
+    /// ([`pdfcraft_cos::Document::structure_repaired`]): every note but the one that `/Perms`
+    /// disagrees with `/EncryptMetadata`, which changes nothing read.
+    pub fn structure_repaired(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.cos.structure_repaired())
     }
 
     /// Objects of the file that could not be read and read as null, one line each (see
@@ -1047,7 +1192,7 @@ pub(crate) fn info_fields<'a>(info: &'a mut DocInfo, cos: &pdfcraft_cos::Documen
 /// and independent viewers. It never changes the source document: a file with nothing to draw, an
 /// unparseable file, a write failure or a parser panic gives back the original bytes.
 pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("drawing the display copy", || {
         let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).ok()?;
         let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default());
         let layered = pdfcraft_sign::has_status_layers(&cos, &signatures);
@@ -1063,7 +1208,6 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
         }
         write_incremental(&display, &SaveOptions::default()).ok().map(Arc::new)
     })
-    .ok()
     .flatten()
     .unwrap_or(bytes)
 }
@@ -1076,8 +1220,10 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
 /// it, so the renderer reports the same error it always did.
 pub fn render_password_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<String> {
     let password = password?;
-    let recovered =
-        guard(|| pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))).ok().flatten();
+    let recovered = crate::doc_state::guard_logged("recovering the render password", || {
+        pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))
+    })
+    .flatten();
     Some(recovered.unwrap_or_else(|| password.to_owned()))
 }
 
@@ -1086,7 +1232,7 @@ pub(crate) fn recovered_render_password(cos: &pdfcraft_cos::Document) -> Option<
     cos.security().and_then(|s| s.recovered_user_password()).map(|user| renderer_password(&user))
 }
 
-/// Fails when the renderer still draws text under an applied redaction mark.
+/// Fails when the renderer still draws text, or anything else, under an applied redaction mark.
 ///
 /// Redaction decides what lies under a mark from the positions its own interpreter computes, and
 /// its verify pass reuses them. Where they differ from the renderer's (a standard font without
@@ -1097,7 +1243,15 @@ pub(crate) fn recovered_render_password(cos: &pdfcraft_cos::Document) -> Option<
 /// write it, without the marks' own `overlays` (the box and its label are drawn on purpose), its
 /// text is extracted, and a glyph still mostly inside a mark fails the edit: the caller keeps
 /// the document as it was.
+///
+/// The text layer places a glyph by its box, as redaction does, but its paint can lie elsewhere
+/// (a Type 3 glyph procedure drawing away from its box, an outline stroked wide). So each marked
+/// page is also drawn on a transparent page, and the inner part of every mark ([`mark_interior`])
+/// must stay empty. The images the apply made from partly covered ones (the object numbers
+/// `before`, the document it ran on, doesn't have) still paint their cleared pixels: they are
+/// drawn as nothing here.
 pub(crate) fn shown_under_redactions(
+    before: &pdfcraft_cos::Document,
     after: &pdfcraft_cos::Document,
     marks: &[(pdfcraft_cos::ObjRef, pdfcraft_redact::Mark)],
     overlays: &[pdfcraft_cos::ObjRef],
@@ -1135,6 +1289,17 @@ pub(crate) fn shown_under_redactions(
         let kept: Vec<Object> = list.into_iter().filter(|o| !o.as_ref().is_some_and(|r| overlays.contains(&r))).collect();
         shown.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept))).map_err(|e| EditError::Write(e.to_string()))?;
     }
+    let old: std::collections::HashSet<u32> = before.object_numbers().into_iter().collect();
+    for num in after.object_numbers().into_iter().filter(|n| !old.contains(n)) {
+        let r = pdfcraft_cos::ObjRef::new(num, 0);
+        let image = match &*after.get(r) {
+            Object::Stream(s) => s.dict.get(b"Subtype").is_some_and(|t| after.resolve(t).as_name() == Some(b"Image".as_slice())),
+            _ => false,
+        };
+        if image {
+            shown.set(r, Object::Stream(blank_image()));
+        }
+    }
     let bytes = Arc::new(write_incremental(&shown, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?);
     // Page geometry comes from the document as it is now written: a page moved earlier in the batch
     // brings its own size and rotation with it.
@@ -1146,7 +1311,7 @@ pub(crate) fn shown_under_redactions(
         return Err(RedactError::AmbiguousPages.into());
     }
     let config = RenderConfig { password: password.map(Arc::from), ..Default::default() };
-    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), config);
     let mut residue = 0;
     for &pi in &marked {
         let request = pdfcraft_render::RenderRequest { page: pi, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
@@ -1170,5 +1335,103 @@ pub(crate) fn shown_under_redactions(
     if residue > 0 {
         return Err(RedactError::Residue(residue).into());
     }
+    let config = RenderConfig { password: password.map(Arc::from), transparent: true, ..Default::default() };
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
+    // A drawing that left content out at the renderer's limits can't show the page clean.
+    let unclear = |d: &pdfcraft_render::RenderedPage| {
+        d.error.is_some() || d.width == 0 || d.height == 0 || d.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated)
+    };
+    for &pi in &marked {
+        let inner: Vec<[f64; 4]> = rects_of.get(&pi).into_iter().flatten().filter_map(|r| mark_interior(*r)).collect();
+        let (Some(info), false) = (pages.get(pi), inner.is_empty()) else { continue };
+        // Two pixels a point, the longer side at most 4096 pixels.
+        let scale = 2.0_f32.min(4096.0 / info.width.max(info.height).max(1.0));
+        let drawn = renderer.render(pdfcraft_render::RenderRequest { page: pi, scale, ..Default::default() });
+        if unclear(&drawn) {
+            return Err(RedactError::Unreadable(pi + 1).into());
+        }
+        // Marks that share their pixels are looked at once.
+        let mut looked: std::collections::HashMap<[usize; 4], bool> = std::collections::HashMap::new();
+        for r in inner {
+            let (a, b) = (info.user_to_view(r[0] as f32, r[1] as f32), info.user_to_view(r[2] as f32, r[3] as f32));
+            // Only the page as shown is drawn: the part of a mark past its edge (a mark hanging over
+            // it, a page cropped after marking) shows nothing, and a mark wholly past it is skipped.
+            let lo = [a[0].min(b[0]).max(0.0), a[1].min(b[1]).max(0.0)];
+            let hi = [a[0].max(b[0]).min(info.width), a[1].max(b[1]).min(info.height)];
+            if !(lo[0] < hi[0] && lo[1] < hi[1]) {
+                continue;
+            }
+            let found = match whole_pixels(&drawn, scale, [0, 0], lo, hi) {
+                Some(px) => *looked.entry(px).or_insert_with(|| painted(&drawn, px)),
+                // No whole pixel of the page's drawing is inside it (a narrow mark, a large page):
+                // it is drawn on its own, finer, at most 4000 pixels long.
+                None => {
+                    let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
+                    let fine = (4.0 / dx.min(dy)).clamp(2.0, 400.0).min(4000.0 / dx.max(dy));
+                    // The renderer draws a tile at 0.01 pixel a point or more: one asked for finer (a
+                    // part over 400,000 points long) would be drawn at another scale than it is read at.
+                    if fine < 0.01 {
+                        return Err(RedactError::Unreadable(pi + 1).into());
+                    }
+                    let corner = |v: f32| (v * fine).floor() as u32;
+                    let length = |v: f32| ((v * fine).ceil() as u32).saturating_add(2);
+                    let tile = pdfcraft_render::Tile { x: corner(lo[0]), y: corner(lo[1]), w: length(dx), h: length(dy) };
+                    let part = renderer.render(pdfcraft_render::RenderRequest { page: pi, scale: fine, tile: Some(tile), ..Default::default() });
+                    match whole_pixels(&part, fine, [tile.x, tile.y], lo, hi) {
+                        Some(px) if !unclear(&part) => painted(&part, px),
+                        _ => return Err(RedactError::Unreadable(pi + 1).into()),
+                    }
+                }
+            };
+            if found {
+                residue += 1;
+            }
+        }
+    }
+    if residue > 0 {
+        return Err(RedactError::Residue(residue).into());
+    }
     Ok(())
+}
+
+/// The inner part of a mark (`r`, normalized user space) that must be drawn empty: a quarter of
+/// its smaller side in from each edge, at least 3 and at most 12 points. Of a mark under 7 points
+/// across, a band along its middle one point wide (half the mark, under 2 points). Redaction keeps
+/// a glyph that is less than a fifth under a mark, a glyph's paint can pass its box (an accent, an
+/// italic overhang), and anti-aliasing blurs every edge. `None` for a mark with no area.
+fn mark_interior(r: [f64; 4]) -> Option<[f64; 4]> {
+    let side = (r[2] - r[0]).min(r[3] - r[1]);
+    let edge = (side / 4.0).clamp(3.0, 12.0).min(side / 2.0 - (side / 4.0).min(0.5));
+    let i = [r[0] + edge, r[1] + edge, r[2] - edge, r[3] - edge];
+    (side > 0.0 && i[2] > i[0] && i[3] > i[1]).then_some(i)
+}
+
+/// The whole pixels `[x0, x1, y0, y1]` of `drawn` inside `lo`..`hi` (view points), `None` when no
+/// whole pixel is. `drawn` is the page at `scale`, as the renderer maps it (its size is rounded
+/// up), from page pixel `at` on. A cast saturates, NaN to 0.
+fn whole_pixels(drawn: &pdfcraft_render::RenderedPage, scale: f32, at: [u32; 2], lo: [f32; 2], hi: [f32; 2]) -> Option<[usize; 4]> {
+    let px = |v: f32, from: u32, n: u32, round: fn(f32) -> f32| (round(v * scale - from as f32).max(0.0) as usize).min(n as usize);
+    let (x0, x1) = (px(lo[0], at[0], drawn.width, f32::ceil), px(hi[0], at[0], drawn.width, f32::floor));
+    let (y0, y1) = (px(lo[1], at[1], drawn.height, f32::ceil), px(hi[1], at[1], drawn.height, f32::floor));
+    (x0 < x1 && y0 < y1).then_some([x0, x1, y0, y1])
+}
+
+/// Whether any of pixels `[x0, x1, y0, y1]` of `drawn` is painted. Any coverage counts: faint paint
+/// still holds what it shows.
+fn painted(drawn: &pdfcraft_render::RenderedPage, [x0, x1, y0, y1]: [usize; 4]) -> bool {
+    let w = drawn.width as usize;
+    (y0..y1).any(|y| (x0..x1).any(|x| drawn.rgba.get((y * w + x) * 4 + 3).is_some_and(|alpha| *alpha > 0)))
+}
+
+/// A one-pixel stencil mask that paints nothing.
+fn blank_image() -> pdfcraft_cos::Stream {
+    use pdfcraft_cos::Object;
+    let mut d = pdfcraft_cos::Dict::new();
+    d.set(b"Type".to_vec(), Object::name("XObject"));
+    d.set(b"Subtype".to_vec(), Object::name("Image"));
+    d.set(b"Width".to_vec(), Object::Int(1));
+    d.set(b"Height".to_vec(), Object::Int(1));
+    d.set(b"ImageMask".to_vec(), Object::Bool(true));
+    // Under the default /Decode [0 1], a sample of 1 leaves the page as it is.
+    pdfcraft_cos::Stream::flate(d, &[0xFF])
 }

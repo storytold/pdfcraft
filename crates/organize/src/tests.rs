@@ -450,6 +450,66 @@ fn document_info_edits_round_trip_with_unicode() {
 /// Page transitions (§12.4.4): written as `/Trans` and `/Dur` with only the entries the style
 /// reads and that differ from the defaults, removed again, checked before any page changes, and
 /// kept through a save.
+/// PdfCraft #7686: Fly, Push, Cover, Uncover and Fade came in PDF 1.5 (ISO 32000-1 table 162). A
+/// page given one raises a file that declares an earlier version: the catalog says `/Version /1.5`
+/// after an in-place save that keeps the header. An older style, a later version, a removal, or no
+/// page leave the version alone.
+#[test]
+fn a_pdf_1_5_transition_raises_an_earlier_file_to_1_5() {
+    let with_header = |v: &[u8]| {
+        let mut bytes = fixture();
+        bytes[5..8].copy_from_slice(v);
+        open(bytes)
+    };
+    let catalog_version = |doc: &Document| {
+        let root = doc.root().expect("root");
+        doc.get(root).as_dict().and_then(|c| c.name(b"Version")).map(|v| String::from_utf8_lossy(v).into_owned())
+    };
+    let set = |doc: &mut Document, pages: &[usize], style: Option<&str>| {
+        set_transition(doc, pages, &TransitionSpec { transition: style.map(Transition::new), display: None }).unwrap();
+    };
+    for style in ["Fly", "Push", "Cover", "Uncover", "Fade"] {
+        let mut doc = with_header(b"1.4");
+        set(&mut doc, &[0], Some(style));
+        let doc = save_and_reopen(&doc);
+        assert_eq!((doc.version(), catalog_version(&doc).as_deref()), ("1.4", Some("1.5")), "{style}");
+        // The saved file has both the transition and the version it needs.
+        let t = page_dict(&doc, 0).get(b"Trans").and_then(|o| o.as_dict()).expect("/Trans").clone();
+        assert_eq!(t.name(b"S"), Some(style.as_bytes()), "{style}");
+    }
+    for style in ["Split", "Blinds", "Box", "Wipe", "Dissolve", "Glitter", "R"] {
+        let mut doc = with_header(b"1.4");
+        set(&mut doc, &[0], Some(style));
+        assert_eq!(catalog_version(&save_and_reopen(&doc)), None, "{style} is PDF 1.4");
+    }
+    let mut doc = with_header(b"1.4");
+    set(&mut doc, &[0], None);
+    set(&mut doc, &[], Some("Fade"));
+    assert_eq!(catalog_version(&doc), None, "a removal or no page");
+    let mut doc = with_header(b"1.7");
+    set(&mut doc, &[0], Some("Fade"));
+    assert_eq!(catalog_version(&doc), None, "a 1.7 header is later");
+    // A version asked of a full save doesn't change the header an in-place save keeps (#7707 review).
+    let mut doc = with_header(b"1.4");
+    doc.set_version("1.7");
+    set(&mut doc, &[0], Some("Fade"));
+    assert_eq!(catalog_version(&save_and_reopen(&doc)).as_deref(), Some("1.5"), "the kept header says 1.4");
+    // A catalog `/Version` that isn't a version declares nothing; `/1.10` is later than `/1.5`.
+    for (said, after) in [("Latest", "1.5"), ("1.", "1.5"), ("1.10", "1.10")] {
+        let mut doc = with_header(b"1.4");
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Version".to_vec(), Object::name(said))).unwrap();
+        set(&mut doc, &[0], Some("Fade"));
+        assert_eq!(catalog_version(&doc).as_deref(), Some(after), "/Version /{said}");
+    }
+    // A catalog that already says a later version keeps it.
+    let mut doc = with_header(b"1.4");
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"Version".to_vec(), Object::name("1.6"))).unwrap();
+    set(&mut doc, &[0], Some("Fade"));
+    assert_eq!(catalog_version(&doc).as_deref(), Some("1.6"));
+}
+
 #[test]
 fn page_transitions_are_set_removed_and_checked() {
     let mut doc = open(fixture());
@@ -729,14 +789,112 @@ fn document_info_edits_leave_files_without_usable_xmp_alone() {
     set_info(&mut doc, "Title", "New").unwrap();
     set_info(&mut doc, "Project", "Apollo").unwrap();
     assert_eq!(xmp_text(&save_and_reopen(&doc)), None);
-    // A packet that isn't UTF-8 is not rewritten.
+    // A packet that isn't UTF-8 is not rewritten (a Title or Author change drops it, see below).
+    // Nor is it when Title is set to what it is.
     let mut latin1 = LIBREOFFICE_XMP.as_bytes().to_vec();
     latin1.extend_from_slice(b"<!-- \xE9 -->");
     let mut doc = doc_with_xmp(&latin1);
+    set_info(&mut doc, "Keywords", "New").unwrap();
+    set_info(&mut doc, "Title", " Untitled 1 ").unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(info(&doc, "Keywords").as_deref(), Some("New"));
+    assert_eq!(xmp_stream(&doc).unwrap().decoded().unwrap(), latin1);
+}
+
+/// A Title or Author change drops a packet that would go on stating the old value: one that can't
+/// be read, one stating it in an attribute with no `rdf:RDF` end tag to add an element before, and
+/// one with Dublin Core under another prefix than `dc`, where the new value would go beside the old
+/// one. Viewers that read XMP first showed the old one.
+#[test]
+fn a_title_or_author_change_drops_a_packet_that_cant_be_edited() {
+    let mut latin1 = LIBREOFFICE_XMP.as_bytes().to_vec();
+    latin1.extend_from_slice(b"<!-- \xE9 -->");
+    let attrs = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+                 rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:title=\"Untitled 1\" dc:creator=\"Old Author\"/></rdf:RDF ></x:xmpmeta>";
+    let purl = LIBREOFFICE_XMP.replace("dc:", "purl:").replace("xmlns:dc=", "xmlns:purl=");
+    let default_ns = LIBREOFFICE_XMP.replace("dc:", "").replace("xmlns:dc=", "xmlns=");
+    let unknown_filter = || {
+        let mut doc = doc_with_xmp(LIBREOFFICE_XMP.as_bytes());
+        let mut dict = xmp_stream(&doc).unwrap().dict;
+        dict.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
+        let r = catalog(&doc).reference(b"Metadata").unwrap();
+        doc.set(r, Object::Stream(pdfcraft_cos::Stream::from_raw(dict, LIBREOFFICE_XMP.as_bytes().to_vec())));
+        doc
+    };
+    for key in ["Title", "Author"] {
+        for (what, mut doc) in [
+            ("not UTF-8", doc_with_xmp(&latin1)),
+            ("a filter that can't be decoded", unknown_filter()),
+            ("attributes and no rdf:RDF end tag", doc_with_xmp(attrs.as_bytes())),
+            ("Dublin Core as purl:", doc_with_xmp(purl.as_bytes())),
+            ("Dublin Core as the default namespace", doc_with_xmp(default_ns.as_bytes())),
+        ] {
+            set_info(&mut doc, key, "New").unwrap();
+            let doc = save_and_reopen(&doc);
+            assert_eq!(info(&doc, key).as_deref(), Some("New"), "{what}");
+            assert!(xmp_stream(&doc).is_none(), "{what}, {key}: the packet with the old value is still there");
+        }
+    }
+}
+
+/// A packet whose title can be rewritten where it stands stays; one that must go first hands
+/// `/Info` what only it stated, so Document Properties still shows it.
+#[test]
+fn a_title_change_keeps_what_the_packet_holds() {
+    // XML allows a space before `>`: the title is still replaced in place.
+    let mut doc = doc_with_xmp(LIBREOFFICE_XMP.replace("</rdf:RDF>", "</rdf:RDF >").as_bytes());
+    set_info(&mut doc, "Title", "New").unwrap();
+    assert_eq!(xmp_text(&save_and_reopen(&doc)).map(|x| xmp_values(&x, "dc:title")), Some(vec!["New".to_string()]));
+    // So is space before the `>` of the title's end tag.
+    let mut doc = doc_with_xmp(LIBREOFFICE_XMP.replace("</dc:title>", "</dc:title >").as_bytes());
+    set_info(&mut doc, "Title", "New").unwrap();
+    let xmp = xmp_text(&save_and_reopen(&doc)).unwrap();
+    assert!(xmp.matches("<dc:title").count() == 1 && xmp.contains(">New<") && !xmp.contains("Untitled 1"), "{xmp}");
+    // Dublin Core declared as the default namespace and as `dc:` on one description, as older Adobe
+    // tools write it, with every property under `dc:`.
+    let twice = LIBREOFFICE_XMP.replace(" xmlns:dc=", " xmlns='http://purl.org/dc/elements/1.1/' xmlns:dc=");
+    let mut doc = doc_with_xmp(twice.as_bytes());
+    set_info(&mut doc, "Title", "New").unwrap();
+    let titles = xmp_text(&save_and_reopen(&doc)).map(|x| (x.matches("<dc:title").count(), xmp_values(&x, "dc:title")));
+    assert_eq!(titles, Some((1, vec!["New".to_string()])), "the packet stays, with one new title");
+    // The title under purl:, the author under dc: and only there, the subject's end tag with a space.
+    let both = LIBREOFFICE_XMP
+        .replace("dc:title", "purl:title")
+        .replace(" xmlns:dc=", " xmlns:purl=\"http://purl.org/dc/elements/1.1/\" xmlns:dc=")
+        .replace("</dc:description>", "</dc:description >");
+    let mut doc = doc_with_xmp(both.as_bytes());
+    let r = doc.trailer().get(b"Info").and_then(Object::as_ref).unwrap();
+    let producer = doc.add(Object::String(PdfString::text("Writer 1.0")));
+    doc.update_dict(r, |d| {
+        d.remove(b"Author");
+        d.set(b"Producer".to_vec(), Object::Ref(producer));
+    })
+    .unwrap();
+    set_info(&mut doc, "Title", "New").unwrap();
+    let doc = save_and_reopen(&doc);
+    let kept = ["Author", "Subject", "Producer"].map(|k| info(&doc, k));
+    assert_eq!(kept, [Some("Old Author".into()), Some("Old subject".into()), Some("Writer 1.0".into())]);
+    assert!(xmp_stream(&doc).is_none());
+    let own = doc.resolve(doc.trailer().get(b"Info").unwrap()).as_dict().and_then(|d| d.get(b"Producer").cloned());
+    assert_eq!(own, Some(Object::Ref(producer)), "a value /Info has of its own stays as it is");
+}
+
+/// A packet that binds `dc` to another schema on one description can hold Dublin Core's title on
+/// the next. The first `dc:title` is not the one viewers show, so the packet goes rather than keep
+/// the old title.
+#[test]
+fn a_title_change_drops_a_packet_that_binds_dc_to_another_schema() {
+    let other = LIBREOFFICE_XMP.replace(
+        "<rdf:Description rdf:about=\"\" xmlns:dc=",
+        "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://ns.example.org/shelf/\"><dc:title>Shelf 4</dc:title></rdf:Description>\n<rdf:Description rdf:about=\"\" xmlns:dc=",
+    );
+    assert_ne!(other, LIBREOFFICE_XMP);
+    let mut doc = doc_with_xmp(other.as_bytes());
     set_info(&mut doc, "Title", "New").unwrap();
     let doc = save_and_reopen(&doc);
     assert_eq!(info(&doc, "Title").as_deref(), Some("New"));
-    assert_eq!(xmp_stream(&doc).unwrap().decoded().unwrap(), latin1);
+    let xmp = xmp_text(&doc);
+    assert!(xmp.as_deref().is_none_or(|x| !x.contains("Untitled 1")), "the packet still shows the old title: {xmp:?}");
 }
 
 /// Acrobat keeps each custom property in the XMP packet too, as `pdfx:<name>` (the
@@ -2148,6 +2306,42 @@ fn move_bookmark_to_missing_parent_keeps_outline() {
     assert_eq!(titles(&crate::bookmarks(&d)), ["Intro", "Results"]);
 }
 
+/// A one-page file whose catalog's `/Outlines` points at object 3, which is `stray`; with `free`,
+/// object 3's cross-reference entry says it is free.
+fn stray_outlines(stray: &str, free: bool) -> Document {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".into(),
+        stray.into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+    ];
+    let mut bytes = build(&b, "/Root 1 0 R");
+    if free {
+        // Each cross-reference entry is 20 bytes; object 3's is the fourth after the subsection header.
+        let start = bytes.windows(9).position(|w| w == b"xref\n0 5\n").unwrap() + 9 + 3 * 20;
+        bytes.splice(start..start + 20, b"0000000000 00001 f \n".iter().copied());
+    }
+    open(bytes)
+}
+
+#[test]
+fn a_bookmark_is_added_when_outlines_points_at_no_dictionary() {
+    let stray = ObjRef::new(3, 0);
+    for (body, free) in [("null", false), ("[1 2 3]", false), ("null", true)] {
+        let mut d = stray_outlines(body, free);
+        let before = d.get(stray);
+        assert!(crate::bookmarks(&d).is_empty(), "{body} free={free}");
+        crate::add_bookmark(&mut d, &[], 0, "Intro", 0).unwrap_or_else(|e| panic!("{body} free={free}: {e}"));
+        let out = save_and_reopen(&d);
+        assert_eq!(titles(&crate::bookmarks(&out)), ["Intro"], "{body} free={free}");
+        let root = catalog(&out).reference(b"Outlines").unwrap();
+        assert_ne!(root, stray, "{body} free={free}: the catalog points at a new outline root");
+        let first = out.get(root).as_dict().and_then(|o| o.reference(b"First"));
+        assert!(first.is_some_and(|f| f != root), "{body} free={free}: the root is not the bookmark itself");
+        assert_eq!(d.get(stray), before, "{body} free={free}: the stray object is left alone");
+    }
+}
+
 #[test]
 fn bookmarks_add_rename_move_delete() {
     let mut d = doc_a();
@@ -2735,6 +2929,103 @@ fn page_label_limits_refuse_reference_only_cycles_without_rewriting() {
     assert_eq!(d.modified_objects(), before);
 }
 
+/// Relabeling a subset preserves indirect scalar values, shared objects and both save modes.
+#[test]
+fn number_pages_preserves_indirect_label_style_and_start() {
+    for (indirect_style, indirect_start) in [(true, false), (false, true), (true, true)] {
+        let mut d = doc_a();
+        let style = d.add(Object::name("r"));
+        let style_alias = d.add(Object::Ref(style));
+        let first = d.add(Object::Int(4));
+        let first_alias = d.add(Object::Ref(first));
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), if indirect_style { Object::Ref(style_alias) } else { Object::name("r") });
+        spec.set(b"St".to_vec(), if indirect_start { Object::Ref(first_alias) } else { Object::Int(4) });
+        spec.set(b"P".to_vec(), Object::String(PdfString::text("Sec ")));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(spec)]));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+        let before = crate::page_labels(&d).unwrap();
+        crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), ["1", "Sec v", "Sec vi"]);
+        assert_eq!(before, ["Sec iv", "Sec v", "Sec vi"]);
+        assert_eq!(*d.get(style), Object::name("r"), "shared style remains unchanged");
+        assert_eq!(*d.get(first), Object::Int(4), "shared starting number remains unchanged");
+        for saved in [write_incremental(&d, &SaveOptions::default()).unwrap(), write_full(&d, &SaveOptions::default()).unwrap()] {
+            assert_eq!(crate::page_labels(&open(saved)).unwrap(), ["1", "Sec v", "Sec vi"]);
+        }
+    }
+}
+
+/// Scalar reference cycles fail before changing any page-label object.
+#[test]
+fn cyclic_label_style_or_start_is_refused_without_rewriting() {
+    for key in [b"S".as_slice(), b"St".as_slice()] {
+        let mut d = doc_a();
+        let cycle = d.add(Object::Null);
+        d.set(cycle, Object::Ref(cycle));
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), Object::name("r"));
+        spec.set(b"St".to_vec(), Object::Int(4));
+        spec.set(key.to_vec(), Object::Ref(cycle));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(spec)]));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+        let before = d.modified_objects();
+        assert!(crate::page_labels(&d).unwrap_err().to_string().contains("cyclic"));
+        assert!(crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).is_err());
+        assert_eq!(d.modified_objects(), before);
+    }
+}
+
+/// Repeated scalar aliases share one work limit, so a small graph cannot amplify reads.
+#[test]
+fn page_label_scalar_reference_work_is_bounded_before_rewriting() {
+    use pdfcraft_cos::page_labels::{MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK};
+    for key in [b"S".as_slice(), b"St".as_slice()] {
+        let mut d = doc_a();
+        let mut scalar = d.add(if key == b"S" { Object::name("r") } else { Object::Int(4) });
+        for _ in 1..MAX_LABEL_TREE_DEPTH {
+            scalar = d.add(Object::Ref(scalar));
+        }
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), Object::name("r"));
+        spec.set(b"St".to_vec(), Object::Int(4));
+        spec.set(key.to_vec(), Object::Ref(scalar));
+        // Each individual chain is valid. Only the total repeated work exceeds the cap.
+        for (count, allowed) in [(2, true), (MAX_LABEL_TREE_WORK / MAX_LABEL_TREE_DEPTH + 1, false)] {
+            let nums = (0..count).flat_map(|_| [Object::Int(0), Object::Dict(spec.clone())]).collect();
+            let mut tree = Dict::new();
+            tree.set(b"Nums".to_vec(), Object::Array(nums));
+            d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+            let before = d.modified_objects();
+            if allowed {
+                assert_eq!(crate::page_labels(&d).unwrap(), ["iv", "v", "vi"]);
+            } else {
+                assert!(crate::page_labels(&d).unwrap_err().to_string().contains("too many"));
+                assert!(crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).is_err());
+            }
+            assert_eq!(d.modified_objects(), before, "reading or refusing an edit preserves the object graph");
+        }
+    }
+}
+
+/// The writer stores one indirect label dictionary per range, which the reader charges on top of
+/// the entry itself: every tree the writer accepts must read back, and the next one is refused.
+#[test]
+fn written_label_trees_read_back_at_the_work_boundary() {
+    use crate::{LabelRange, LabelStyle};
+    use pdfcraft_cos::page_labels::MAX_LABEL_TREE_WORK;
+    let widest = (MAX_LABEL_TREE_WORK - 2) / 2;
+    let ranges: Vec<_> = (0..=widest).map(|start| LabelRange { start, style: LabelStyle::None, prefix: String::new(), first: 1 }).collect();
+    let mut d = flat_doc(1);
+    crate::set_page_label_ranges(&mut d, &ranges[..widest]).unwrap();
+    assert!(crate::page_labels(&d).is_ok(), "the widest accepted tree reads back");
+    let before = d.modified_objects();
+    assert!(crate::set_page_label_ranges(&mut d, &ranges).unwrap_err().to_string().contains("too many"));
+    assert_eq!(d.modified_objects(), before, "a refused write changes nothing");
+}
+
 #[test]
 fn page_label_limits_validate_the_same_ranges_that_are_written() {
     use crate::{LabelRange, LabelStyle};
@@ -3045,6 +3336,50 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
     assert!(p2.as_dict().unwrap().contains(b"Annots"), "the original page's annotations stay");
     let mut doc = doc;
     assert!(replace_pages(&mut doc, &[0, 1], &src, &[0]).is_err(), "counts must match");
+}
+
+/// Replace Pages takes only what the replacement page shows: none of the replacement file's
+/// fields joins the form, not one with a widget on no page, nor one reached only through a page
+/// key other than /Annots, even when they reuse the form's field names (#7920).
+#[test]
+fn replace_pages_adds_no_field_from_the_replacement_file() {
+    let form: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),                   // 3
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".into(),                         // 4
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (42) /Rect [10 10 90 30] /P 3 0 R >>".into(), // 5
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Payee) /V (user-value) /Rect [10 40 90 60] /P 3 0 R >>".into(), // 6
+        body("old"),                                                                      // 7
+    ];
+    let replacement: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Annots [5 0 R] /Zzz 7 0 R >>".into(), // 3
+        "<< /FT /Tx /T (Payee) /V (replacement-value) /Kids [5 0 R 6 0 R] >>".into(), // 4
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 40 90 60] /P 3 0 R >>".into(), // 5: on the page
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 0 0] >>".into(), // 6: on no page
+        "<< /FT /Tx /T (Total) /V (999) >>".into(),                                 // 7: no widget, reached only through /Zzz
+        body("new"),                                                                // 8
+    ];
+    let mut doc = open(build(&form, "/Root 1 0 R"));
+    let before = crate::import::listed_fields(&doc);
+    let src = open(build(&replacement, "/Root 1 0 R"));
+    replace_pages(&mut doc, &[1], &src, &[0]).unwrap();
+    assert_eq!(crate::import::listed_fields(&doc), before, "the form lists the same fields");
+    for saved in [save_and_reopen(&doc), full_roundtrip(&doc)] {
+        assert_eq!(labels(&saved), ["blank", "new"], "the page shows the replacement");
+        assert_eq!(form_field_names(&saved), ["Total", "Payee"]);
+        let form = catalog(&saved).get(b"AcroForm").map(|f| saved.resolve(f).as_dict().cloned().unwrap()).unwrap();
+        let values: Vec<String> = saved
+            .resolve(form.get(b"Fields").unwrap())
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| String::from_utf8_lossy(&saved.resolve(f).as_dict().unwrap().get(b"V").unwrap().as_string().unwrap().bytes).into_owned())
+            .collect();
+        assert_eq!(values, ["42", "user-value"], "the form keeps its values");
+    }
 }
 
 #[test]
@@ -5189,6 +5524,98 @@ fn combining_some_pages_brings_only_their_bookmarks_and_no_attachments() {
     assert!(attachments(&all));
 }
 
+/// One signature widget listed in the /Annots of every page, the shape a signature placed on
+/// all pages has: deleting pages that list it, including the page its /P names, keeps the
+/// field in the form while a kept page still shows it, and moves /P to that page (as for any
+/// annotation a kept page lists).
+#[test]
+fn deleting_pages_keeps_a_widget_a_kept_page_still_lists() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /SigFlags 3 >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into(),       // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>".into(),                               // 3
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>".into(),                               // 4
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),                               // 5
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /F 132 /Rect [0 0 0 0] /P 3 0 R >>".into(), // 6
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (only_last) /Rect [10 10 90 30] /P 5 0 R >>".into(), // 7
+        "<< /Type /Annot /Subtype /Text /Contents (note) /Rect [10 40 30 60] /P 3 0 R >>".into(),     // 8
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    assert_eq!(form_field_names(&doc), ["Signature1", "only_last"]);
+    delete_pages(&mut doc, &[0, 2]).unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(form_field_names(&doc), ["Signature1"], "the shared widget stays; the last page's own field goes");
+    let kept = pages(&doc).unwrap()[0].obj;
+    let widget = doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap();
+    assert_eq!(widget.reference(b"P"), Some(kept), "/P names the page that still shows it");
+    let note = doc.get(ObjRef::new(8, 0)).as_dict().cloned().unwrap();
+    assert_eq!(note.reference(b"P"), Some(kept), "so does any other annotation the kept page lists");
+
+    // Deleting the last page alone (the sweep's case) keeps the field too, and its /P.
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    delete_pages(&mut doc, &[2]).unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(form_field_names(&doc), ["Signature1"]);
+    let widget = doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap();
+    assert_eq!(widget.reference(b"P"), Some(ObjRef::new(3, 0)));
+}
+
+/// The same with reference chains (ISO 32000-2 §7.3.10): the kept page lists the signature
+/// widget through `9 0 R` (whose body is `6 0 R`) while the deleted page lists it directly, and
+/// its /P reaches the deleted page through `10 0 R`. The widget stays, its /P moves to the kept
+/// page, and the deleted page's own field still goes.
+#[test]
+fn deleting_pages_follows_reference_chains_to_annotations_and_pages() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /SigFlags 3 >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into(),       // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [9 0 R] >>".into(),                                     // 3
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),                               // 4
+        "<< /Type /Page /Parent 2 0 R >>".into(),                                                     // 5
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /F 132 /Rect [0 0 0 0] /P 10 0 R >>".into(), // 6
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (only_gone) /Rect [10 10 90 30] /P 4 0 R >>".into(), // 7
+        "<< /Type /Annot /Subtype /Text /Contents (unused) /Rect [10 40 30 60] >>".into(),            // 8
+        "6 0 R".into(),                                                                               // 9
+        "4 0 R".into(),                                                                               // 10
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    assert_eq!(form_field_names(&doc), ["Signature1", "only_gone"]);
+    delete_pages(&mut doc, &[1]).unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(form_field_names(&doc), ["Signature1"], "the chained widget stays; the deleted page's own field goes");
+    let widget = doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap();
+    assert_eq!(widget.reference(b"P"), Some(ObjRef::new(3, 0)), "/P reached the deleted page through a chain");
+}
+
+/// Reference chains on the other lists too (ISO 32000-2 §7.3.10): the deleted page and /Fields
+/// both list its widget through `9 0 R` (whose body is `7 0 R`), and the kept page lists a Link
+/// to the deleted page through `11 0 R` (whose body is `12 0 R`). The field leaves the form and
+/// the Link loses its destination, as they do when listed directly.
+#[test]
+fn deleting_pages_follows_reference_chains_in_fields_and_links() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 9 0 R] >> >>".into(), // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 11 0 R] >>".into(),                  // 3
+        "<< /Type /Page /Parent 2 0 R /Annots [9 0 R] >>".into(),                         // 4
+        "<< /Type /Page /Parent 2 0 R >>".into(),                                         // 5 (unused)
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (kept) /Rect [10 10 90 30] /P 3 0 R >>".into(), // 6
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (gone) /Rect [10 10 90 30] /P 4 0 R >>".into(), // 7
+        "<< /Type /Annot /Subtype /Text /Contents (unused) /Rect [10 40 30 60] >>".into(), // 8
+        "7 0 R".into(),                                                                   // 9
+        "<< /Type /Annot /Subtype /Text /Contents (unused) /Rect [10 40 30 60] >>".into(), // 10
+        "12 0 R".into(),                                                                  // 11
+        "<< /Type /Annot /Subtype /Link /Rect [10 40 90 60] /Dest [4 0 R /Fit] >>".into(), // 12
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    assert_eq!(form_field_names(&doc), ["kept", "gone"]);
+    delete_pages(&mut doc, &[1]).unwrap();
+    let doc = save_and_reopen(&doc);
+    assert_eq!(form_field_names(&doc), ["kept"], "/Fields listed the deleted page's widget through a chain");
+    let link = doc.get(ObjRef::new(12, 0)).as_dict().cloned().unwrap();
+    assert!(link.get(b"Dest").is_none(), "the kept page listed the Link through a chain");
+}
+
 /// #7687: a watermark source must clip and size the same visible area as the page.
 #[test]
 fn page_form_clips_crop_to_media_before_rotation() {
@@ -5276,3 +5703,5 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
         }
     }
 }
+
+mod separation;
