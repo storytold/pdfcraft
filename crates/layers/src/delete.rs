@@ -16,6 +16,10 @@ use crate::scrub::{Carry, Names, Refusal, Scrubbed, scrub};
 /// Most decoded content bytes read in one delete.
 const MAX_DECODED: usize = 256 << 20;
 
+/// Most saved graphics states kept, in all, between the streams of a page (each stream's copy
+/// counts).
+const MAX_RETAINED: usize = 4 << 20;
+
 /// What becomes of what the layer drew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentPolicy {
@@ -105,6 +109,7 @@ fn is_alias(doc: &Document, rule: ObjRef, layer: ObjRef) -> bool {
 fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usize, Scrubbed), LayerError> {
     let mut run = Run { budget: DecodeBudget::new(MAX_DECODED, 0), changed: 0, total: Scrubbed::default() };
     let mut after: BTreeMap<ObjRef, (Option<ObjRef>, Carry)> = BTreeMap::new();
+    let mut retained = 0usize;
     if remove {
         for sequence in &plan.sequences {
             let mut carry = Carry::default();
@@ -125,6 +130,14 @@ fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usi
                     carry = left.clone();
                 } else {
                     run.one(doc, *stream, names, true, &mut carry)?;
+                    retained = retained.saturating_add(carry.depth()).saturating_add(1);
+                    if retained > MAX_RETAINED {
+                        return Err(LayerError::ContentNotRewritable(
+                            stream.num,
+                            stream.generation,
+                            "the graphics states its page's streams leave for each other are too many to keep",
+                        ));
+                    }
                     after.insert(*stream, (before, carry.clone()));
                 }
                 before = Some(*stream);
@@ -226,6 +239,9 @@ fn handle_annotations(doc: &mut Document, plan: &Plan, remove: bool) -> Result<u
         let dict = object.as_dict();
         if dict.is_some_and(|d| d.name(b"Subtype") == Some(b"Widget")) {
             return Err(LayerError::HasWidget(annot.num, annot.generation));
+        }
+        if plan.mixed.contains(annot) {
+            return Err(LayerError::MixedAppearances(annot.num, annot.generation));
         }
         let entry = gone.entry(*page).or_default();
         entry.insert(*annot);

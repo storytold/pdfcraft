@@ -103,6 +103,10 @@ pub enum LayerError {
     InMembership(u32, u16),
     #[error("annotation {0} {1} is a form field widget on the layer, which can't be removed with the layer's content")]
     HasWidget(u32, u16),
+    #[error(
+        "annotation {0} {1} has an appearance on the layer and another that is not, so removing the layer's content would remove or expose the other"
+    )]
+    MixedAppearances(u32, u16),
     #[error("what object {0} {1} draws on the layer can't be taken out: {2}")]
     ContentNotRewritable(u32, u16, &'static str),
     #[error("name at least one layer other than the one that stays")]

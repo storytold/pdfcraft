@@ -206,3 +206,71 @@ fn showing_a_layer_does_not_empty_the_registry_that_a_generation_alias_shares() 
     set_properties(&mut doc, layer, &edit).unwrap();
     assert!(properties(&doc, layer).unwrap().visible, "still a layer, now shown");
 }
+
+/// One page drawing on layer 5 through `/L1`, where the registry names the layer as `5 1 R` and the
+/// page's resources as `5 0 R`: the xref says generation 0 and the object's header 1, and the COS
+/// reader accepts both.
+fn aliased_layer_on_a_page() -> Document {
+    let content = "/OC /L1 BDC 0 0 9 9 re f EMC";
+    let objs = [
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 1 R] /D << /Order [5 1 R] >> >> >>".to_string()),
+        (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+        (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R /Resources << /Properties << /L1 5 0 R >> >> >>".to_string()),
+        (4, 0, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())),
+        (5, 1, "<< /Type /OCG /Name (One) >>".to_string()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (num, generation, body) in &objs {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{num} {generation} obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+#[test]
+fn a_layer_the_pages_name_under_another_accepted_generation_is_not_missed() {
+    for policy in [ContentPolicy::RemoveContent, ContentPolicy::KeepUnlayered] {
+        let mut doc = aliased_layer_on_a_page();
+        let before = bytes(&doc);
+        let layer = ObjRef { num: 5, generation: 1 };
+        let result = delete_layer(&mut doc, layer, policy);
+        assert!(matches!(result, Err(LayerError::Damaged(_))), "{policy:?}: {result:?}");
+        assert_eq!(bytes(&doc), before, "{policy:?}: a refused delete changes nothing");
+    }
+}
+
+#[test]
+fn an_annotation_with_an_appearance_on_the_layer_and_another_off_it_is_not_removed_whole() {
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /AP << /N 8 0 R /R 9 0 R >> >>";
+    let normal = ("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", Some("0 0 5 5 re f"));
+    let extra = [(annot, None), normal, ON_ONE];
+    let (mut doc, one, _) = build(&["x"], "", "7 0 R", &extra);
+    let before = bytes(&doc);
+    assert_eq!(delete_layer(&mut doc, one, ContentPolicy::RemoveContent), Err(LayerError::MixedAppearances(7, 0)));
+    assert_eq!(bytes(&doc), before);
+    // Kept on no layer, every appearance stays and the annotation with it.
+    delete_layer(&mut doc, one, ContentPolicy::KeepUnlayered).unwrap();
+    assert!(stream_dict(&doc, 9).get(b"OC").is_none());
+    let page = doc.get(at(3)).as_dict().cloned().unwrap();
+    assert_eq!(doc.resolve(page.get(b"Annots").unwrap()).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn page_streams_that_each_leave_a_growing_stack_for_the_next_are_refused_not_copied() {
+    let opening = "q ".repeat(100);
+    let mut contents = vec!["/OC /L1 BDC 0 0 9 9 re f EMC".to_string()];
+    contents.extend((0..400).map(|_| opening.clone()));
+    let refs: Vec<&str> = contents.iter().map(String::as_str).collect();
+    let (mut doc, one, _) = build(&refs, "", "", &[]);
+    let before = bytes(&doc);
+    let result = delete_layer(&mut doc, one, ContentPolicy::RemoveContent);
+    assert!(matches!(result, Err(LayerError::ContentNotRewritable(..))), "{result:?}");
+    assert_eq!(bytes(&doc), before);
+}

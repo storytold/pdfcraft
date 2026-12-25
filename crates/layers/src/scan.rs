@@ -32,6 +32,8 @@ pub(crate) struct Plan {
     pub(crate) oc_objects: BTreeSet<ObjRef>,
     /// Annotations like that, with the page that lists each.
     pub(crate) annots: Vec<(ObjRef, ObjRef)>,
+    /// Annotations among those, not on a layer themselves, with an appearance on a layer and another that is not.
+    pub(crate) mixed: BTreeSet<ObjRef>,
     /// The visibility rules found on the way that name a layer.
     pub(crate) rules: BTreeSet<ObjRef>,
     /// Each page's content streams in the order they are read, which a reader takes as one stream.
@@ -53,7 +55,7 @@ pub(crate) fn hit(doc: &Document, layers: &BTreeSet<ObjRef>, value: Option<&Obje
     let mut budget = MAX_ENTRIES;
     match value {
         Some(Object::Ref(r)) => {
-            if layers.contains(r) {
+            if names_layer(doc, layers, *r)? {
                 return Ok(Hit::Layer);
             }
             let object = doc.get(*r);
@@ -63,6 +65,21 @@ pub(crate) fn hit(doc: &Document, layers: &BTreeSet<ObjRef>, value: Option<&Obje
         Some(Object::Dict(rule)) if names_layers(doc, layers, rule, &mut budget)? => Err(LayerError::DirectRule),
         _ => Ok(Hit::No),
     }
+}
+
+/// Whether the reference `r` is one of `layers`. A repaired file can reach one object by two
+/// generations (the COS reader accepts both); a reference that differs from a layer's only by
+/// generation yet reads the same object is one this scan can't tell apart safely, so it is
+/// refused rather than missed.
+pub(crate) fn names_layer(doc: &Document, layers: &BTreeSet<ObjRef>, r: ObjRef) -> Result<bool, LayerError> {
+    if layers.contains(&r) {
+        return Ok(true);
+    }
+    let live = |x: ObjRef| !matches!(&*doc.get(x), Object::Null);
+    if layers.iter().any(|l| l.num == r.num && live(*l) && live(r)) {
+        return Err(LayerError::Damaged(format!("a layer is referred to as object {} under two generations", r.num)));
+    }
+    Ok(false)
 }
 
 /// Whether `rule` is a visibility rule that names one of `layers`.
@@ -85,7 +102,7 @@ fn names_layers(doc: &Document, layers: &BTreeSet<ObjRef>, rule: &Dict, budget: 
 fn mentions(doc: &Document, layers: &BTreeSet<ObjRef>, value: &Object, depth: usize, budget: &mut usize) -> Result<bool, LayerError> {
     let too_deep = || LayerError::Damaged("a visibility rule is nested too deeply to read".into());
     match value {
-        Object::Ref(r) if layers.contains(r) => Ok(true),
+        Object::Ref(r) if names_layer(doc, layers, *r)? => Ok(true),
         Object::Ref(_) => match &*doc.resolve(value) {
             nested @ Object::Array(_) if depth < MAX_DEPTH => mentions(doc, layers, nested, depth.saturating_add(1), budget),
             Object::Array(_) => Err(too_deep()),
@@ -283,18 +300,26 @@ impl Walk<'_> {
             let Some(a) = object.as_dict() else { continue };
             let found = hit(self.doc, self.layers, a.get(b"OC"))?;
             self.keep_rule(found);
-            let mut on_layer = found != Hit::No;
+            let own = found != Hit::No;
+            let (mut on_layer, mut off_layer) = (0usize, 0usize);
             if let Some(ap) = a.get(b"AP").and_then(|x| self.dict_of(x)) {
                 for key in [&b"N"[..], b"R", b"D"] {
                     for form in self.appearance_streams(ap.get(key))? {
-                        // An appearance on a layer hides the annotation with it.
-                        on_layer |= self.oc_hit(form)?;
+                        if self.oc_hit(form)? {
+                            on_layer = on_layer.saturating_add(1);
+                        } else {
+                            off_layer = off_layer.saturating_add(1);
+                        }
                         self.form(form, &Names::default(), 1)?;
                     }
                 }
             }
-            if on_layer {
+            // An appearance on a layer hides the annotation with it.
+            if own || on_layer > 0 {
                 self.plan.annots.push((page, annot));
+            }
+            if !own && on_layer > 0 && off_layer > 0 {
+                self.plan.mixed.insert(annot);
             }
         }
         Ok(())

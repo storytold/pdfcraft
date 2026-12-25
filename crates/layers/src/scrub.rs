@@ -54,6 +54,16 @@ pub(crate) struct Carry {
     moved: bool,
 }
 
+impl Carry {
+    /// How many saved graphics states it holds.
+    pub(crate) fn depth(&self) -> usize {
+        self.render_modes.len()
+    }
+}
+
+/// Most saved graphics states (`q` without its `Q`) read in one page's content.
+const MAX_SAVED: usize = 65_536;
+
 struct State<'a> {
     names: &'a Names,
     remove: bool,
@@ -176,6 +186,9 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
             b"EMC" => st.section_end(op),
             _ => {
                 st.text_state(op);
+                if st.carry.depth() > MAX_SAVED {
+                    return Err("its graphics states are saved too deeply to follow");
+                }
                 if st.remove {
                     st.remove_drawing(op)?;
                 }

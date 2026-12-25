@@ -53,6 +53,11 @@ pub(crate) fn change_array(
     budget: &mut usize,
 ) -> Result<(), LayerError> {
     let Object::Array(items) = value else { return Ok(()) };
+    for item in items.iter() {
+        if let Some(r) = item.as_ref() {
+            crate::scan::names_layer(doc, change.set(), r)?;
+        }
+    }
     match change {
         Change::Forget(_) => items.retain(|x| !change.names(x)),
         Change::Retarget(_, to) => {
