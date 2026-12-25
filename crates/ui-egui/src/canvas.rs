@@ -2529,9 +2529,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     }
     if let Some((page, rect)) = drawn_crop {
         // A drawn rectangle: Set Page Boxes with its margins for that page of this document as it is now, to adjust
-        // before OK crops it (#5695).
-        let doc = app.views[index].id;
-        app.open_page_boxes_for_rect(ctx, doc, page, rect);
+        // before OK crops it (#5695). Its Selected pages are this view's thumbnails (#8612).
+        app.open_page_boxes_for_rect(ctx, index, page, rect);
     } else if open_boxes {
         // Set Page Boxes on the current page, with no draft written here.
         app.open_page_boxes(ctx, true);

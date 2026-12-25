@@ -319,6 +319,48 @@ fn the_crop_tool_leaves_the_page_grid_so_a_page_can_be_cropped() {
 }
 
 #[test]
+fn a_crop_rectangle_drawn_on_a_selected_page_crops_every_selected_page() {
+    let mut h = harness();
+    h.state_mut().views[0].select_pages(&[0, 1]);
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    drag(&mut h, r.min + r.size() * 0.25, r.min + r.size() * 0.75);
+    assert!(boxes_open(&h), "a drawn rectangle opens Set Page Boxes");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    for page in [0, 1] {
+        let (w, hh) = size(&h, page);
+        assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "page {page}: {w}×{hh}");
+    }
+}
+
+/// Two views of one document in a split keep their own thumbnail selections: a rectangle drawn in the second view
+/// crops by that view's selection, never the first view's.
+#[test]
+fn a_crop_rectangle_in_a_split_view_uses_that_views_selection() {
+    let mut h = harness();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backslash);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 2, "split into a second view of the document");
+    assert_eq!(h.state().views[0].id, h.state().views[1].id);
+    assert_eq!(h.state().active, Some(1));
+    // The first view selects both pages, the second only page 1; the rectangle goes on page 0 of the second.
+    h.state_mut().views[0].select_pages(&[0, 1]);
+    h.state_mut().views[1].select_pages(&[1]);
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    let r = h.state().views[1].page_screen_rect(0).unwrap();
+    drag(&mut h, r.min + r.size() * 0.25, r.min + r.size() * 0.75);
+    assert!(boxes_open(&h), "a drawn rectangle opens Set Page Boxes");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!(w < 200.0 && hh < 300.0, "the page drawn on is cropped: {w}×{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0), "the page selected only in the second view is not");
+}
+
+#[test]
 fn a_drawn_crop_rectangle_can_be_fine_tuned_before_it_is_applied() {
     let mut h = harness();
     assert!(h.execute("page.crop"));
