@@ -123,6 +123,20 @@ fn creating_placing_and_keeping_custom_stamps() {
     h.run_steps(2);
     h.get_by_label("Company");
     h.get_by_label("logo");
+    h.get_by_label("Show built-in stamps").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Show built-in stamps").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_label("APPROVED").next().is_none());
+    h.get_by_label("logo");
+    assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
+    let mut fresh = crate::control::new_app();
+    fresh.apply_settings(&h.state().settings_snapshot());
+    assert!(!fresh.show_builtin_stamps);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "show_builtin_stamps", "true").unwrap();
+    h.run_steps(3);
+    assert!(h.query_all_by_label("APPROVED").next().is_some());
     // Place it.
     let p = {
         let r = h.state().views[0].page_screen_rect(0).unwrap();

@@ -92,6 +92,9 @@ impl PdfCraftApp {
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
+            ("show_builtin_stamps", _) => {
+                self.set_builtin_stamps_visible(value.parse::<bool>().map_err(|_| "show_builtin_stamps must be true or false")?);
+            }
             ("rulers", _) => {
                 self.show_rulers = match value {
                     "on" => true,

@@ -257,6 +257,7 @@ impl PdfCraftApp {
             ),
             trusted: Some(trusted),
             custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
+            show_builtin_stamps: Some(self.show_builtin_stamps),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
             javascript: Some(self.session.javascript()),
         };
@@ -679,6 +680,9 @@ impl PdfCraftApp {
         }
         if let Some(stamps) = parsed(&s.custom_stamps) {
             self.custom_stamps = stamps_ui::decode(&stamps);
+        }
+        if let Some(show) = s.show_builtin_stamps {
+            self.set_builtin_stamps_visible(show);
         }
         if let Some(actions) = parsed(&s.actions) {
             self.custom_actions = actions_ui::decode(&actions);

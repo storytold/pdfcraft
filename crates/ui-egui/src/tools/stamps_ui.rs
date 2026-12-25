@@ -348,6 +348,13 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_builtin_stamps_visible(&mut self, show: bool) {
+        self.show_builtin_stamps = show;
+        if !show && matches!(self.quick_tool, QuickTool::Stamp(_)) {
+            self.quick_tool = QuickTool::Select;
+        }
+    }
+
     /// Create ▸ choose a PDF or an image for a new custom stamp.
     pub(crate) fn pick_stamp_file(&mut self) {
         let request = PickRequest::open("stamp")
