@@ -34,6 +34,10 @@ pub struct TextBlock {
     /// pixels show the words. A rewrite draws the new text visibly, on top of the page when
     /// the scan is drawn after it (see [`BlockStyle::cover`]).
     pub invisible: bool,
+    /// Some of its text draws in a clipping mode (`4 Tr` to `7 Tr`): its glyphs mask artwork
+    /// behind them, so it can't be rewritten, cleared or moved (#3447) and the editor doesn't
+    /// offer it (#4786).
+    pub clips: bool,
 }
 
 impl TextBlock {
@@ -417,8 +421,30 @@ pub struct ReadingBlocks {
 /// whose `/Contents` alone runs past its decode budget is an [`EditError::Invalid`], not a
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
-    let (lines, truncated) = reading_lines(doc, page)?;
+    let (mut lines, truncated) = reading_lines(doc, page)?;
+    // A reader sees italic in a face whose name or italic angle says so, and in letters the matrix
+    // leans: that is how word processors draw italic in a face that has none. The descriptor's
+    // Italic flag alone doesn't count, since exporters set it on upright faces. Editing reads the
+    // face it draws with.
+    for line in &mut lines {
+        line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
+    }
     Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+}
+
+/// How far (degrees) text whose letters lean right through its matrix is from upright, at least
+/// and at most, to read as italic: LibreOffice leans them 15 degrees.
+const ITALIC_LEAN: std::ops::RangeInclusive<f64> = 5.0..=45.0;
+
+/// Whether the text matrix `tm` and the CTM `ctm` lean letters to the right by [`ITALIC_LEAN`]:
+/// the angle between text space's y axis and the upright of its baseline on the page, whatever
+/// way the baseline turns. Text leaning left, mirrored text and a degenerate matrix are upright.
+fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
+    // Text space's x and y axes on the page.
+    let x = (tm[0] * ctm[0] + tm[1] * ctm[2], tm[0] * ctm[1] + tm[1] * ctm[3]);
+    let y = (tm[2] * ctm[0] + tm[3] * ctm[2], tm[2] * ctm[1] + tm[3] * ctm[3]);
+    let (along, across) = (x.0 * y.0 + x.1 * y.1, x.0 * y.1 - x.1 * y.0);
+    across > 0.0 && ITALIC_LEAN.contains(&along.atan2(across).to_degrees())
 }
 
 // An ideographic space carries intentional Japanese spacing, including paragraph indentation.
@@ -560,4 +586,7 @@ pub struct RangeStyle {
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// Text rise (`Ts`, §9.3.7) in points, positive up: the range draws on a raised or lowered
+    /// baseline, as superscript or subscript, with its characters and font unchanged.
+    pub rise: Option<f64>,
 }
