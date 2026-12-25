@@ -27,6 +27,50 @@ pub use dialog::FieldPropsDialog;
 pub use draft::{ACTION_KINDS, ActionDraft, FieldDraft, FieldTab};
 pub(crate) use draft::{da_font, da_size};
 
+/// JSON inside the settings table preserves absent border and fill colours.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredLook {
+    kind: String,
+    border: Option<[f64; 3]>,
+    fill: Option<[f64; 3]>,
+    width: f64,
+    style: String,
+    text: [f64; 3],
+    font: String,
+}
+
+pub(crate) fn save_defaults(session: &pdfcraft_engine::Session) -> Option<String> {
+    let defaults: Vec<_> = session
+        .field_defaults()
+        .map(|(kind, l)| StoredLook {
+            kind: kind.key().into(),
+            border: l.border,
+            fill: l.fill,
+            width: l.width,
+            style: l.style.label().into(),
+            text: l.text,
+            font: l.font.label().into(),
+        })
+        .collect();
+    serde_json::to_string(&defaults).ok()
+}
+
+pub(crate) fn restore_defaults(session: &mut pdfcraft_engine::Session, saved: Option<&str>) {
+    let Some(saved) = saved.filter(|s| s.len() <= 8192) else { return };
+    let Ok(defaults) = serde_json::from_str::<Vec<StoredLook>>(saved) else { return };
+    let old: Vec<_> = session.field_defaults().map(|(k, _)| k).collect();
+    for kind in old {
+        let _ = session.set_field_default(kind, None);
+    }
+    for l in defaults {
+        let Some(kind) = FormFieldKind::from_key(&l.kind) else { continue };
+        let Some(style) = BorderStyle::ALL.into_iter().find(|s| s.label() == l.style) else { continue };
+        let Some(font) = FieldFont::ALL.into_iter().find(|f| f.label() == l.font) else { continue };
+        let look = FieldLook { border: l.border, fill: l.fill, width: l.width, style, text: l.text, font };
+        let _ = session.set_field_default(kind, Some(look));
+    }
+}
+
 /// The Add form components tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldTool {

@@ -8320,6 +8320,34 @@ fn detected_fields_have_no_border_or_fill() {
     assert!(look.border.is_some() && look.fill.is_some(), "{look:?}");
 }
 
+#[test]
+fn field_appearance_defaults_follow_the_kind_for_drawn_and_detected_fields() {
+    let mut s = Session::new();
+    let id = s.open("paper.pdf", None, Arc::new(paper_form()), None).unwrap();
+    let add =
+        |name: &str| Edit::AddField { page: 0, rect: [200.0, 10.0, 300.0, 30.0], kind: NewField::Text { multiline: false }, name: Some(name.into()) };
+    s.apply(id, add("first")).unwrap();
+    let original = s.get(id).unwrap().field_look("first").unwrap();
+    let style = FieldLook { border: None, fill: Some([0.0, 1.0, 0.0]), font: FieldFont::Courier, ..original };
+    s.set_field_default(FormFieldKind::Text, Some(style)).unwrap();
+    s.apply(id, add("second")).unwrap();
+    s.auto_detect_fields(id, &[]).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.field_look("first"), Some(original));
+    assert_eq!(doc.field_look("second"), Some(style));
+    for field in doc.form.iter().filter(|f| f.name != "first" && f.name != "second") {
+        let look = doc.field_look(&field.name).unwrap();
+        if field.kind == FormFieldKind::Text {
+            assert_eq!(look, style);
+        } else {
+            assert!(look.fill.is_none() && look.border.is_none());
+        }
+    }
+    s.set_field_default(FormFieldKind::Text, None).unwrap();
+    s.apply(id, add("third")).unwrap();
+    assert_eq!(s.get(id).unwrap().field_look("third"), Some(original));
+}
+
 fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
     let objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

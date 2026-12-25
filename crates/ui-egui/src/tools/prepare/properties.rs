@@ -232,6 +232,16 @@ fn appearance_tab(ui: &mut egui::Ui, d: &mut FieldDraft, recent: &RecentColours,
     select_row(ui, "width", tl!("Line Thickness:"), &mut l.width, &widths);
     let styles = entries(&BorderStyle::ALL, |s| tl!(s.label()).to_string());
     select_row(ui, "style", tl!("Line Style:"), &mut l.style, &styles);
+    if d.supports_defaults {
+        let mut save = d.default_action == Some(true);
+        let mut reset = d.default_action == Some(false);
+        if check(ui, tl!("Make Properties Default"), &mut save, true) {
+            d.default_action = save.then_some(true);
+        }
+        if check(ui, tl!("Reset default appearance"), &mut reset, !save) {
+            d.default_action = reset.then_some(false);
+        }
+    }
 }
 
 fn position_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
