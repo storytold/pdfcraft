@@ -21,7 +21,7 @@
 use pdfcraft_content::{Matrix, Op, parse, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
-use crate::images::{components, content_bytes, decodable, page_resources, pixels, resample};
+use crate::images::{components, content_bytes, decodable, int_of, page_resources, pixels, resample};
 use crate::{OptimizeError, Report, Stage};
 
 /// Fewest stacked images treated as fragments of one picture.
@@ -117,7 +117,7 @@ fn fragment_image(doc: &Document, xobjects: &Dict, name: &[u8]) -> Option<(ObjRe
     }
     let cs = d.get(b"ColorSpace")?.clone();
     let n = components(doc, &cs)?;
-    let (w, h) = (u32::try_from(d.int(b"Width")?).ok()?, u32::try_from(d.int(b"Height")?).ok()?);
+    let (w, h) = (u32::try_from(int_of(doc, d, b"Width")?).ok()?, u32::try_from(int_of(doc, d, b"Height")?).ok()?);
     (w > 0 && h > 0).then_some((r, w, h, cs, n))
 }
 
