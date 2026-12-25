@@ -758,9 +758,24 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         reserve: attr_measure(n, "reserve").filter(|r| *r > 0.0),
         presence: Presence::parse(n.attribute("presence")),
         value: parse_value(child(n, "value"), warnings),
-        font: parse_font(child(n, "font")),
+        font: parse_caption_font(child(n, "font")),
         para: parse_para(child(n, "para")),
     })
+}
+
+/// A caption's `<font>`. A caption without one is drawn in its field's font, colour included
+/// (see `draw_field`). A `<font>` of its own that names no colour draws the caption's text
+/// black, not in the field's colour: "In the absence of a fill element the object is drawn
+/// without any fill, except for text which is drawn with a solid black fill" (XFA 3.3, the fill
+/// element). A `<fill>` with no `<color value>` (`<fill><linear/></fill>`, `<fill><color/></fill>`)
+/// names none either. What else that font leaves out (typeface, size, weight, …) is still the
+/// field's.
+fn parse_caption_font(n: Option<XmlNode>) -> FontSpec {
+    let mut spec = parse_font(n);
+    if n.is_some() && spec.color.is_none() {
+        spec.color = Some(Color::BLACK);
+    }
+    spec
 }
 
 /// The field's item lists: what is shown (the first `<items>` that is not the saved values,
@@ -871,6 +886,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
+        data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
@@ -1388,13 +1404,32 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
-    let paths = crate::data::fields_with_ids(&tpl)
-        .into_iter()
-        .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
-        .collect();
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        drawn_paths: Default::default(),
+        cache: Default::default(),
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    // Every field, not only those with an `id`: a field drawn as text needs none.
+    for (som, f) in crate::data::fields_with_som(&tpl) {
+        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        if !embedded && !f.draws_data_as_text() {
+            continue;
+        }
+        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        if embedded {
+            paths.insert(path.clone());
+        }
+        if f.draws_data_as_text() {
+            drawn.insert(path);
+        }
+    }
     tpl.embedded_paths = paths;
+    tpl.drawn_paths = drawn;
     Ok((tpl, warnings))
 }
 
