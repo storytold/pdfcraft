@@ -17,7 +17,7 @@ use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, Reque
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 pub use pdfcraft_ocr::{addon_manifest, languages};
@@ -27,6 +27,59 @@ use crate::{DocId, Edit, EditError, Session};
 pub mod dictionary;
 pub mod engines;
 pub(crate) mod layer;
+
+#[cfg(target_arch = "wasm32")]
+pub use pdfcraft_ocr::LANGUAGES;
+#[cfg(not(target_arch = "wasm32"))]
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("zh-Hant", "Traditional Chinese"), ("zh-Hant+en", "Traditional Chinese + English")];
+
+/// Whether only Tesseract reads `language`, a catalog language or a pair of them.
+pub fn needs_tesseract(language: &str) -> bool {
+    !language.eq_ignore_ascii_case("en") && valid_language(language)
+}
+
+/// The OCR catalog starts with the existing desktop presets for older API clients.
+pub fn language_catalog() -> Vec<(&'static str, &'static str)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        LANGUAGES
+            .iter()
+            .copied()
+            .chain(pdfcraft_ocr::language_packs::catalog().iter().filter(|p| !LANGUAGES.iter().any(|(id, _)| *id == p.id)).map(|p| (p.id, p.name)))
+            .collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.to_vec()
+    }
+}
+
+pub fn valid_language(language: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::argument(language).is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        language.eq_ignore_ascii_case("en")
+    }
+}
+
+pub fn language_label(code: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::language_packs::label(code)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        LANGUAGES.iter().find(|x| x.0 == code).map_or(code, |x| x.1).into()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn refresh_ocr_language_packs() {
+    TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()).invalidate();
+}
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {
@@ -231,6 +284,9 @@ pub struct OcrPage {
     pub already_on_page: usize,
     /// Why the page was not read, if it was skipped.
     pub skipped: Option<String>,
+    /// The page was skipped because its engine failed, not because there was nothing to read: a
+    /// language pack may be missing, say, so it may be worth reading again.
+    pub failed: bool,
     /// Notes about a partial reading: the words stand, but something on the way did not (an
     /// ensemble partner failed and the page keeps the primary engine's reading alone).
     pub notes: Vec<String>,
@@ -308,7 +364,22 @@ fn probe_fresh(found: bool, at: Instant, now: Instant) -> bool {
 
 /// The remembered Tesseract probe (one slot: the last location asked about).
 #[cfg(not(target_arch = "wasm32"))]
-static TESSERACT_PROBE: Mutex<Option<CachedTesseract>> = Mutex::new(None);
+static TESSERACT_PROBE: Mutex<ProbeCache> = Mutex::new(ProbeCache { generation: 0, entry: None });
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ProbeCache {
+    generation: u64,
+    entry: Option<CachedTesseract>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ProbeCache {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entry = None;
+    }
+}
 
 /// Whether a background probe, started for the UI by [`tesseract_engine_now`], is running now.
 /// At most one runs at a time.
@@ -326,17 +397,34 @@ static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// [`tesseract_engine_now`].
 #[cfg(not(target_arch = "wasm32"))]
 fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
-    if let Cached::Fresh(found) = cached_tesseract(configured) {
-        return found;
-    }
-    let key = configured.map(str::to_string);
-    // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
-    let found = match configured {
+    probe_with(&TESSERACT_PROBE, configured, || match configured {
         Some(path) => pdfcraft_ocr::tesseract::TesseractCli::at(std::path::PathBuf::from(path)).map(|t| Arc::new(t) as Arc<dyn Recognizer>),
         None => pdfcraft_ocr::tesseract::TesseractCli::find().map(|t| Arc::new(t) as Arc<dyn Recognizer>),
-    };
-    *TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedTesseract { key, found: found.clone(), at: Instant::now() });
-    found
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_with(
+    cache: &Mutex<ProbeCache>,
+    configured: Option<&str>,
+    mut probe: impl FnMut() -> Option<Arc<dyn Recognizer>>,
+) -> Option<Arc<dyn Recognizer>> {
+    loop {
+        let generation = {
+            let slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Cached::Fresh(found) = cache_lookup(slot.entry.as_ref(), configured, Instant::now()) {
+                return found;
+            }
+            slot.generation
+        };
+        let found = probe();
+        let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.generation == generation {
+            slot.entry = Some(CachedTesseract { key: configured.map(str::to_owned), found: found.clone(), at: Instant::now() });
+            return found;
+        }
+        // A pack changed while discovery was running. Read or probe the new generation.
+    }
 }
 
 /// What the UI may know about the Tesseract probe without waiting for it.
@@ -401,7 +489,7 @@ pub fn engine_probe_running() -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn cached_tesseract(configured: Option<&str>) -> Cached {
     let slot = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
-    cache_lookup(slot.as_ref(), configured, Instant::now())
+    cache_lookup(slot.entry.as_ref(), configured, Instant::now())
 }
 
 /// [`cached_tesseract`] over an explicit slot and clock (so tests can pass both).
@@ -584,12 +672,45 @@ fn tesseract_reads(_language: &str) -> bool {
     false
 }
 
+/// The Tesseract engine `find` gives, once it has every pack of `packs` (a `-l` value). The engine remembers its pack list,
+/// so a pack that looks missing may have been installed outside the app since: `refresh` and look once more before refusing.
+#[cfg(not(target_arch = "wasm32"))]
+fn engine_with_packs(packs: &str, find: impl Fn() -> Option<Arc<dyn Recognizer>>, refresh: impl Fn()) -> Result<Arc<dyn Recognizer>, String> {
+    let look = || {
+        let engine = find().ok_or_else(tesseract_unavailable)?;
+        let missing = pdfcraft_ocr::tesseract::missing_packs(packs, &engine.languages());
+        Ok::<_, String>((engine, missing))
+    };
+    let (mut engine, mut missing) = look()?;
+    if !missing.is_empty() {
+        refresh();
+        (engine, missing) = look()?;
+    }
+    match missing.first() {
+        None => Ok(engine),
+        Some(code) => Err(format!("Install the {code}.traineddata language pack using Manage Languages in Recognize Text.")),
+    }
+}
+
 fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
+    if needs_tesseract(&settings.language) {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err(format!("{} recognition requires Tesseract.", language_label(&settings.language)));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let primary = {
+            let packs = pdfcraft_ocr::language_packs::argument(&settings.language).ok_or("Unknown OCR language")?;
+            engine_with_packs(&packs, || tesseract_engine(configured.as_deref()), refresh_ocr_language_packs)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
+        return Ok(Recognizers { primary, secondary: None });
+    }
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
@@ -842,7 +963,7 @@ impl OcrSteps {
 
     fn prepare(&mut self, page: usize, info: PageInfo) -> Result<OcrShot, OcrPage> {
         let settings = &self.job.settings;
-        let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), notes: Vec::new() };
+        let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, failed: false, skipped: Some(why.into()), notes: Vec::new() };
         let r = &mut self.renderer;
         // The boxes of all text on the page, in view space: an earlier OCR layer's, and words
         // only /ActualText names, so neither is read again.
@@ -960,7 +1081,7 @@ impl OcrShot {
         let page = self.page;
         let outcome = match outcome {
             Ok(o) => o,
-            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(e), notes: Vec::new() },
+            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, failed: true, skipped: Some(e), notes: Vec::new() },
         };
         let (info, inverse, offset, scale) = (&self.info, self.inverse, self.offset, self.pixels_per_point);
         let to_user = |x: f32, y: f32| {
@@ -999,7 +1120,7 @@ impl OcrShot {
                 notes.push(format!("{missing} characters had no font that could show them and appear as ? in the output"));
             }
         }
-        OcrPage { page, words, already_on_page: already.len(), skipped: None, notes }
+        OcrPage { page, words, already_on_page: already.len(), failed: false, skipped: None, notes }
     }
 }
 
@@ -1339,6 +1460,7 @@ impl FileJob {
                     already_on_page: 0,
                     page,
                     words: Vec::new(),
+                    failed: false,
                     skipped: Some("the file already contains text".into()),
                     notes: Vec::new(),
                 })
@@ -1376,6 +1498,61 @@ fn open_file(name: &str, bytes: Arc<Vec<u8>>, password: Option<&str>, javascript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pack_installed_since_the_list_was_read_is_found_before_refusing() {
+        struct Packs(Vec<&'static str>);
+        impl Recognizer for Packs {
+            fn id(&self) -> &'static str {
+                "tesseract"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn languages(&self) -> Vec<(String, String)> {
+                self.0.iter().map(|p| ((*p).to_string(), String::new())).collect()
+            }
+            fn recognize(&self, _: &OcrImage, _: &pdfcraft_ocr::RecognizeOptions) -> Result<Vec<Line>, OcrError> {
+                Ok(Vec::new())
+            }
+        }
+        let on_disk = std::cell::RefCell::new(vec!["eng"]);
+        let listed = std::cell::RefCell::new(on_disk.borrow().clone());
+        let refreshes = std::cell::Cell::new(0);
+        let ask = |packs: &str| {
+            let refresh = || {
+                refreshes.set(refreshes.get() + 1);
+                listed.replace(on_disk.borrow().clone());
+            };
+            engine_with_packs(packs, || Some(Arc::new(Packs(listed.borrow().clone())) as Arc<dyn Recognizer>), refresh)
+        };
+        assert!(ask("deu").is_err_and(|e| e.contains("deu.traineddata")));
+        assert_eq!(refreshes.get(), 1, "looked once more, not again and again");
+        on_disk.borrow_mut().push("deu");
+        assert!(ask("deu+eng").is_ok(), "installed outside the app");
+        assert!(ask("deu+eng").is_ok());
+        assert_eq!(refreshes.get(), 2, "a complete list is not read again");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pack_refresh_during_probe_discards_the_old_result() {
+        let cache = Mutex::new(ProbeCache::default());
+        let mut calls = 0;
+        let engine = probe_with(&cache, None, || {
+            calls += 1;
+            if calls == 1 {
+                cache.lock().unwrap().invalidate();
+                None
+            } else {
+                Some(Arc::new(pdfcraft_ocr::tesseract::TesseractCli::new("test".into())))
+            }
+        });
+        assert!(engine.is_some());
+        assert_eq!(calls, 2);
+        assert!(probe_with(&cache, None, || panic!("fresh result should be cached")).is_some());
+    }
     use crate::export;
 
     /// #5080: [`recognize_file`] opens each file with the caller's JavaScript preference, so an
@@ -1623,6 +1800,7 @@ mod tests {
             already_on_page: 0,
             page: 0,
             words: vec![word("a", Some(95.0)), word("b", Some(50.0)), word("c", None), word("d", Some(69.0))],
+            failed: false,
             skipped: None,
             notes: Vec::new(),
         };
@@ -1805,15 +1983,20 @@ mod tests {
     }
 
     /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
-    /// named: a code it does not list (`pl`, `deu`, `pt-br`), alone or in a set, would be read as
-    /// English and mixed into the add-on's text.
+    /// named: a code it does not list (`deu`, `pt-br`, `tlh`), alone or in a set, would be read as
+    /// English and mixed into the add-on's text. A language of the pack catalogue (`pl`) is read
+    /// with its own pack.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
         let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
         assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
-        for unread in ["pl", "deu", "pt-br", "pl+en", "en+deu"] {
+        for unread in ["deu", "pt-br", "tlh", "tlh+en", "en+deu"] {
             assert!(!with(EngineChoice::Auto, unread), "{unread}");
+        }
+        for (listed, packs) in [("pl", "pol"), ("pl+en", "pol+eng")] {
+            assert!(with(EngineChoice::Auto, listed), "{listed}");
+            assert_eq!(pdfcraft_ocr::tesseract::language_arg(listed).unwrap(), packs, "read as named, never as English alone");
         }
         assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
     }
@@ -2033,6 +2216,7 @@ mod tests {
             already_on_page: 0,
             page: n,
             words: confs.iter().map(|c| word(*c)).collect(),
+            failed: false,
             skipped: skipped.map(str::to_string),
             notes: Vec::new(),
         };
@@ -2056,7 +2240,8 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         assert!(
-            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![], skipped: None, notes: Vec::new() }]).is_err(),
+            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![], failed: false, skipped: None, notes: Vec::new() }])
+                .is_err(),
             "zero words are refused"
         );
         let info = s.get(id).unwrap().info.pages[0].clone();
@@ -2071,8 +2256,8 @@ mod tests {
             source: "ocrs".into(),
         };
         let found = vec![
-            OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() },
-            OcrPage { already_on_page: 0, page: 1, words: vec![], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, page: 0, words: vec![w], failed: false, skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, page: 1, words: vec![], failed: false, skipped: None, notes: Vec::new() },
         ];
         let before = s.get(id).unwrap().bytes.clone();
         let bytes = s.editable_ocr_bytes(id, &found).unwrap();
@@ -2111,7 +2296,9 @@ mod tests {
             confidence: None,
             source: "ocrs".into(),
         };
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes = s
+            .editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], failed: false, skipped: None, notes: Vec::new() }])
+            .unwrap();
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let otext = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2257,7 +2444,7 @@ mod tests {
         let before = s.save_bytes(id).unwrap();
         let word =
             PlacedWord { text: "word".into(), origin: [20.0, 80.0], across: [30.0, 0.0], up: [0.0, 5.0], confidence: None, source: "test".into() };
-        let page = |page, words| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() };
+        let page = |page, words| OcrPage { already_on_page: 0, page, words, failed: false, skipped: None, notes: Vec::new() };
         let mut invalid = word.clone();
         invalid.origin[0] = f64::INFINITY;
         let mut long = word.clone();
@@ -2286,7 +2473,9 @@ mod tests {
             confidence: None,
             source: "ocrs".into(),
         };
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes = s
+            .editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], failed: false, skipped: None, notes: Vec::new() }])
+            .unwrap();
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let text = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2318,7 +2507,8 @@ mod tests {
             source: "ocrs".into(),
         };
         let words = vec![word("Привет", 250.0, 80.0), word("Hello", 100.0, 50.0)];
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes =
+            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words, failed: false, skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new().with_clock(|| 1_700_000_000);
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let before = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2370,8 +2560,8 @@ mod tests {
         // Different scripts, so each page's words live in different planned fonts (and page 2
         // would inherit page 1's codes under page-local indexing into the shared plan).
         let found = vec![
-            OcrPage { already_on_page: 0, page: 0, words: vec![word("日本語")], skipped: None, notes: Vec::new() },
-            OcrPage { already_on_page: 0, page: 1, words: vec![word("Привет")], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, page: 0, words: vec![word("日本語")], failed: false, skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, page: 1, words: vec![word("Привет")], failed: false, skipped: None, notes: Vec::new() },
         ];
         let bytes = s.editable_ocr_bytes(id, &found).unwrap();
         let mut out = Session::new();

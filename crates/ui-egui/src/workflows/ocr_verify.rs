@@ -254,7 +254,9 @@ pub struct OcrVerify {
 }
 
 fn dictionary_path(dir: &std::path::Path, language: &str) -> Result<PathBuf, String> {
-    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
+    // Letters, hyphens and underscores (`ita_old`), or two such codes joined by `+` for a language pair: no separators or dots.
+    let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'));
+    if language.len() > 32 || language.split('+').count() > 2 || !language.split('+').all(part) {
         return Err("invalid OCR dictionary language".into());
     }
     Ok(dir.join(format!("ocr-dictionary-{language}.txt")))
@@ -633,9 +635,8 @@ impl OcrVerify {
     }
 
     fn reread_settings(&self, draft: &super::ocr_ui::OcrDraft) -> OcrSettings {
-        let mut settings = draft.settings();
-        settings.language = self.dictionary_language.clone();
-        settings
+        // The engine follows the captured language too, not the one picked for the next run.
+        draft.settings_for(&self.dictionary_language)
     }
 
     /// Whether this word's text was corrected in the review (the inspector says so, and the
@@ -789,6 +790,7 @@ impl OcrVerify {
             .map(|p| OcrPage {
                 already_on_page: 0,
                 page: p.page,
+                failed: p.failed,
                 skipped: p.skipped.clone(),
                 notes: p.notes.clone(),
                 words: p
@@ -967,7 +969,7 @@ impl OcrVerify {
         if engine_unavailable_reason(EngineChoice::Ocrs).is_none() {
             // The models are in. An engine the browser can never run (Tesseract) says why
             // rather than waiting for ever.
-            let outcome = engine_unavailable_reason(app.ocr_draft.engine).map_or(Ok(()), Err);
+            let outcome = engine_unavailable_reason(app.ocr_draft.settings().engine).map_or(Ok(()), Err);
             self.models_landed(app, outcome);
         } else if let crate::ocr_web::State::Failed(e) = crate::ocr_web::state() {
             self.models_landed(app, Err(e));
@@ -1366,6 +1368,7 @@ fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, n: Intents) {
             match v.accept_page(&mut app.session, page) {
                 Ok(count) if count > 0 => {
                     if let Some(doc) = v.doc {
+                        app.ocr_was_read(doc, v.page(page).map_or(&[], std::slice::from_ref));
                         refresh_view(app, ctx, doc);
                     }
                     app.notify_fmt(tl!("The page's words were applied as one undoable step ({n} words)"), &[("n", &count.to_string())]);
@@ -1400,10 +1403,13 @@ fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, n: Intents) {
 /// reviews are typed failures the user sees (the edits are kept).
 fn do_accept(v: &mut OcrVerify, app: &mut PdfCraftApp, ctx: &egui::Context) {
     let doc = v.doc;
+    // An accepted review lets go of its pages.
+    let read = v.pages.clone();
     match app.ocr_draft.output_mode {
         OutputMode::Searchable => match v.accept(&mut app.session) {
             Ok(count) => {
                 if let Some(doc) = doc {
+                    app.ocr_was_read(doc, &read);
                     refresh_view(app, ctx, doc);
                 }
                 if count > 0 {
@@ -1519,7 +1525,14 @@ mod tests {
         let text = session.create_from_text("t", "Recognize these scanned words").expect("fixture");
         let id = session.open("t.pdf", None, text, None).expect("fixture");
         let job = session.ocr_job(id, &[0], OcrSettings::default()).expect("fixture");
-        let page = OcrPage { already_on_page: 0, page: 0, words: confs.iter().map(|c| word("w", *c)).collect(), skipped: None, notes: Vec::new() };
+        let page = OcrPage {
+            already_on_page: 0,
+            page: 0,
+            words: confs.iter().map(|c| word("w", *c)).collect(),
+            failed: false,
+            skipped: None,
+            notes: Vec::new(),
+        };
         let mut v = OcrVerify::default();
         v.load(id, job.guard.clone(), vec![page]);
         (id, v)
@@ -1617,7 +1630,7 @@ mod tests {
         v2.load(
             id,
             job.guard.clone(),
-            vec![OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() }],
+            vec![OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() }],
         );
         v2.set_removed((0, 0), true);
         assert!(v2.accept(&mut s).is_err());
@@ -1648,6 +1661,7 @@ mod tests {
             already_on_page: 0,
             page: 0,
             words: vec![word("one", Some(95.0)), word("two", Some(95.0))],
+            failed: false,
             skipped: None,
             notes: Vec::new(),
         }];
@@ -1681,7 +1695,7 @@ mod tests {
         let pages = words
             .into_iter()
             .enumerate()
-            .map(|(page, words)| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() })
+            .map(|(page, words)| OcrPage { already_on_page: 0, page, words, failed: false, skipped: None, notes: Vec::new() })
             .collect();
         let mut v = OcrVerify::default();
         v.load(id, job.guard.clone(), pages);
@@ -1784,7 +1798,7 @@ mod tests {
         let pages = words
             .into_iter()
             .enumerate()
-            .map(|(page, words)| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() })
+            .map(|(page, words)| OcrPage { already_on_page: 0, page, words, failed: false, skipped: None, notes: Vec::new() })
             .collect();
         app.ocr_verify.load(id, job.guard.clone(), pages);
         (app, id)
@@ -2031,7 +2045,7 @@ mod tests {
         app.ocr_verify.load(
             id,
             job.guard.clone(),
-            vec![OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() }],
+            vec![OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() }],
         );
         assert!(app.ocr_verify.correct((0, 0), "Edited"), "the correction commits");
         app.ocr_draft.output_mode = OutputMode::EditableText;
@@ -2260,6 +2274,25 @@ mod tests {
         assert_eq!(settings.language, "ja");
         assert_eq!(settings.dpi, draft.settings().dpi);
         assert!(dictionary_path(std::path::Path::new("prefs"), "../outside").is_err());
+        assert!(dictionary_path(std::path::Path::new("prefs"), "zh-Hant+en").is_ok(), "a language pair has its own dictionary");
+        assert!(dictionary_path(std::path::Path::new("prefs"), "ita_old").is_ok(), "a pack code may hold an underscore");
+        for bad in ["", "+en", "en+", "de+fr+en", "en+../x", "en/x"] {
+            assert!(dictionary_path(std::path::Path::new("prefs"), bad).is_err(), "{bad}");
+        }
+
+        v.dictionary_language = "de".into();
+        let english = super::super::ocr_ui::OcrDraft::default();
+        let settings = v.reread_settings(&english);
+        assert_eq!(
+            (settings.engine, settings.strategy),
+            (pdfcraft_engine::ocr::EngineChoice::Tesseract, pdfcraft_engine::ocr::MergeStrategy::PrimaryOnly)
+        );
+        v.dictionary_language = "en".into();
+        assert_eq!(v.reread_settings(&english).engine, english.settings().engine, "English keeps the draft's engine");
+        // A language picked for the next run doesn't send an English review to Tesseract.
+        let next = super::super::ocr_ui::OcrDraft { language: "de".into(), engine: pdfcraft_engine::ocr::EngineChoice::Ocrs, ..english };
+        assert_eq!(next.settings().engine, pdfcraft_engine::ocr::EngineChoice::Tesseract);
+        assert_eq!(v.reread_settings(&next).engine, pdfcraft_engine::ocr::EngineChoice::Ocrs);
     }
 
     #[test]
@@ -2278,8 +2311,9 @@ mod tests {
     /// it already has text is passed over, unless every page was skipped.
     #[test]
     fn a_finished_run_shows_a_read_page_over_a_skipped_one() {
-        let skipped = |page| OcrPage { already_on_page: 0, page, words: Vec::new(), skipped: Some("has text".into()), notes: Vec::new() };
-        let read = |page| OcrPage { already_on_page: 0, page, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
+        let skipped =
+            |page| OcrPage { already_on_page: 0, page, words: Vec::new(), failed: false, skipped: Some("has text".into()), notes: Vec::new() };
+        let read = |page| OcrPage { already_on_page: 0, page, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() };
         let mut v = OcrVerify { current: 0, ..Default::default() };
         v.finished(vec![skipped(0), read(1), read(2)], false);
         assert_eq!(v.current, 1, "the first page read");
@@ -2315,7 +2349,7 @@ mod tests {
         }
         let a = app.views.first().expect("a is open").id;
         let job = app.session.ocr_job(a, &[0], OcrSettings::default()).expect("fixture");
-        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
+        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() };
         app.ocr_verify.load(a, job.guard.clone(), vec![page]);
         assert!(app.ocr_verify.correct((0, 0), "Edited"));
         app.active = Some(2);
@@ -2347,10 +2381,25 @@ mod tests {
         }
         let a = app.views.first().expect("a is open").id;
         let job = app.session.ocr_job(a, &[0], OcrSettings::default()).expect("fixture");
-        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
+        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() };
         app.ocr_verify.load(a, job.guard.clone(), vec![page]);
         assert!(app.ocr_verify.correct((0, 0), "Edited"));
         (app, a)
+    }
+
+    /// Applying a review, a page or all of it, ends Edit's earlier failure on the pages it read.
+    #[test]
+    fn accepting_a_review_ends_the_automatic_failure_on_its_pages() {
+        for whole in [false, true] {
+            let (mut app, a) = reviewing_the_first_of_three();
+            app.ocr_draft.output_mode = OutputMode::Searchable;
+            let view = app.views.iter_mut().find(|v| v.id == a).expect("a is open");
+            view.auto_ocr_failed.extend([0, 7]);
+            apply(&mut app, &egui::Context::default(), Intents { accept: whole, accept_page: !whole, ..Default::default() });
+            let view = app.views.iter().find(|v| v.id == a).expect("a is open");
+            assert!(!view.auto_ocr_failed.contains(&0), "whole review: {whole}");
+            assert!(view.auto_ocr_failed.contains(&7), "a page not in the review keeps its record");
+        }
     }
 
     /// Run OCR on another document while a review is held leaves the review alone and says why.
@@ -2388,7 +2437,7 @@ mod tests {
     #[test]
     fn a_finished_run_shows_a_page_it_read() {
         let mut v = OcrVerify { current: 0, ..Default::default() };
-        let page = OcrPage { already_on_page: 0, page: 2, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
+        let page = OcrPage { already_on_page: 0, page: 2, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() };
         v.finished(vec![page], false);
         assert_eq!(v.current, 2);
         assert!(v.page(v.current).is_some());
@@ -2430,7 +2479,7 @@ mod tests {
         }
         let a = app.views[0].id;
         let job = app.session.ocr_job(a, &[0], OcrSettings::default()).expect("fixture");
-        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
+        let page = OcrPage { already_on_page: 0, page: 0, words: vec![word("w", Some(95.0))], failed: false, skipped: None, notes: Vec::new() };
         app.ocr_verify.load(a, job.guard.clone(), vec![page]);
         assert!(app.first_dirty().is_none(), "nothing is unsaved");
         app.active = Some(1);

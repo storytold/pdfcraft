@@ -16794,6 +16794,7 @@ fn ocr_dictionary_updates_are_atomic_bounded_and_confined() {
     assert_eq!(std::fs::read(dir.join(path)).unwrap(), before);
     assert_eq!(ok(&mut a, "ocr_dictionary", json!({ "path": path, "remove": ["QUARTZ"] }))["words"], json!(["日本語"]));
     assert_eq!(ok(&mut a, "ocr_dictionary", json!({ "path": path }))["count"], 1);
+    assert_eq!(ok(&mut a, "ocr_dictionary", json!({ "path": "ocr-dictionary-zh-Hant+en.txt", "add": ["x"] }))["count"], 1, "a language pair's file");
     std::fs::write(dir.join("ocr-dictionary-large.txt"), vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
     let too_big = a.call("ocr_dictionary", &json!({ "path": "ocr-dictionary-large.txt", "add": ["x"] })).unwrap_err().to_string();
     assert!(!too_big.contains("must name a dictionary file"), "refused for its size, not its name: {too_big}");

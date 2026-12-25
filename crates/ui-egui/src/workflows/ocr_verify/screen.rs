@@ -201,7 +201,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
+        d.choices().into_iter().map(|code| Entry::new(code.clone(), language_name(&code, &pdfcraft_engine::ocr::language_label(&code)))).collect();
     let engines = engine_entries();
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
@@ -221,12 +221,26 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
     // are grouped into rows that each fit, so nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
+    // Re-OCR keeps the language the review was read in, so these choices (for the next run) may not be the ones it uses.
+    let reread_differs = review && v.dictionary_language != d.language;
+    // A language only Tesseract reads fixes both the engine and the strategy: the rows show those, and the
+    // user's own choice stays in the draft.
+    let mut fixed = super::super::ocr_ui::engine_for(&d.language);
+    let enabled = fixed.is_none();
+    let (engine, strategy) = match &mut fixed {
+        Some((engine, strategy)) => (engine, strategy),
+        None => (&mut d.engine, &mut d.strategy),
+    };
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
-        Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
+        ui.add_enabled_ui(enabled, |ui| {
+            Select::new(tl!("Engine"), Bind::bound(&mut *engine), &engines).show(ui);
+        });
     };
     let mut reading = |ui: &mut Ui| {
-        Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        ui.add_enabled_ui(enabled, |ui| {
+            Select::new(tl!("Strategy"), Bind::bound(&mut *strategy), &strategies).show(ui);
+        });
         Select::new(tl!("Output"), Bind::bound(&mut d.output_mode), &outputs).show(ui);
     };
     let mut prep = |ui: &mut Ui| {
@@ -326,6 +340,9 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             Row::new().show(ui, |ui, _| actions(ui, n));
             Row::new().show(ui, |ui, _| review_bar(ui, n));
         }
+        if reread_differs {
+            Text::new(tl!("Re-OCR reads in this review's language. The choices above are for Run OCR.")).shade(Shade::Muted).show(ui);
+        }
     });
 
     if let Some(from) = from {
@@ -348,6 +365,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
 /// words ask for review, the share verified, and the engine · strategy that read it.
 fn info_strip(app: &PdfCraftApp, ui: &mut Ui) {
     let v = &app.ocr_verify;
+    // What Re-OCR would use: a language only Tesseract reads takes its engine, whatever the next run is set to.
+    let settings = v.reread_settings(&app.ocr_draft);
     let read = v.pages.iter().filter(|p| p.skipped.is_none()).count();
     let avg = v.page(v.current).and_then(pdfcraft_engine::ocr::OcrPage::mean_confidence);
     let cells = [
@@ -357,7 +376,7 @@ fn info_strip(app: &PdfCraftApp, ui: &mut Ui) {
         (tl!("VERIFIED %"), format!("{}%", (v.verified_fraction() * 100.0).round() as i64)),
         (
             tl!("ENGINE · STRATEGY"),
-            if read == 0 { "—".into() } else { format!("{} · {}", engine_label(app.ocr_draft.engine), strategy_label(app.ocr_draft.strategy)) },
+            if read == 0 { "—".into() } else { format!("{} · {}", engine_label(settings.engine), strategy_label(settings.strategy)) },
         ),
     ];
     Row::new().show(ui, |ui, _| {

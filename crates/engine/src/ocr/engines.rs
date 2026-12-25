@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 
-use super::{EngineChoice, EngineStatus, LANGUAGES, OcrSettings};
+use pdfcraft_ocr::LANGUAGES;
+
+use super::{EngineChoice, EngineStatus, OcrSettings};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Recognizer, addons};
 
@@ -119,7 +121,7 @@ fn installed_tesseract_languages(settings: &OcrSettings) -> Vec<String> {
         return Vec::new();
     };
     let packs = engine.languages();
-    pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().filter(|(_, t)| packs.iter().any(|(p, _)| p == t)).map(|(c, _)| (*c).to_string()).collect()
+    pdfcraft_ocr::language_packs::catalog().iter().filter(|c| packs.iter().any(|(p, _)| p == c.model)).map(|c| c.id.to_string()).collect()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -183,7 +185,7 @@ pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>) -> Vec<
     match engine {
         EngineChoice::Ocrs | EngineChoice::Auto => ocrs(),
         #[cfg(not(target_arch = "wasm32"))]
-        EngineChoice::Tesseract => pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().map(|(c, _)| (*c).to_string()).collect(),
+        EngineChoice::Tesseract => pdfcraft_ocr::language_packs::catalog().iter().map(|c| c.id.to_string()).collect(),
         #[cfg(target_arch = "wasm32")]
         EngineChoice::Tesseract => Vec::new(),
     }

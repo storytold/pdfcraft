@@ -243,6 +243,9 @@ pub struct DocView {
     page_sizes: Vec<(f32, f32)>,
     /// Pages that Edit already tried to turn into editable text (once each, so Undo sticks).
     pub(crate) auto_ocr_tried: std::collections::HashSet<usize>,
+    /// Those of `auto_ocr_tried` whose run failed before it read anything, for want of a language
+    /// pack, say: tried again after Manage Languages (see `PdfCraftApp::ocr_models_loaded`).
+    pub(crate) auto_ocr_failed: std::collections::HashSet<usize>,
     /// Pages Edit looked at and found not to be a scan, with the document's edit generation then:
     /// they are looked at again only after the document changes (an image added, say).
     pub(crate) auto_ocr_skipped: std::collections::HashMap<usize, u64>,
@@ -694,6 +697,7 @@ impl DocView {
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
             auto_ocr_tried: Default::default(),
+            auto_ocr_failed: Default::default(),
             auto_ocr_skipped: Default::default(),
             auto_ocr_awaiting_models: Default::default(),
             selected: Selection::new(Vec::new(), None, None),
