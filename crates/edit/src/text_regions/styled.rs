@@ -1972,6 +1972,18 @@ fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
 
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
+/// User space to the axes of `page` as displayed (turned only, not moved), when all of `lines` read
+/// left to right there.
+pub(crate) fn displayed_axes<'a>(doc: &Document, page: &pdfcraft_model::Page, lines: impl IntoIterator<Item = &'a TextLine>) -> Option<Matrix> {
+    let axes = Matrix(pdfcraft_model::view_matrix_for((360 - page.rotation(doc)) % 360, [0.0; 4]));
+    let upright = lines.into_iter().all(|line| {
+        let (x, y) = line.direction();
+        let (x, y) = axes.apply(x, y);
+        (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
+    });
+    upright.then_some(axes)
+}
+
 pub(crate) fn rewrite_styled_block(
     doc: &mut Document,
     page: usize,
@@ -1997,20 +2009,11 @@ pub(crate) fn rewrite_styled_block(
     let mut crop = p.crop(doc);
     let mut axes = Matrix::IDENTITY;
     let mut layout_block = std::borrow::Cow::Borrowed(block);
-    if style.resource.is_some() && block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
-        let rotation = p.rotation(doc);
-        let inverse_rotation = (360 - rotation) % 360;
+    if block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
         // Pure rotation keeps the existing PDF units. With a nonzero crop origin
         // the transformed crop and all the transformed baselines still agree.
-        axes = Matrix(pdfcraft_model::view_matrix_for(inverse_rotation, [0.0; 4]));
-        let upright_on_screen = block.lines.iter().filter_map(|i| lines.get(*i)).all(|line| {
-            let (x, y) = line.direction();
-            let (x, y) = axes.apply(x, y);
-            (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
-        });
-        if !upright_on_screen {
-            return Err(EditError::Invalid("choosing a document font requires text that is upright on the displayed page".into()));
-        }
+        axes = displayed_axes(doc, &p, block.lines.iter().filter_map(|i| lines.get(*i)))
+            .ok_or_else(|| EditError::Invalid("choosing a document font requires text that is upright on the displayed page".into()))?;
         crop = turned_bounds(axes, crop);
         layout_block.to_mut().rect = turned_bounds(axes, block.rect);
         // Rows and widths use display axes. Keep the actual PDF matrices for

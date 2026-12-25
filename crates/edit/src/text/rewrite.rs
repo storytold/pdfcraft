@@ -10,8 +10,8 @@ use super::lines::{
     show_side_effects, splice, text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, displayed_axes,
+    existing_gap, group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -333,13 +333,14 @@ struct RewriteDispatch {
 
 fn choose_rewrite_path(
     doc: &Document,
+    page: &pdfcraft_model::Page,
     fonts: &Dict,
     block: &TextBlock,
     members: &[&TextLine],
-    first: &TextLine,
     text: Option<&str>,
     style: &BlockStyle,
 ) -> Result<RewriteDispatch, EditError> {
+    let first = members.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let registered_face = fonts.iter().any(|(name, _)| name.starts_with(b"PCFull"));
     // Hebrew is written back in drawing order by the single-style path. Styled regions do not
     // reorder right-to-left runs.
@@ -351,7 +352,9 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
-    // A whole-paragraph face can use styled layout in the displayed page's axes.
+    // Styled layout works in the displayed page's axes too, so text a turned page shows upright
+    // keeps its rows' places as upright text does.
+    let shown_upright = upright || displayed_axes(doc, page, members.iter().copied()).is_some();
     // Individually styled ranges on turned text still need their own layout.
     if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
@@ -380,7 +383,7 @@ fn choose_rewrite_path(
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
-        use_styled_path: (upright || style.resource.is_some())
+        use_styled_path: (shown_upright || style.resource.is_some())
             && !hebrew
             && !visual_indic
             && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
@@ -1163,7 +1166,7 @@ pub(crate) fn rewrite_block_from(
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let dispatch = choose_rewrite_path(doc, &fonts_res, &b, &members, first, text, style)?;
+    let dispatch = choose_rewrite_path(doc, &p, &fonts_res, &b, &members, text, style)?;
     if dispatch.use_styled_path && style.align == Some(crate::added::Align::Justify) {
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }

@@ -12214,6 +12214,29 @@ fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     }
 }
 
+/// #10763: changing a word of a paragraph that a turned page shows upright leaves its other rows where
+/// they are, however far apart they stand and wherever they start, as on a plain page.
+#[test]
+fn rows_of_a_paragraph_shown_upright_stay_put_when_a_word_changes() {
+    for (rotation, cm) in [(0, "1 0 0 1 0 0"), (90, "0 1 -1 0 612 0"), (180, "-1 0 0 -1 612 792"), (270, "0 -1 1 0 0 792")] {
+        let mut doc = text_page(&format!(
+            "q {cm} cm BT /F1 11 Tf 58 500 Td (I agree) Tj -18 -20 Td (Address:) Tj 0 -26 Td (Date: soon) Tj 0 -14 Td (The last row) Tj ET Q"
+        ));
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| p.set(b"Rotate".to_vec(), Object::Int(rotation))).unwrap();
+        let before = text::text_lines(&doc, 0).unwrap();
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert_eq!(block.rows.len(), 4, "/Rotate {rotation}: one paragraph: {:?}", block.editor_text);
+        let draft = block.editor_text.replace("Address", "Street");
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        let after = text::text_lines(&reopen(&doc), 0).unwrap();
+        for text in ["I agree", "Date: soon", "The last row"] {
+            let find = |lines: &[text::TextLine]| lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("/Rotate {rotation}: {text}")).rect;
+            assert!(close(find(&before), find(&after)), "/Rotate {rotation}, {text}: {:?} moved to {:?}", find(&before), find(&after));
+        }
+    }
+}
+
 #[test]
 fn turned_paragraph_takes_a_document_font_in_its_displayed_writing_direction() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
