@@ -778,6 +778,37 @@ fn a_child_named_like_a_property_comes_first() {
     assert_eq!((o.error, o.result.as_deref()), (None, Some("field|field|field|field|field|format|hidden|2")));
 }
 
+#[test]
+fn som_strings_distinguish_escaped_periods_from_child_steps() {
+    let dotted = |i: usize, value: &str| XfaNode {
+        som: format!(r"form1[0].part\.number[{i}]"),
+        index: i,
+        value: value.into(),
+        ..node("part.number", XfaKind::Field, &[], vec![p("border", &[("presence", "hidden")], vec![])])
+    };
+    let nested = XfaNode {
+        children: vec![XfaNode { som: "form1[0].part[0].number[0]".into(), value: "nested".into(), ..node("number", XfaKind::Field, &[], vec![]) }],
+        ..node("part", XfaKind::Subform, &[], vec![])
+    };
+    let dashed = XfaNode { value: "dash".into(), ..node("part-number", XfaKind::Field, &[], vec![]) };
+    let root = XfaNode {
+        name: "form1".into(),
+        som: "form1[0]".into(),
+        kind: Some(XfaKind::Subform),
+        children: vec![node("anchor", XfaKind::Field, &[], vec![]), dotted(0, "literal"), dotted(1, "second"), nested, dashed],
+        ..Default::default()
+    };
+    let script = r#"
+        var all = xfa.resolveNodes('$form.form1.part\\.number[*]');
+        [all.length, all.item(0).rawValue, all.item(1).rawValue,
+         xfa.resolveNode('form1.part\\.number[1]').rawValue,
+         xfa.resolveNode('form1.part.number').rawValue,
+         this.resolveNode('part-number').rawValue,
+         xfa.resolveNode('form1.part\\.number[0].border').presence].join('|')
+    "#;
+    assert_eq!(eval_on(&root, script, "anchor"), "2|literal|second|second|nested|dash|hidden");
+}
+
 /// `resolveNodes` that runs through every instance into a property gives each instance's.
 #[test]
 fn resolve_nodes_through_instances_gives_each_instances_property() {

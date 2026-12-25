@@ -129,7 +129,7 @@ impl PdfCraftApp {
 
     /// Clean up the scans on the pages chosen in the dialog, in the background.
     pub fn start_scan_clean(&mut self, ctx: &egui::Context) {
-        let Some((vi, id)) = self.active_ids() else { return };
+        let Some((_, id)) = self.active_ids() else { return };
         if self.scan_clean_run.is_some() {
             self.notify_tr("Scanned pages are already being enhanced");
             return;
@@ -139,10 +139,12 @@ impl PdfCraftApp {
             self.notify_tr("Optimization is already running");
             return;
         }
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
+        // Read again: the scripts that ran may have changed the tabs.
+        let Some((vi, id)) = self.active_ids() else { return };
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let current = self.views.get(vi).map_or(0, |v| v.current());
         let d = &self.scan_clean_draft;

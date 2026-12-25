@@ -1,3 +1,4 @@
+use super::text_cache::TextSource;
 use super::*;
 
 /// `n` pages, page i showing "Page i".
@@ -79,7 +80,7 @@ fn search_cache_stays_bounded_reextracts_and_follows_edits_and_close() {
         assert_eq!(found["count"], 200, "eviction inside a batch must not discard its matches");
         eprintln!("200 pages searched: {} resident pages, {} estimated bytes (budget 16384)", a.texts.len(), a.texts.bytes());
     }
-    assert!(a.texts.get(first, 0).is_none());
+    assert!(a.texts.get(first, 0, TextSource::Stored).is_none());
     let text = a.page_texts(first, &[0]).unwrap().remove(0);
     assert_eq!(text.plain_text(), "Page 1");
     let again = a.page_texts(first, &[0]).unwrap().remove(0);
@@ -100,8 +101,8 @@ fn strict_text_collection_refuses_partial_results_but_keeps_successful_pages() {
     let id = search_document(&mut a, 3);
     let error = a.page_texts(id, &[0, 3, 1]).unwrap_err();
     assert!(error.to_string().contains("page 4: page is out of range"));
-    assert!(a.texts.get(id, 0).is_some());
-    assert!(a.texts.get(id, 1).is_some(), "successful extraction after the failed entry is retained");
+    assert!(a.texts.get(id, 0, TextSource::Stored).is_some());
+    assert!(a.texts.get(id, 1, TextSource::Stored).is_some(), "successful extraction after the failed entry is retained");
     let results = a.page_text_results(id, &[2], &mut |_, _, _| vec![]).unwrap();
     assert!(results[0].1.is_err(), "a missing worker result must not become an empty page");
 }
@@ -124,7 +125,7 @@ fn search_keeps_matches_around_failed_pages_and_continuations() {
     assert_eq!(all["warnings"][1]["page"], 7);
     assert!(all.get("next").is_none());
     assert_eq!(all["matches"][13]["page"], 16);
-    assert!(a.texts.get(id, 7).is_some(), "success after a failure in the same batch is cached");
+    assert!(a.texts.get(id, 7, TextSource::Stored).is_some(), "success after a failure in the same batch is cached");
     let mut args = json!({ "doc": id.0, "query": "Page", "limit": 4 });
     let mut matches = Vec::new();
     let mut warned = Vec::new();
@@ -545,6 +546,16 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
 }
 
 #[test]
+fn a_match_text_is_clipped_at_a_character_boundary() {
+    use crate::pages::{FIND_MAX_MATCH_TEXT_BYTES, clip_match_text};
+    assert_eq!(clip_match_text("short".into()), ("short".into(), false));
+    // A multi-byte character straddling the limit is dropped whole.
+    let long = format!("{}é", "a".repeat(FIND_MAX_MATCH_TEXT_BYTES - 1));
+    let (clipped, cut) = clip_match_text(long);
+    assert!(cut && clipped.len() == FIND_MAX_MATCH_TEXT_BYTES - 1);
+}
+
+#[test]
 fn text_extract_html_has_one_budget_across_pages() {
     let mut a = Automation::new();
     let id = search_document(&mut a, 3);
@@ -598,4 +609,48 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
         a.text_replace_with(&Args(&json!({ "doc": id.0, "find": "Page", "replace": "Sheet", "all": false, "pages": [2, 3] })), &mut extract).unwrap();
     assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["refused"].clone()), (json!(0), json!(false), json!(1)), "{r}");
     assert!(r["refusals"][0].as_str().unwrap().starts_with("page 2:"), "{r}");
+}
+
+/// A stronger `target_bytes` step whose smaller copy does not reopen ends the attempts, and the
+/// smallest copy that did reopen is kept, not dropped with it.
+#[test]
+fn a_target_step_that_does_not_reopen_keeps_the_copy_that_did() {
+    use crate::documents::climb;
+    let copy = |n: usize| std::sync::Arc::new(vec![0u8; n]);
+    let settings = pdfcraft_engine::optimize::Settings::default();
+    let mut sizes = [800, 600, 400].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap()), ())),
+        // The second step's copy (600 bytes) does not reopen.
+        |b| {
+            checked.push(b.len());
+            b.len() != 600
+        },
+    )
+    .unwrap();
+    assert_eq!(climbed.bytes.len(), 800, "the first step's copy, which reopened, is kept");
+    assert_eq!(climbed.step, 1);
+    assert_eq!(climbed.attempts, 3, "the attempts stop at the copy that did not reopen");
+    assert_eq!(checked, [800, 600], "no step runs after it");
+
+    // A step whose copy isn't smaller is not kept, so it needs no check and ends nothing.
+    let mut sizes = [1200, 900].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap_or(950)), ())),
+        |b| {
+            checked.push(b.len());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(checked.first(), Some(&900), "the larger copy was not checked: {checked:?}");
+    assert_eq!(climbed.bytes.len(), 900);
 }
