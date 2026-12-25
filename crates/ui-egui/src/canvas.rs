@@ -36,7 +36,6 @@ pub(crate) mod bars;
 mod cache;
 pub(super) mod crop;
 mod find;
-pub(crate) use find::note_escape;
 pub(super) mod image_pick;
 mod navigation;
 pub(crate) mod organize;
@@ -262,8 +261,10 @@ pub struct DocView {
     /// take pages.
     pub grid_gap: Option<usize>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
-    /// (cleared each frame before the panels draw).
+    /// (the last place it had, when it has closed since).
     pub pages_panel: Option<Rect>,
+    /// The pass that last drew the Pages panel for this view: its place counts only while it is still drawn.
+    pub pages_panel_pass: u64,
     /// The Pages-panel gap under the pointer (where dropped files go), when it can take pages.
     pub panel_gap: Option<usize>,
     /// Files dropped on a gap of the page grid or the Pages panel, with the gap, until the app
@@ -398,8 +399,8 @@ pub struct PageSession {
     pub(crate) image_serials: craft::ui::primitives::Serials,
     /// Select tool: the picture clicked, to copy in its original format.
     pub picked_image: Option<crate::image_pick::PickedImage>,
-    /// A click (page, user-space point, document generation) whose picture is still being looked for.
-    pub(crate) pending_pick: Option<(usize, [f64; 2], u64)>,
+    /// A click whose picture is still being looked for.
+    pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
     /// Commenting state: selected comment, the comments tool, composer.
@@ -702,6 +703,7 @@ impl DocView {
             insert_at: None,
             grid_gap: None,
             pages_panel: None,
+            pages_panel_pass: 0,
             panel_gap: None,
             dropped_files: None,
             pages_focus_id: None,
@@ -1939,7 +1941,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
-    let pages_panel = view.pages_panel;
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there. Whether it was drawn in this pass or the last says so for every way it can show (docked,
+    // floating, a collapsed window's flyout) or be hidden (F8, full screen); the dock's layout alone does not.
+    let pages_panel = view.pages_panel.filter(|_| ui.ctx().cumulative_pass_nr().saturating_sub(view.pages_panel_pass) <= 1);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };

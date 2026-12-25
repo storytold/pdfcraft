@@ -61,6 +61,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
 
     view.pages_focus_id = Some(output.response.id);
     view.pages_panel = editable.then_some(output.response.rect);
+    view.pages_panel_pass = ui.ctx().cumulative_pass_nr();
     view.panel_gap = if editable { output.file_gap } else { None };
 
     let menu_id = output.response.id.with("page-menu");

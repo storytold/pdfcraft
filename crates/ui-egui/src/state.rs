@@ -316,6 +316,9 @@ pub struct PasswordPrompt {
     pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
     pub(crate) target_group: Option<crate::last_session::OpenGroup>,
+    /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) attachment: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

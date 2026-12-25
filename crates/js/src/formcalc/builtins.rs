@@ -412,10 +412,13 @@ impl Interp<'_> {
             }
             "date2num" | "isodate2num" => {
                 let s = string(0).unwrap_or_default();
-                let pic = string(1).unwrap_or_else(|| "YYYY-MM-DD".into());
-                let parsed = parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"));
-                // IsoDate2Num also reads a year alone or a year and month (`1900`, `1900-01`).
-                let parsed = if lower == "isodate2num" { parsed.or_else(|| parse_iso_date(&s)) } else { parsed };
+                let parsed = if lower == "isodate2num" {
+                    // Picture parsing accepts a matching prefix and would skip the ISO time check.
+                    parse_iso_date(&s)
+                } else {
+                    let pic = string(1).unwrap_or_else(|| "YYYY-MM-DD".into());
+                    parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
