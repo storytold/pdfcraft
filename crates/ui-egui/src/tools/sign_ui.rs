@@ -30,7 +30,15 @@ pub(crate) use panel::{banner, panel, status_tone};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DigitalIdEntry {
     pub path: String,
+    /// The picker's label. For an OS key store ID it may carry the store's Friendly Name beside
+    /// the subject ("Jane Smith · Company A", issue #7232), so identities one issuer made for
+    /// several employers stay apart.
     pub name: String,
+    /// The name the saved signature shows: the certificate's display name (the common name,
+    /// else the organization), what `sign` stamps. Settings saved before the two were kept
+    /// apart have none; their label was the display name then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sign_name: String,
     pub issuer: String,
     pub email: String,
     pub expires: String,
@@ -38,6 +46,14 @@ pub struct DigitalIdEntry {
     /// greyed with the reason, and never selectable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unusable: Option<String>,
+}
+
+impl DigitalIdEntry {
+    /// The name the saved signature shows: [`Self::sign_name`], or the picker's label for
+    /// settings saved before the two were kept apart (its label was the display name then).
+    pub(crate) fn signed_name(&self) -> &str {
+        if self.sign_name.is_empty() { &self.name } else { &self.sign_name }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,10 +259,28 @@ pub fn entry_for(path: &str, c: &Certificate) -> DigitalIdEntry {
     DigitalIdEntry {
         path: path.to_string(),
         name: c.display_name(),
+        sign_name: c.display_name(),
         issuer: c.issuer.common_name().map(str::to_string).unwrap_or_else(|| c.issuer.display()),
         email: c.subject.email().unwrap_or("").to_string(),
         expires: format!("{:04}.{:02}.{:02}", c.not_after.year, c.not_after.month, c.not_after.day),
         unusable: None,
+    }
+}
+
+/// The name a store identity shows in the picker: the store's Friendly Name beside the
+/// subject ("Jane Smith · Company A"), so certificates that one issuer made for several
+/// employers — the same subject for all — stay apart (issue #7232). Without a Friendly
+/// Name, or when it says the subject again, the name is the subject's, as before.
+/// The name is trimmed once and compared trimmed: a middleware that pads the property
+/// ("PostSignum ") must not duplicate the subject or leak the padding into the picker.
+/// The helper runs everywhere so the naming can be tested without a store.
+#[cfg(any(target_os = "windows", test))]
+fn display_name_for(c: &Certificate, friendly_name: Option<&str>) -> String {
+    let subject = c.display_name();
+    let friendly = friendly_name.map(str::trim).filter(|n| !n.is_empty() && *n != subject);
+    match friendly {
+        Some(name) => format!("{name} · {subject}"),
+        None => subject,
     }
 }
 
@@ -256,6 +290,7 @@ fn entry_unusable(u: &sign::windows::Unusable) -> DigitalIdEntry {
     DigitalIdEntry {
         path: format!("windows:{}", u.fingerprint.split(' ').collect::<String>().to_ascii_lowercase()),
         name: u.subject.clone(),
+        sign_name: u.subject.clone(),
         issuer: String::new(),
         email: String::new(),
         expires: String::new(),
@@ -273,6 +308,14 @@ impl PdfCraftApp {
     /// Start signing: the rectangle (or field) is known; show Sign with a Digital ID, after a
     /// dynamic form's preSign scripts for the field.
     pub fn start_signing(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, field: Option<String>, certify: Option<u8>) {
+        // A repaired file that must be saved before it is signed says so now, before the signer
+        // picks an ID, types a password and chooses where to save (#6759).
+        if let Some((_, doc)) = self.active_ids()
+            && let Err(e) = self.session.check_signable(doc)
+        {
+            self.notify_error(e);
+            return;
+        }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
         draft.graphic = match &self.sign_graphic {
@@ -357,7 +400,11 @@ impl PdfCraftApp {
             match sign::windows::list() {
                 Ok(listing) => {
                     for id in &listing.ids {
-                        self.digital_ids.push(entry_for(&sign::windows::reference(&id.certificate), &id.certificate));
+                        let mut entry = entry_for(&sign::windows::reference(&id.certificate), &id.certificate);
+                        // The store's Friendly Name beside the subject, so identities from one
+                        // issuer that share a subject stay apart (issue #7232).
+                        entry.name = display_name_for(&id.certificate, id.friendly_name.as_deref());
+                        self.digital_ids.push(entry);
                     }
                     // Certificates without a private key aren't identities; the rest are shown
                     // greyed with why they can't sign (issue #179).
@@ -532,7 +579,12 @@ impl PdfCraftApp {
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
             app.watch.known_now(doc_id, &path);
-            app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
+            let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
+            let new_path = path.to_string_lossy().into_owned();
+            app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
+            app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
+            // The signed file holds the applied redactions: the next Save writes in place.
+            app.clear_redaction_counts(doc_id);
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.
             // The file is signed and saved by now: a postSign step that fails is said, not a failure.
@@ -541,8 +593,10 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(&path);
             app.sign_graphic = choice;
-            if let Some(view) = app.views.iter_mut().find(|v| v.id == doc_id) {
+            for view in app.views.iter_mut().filter(|v| v.id == doc_id) {
                 view.invalidate_content();
+                view.imported_image_baseline = None;
+                view.imported_image_dirty.set(None);
             }
             app.set_right(Some(crate::RightPanel::Signatures));
             app.notify_fmt("Signed and saved to {path}", &[("path", &path.display().to_string())]);
@@ -675,6 +729,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -727,6 +782,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -890,7 +946,15 @@ mod tests {
     }
 
     fn listed(path: &str, name: &str) -> DigitalIdEntry {
-        DigitalIdEntry { path: path.into(), name: name.into(), issuer: String::new(), email: String::new(), expires: String::new(), unusable: None }
+        DigitalIdEntry {
+            path: path.into(),
+            name: name.into(),
+            sign_name: name.into(),
+            issuer: String::new(),
+            email: String::new(),
+            expires: String::new(),
+            unusable: None,
+        }
     }
 
     /// Issue #1396: an imported ID can be taken off the list (its file stays), the dialog's
@@ -1008,6 +1072,22 @@ mod tests {
         }
     }
 
+    /// A `/M` that is not a real date is shown as unknown, not as its out-of-range digits.
+    #[test]
+    fn an_out_of_range_signing_date_is_shown_as_unknown() {
+        let line = |date: &str| {
+            let info = SignatureInfo { date: Some(date.into()), ..signature(None, SignatureStatus::Unknown) };
+            panel::children(&info).into_iter().find_map(|c| match c {
+                panel::Child::Pair("Signing time", v) => Some(v),
+                _ => None,
+            })
+        };
+        assert_eq!(line("D:20261002120000Z").as_deref(), Some("2026.10.02 12:00:00 Z"));
+        for bad in ["D:20241399250000Z", "D:20261002120060Z", "D:20240431120000Z", "not a date"] {
+            assert_eq!(line(bad).as_deref(), Some("Unknown"), "{bad}");
+        }
+    }
+
     /// A valid certification doesn't hide a later signature that is invalid or can't be checked:
     /// the message bar names the problem, and says "Certified by" only when all are valid.
     #[test]
@@ -1117,5 +1197,195 @@ mod tests {
         import_app.process_picks(&egui::Context::default());
         assert!(out_pdf.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_after_apply_redactions_clears_the_redaction_counts() {
+        use craft::host::{AppInfo, Host, Picked, ScriptedFiles, Wake};
+        use craft::platform::clipboard::{Clipboard, EventClipboard};
+        use craft::platform::open::FileIntake;
+        use craft::platform::watch::FileWatch;
+        use std::sync::Arc;
+
+        // The signed file holds the applied redactions, so the next Save writes in place (#10309).
+        let dir = scratch();
+        let id_file = create_in(&dir).unwrap();
+        let out_pdf = dir.join("signed.pdf");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out_pdf.clone()])]));
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+        let (intake, _) = FileIntake::new(Wake::none());
+        let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
+        let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
+        let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        let mut import_draft = SignDraft::new(0, None, None, None, &[]);
+        import_draft.new_id.create = false;
+        import_draft.new_id.file = id_file.to_string_lossy().into_owned();
+        import_draft.new_id.file_password = "secret12".into();
+        app.sign_draft = Some(import_draft);
+        assert_eq!(app.import_digital_id(), Ok(0));
+
+        let bytes = pdfcraft_engine::Session::new().create_blank(200.0, 200.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "contract.pdf", None, bytes.as_ref().clone()).unwrap();
+        for view in &mut app.views {
+            view.redactions_applied = 1;
+            view.redactions_undone_after_save = 1;
+            view.saved_redactions_cut_off = true;
+        }
+        let mut sign_draft = SignDraft::new(0, None, None, None, &app.digital_ids);
+        sign_draft.step = SignStep::SignAs;
+        sign_draft.password = "secret12".into();
+        app.sign_draft = Some(sign_draft);
+        assert_eq!(app.finish_signing(&egui::Context::default()), Ok(()));
+        app.process_picks(&egui::Context::default());
+        assert!(out_pdf.exists());
+        assert!(!app.views.is_empty());
+        for view in &app.views {
+            assert_eq!(view.redactions_applied, 0);
+            assert_eq!(view.redactions_undone_after_save, 0);
+            assert!(!view.saved_redactions_cut_off);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A self-signed certificate that says `cn` and, when given, `organization`.
+    fn one_cert(cn: &str, organization: &str) -> Certificate {
+        let key = PrivateKey::generate_p256().unwrap();
+        Certificate::self_signed(&Name::build(cn, "", organization, "", ""), &key, sign::Time::from_unix(0), 1, &[1]).unwrap()
+    }
+
+    #[test]
+    fn two_certificates_with_one_subject_stay_apart_by_friendly_name() {
+        // Several certificates from one issuer share a subject (PostSignum's do) and are then
+        // only told apart by their expiration; the store's Friendly Name, one per employer,
+        // goes beside the subject (issue #7232).
+        let cert = one_cert("PostSignum", "PostSignum s.r.o.");
+        let a = display_name_for(&cert, Some("Company A"));
+        let b = display_name_for(&cert, Some("Company B"));
+        assert_eq!(a, "Company A · PostSignum");
+        assert_eq!(b, "Company B · PostSignum");
+        assert_ne!(a, b, "the picker tells them apart");
+    }
+
+    #[test]
+    fn a_friendly_name_that_says_the_subject_again_adds_nothing() {
+        let cert = one_cert("Grace Hopper", "");
+        assert_eq!(display_name_for(&cert, Some("Grace Hopper")), "Grace Hopper", "no \"Grace Hopper · Grace Hopper\"");
+        // Padded or line-broken by the middleware that set the property: trimmed once, so it
+        // neither duplicates the subject nor leaks the padding into the picker.
+        assert_eq!(display_name_for(&cert, Some("Grace Hopper ")), "Grace Hopper", "no trailing-space duplication");
+        assert_eq!(display_name_for(&cert, Some("  Grace Hopper\n")), "Grace Hopper");
+        assert_eq!(display_name_for(&cert, Some("  ")), "Grace Hopper", "a padded blank Friendly Name is none");
+        // A real name keeps its inner spacing but loses the padding around it.
+        assert_eq!(display_name_for(&cert, Some(" Jane Smith ")), "Jane Smith · Grace Hopper");
+        assert_eq!(display_name_for(&cert, Some(" ")), "Grace Hopper", "an empty Friendly Name is none");
+        assert_eq!(display_name_for(&cert, None), "Grace Hopper");
+    }
+
+    #[test]
+    fn without_a_friendly_name_the_name_is_the_certificate_s_as_before() {
+        // What the picker showed before the store's Friendly Name was read stays: the common
+        // name, else the organization (fallback only).
+        assert_eq!(display_name_for(&one_cert("Grace Hopper", "PostSignum s.r.o."), None), "Grace Hopper");
+        assert_eq!(display_name_for(&one_cert("", "PostSignum s.r.o."), None), "PostSignum s.r.o.");
+    }
+
+    /// The picker rows as the Windows branch lists them: the store's Friendly Name beside the
+    /// subject in each row, and a name any length cut at the row's edge, shown whole on hover.
+    #[test]
+    fn the_picker_shows_the_friendly_name_beside_the_subject_and_says_it_whole_on_hover() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let cert = one_cert("PostSignum", "PostSignum s.r.o.");
+        let long_friendly = "A very long company name, the one its middleware set on import. ".repeat(3);
+        let long = display_name_for(&cert, Some(long_friendly.as_str()));
+        let rows_cert = cert.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            for friendly in ["Company A", "Company B", long_friendly.as_str()] {
+                let mut entry = entry_for("windows:abc", &rows_cert);
+                entry.name = display_name_for(&rows_cert, Some(friendly));
+                app.digital_ids.push(entry);
+            }
+            let mut draft = SignDraft::new(0, None, None, None, &app.digital_ids);
+            draft.step = SignStep::Choose;
+            app.sign_draft = Some(draft);
+            app
+        });
+        h.run_steps(2);
+
+        // Two certificates that say the same subject stay apart: one row per Friendly Name.
+        let a = h.get_by_label_contains("Company A · PostSignum");
+        let b = h.get_by_label_contains("Company B · PostSignum");
+        assert_ne!(a.rect(), b.rect(), "two rows, not one");
+
+        // The long name is cut at the row's edge; the tooltip says it whole, beside the subject.
+        // (The name is trimmed once, so the label comes from the same helper the app uses.)
+        let label = h.get_by_label_contains(long.as_str()).rect();
+        // Hover the row where the text stops, past the cut label: the text part takes the pointer
+        // over its own box, so a rest there belongs to the part, not to the row that carries the tip.
+        h.hover_at(label.right_center() - egui::vec2(4.0, 0.0));
+        // Well past egui's tooltip delay (0.6 s; a kittest step simulates 0.25 s), as the other
+        // tooltip tests rest the pointer.
+        h.run_steps(30);
+        // The tooltip is its own node: its label is the whole name, then the detail line (its line break reads as a space).
+        let tooltip_says_it_whole = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Tooltip && n.label().is_some_and(|text| text.starts_with(long.as_str())))
+            .next()
+            .is_some();
+        assert!(tooltip_says_it_whole, "the whole name in the tooltip");
+    }
+
+    /// Sign as shows the name the saved signature stamps — the certificate's display name —
+    /// not the picker's label with the store's Friendly Name beside it (PR review, #7245).
+    #[test]
+    fn a_store_identity_s_sign_as_shows_the_certificate_s_name_not_the_picker_s_label() {
+        let cert = one_cert("PostSignum", "PostSignum s.r.o.");
+        let mut entry = entry_for("windows:abc", &cert);
+        assert_eq!(entry.sign_name, "PostSignum", "what signing stamps");
+        entry.name = display_name_for(&cert, Some("Company A"));
+        assert_eq!(entry.signed_name(), "PostSignum", "not the combined picker label");
+
+        // Settings saved before the two names were kept apart: the label was the display name
+        // then, so the dialog falls back to it.
+        let old = DigitalIdEntry { sign_name: String::new(), ..entry.clone() };
+        assert_eq!(old.signed_name(), old.name);
+    }
+
+    #[test]
+    fn the_sign_as_preview_shows_the_name_the_saved_signature_stamps() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let cert = one_cert("PostSignum", "PostSignum s.r.o.");
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            let mut entry = entry_for("windows:abc", &cert);
+            entry.name = display_name_for(&cert, Some("Company A"));
+            app.digital_ids.push(entry);
+            let mut draft = SignDraft::new(0, Some([50.0, 50.0, 250.0, 150.0]), None, None, &app.digital_ids);
+            draft.step = SignStep::SignAs;
+            app.sign_draft = Some(draft);
+            app
+        });
+        h.run_steps(2);
+
+        // The title and the preview say the certificate's name; the picker's label, with the
+        // Friendly Name beside the subject, is nowhere in the dialog. The window and its heading
+        // both carry the title, so ask for the dialog by role.
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Sign as \"PostSignum\"");
+        let drawn: Vec<String> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn.iter().any(|t| t.contains("PostSignum")), "the saved signature's name: {drawn:?}");
+        assert!(drawn.iter().all(|t| !t.contains("Company A")), "the picker's label stayed out: {drawn:?}");
     }
 }
