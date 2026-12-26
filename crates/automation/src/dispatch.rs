@@ -883,6 +883,7 @@ impl Automation {
             "measure_list" => self.measurement_list(&a)?,
             "measure_scale" => self.measurement_scale(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
+            "measure_geo" => self.measurement_geo(&a)?,
             "measure_export" => self.measurement_export(&a)?,
             "measure_groups" => self.measurement_groups(&a)?,
             "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
