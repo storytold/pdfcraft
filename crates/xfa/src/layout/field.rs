@@ -132,7 +132,7 @@ impl Layouter<'_> {
             // A nameless or `match="none"` field takes no part in data binding: its text is the
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
-            let labels = |v: &str| super::common::ChoiceLabels::new(f).display(v, usize::MAX);
+            let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))

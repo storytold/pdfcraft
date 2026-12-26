@@ -345,6 +345,37 @@ fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
     assert_eq!(rendered.matches("Pick Blue").count(), 2, "{rendered}");
 }
 
+/// Rendered text of one embedded choice field with the given saved values and template default.
+fn embedded_choice_text(save: &str, default: &str) -> String {
+    let xml = format!(
+        r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Label</text></items><items save="1">{save}</items><value><text>{default}</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>"##
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    form.pages.iter().flat_map(texts).collect::<String>()
+}
+
+#[test]
+fn embedded_choice_keeps_a_saved_value_that_has_no_label() {
+    // `Y ` is saved but has no label; `Y` is the first item's. The default matches `Y ` as
+    // written, so it is not replaced by the label of `Y`.
+    let rendered = embedded_choice_text("<text>Y</text><text>Y </text>", "Y ");
+    assert!(!rendered.contains("Label"), "{rendered}");
+    assert!(rendered.contains("Pick Y"), "{rendered}");
+    assert!(embedded_choice_text("<text>Y</text><text>Y </text>", "Y").contains("Pick Label"));
+}
+
+#[test]
+fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
+    let rendered = embedded_choice_text("<text>X</text>", "R&#13;&#10;B&#10;");
+    assert!(rendered.contains("R\r\nB\n"), "{rendered:?}");
+}
+
 /// Text embedding a field shows the value the data gives it: each row of a repeating subform
 /// its own row's, a page area's field the value scripts write under the area, a multi-select
 /// list its picks, a date in its display picture (XFA 3.3 p. 221) in every row; a row without

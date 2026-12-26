@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
@@ -16,7 +18,8 @@ pub(super) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             .flatten()
             .map(|pattern| (pattern, data_date_letters(f)));
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
-        let mut src = EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
+        let mut src =
+            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date, labelled: OnceCell::new() };
         src.value = src.shown(data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -32,34 +35,66 @@ pub(super) struct EmbedSource<'t> {
     pub(super) value: String,
     /// A date field's display pattern and data pattern.
     date: Option<(String, Option<String>)>,
+    /// A list's `value` with its saved values shown as labels, as far as one text block takes
+    /// of it ([`crate::text::MAX_EMBEDDED`]): made once, on the first embed, so a long saved
+    /// value is not scanned again for each span that embeds the field.
+    labelled: OnceCell<String>,
 }
 
-/// Saved choices in display order. The first matching saved value wins.
-pub(super) struct ChoiceLabels<'t>(HashMap<&'t str, &'t str>);
+/// Saved choices in display order. The first matching saved value wins; a saved value with no
+/// label of its own (the saved list is longer than the shown one) is kept, without a label,
+/// so that it still matches as written and keeps what it matched.
+pub(super) struct ChoiceLabels<'t>(HashMap<&'t str, Option<&'t str>>);
 
 impl<'t> ChoiceLabels<'t> {
     pub(super) fn new(f: &'t super::Field) -> Self {
         let mut labels = HashMap::new();
-        for (code, label) in f.item_values.iter().zip(&f.items) {
-            labels.entry(code.as_str()).or_insert(label.as_str());
+        for (i, code) in f.item_values.iter().enumerate() {
+            labels.entry(code.as_str()).or_insert(f.items.get(i).map(String::as_str));
         }
         Self(labels)
     }
 
-    /// Keep unknown picks verbatim. Bound expansion while substituting long labels.
+    /// The label of the item the saved value `code` names: one that matches as written wins
+    /// over one that matches only once the spaces around the data are dropped.
+    fn label(&self, code: &str) -> Option<&'t str> {
+        self.0.get(code).or_else(|| self.0.get(code.trim())).copied().flatten()
+    }
+
+    /// `value`'s saved values, one per line, shown as their labels, one per line; unknown picks
+    /// (and saved values with no label) stay as they are, bounded as in [`Self::display`].
+    pub(super) fn lines(&self, value: &str, max: usize) -> String {
+        self.substitute(value, max, false)
+    }
+
+    /// As [`Self::lines`], for text that shows the value as it is stored: a line with no label
+    /// keeps its line ending, byte for byte.
     pub(super) fn display(&self, value: &str, max: usize) -> String {
+        self.substitute(value, max, true)
+    }
+
+    /// At most `max` bytes. Bound expansion while substituting long labels.
+    fn substitute(&self, value: &str, max: usize, keep_ends: bool) -> String {
+        // Appends at most what `max` leaves of `s`; false when `s` was cut.
+        fn push(out: &mut String, s: &str, max: usize) -> bool {
+            let part = crate::text::prefix(s, max.saturating_sub(out.len()));
+            out.push_str(part);
+            part.len() == s.len()
+        }
         let mut out = String::new();
-        for (i, code) in value.lines().enumerate() {
-            if out.len() == max {
+        let mut rows = value.split_inclusive('\n').peekable();
+        while let Some(raw) = rows.next() {
+            if out.len() >= max {
                 break;
             }
-            if i > 0 {
-                out.push('\n');
-            }
-            let label = self.0.get(code).or_else(|| self.0.get(code.trim())).copied().unwrap_or(code);
-            let part = crate::text::prefix(label, max - out.len());
-            out.push_str(part);
-            if part.len() < label.len() {
+            let code = raw.strip_suffix('\n').map_or(raw, |c| c.strip_suffix('\r').unwrap_or(c));
+            let more = rows.peek().is_some();
+            let whole = match self.label(code) {
+                Some(label) => push(&mut out, label, max) && (!more || push(&mut out, "\n", max)),
+                None if keep_ends => push(&mut out, raw, max),
+                None => push(&mut out, code, max) && (!more || push(&mut out, "\n", max)),
+            };
+            if !whole {
                 break;
             }
         }
@@ -68,6 +103,14 @@ impl<'t> ChoiceLabels<'t> {
 }
 
 impl EmbedSource<'_> {
+    /// The first instance's value as a list shows it, cut to `max` bytes; `None` for a field
+    /// that is not a list with saved values.
+    pub(super) fn first_labelled(&self, max: usize) -> Option<&str> {
+        let labels = self.labels.as_ref()?;
+        let all = self.labelled.get_or_init(|| labels.display(&self.value, crate::text::MAX_EMBEDDED));
+        Some(crate::text::prefix(all, max))
+    }
+
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.date) {
