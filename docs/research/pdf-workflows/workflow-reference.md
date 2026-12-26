@@ -270,7 +270,7 @@ Evaluation dimensions name what an observation describes; they do not prescribe 
 
 ## B13 — Page assembly and document composition
 
-**Recorded baseline.** Combine, selected page ranges, sorting/grid previews, every-N/bookmark splitting and field-name conflict handling are shipped. Structure-tree merging, multiple-file split and the mapped naming refinements remain planned. Existing combine and page tools were present in the inspected source.
+**Recorded baseline.** Combine, selected page ranges, sorting/grid previews, every-N/bookmark splitting, field-name conflict handling and structure-tree merging on combine are shipped. Multiple-file split and the mapped naming refinements remain planned. Existing combine and page tools were present in the inspected source.
 
 | Existing parity ID | Recorded status | Existing milestone |
 |---|---|---|
@@ -281,7 +281,7 @@ Evaluation dimensions name what an observation describes; they do not prescribe 
 | `organize.field-name-conflicts` | shipped | M4 |
 | `organize.split-every-n` | shipped | M4 |
 | `organize.split-by-bookmarks` | shipped | M4 |
-| `organize.struct-tree-merge` | planned | M12 |
+| `organize.struct-tree-merge` | shipped | M12 |
 | `organize.split-multiple-files` | planned | M13 |
 | `organize.split-naming` | planned | M4 |
 

@@ -31,7 +31,15 @@ impl PdfCraftApp {
     pub(crate) fn open_intake(&mut self, ctx: &egui::Context) {
         // Work the user has started holds even after its tab closes or Home is selected.
         self.startup_superseded |= !self.views.is_empty() || self.combine_showing() || self.modal_open();
+        // Consecutive `combine` batches (one per file of a hand-off) join the list together, in
+        // arrival order, as one undo step.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut combining: Vec<String> = Vec::new();
         for batch in self.intake.take() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if !matches!(&batch, Intake::OpenFor { action, .. } if action == COMBINE_ACTION) && !combining.is_empty() {
+                self.combine_paths(ctx, &std::mem::take(&mut combining));
+            }
             match batch {
                 Intake::Open(paths) => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -47,7 +55,7 @@ impl PdfCraftApp {
                     {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         if action == COMBINE_ACTION {
-                            self.combine_paths(ctx, &paths);
+                            combining.extend(paths);
                         } else {
                             for path in &paths {
                                 self.open_path(path);
@@ -71,6 +79,10 @@ impl PdfCraftApp {
                     }
                 }
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !combining.is_empty() {
+            self.combine_paths(ctx, &combining);
         }
         self.open_startup_files(ctx);
     }

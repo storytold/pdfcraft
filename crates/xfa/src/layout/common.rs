@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -11,15 +11,21 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
-        // A date shows in its picture clause, as the field does (p. 221): the display picture,
-        // else the one it is edited in.
-        let date = (f.ui == Ui::DateTimeEdit)
-            .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
-            .flatten()
-            .map(|pattern| (pattern, data_date_letters(f)));
+        // Floating fields use the display picture, and the edit picture only without one (p. 221):
+        // a time in a display picture this doesn't read stays as it is.
+        // A date display picture stays with the date branch, whatever the edit picture is.
+        let date_display = f.display_picture.as_deref().and_then(date_letters).is_some();
+        let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
+            // A bind picture may reorder the components, so only assume canonical data without one.
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(time_letters).map(EmbedPicture::Time)
+        } else if f.ui == Ui::DateTimeEdit {
+            f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters).map(|p| EmbedPicture::Date(p, data_date_letters(f)))
+        } else {
+            None
+        };
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
-            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date, labelled: RefCell::new(None) };
+            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
         src.value = src.shown(src.data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -33,12 +39,17 @@ pub(crate) struct EmbedSource<'t> {
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
-    /// A date field's display pattern and data pattern.
-    date: Option<(String, Option<String>)>,
+    picture: Option<EmbedPicture>,
     /// A list's `value` with its saved values shown as labels, as far as the largest budget an
     /// embed has asked: made on the first embed, so a long saved value is not scanned again for
     /// each span that embeds the field (see [`EmbedSource::first_labelled`]).
     labelled: RefCell<Option<LabelCache>>,
+}
+
+enum EmbedPicture {
+    /// Display pattern and optional data pattern.
+    Date(String, Option<String>),
+    Time(String),
 }
 
 /// A list's labelled value as far as one budget took it.
@@ -174,12 +185,13 @@ impl EmbedSource<'_> {
 
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
-        match (data, &self.date) {
-            (Some(v), Some((pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+        match (data, &self.picture) {
+            (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
-            (None, Some((pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
+            (None, Some(EmbedPicture::Date(pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
             (None, None) => self.default.clone(),
         }
     }
@@ -442,12 +454,14 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
-/// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
-/// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
-/// date: the raw value stands then.
+/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+/// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if picture.trim_start().starts_with("time") {
+        let pattern = crate::data::time_letters(picture)?;
+        let shown = crate::data::canonical_to_pattern(raw, &pattern);
+        return (shown != raw).then_some(shown);
+    }
     let first = picture.split('|').next()?.trim();
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {

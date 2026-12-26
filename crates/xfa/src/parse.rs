@@ -544,9 +544,27 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// An explicit URI embed (XFA 3.3 p. 1222) can name a document, even when it
+/// looks like a bare field id. Only follow local fragments. Accept the older
+/// dot document marker as for template prototypes (p. 227).
+fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
+    let attr = node.attributes().find(|a| a.name() == "embed")?;
+    let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
+    if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
+        return Some(attr.value().trim_start_matches('#').to_string());
+    }
+    let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
+        (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+    });
+    if id.is_none() {
+        *skipped_uri = true;
+    }
+    id.map(str::to_string)
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -580,7 +598,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, skipped_uri: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -617,7 +635,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -641,8 +659,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                         }
                         _ => {}
                     }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
+                    if let Some(e) = embedded_id(c, skipped_uri) {
                         push_run(
                             out,
                             explicit,
@@ -658,9 +675,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, skipped_uri, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, skipped_uri, depth + 1),
             }
         }
     }
@@ -675,7 +692,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut skipped_uri = false;
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut skipped_uri, 0);
+    if skipped_uri {
+        warnings.push("a rich text URI does not point to a local field id and was left out".into());
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
@@ -701,7 +722,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, warnings));
                 }
                 return Value::Text(text_of(c));
             }
@@ -1397,7 +1418,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1443,12 +1464,95 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// The elements and bytes of `props` that count against [`MAX_OBJECT_PROPS`] and
+/// [`MAX_OBJECT_PROP_BYTES`], as [`parse_props`] charges them: not the entries of the first
+/// [`MAX_ITEM_LISTS`] item lists, nor the text of a script.
+fn props_cost(props: &Props) -> (usize, usize) {
+    fn attr_bytes(attrs: &[(String, String)]) -> usize {
+        attrs.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+    fn cost(p: &Prop, list: bool) -> (usize, usize) {
+        let text = if p.tag == "script" { 0 } else { p.text.as_deref().map_or(0, str::len) };
+        let own = (1, p.tag.len() + attr_bytes(&p.attrs) + text);
+        let children: &[Prop] = if list { &[] } else { &p.children };
+        children.iter().map(|c| cost(c, false)).fold(own, |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+    let mut lists = 0usize;
+    let mut total = (0, attr_bytes(&props.attrs));
+    for p in &props.elements {
+        let list = p.tag == "items" && lists < MAX_ITEM_LISTS;
+        lists += usize::from(list);
+        let (elements, bytes) = cost(p, list);
+        total = (total.0 + elements, total.1 + bytes);
+    }
+    total
+}
+
+/// A saved plain tooltip replaces the template text for the widget and for
+/// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
+/// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
+/// their limits, leaves the template's.
+fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<String>) {
+    let Some(node) = child(saved, "assist").and_then(|a| child(a, "toolTip")) else { return };
+    if node.children().any(|c| c.is_element()) {
+        return;
+    }
+    // Measured as saved, before trimming: cut text could pass for an empty tooltip.
+    let mut text = String::new();
+    for t in node.children().filter(|c| c.is_text()).filter_map(|c| c.text()) {
+        if text.len().saturating_add(t.len()) > MAX_OBJECT_PROP_BYTES {
+            return;
+        }
+        text.push_str(t);
+    }
+    let text = text.trim();
+    let present = common.props.elements.iter().find(|p| p.tag == "assist").is_some_and(|a| a.children.iter().any(|p| p.tag == "toolTip"));
+    // Without a toolTip property there is none to clear for scripts.
+    if text.is_empty() && !present {
+        *tooltip = None;
+        return;
+    }
+    fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
+        let i = list.iter().position(|p| p.tag == tag).unwrap_or_else(|| {
+            list.push(Prop { tag: tag.into(), ..Default::default() });
+            list.len() - 1
+        });
+        &mut list[i]
+    }
+    let text = (!text.is_empty()).then(|| text.to_string());
+    let mut props = (*common.props).clone();
+    let assist = property(&mut props.elements, "assist");
+    property(&mut assist.children, "toolTip").text = text.as_deref().map(std::sync::Arc::from);
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    *tooltip = text;
+    common.props = std::sync::Arc::new(props);
+}
+
+/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// name and position among the same-named.
+fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+    let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
+    for c in children(saved, "field") {
+        if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
+            by_name.entry(name).or_default().push_back(c);
+        }
+    }
+    for f in fields {
+        if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
+            saved_tooltip(c, &mut f.common, &mut f.tooltip);
+        }
+    }
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1472,13 +1576,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1);
+                apply_saved_state(&mut s.children, c, depth + 1, auto);
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1);
+                apply_saved_state(&mut a.children, c, depth + 1, auto);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1486,6 +1590,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
                 if let Some(a) = parse_access(c.attribute("access")) {
                     f.access = a;
+                }
+                if auto && c.tag_name().name() == "field" {
+                    saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
@@ -1499,6 +1606,10 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 }
             }
             Node::ExclGroup(g) => {
+                if auto && c.tag_name().name() == "exclGroup" {
+                    saved_tooltip(c, &mut g.common, &mut g.tooltip);
+                    saved_member_tooltips(c, &mut g.fields);
+                }
                 if let Some(p) = presence {
                     g.common.presence = p;
                 }
