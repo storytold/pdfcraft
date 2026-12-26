@@ -76,10 +76,23 @@ pub(crate) fn child_named(h: &XHost, parent: usize, name: &str) -> Option<usize>
 
 /// Every live instance named `name` under `parent`, in order.
 pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
+    matching_children(h, parent, &|n| &*n.name == name)
+}
+
+fn matching_children(h: &XHost, parent: usize, matches: &impl Fn(&HNode) -> bool) -> Vec<usize> {
     h.nodes
         .get(parent)
-        .map(|p| p.children.iter().copied().filter(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && &*n.name == name)).collect())
+        .map(|p| p.children.iter().copied().filter(|&c| h.nodes.get(c).is_some_and(|n| !n.gone && matches(n))).collect())
         .unwrap_or_default()
+}
+
+/// XFA 3.3 p. 103: `#field[name="Total"]` selects by class and literal name. Never
+/// interpret a general predicate as part of the name or evaluate it as script.
+fn name_predicate(index: &str) -> Option<&str> {
+    let literal = index.strip_prefix("name")?.trim_start().strip_prefix('=')?.trim_start();
+    let quote = literal.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let name = literal.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!name.contains(quote)).then_some(name)
 }
 
 /// Split a SOM string at periods that separate steps. Keep `\.` in a segment's spelling
@@ -132,13 +145,17 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         };
         let (index, after) = match after.strip_prefix('[') {
             Some(a) => {
-                let close = a.find(']').unwrap_or(a.len());
-                let idx = a.get(..close).map(str::trim).unwrap_or("");
-                (Some(idx.to_string()), a.get(close + 1..).unwrap_or(""))
+                let Some((idx, tail)) = a.split_once(']') else { return Vec::new() };
+                (Some(idx.trim()), tail)
             }
             None => (None, after),
         };
         rest = after;
+        let predicate = name.strip_prefix('#').zip(index.and_then(name_predicate));
+        let matches = |n: &HNode| match predicate {
+            Some((class, literal)) => n.kind.class_name() == class && &*n.name == literal,
+            None => &*n.name == name,
+        };
         let mut next = Vec::new();
         for &c in &cur {
             match name {
@@ -149,7 +166,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found = if descend { matching_descendants(h, c, &matches, 0) } else { matching_children(h, c, &matches) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -159,7 +176,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         while let Some(p) = at
                             && guard < MAX_DEPTH
                         {
-                            found = instances(h, p, name);
+                            found = matching_children(h, p, &matches);
                             if !found.is_empty() {
                                 break;
                             }
@@ -167,8 +184,9 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                             guard += 1;
                         }
                     }
-                    match index.as_deref() {
+                    match index {
                         Some("*") => next.extend(found),
+                        Some(_) if predicate.is_some() => next.extend(found),
                         Some(i) => {
                             if let Some(k) = i.parse::<usize>().ok().and_then(|i| found.get(i)) {
                                 next.push(*k);
@@ -193,6 +211,10 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
 
 /// The sibling instances of the first matching live descendant, in document order.
 pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+    matching_descendants(h, from, &|n| &*n.name == name, depth)
+}
+
+fn matching_descendants(h: &XHost, from: usize, matches: &impl Fn(&HNode) -> bool, depth: usize) -> Vec<usize> {
     if depth > MAX_DEPTH {
         return Vec::new();
     }
@@ -201,10 +223,10 @@ pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: us
         if let Some(node) = h.nodes.get(child)
             && !node.gone
         {
-            if &*node.name == name {
-                return instances(h, from, name);
+            if matches(node) {
+                return matching_children(h, from, matches);
             }
-            let found = descendant_instances(h, child, name, depth + 1);
+            let found = matching_descendants(h, child, matches, depth + 1);
             if !found.is_empty() {
                 return found;
             }
