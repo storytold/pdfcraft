@@ -521,6 +521,10 @@ pub(crate) struct PageOverlays<'a> {
     /// the theme, since they are drawn on the page.
     #[prop]
     paper: Color32,
+    /// Where the pointer is over the view, if anywhere: a 3D model's title and notice show only while it is over the
+    /// model, so they never hide a poster's artwork otherwise.
+    #[prop]
+    pointer: Option<egui::Pos2>,
 }
 
 impl<'a> PageOverlays<'a> {
@@ -548,6 +552,7 @@ impl<'a> PageOverlays<'a> {
             kept_area: None,
             picked: None,
             paper: Color32::WHITE,
+            pointer: None,
         }
     }
 }
@@ -663,8 +668,9 @@ impl PageOverlays<'_> {
     }
 
     /// Marks each 3D model on the page, so a page whose only content is a model (as SOLIDWORKS writes them, with a
-    /// blank poster) doesn't look empty. Its colours follow the page's paper, not the theme: they are data drawn on
-    /// the page.
+    /// blank poster) doesn't look empty: an outline always, and, while the pointer is over the model, what it holds
+    /// and that it can't be shown. The text waits for the pointer because the poster may be artwork it would cover.
+    /// Its colours follow the page's paper, not the theme: they are data drawn on the page.
     fn paint_models_3d(&self, draw: &Draw<'_>) {
         let (accent, note) = model_mark_colours(self.paper);
         let info = &self.doc.info;
@@ -677,8 +683,9 @@ impl PageOverlays<'_> {
             draw.clipped(rect.intersect(self.xf.rect), |draw| {
                 let outline = PaintShape::Rect(rect, CornerRadius::same(2));
                 draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
-                // Too small for text: the outline alone says where the model is.
-                if rect.width() < 120.0 || rect.height() < 48.0 {
+                // Too small for text, or the pointer is elsewhere (the poster stays uncovered): the outline alone
+                // says where the model is.
+                if rect.width() < 120.0 || rect.height() < 48.0 || !self.pointer.is_some_and(|p| rect.contains(p)) {
                     return;
                 }
                 let title = match model.format {
