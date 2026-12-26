@@ -201,3 +201,27 @@ fn preference_rows_apply_live_and_survive_closing() {
         assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
     }
 }
+
+#[test]
+fn mac_preferences_opens_in_its_own_window() {
+    let mut h = harness();
+    craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Mac);
+    h.ctx.set_embed_viewports(false);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = opened.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        if viewport.builder.title.as_deref() == Some("Preferences") {
+            seen.set(true);
+        }
+        let mut input = egui::RawInput { viewport_id: viewport.ids.this, ..Default::default() };
+        input
+            .viewports
+            .insert(viewport.ids.this, egui::ViewportInfo { parent: Some(viewport.ids.parent), focused: Some(true), ..Default::default() });
+        let mut output = ctx.run_ui(input, viewport.viewport_ui_cb);
+        output.textures_delta.clear();
+    });
+    h.state_mut().open_preferences();
+    h.run_steps(5);
+    assert!(opened.get());
+    assert!(!preferences_shown(&h));
+}
