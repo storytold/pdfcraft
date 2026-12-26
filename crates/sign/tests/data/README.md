@@ -45,6 +45,10 @@ A synthetic one-page PDF signed the legacy way (`/SubFilter /adbe.x509.rsa_sha1`
 the key of `rsa-aes.p12`. Built by writing the objects with a fixed-width `/ByteRange` and zero-filled
 `/Contents`, patching the byte range, then `openssl dgst -sha1 -sign rsa.key` over the two ranges.
 
+The `SIGNATURE` constant in `a_legacy_x509_signature_over_bytes_that_read_as_signed_attributes_is_refused`
+(`tests/it/pdf.rs`) is made the same way over this file's two ranges with its first byte changed to
+0x31: `openssl dgst -sha1 -sign rsa.key` over the joined ranges, then `xxd -p`.
+
 ### RSA signature variants (hex constants in `tests/it/crypto.rs`)
 
 Over SHA-256("hello") with the key of `rsa-aes.p12`:
