@@ -93,6 +93,7 @@ pub(super) fn draw_laid_shaped(
             ShapedScript::Arabic => arabic_error(e, &c.text),
             ShapedScript::Hebrew => hebrew_error(e, &c.text),
             ShapedScript::Thai => thai_error(e, &c.text),
+            ShapedScript::Korean => EditError::Invalid(pdfcraft_fonts::shaped_text::korean_message(e, &c.text)),
             ShapedScript::Latin => EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &c.text)),
         })?;
     // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or

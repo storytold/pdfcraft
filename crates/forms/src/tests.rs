@@ -1060,13 +1060,13 @@ fn an_edit_to_a_full_field_keeps_what_fits() {
 /// is still the one kept.
 #[test]
 fn an_edit_keeps_the_longest_part_that_fits_across_a_change_of_font() {
-    // A subset font holding only A, 1 em wide: 12 pt an A at 12 pt, against Helvetica's 8 pt.
+    // A subset font holding only A and α, 1 em wide: 12 pt an A at 12 pt, against Helvetica's 8 pt.
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
         "<< /Fields [6 0 R] /DA (/Wide 12 Tf 0 g) /DR << /Font << /Wide 5 0 R >> >> >>".into(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Wide /FirstChar 65 /LastChar 65 /Widths [1000] /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Wide /FirstChar 65 /LastChar 66 /Widths [1000 1000] /Encoding << /Differences [65 /A /alpha] >> >>".into(),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /DA (/Wide 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>".into(),
     ];
     let doc = document(&objs);
@@ -1081,6 +1081,79 @@ fn an_edit_keeps_the_longest_part_that_fits_across_a_change_of_font() {
     assert_eq!(kept, format!("{}B", "A".repeat(10)), "the 11 characters that fit in Helvetica, not the 8 before the B");
     assert!(!tb.fits(&format!("{}BA", "A".repeat(10))), "and no more");
     assert_eq!(caret, 11);
+    // A character drawn from a face of this build leaves the A's in the subset font, but not the α's:
+    // whichever of the two changes come in a paste, no longer part of it fits than the one kept.
+    for first in ["A", "α"] {
+        for others in ["가", "β", "B", "가B", "가AB", "βαB", "B가"] {
+            let pasted = format!("{}{others}{}", first.repeat(9), first.repeat(30));
+            let (kept, _) = tb.fitted_edit("", &pasted);
+            let longest = (0..=pasted.chars().count()).rev().map(|n| pasted.chars().take(n).collect::<String>()).find(|text| tb.fits(text));
+            assert_eq!(Some(kept), longest, "{pasted}");
+        }
+    }
+}
+
+/// A paste into a full field keeps as many whole syllables as fit, whichever of its jamo and
+/// syllables the field's own font holds: a syllable can be narrower than the jamo it is typed as.
+#[test]
+fn an_edit_keeps_whole_syllables_typed_as_jamo() {
+    let (ga, gan) = ("\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11AB}");
+    for held in ["/A /B", "/uni1100 /uniAC00", "/uni1100 /uni1161", "/uni1161 /uniAC04", "/uniAC04 /uniAC00 /uni1100 /A"] {
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Own 5 0 R >> >> >>".into(),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 68 /Widths [1000 500 500 500] /Encoding << /Differences [65 {held}] >> >>"
+            ),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /DA (/Own 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        ];
+        let doc = document(&objs);
+        let f = field(&fields(&doc), "one").clone();
+        let tb = appearance::text_box(&doc, &f, &f.widgets[0]);
+        for pattern in [&[ga][..], &[gan], &[ga, gan], &["가", ga], &["A", ga, "B"], &[ga, "?"], &["\u{1100}", ga]] {
+            let syllables: Vec<&str> = pattern.iter().copied().cycle().take(40).collect();
+            let (kept, caret) = tb.fitted_edit("", &syllables.concat());
+            let longest = (0..40).rev().map(|n| syllables[..n].concat()).find(|text| tb.fits(text));
+            assert_eq!(Some(&kept), longest.as_ref(), "{held}: {pattern:?}");
+            assert_eq!(caret, kept.chars().count());
+        }
+        // A consonant before the caret is the start of the syllable that a paste completes: all of it or none.
+        for before in 0..16 {
+            let before = format!("{}\u{1100}", "A".repeat(before));
+            let whole = |more: usize| format!("{before}\u{1161}\u{11AB}{}", "A".repeat(more));
+            let (kept, _) = tb.fitted_edit(&before, &whole(40));
+            let longest = (0..40).rev().map(whole).find(|text| tb.fits(text));
+            assert_eq!(kept, longest.unwrap_or(before), "{held}");
+        }
+    }
+}
+
+/// Jamo that are shown one by one, as asterisks or by a font that holds them, are cut between any two.
+#[test]
+fn an_edit_keeps_as_many_jamo_as_fit_where_they_are_shown_apart() {
+    for (flag, held) in [(flags::PASSWORD, "/A /B /C"), (0, "/uni1100 /uni1161 /uni11AB")] {
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Own 5 0 R >> >> >>".into(),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Own /FirstChar 65 /LastChar 67 /Widths [500 1000 700] /Encoding << /Differences [65 {held}] >> >>"
+            ),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (one) /Ff {flag} /DA (/Own 12 Tf 0 g) /Rect [50 760 150 780] /P 3 0 R >>"),
+        ];
+        let doc = document(&objs);
+        let f = field(&fields(&doc), "one").clone();
+        let tb = appearance::text_box(&doc, &f, &f.widgets[0]);
+        for syllable in ["\u{1100}\u{1161}", "\u{1100}\u{1161}\u{11AB}"] {
+            let jamo: Vec<char> = syllable.repeat(20).chars().collect();
+            let (kept, _) = tb.fitted_edit("", &jamo.iter().collect::<String>());
+            let longest = (0..jamo.len()).rev().map(|n| jamo[..n].iter().collect::<String>()).find(|text| tb.fits(text));
+            assert_eq!(Some(kept), longest, "{held}: {syllable:?}");
+        }
+    }
 }
 
 /// A check box laid out for a round XFA check button (`/PCXfaRound true`) draws its background
@@ -1622,6 +1695,147 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
     set_value(&mut doc, "greek", &FieldValue::Text("Γειά 北".into())).unwrap();
     assert_eq!(undrawn_fields(&doc), [("greek".to_string(), '北')]);
     assert!(need_appearances(&doc));
+}
+
+/// #9704: Hangul a field's font (Helvetica, WinAnsi) can't hold is drawn from the Korean face beside
+/// that font, in every kind of field that shows text, and nothing is marked. Jamo are composed into
+/// syllables, the ink stays inside the box, and a field whose own font has Hangul keeps that font.
+/// A build without a Korean face keeps the value, draws `?` and marks the field.
+#[test]
+fn korean_a_field_font_cannot_hold_is_drawn_from_the_korean_face() {
+    // 12 pt text in a box with a 1 pt border, high enough for its rows.
+    let widget = |i: usize, name: &str, height: usize, rest: &str| {
+        let y = 700 - 40 * i;
+        format!(
+            "<< /Type /Annot /Subtype /Widget /T ({name}) /DA (/Helv 12 Tf 0 g) /MK << /BC [0] >> /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>",
+            y + height
+        )
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".into(),
+        "<< /Fields [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] /DR << /Font << /Helv 5 0 R /KR 6 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /HYGoThic-Medium /Encoding /UniKS-UCS2-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HYGoThic-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> >>] >>".into(),
+        widget(0, "text", 15, "/FT /Tx"),
+        widget(1, "note", 18, &format!("/FT /Tx /Ff {}", flags::MULTILINE)),
+        widget(2, "comb", 15, &format!("/FT /Tx /Ff {} /MaxLen 8", flags::COMB)),
+        widget(3, "combo", 15, &format!("/FT /Ch /Ff {} /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]", flags::COMBO)),
+        widget(4, "list", 35, "/FT /Ch /Opt [[(m) <FEFFB0A8>] [(f) <FEFFC5EC>]]"),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (own) /DA (/KR 12 Tf 0 g) /Rect [50 400 250 415] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    // The last two syllables of the comb's value are typed as jamo.
+    let typed = [
+        ("text", "Kim 홍길동"),
+        ("note", "홍길동 Kim"),
+        ("comb", "홍A\u{1100}\u{1175}\u{11AF}\u{1103}\u{1169}\u{11BC}"),
+        ("combo", "m"),
+        ("list", "m"),
+        ("own", "홍길동"),
+    ];
+    for (name, value) in typed {
+        set_value(&mut doc, name, &FieldValue::Text(value.into())).unwrap();
+    }
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let mut undrawn = undrawn_fields(&doc);
+    undrawn.sort();
+    if pdfcraft_fonts::document_korean_font().is_none() {
+        assert_eq!(undrawn.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["comb", "combo", "list", "note", "text"]);
+        assert!(need_appearances(&doc));
+        assert_eq!(field(&all, "text").value, ["Kim 홍길동"]);
+        return;
+    }
+    assert!(undrawn.is_empty() && !need_appearances(&doc), "{undrawn:?}");
+    let drawn = |name: &str| {
+        let wd = doc.get(field(&all, name).widgets[0].obj).as_dict().unwrap().clone();
+        let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap().clone();
+        (s.decoded().unwrap(), fonts)
+    };
+    let hex = |s: &str| s.encode_utf16().map(|u| format!("<{u:04X}>")).collect::<Vec<_>>();
+    for (name, hangul) in [("text", "홍길동"), ("note", "홍길동"), ("comb", "홍길동"), ("combo", "남"), ("list", "남여")] {
+        let (ap, fonts) = drawn(name);
+        assert!(!ap.contains(&b'?'), "{name}: {}", String::from_utf8_lossy(&ap));
+        let font = fonts.get(b"PCKo1").and_then(|f| f.as_dict()).unwrap_or_else(|| panic!("{name} has no Korean font"));
+        let Object::Stream(cmap) = &*doc.get(font.reference(b"ToUnicode").unwrap()) else { panic!("ToUnicode is a stream object") };
+        let cmap = String::from_utf8_lossy(&cmap.decoded().unwrap()).into_owned();
+        assert!(hex(hangul).iter().all(|h| cmap.contains(h)), "{name}: each syllable copies as one character: {cmap}");
+        assert_eq!(font.get(b"CharProcs").and_then(|c| c.as_dict()).unwrap().iter().count(), hangul.chars().count(), "{name}: one glyph a syllable");
+    }
+    assert_eq!(field(&all, "comb").value, [typed[2].1], "the jamo are kept as typed");
+    // The ink of every row stays inside the border.
+    for (name, height) in [("text", 15.0), ("note", 18.0), ("comb", 15.0), ("combo", 15.0), ("list", 35.0)] {
+        let ap = String::from_utf8_lossy(&drawn(name).0).into_owned();
+        let rows: Vec<f64> = ap.split(" Tm").filter_map(|s| s.rsplit(' ').next()?.parse().ok()).collect();
+        let [lo, hi] = pdfcraft_fonts::shaped_text::korean_reach("홍길동남여").unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|y| y + lo * 12.0 >= 1.0 && y + hi * 12.0 <= height - 1.0), "{name}: {rows:?} {lo} {hi}");
+    }
+    // The font that has Hangul draws it alone, by its own codes.
+    let (ap, fonts) = drawn("own");
+    assert_eq!(fonts.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [b"KR".to_vec()]);
+    let own = pdfcraft_fonts::literal(&"홍길동".encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>());
+    assert!(ap.windows(own.len()).any(|w| w == own), "{ap:?}");
+    // Typing stops where the drawn value stops fitting.
+    for name in ["text", "note"] {
+        let text = field(&all, name);
+        let room = appearance::text_box(&doc, text, &text.widgets[0]);
+        for n in 1..30 {
+            let value = "가".repeat(n);
+            let cut = appearance::value_overflow(&doc, &Field { value: vec![value.clone()], ..text.clone() }, &text.widgets[0]).is_some();
+            assert_eq!(room.fits(&value), !cut, "{name}: {n} syllables");
+        }
+    }
+}
+
+/// Jamo that the field's own font holds are drawn by its own codes, not composed into syllables it may
+/// lack; with a character it lacks beside them, they are composed.
+#[test]
+fn jamo_a_field_font_holds_are_drawn_from_that_font() {
+    let widget = |i: usize, name: &str, rest: &str| {
+        let y = 700 - 40 * i;
+        format!("<< /Type /Annot /Subtype /Widget /T ({name}) /DA (/Jamo 12 Tf 0 g) /Rect [50 {y} 150 {}] /P 3 0 R {rest} >>", y + 30)
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R 8 0 R 9 0 R] /DR << /Font << /Jamo 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Jamo /FirstChar 65 /LastChar 66 /Widths [900 900] /Encoding << /Differences [65 /uni1100 /uni1161] >> >>".into(),
+        widget(0, "text", "/FT /Tx"),
+        widget(1, "note", &format!("/FT /Tx /Ff {}", flags::MULTILINE)),
+        widget(2, "list", "/FT /Ch /Opt [<FEFF11001161>]"),
+        widget(3, "mixed", "/FT /Tx"),
+    ];
+    let mut doc = document(&objs);
+    let ga = "\u{1100}\u{1161}";
+    for (name, value) in [("text", ga.into()), ("note", format!("{ga}\n{ga}")), ("list", ga.into()), ("mixed", format!("{ga} x"))] {
+        set_value(&mut doc, name, &FieldValue::Text(value)).unwrap();
+    }
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let drawn = |name: &str| {
+        let wd = doc.get(field(&all, name).widgets[0].obj).as_dict().unwrap().clone();
+        let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+    };
+    for name in ["text", "note", "list"] {
+        let ap = drawn(name);
+        assert!(ap.contains("/Jamo ") && ap.contains("(AB)"), "{name}: {ap}");
+    }
+    assert!(!drawn("mixed").contains("(AB)"), "{}", drawn("mixed"));
+    // Typing stops where the drawn jamo, wider than their syllables, stop fitting.
+    let text = field(&all, "text");
+    let room = appearance::text_box(&doc, text, &text.widgets[0]);
+    for n in 1..12 {
+        let value = ga.repeat(n);
+        let cut = appearance::value_overflow(&doc, &Field { value: vec![value.clone()], ..text.clone() }, &text.widgets[0]).is_some();
+        assert_eq!(room.fits(&value), !cut, "{n} pairs of jamo");
+    }
 }
 
 /// A document that declares PDF/A can't ask other viewers to redraw its fields (PDF/A forbids

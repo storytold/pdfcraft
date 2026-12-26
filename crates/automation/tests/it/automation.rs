@@ -14091,6 +14091,34 @@ fn thai_in_fill_sign_text_comments_fields_and_page_marks_is_drawn_and_found() {
     assert_eq!(page_text(&mut a, reopened)[0].matches(thai).count(), 5, "{:?}", page_text(&mut a, reopened));
 }
 
+/// #9704: Korean chosen in a drop-down or typed into a field is drawn, not turned into `?`: the tools
+/// don't warn, and after a save, and flattened, it is found as typed. A build without a Korean face
+/// still warns.
+#[test]
+fn korean_in_form_fields_is_drawn_and_found() {
+    let dir = workdir("korean-fields");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "form_add_field",
+        json!({"doc": doc, "page": 1, "type": "combo", "name": "city", "rect": [20, 120, 180, 142], "options": ["서울", "부산"]}),
+    );
+    ok(&mut a, "form_add_field", json!({"doc": doc, "page": 1, "type": "text", "name": "name", "rect": [20, 160, 180, 182]}));
+    let filled = ok(&mut a, "form_fill", json!({"doc": doc, "values": {"city": "부산", "name": "홍길동 (Kim)"}}));
+    if pdfcraft_fonts::document_korean_font().is_none() {
+        assert!(filled["warnings"].to_string().contains('부'), "{filled}");
+        return;
+    }
+    assert!(filled.get("warnings").is_none(), "{filled}");
+    ok(&mut a, "doc_save", json!({"doc": doc, "path": "korean-fields.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path": "korean-fields.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_flatten", json!({"doc": reopened}));
+    let text = page_text(&mut a, reopened);
+    assert!(text[0].contains("부산") && text[0].contains("홍길동 (Kim)"), "{text:?}");
+    assert_eq!(ok(&mut a, "text_find", json!({"doc": reopened, "query": "홍길동"}))["count"], 1);
+}
+
 #[test]
 fn hebrew_text_through_tools_saves_reopens_extracts_and_renders() {
     let dir = workdir("hebrew-content");

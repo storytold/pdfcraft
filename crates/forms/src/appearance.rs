@@ -8,9 +8,10 @@
 //! The `/DA` font is used when the form's `/DR` defines it as a simple font that can encode the
 //! displayed text (using its own encoding and Differences), or as a composite font with a
 //! predefined Unicode CMap such as `UniJIS-UTF16-H`, as Japanese forms use. Otherwise (unsupported
-//! characters, other composite fonts, missing resources) Helvetica is used. Text the chosen font
-//! can't hold (outside WinAnsi in Helvetica, or beyond U+FFFF in a UCS-2 CMap) is drawn as `?`, as
-//! Acrobat keeps a value its field font can't show: the value itself is stored as typed,
+//! characters, other composite fonts, missing resources) Helvetica is used. Hangul the chosen font
+//! can't hold is drawn from the craft-fonts Korean face beside it, when this build has one. Other
+//! text it can't hold (outside WinAnsi in Helvetica, or beyond U+FFFF in a UCS-2 CMap) is drawn as
+//! `?`, as Acrobat keeps a value its field font can't show: the value itself is stored as typed,
 //! [`field_appearance_drawn`] returns the first such character, and the caller marks the widget
 //! (`pdfcraft_fonts::UNDRAWN_MARK`) and asks other viewers to redraw the field
 //! (`/NeedAppearances`). Widths are the field font's own (its `/Widths`, or the standard-14
@@ -136,18 +137,19 @@ impl TextBox {
         if self.comb || text.is_empty() {
             return true;
         }
-        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };
+        let shown: String = if self.password { "*".repeat(text.chars().count()) } else { drawable_hangul(text, self.font.as_ref()) };
         // The font the appearance would choose for this text, and whether the bundled Inter face
-        // draws what neither it nor Helvetica holds (as `field_appearance_fit` chooses).
-        let holds = |enc: &FontText, s: &str, skip_latin: bool| {
-            if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
+        // or the Korean face draws what neither it nor Helvetica holds (as `field_appearance_fit`
+        // chooses).
+        let holds = |enc: &FontText, s: &str, skip_faces: bool| {
+            if skip_faces { enc.can_encode(&s.chars().filter(|c| !shaped_text::face_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
         };
-        let can_show = |enc: &FontText, skip_latin: bool| {
-            if self.multiline { shown.split(['\n', '\r']).all(|l| holds(enc, l, skip_latin)) } else { holds(enc, &shown, skip_latin) }
+        let can_show = |enc: &FontText, skip_faces: bool| {
+            if self.multiline { shown.split(['\n', '\r']).all(|l| holds(enc, l, skip_faces)) } else { holds(enc, &shown, skip_faces) }
         };
-        let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, false));
-        let font = self.font.as_ref().filter(|enc| can_show(enc, latin)).unwrap_or(&FontText::WinAnsi);
-        let width_of = |t: &str, size: f64| shaped_text::fallback_width(t, size, false, latin, |s, size| font.width(s, size));
+        let faces = !self.font.as_ref().is_some_and(|enc| can_show(enc, false));
+        let font = self.font.as_ref().filter(|enc| can_show(enc, faces)).unwrap_or(&FontText::WinAnsi);
+        let width_of = |t: &str, size: f64| shaped_text::fallback_width(t, size, false, faces, |s, size| font.width(s, size));
         // The smallest an automatic size goes ([`auto_text_size_by`]).
         let size = self.size.unwrap_or(4.0);
         if self.multiline {
@@ -179,12 +181,18 @@ impl TextBox {
         // q <= a.len() - p, so these are in range; `get` keeps it so if that ever changes.
         let end = a.len().saturating_sub(q);
         let (prefix, inserted, suffix) = (a.get(..p).unwrap_or_default(), a.get(p..end).unwrap_or_default(), a.get(end..).unwrap_or_default());
-        let with = |k: usize| prefix.iter().chain(inserted.get(..k).unwrap_or_default()).chain(suffix).collect::<String>();
         if self.fits(after) {
             return (after.to_string(), p + inserted.len());
         }
-        // The longest of the insertion's first `from..=to` characters that fits, halving: in one
-        // font a longer text is never narrower. `None` when even `from` doesn't fit.
+        // Where the insertion can be cut, and the pieces between those places: not inside a syllable the
+        // field draws, which can start before the caret.
+        let composes = !self.password && drawable_hangul(after, self.font.as_ref()) != after;
+        let to_insertion_end = a.get(..end).unwrap_or_default();
+        let cuts: Vec<usize> = (0..=inserted.len()).filter(|&at| at == 0 || !composes || !splits_syllable(to_insertion_end, p + at)).collect();
+        let pieces: Vec<&[char]> = cuts.iter().zip(cuts.iter().skip(1)).filter_map(|(from, to)| inserted.get(*from..*to)).collect();
+        let with = |n: usize| prefix.iter().chain(pieces.iter().take(n).copied().flatten()).chain(suffix).collect::<String>();
+        // The longest of the insertion's first `from..=to` pieces that fits, halving: in one font a
+        // longer text is never narrower. `None` when even `from` doesn't fit.
         let longest = |from: usize, to: usize| -> Option<usize> {
             if from > to || !self.fits(&with(from)) {
                 return None;
@@ -196,29 +204,48 @@ impl TextBox {
             }
             Some(lo)
         };
-        // The font can change once, from the form's own to Helvetica, at the first inserted
-        // character the form's font can't show: each side of that point is searched on its own.
-        let n = inserted.len();
-        let kept = match self.font_switch(prefix, inserted, suffix) {
-            Some(t) => longest(0, t.saturating_sub(1)).into_iter().chain(longest(t, n)).max(),
-            None => longest(0, n),
+        // The stretches between the points where the font changes are searched each on its own.
+        let mut from = 0;
+        let mut kept = None;
+        for to in self.font_switches(prefix, &pieces, suffix).into_iter().chain([pieces.len()]) {
+            kept = kept.max(longest(from, to));
+            from = to + 1;
         }
-        .unwrap_or(0);
-        (with(kept), p + kept)
+        let kept = kept.unwrap_or(0);
+        (with(kept), p + cuts.get(kept).copied().unwrap_or(0))
     }
 
-    /// Where an insertion changes the font [`Self::fits`] measures in: how much of `inserted`
-    /// (between `prefix` and `suffix`) first includes a character the form's own font can't show,
-    /// when everything around it can be shown in that font. `None` when the font never changes.
-    fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
-        let enc = self.font.as_ref().filter(|_| !self.password)?;
+    /// Where an insertion changes the fonts [`Self::fits`] measures in, as how many of its `pieces`
+    /// (between `prefix` and `suffix`) come before one the form's own font can't show, as typed or as
+    /// drawn: from there this build's faces draw beside it, and from the first one they can't show
+    /// either, Helvetica replaces it. The text around it can have changed the font already.
+    fn font_switches(&self, prefix: &[char], pieces: &[&[char]], suffix: &[char]) -> Vec<usize> {
+        let Some(enc) = self.font.as_ref().filter(|_| !self.password) else { return Vec::new() };
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
-        let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
-        if !prefix.iter().chain(suffix).all(shows) {
-            return None;
-        }
-        inserted.iter().position(|c| !shows(c)).map(|i| i + 1)
+        let own = |c: char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
+        let drawn = |piece: &[char]| shaped_text::compose_hangul(&piece.iter().collect::<String>());
+        let first_not = |shows: &dyn Fn(&[char]) -> bool| {
+            let around = shows(prefix) && shows(suffix);
+            pieces.iter().position(|piece| !shows(piece)).filter(|_| around)
+        };
+        let mut switches: Vec<usize> = [
+            first_not(&|piece| piece.iter().all(|c| own(*c))),
+            first_not(&|piece| drawn(piece).chars().all(own)),
+            first_not(&|piece| drawn(piece).chars().all(|c| own(c) || shaped_text::face_fallback(c))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        switches.sort_unstable();
+        switches
     }
+}
+
+/// Whether a cut of `text` before its character `at` parts jamo that are drawn as one syllable, which
+/// takes the two characters before it at most.
+fn splits_syllable(text: &[char], at: usize) -> bool {
+    let drawn = |to: usize| shaped_text::compose_hangul(&text.get(at.saturating_sub(2)..to).unwrap_or_default().iter().collect::<String>());
+    at > 0 && at < text.len() && drawn(at).chars().count() == drawn(at + 1).chars().count()
 }
 
 /// `/MK /R` as a quadrant, or 0 when it is missing or not a multiple of 90.
@@ -358,6 +385,14 @@ impl FontText {
             Self::Unicode(_) => cjk_width(s, size),
         }
     }
+}
+
+/// `text` with Hangul typed as jamo composed into syllables to draw it, unless the field's own font
+/// holds the jamo. Only a simple font says what it holds: a Unicode CMap takes any character.
+fn drawable_hangul(text: &str, own: Option<&FontText>) -> String {
+    let composed = shaped_text::compose_hangul(text);
+    let held = |enc: &FontText| matches!(enc, FontText::Simple(_)) && text.split(['\n', '\r']).all(|line| enc.can_encode(line));
+    if composed != text && own.is_some_and(held) { text.to_owned() } else { composed }
 }
 
 /// The font resource for `name` from the form's `/DR`, if it is a font we can encode for.
@@ -725,9 +760,9 @@ pub fn list_rows(doc: &Document, f: &Field, w: &Widget) -> ListRows {
 }
 
 /// The appearance of a text or choice field's widget showing `values`. Latin, Greek and Cyrillic
-/// characters that neither its font nor Helvetica holds are drawn from the bundled Inter face
-/// (Type 3 glyphs beside its font); characters no font here holds come out as `?`, and
-/// [`field_appearance_drawn`] says which.
+/// characters that neither its font nor Helvetica holds are drawn from the bundled Inter face, and
+/// Hangul from the Korean face (Type 3 glyphs beside its font); characters no font here holds come
+/// out as `?`, and [`field_appearance_drawn`] says which.
 pub fn field_appearance(doc: &Document, f: &Field, w: &Widget, values: &[String]) -> Stream {
     field_appearance_as(doc, f, w, values, true)
 }
@@ -741,8 +776,8 @@ pub fn field_appearance_as(doc: &Document, f: &Field, w: &Widget, values: &[Stri
 /// [`field_appearance_as`] with the first character it drew as `?` because no font it draws with
 /// holds it: the form's font is a simple (WinAnsi) font, or Helvetica stands in for one PdfCraft
 /// can't write with (an embedded subset, `Identity-H`), and the character is not one the bundled
-/// Inter face draws either (CJK, emoji, Thai without a Thai face); or a UCS-2 CMap meets a
-/// character beyond U+FFFF. Greek such as "Γειά σου" is drawn, not reported (#6822).
+/// Inter face draws either (Chinese, Japanese, emoji, Thai or Korean without a face for it); or a
+/// UCS-2 CMap meets a character beyond U+FFFF. Greek such as "Γειά σου" is drawn, not reported (#6822).
 pub fn field_appearance_drawn(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>) {
     let (stream, unencodable, _) = field_appearance_fit(doc, f, w, values, format);
     (stream, unencodable)
@@ -783,14 +818,15 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
 
 /// Whether `text` draws in widget `wd` of `f` with no `?`, as [`field_appearance_fit`] picks: in
 /// the field's `/DR` font when that holds it, or else in that font or the Helvetica (WinAnsi)
-/// stand-in with the bundled Inter face drawing the Latin, Greek and Cyrillic they lack.
+/// stand-in with the bundled Inter face drawing the Latin, Greek and Cyrillic they lack, and the
+/// Korean face the Hangul.
 fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
     let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
     let dr = dr_font(doc, &da.font).map(|(_, enc)| enc);
     if let Some(enc) = dr.as_ref().filter(|enc| enc.can_encode(text)) {
         return enc.first_unencodable(text).is_none();
     }
-    let rest: String = text.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect();
+    let rest: String = text.chars().filter(|c| !shaped_text::face_fallback(*c)).collect();
     let enc = dr.filter(|enc| enc.can_encode(&rest)).unwrap_or(FontText::WinAnsi);
     enc.first_unencodable(&rest).is_none()
 }
@@ -840,21 +876,23 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     } else {
         values.first().cloned().unwrap_or_default()
     };
-    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { text };
-    // Whether `enc` holds what is shown; with `skip_latin`, leaving out what the bundled face draws.
-    let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
+    let dr = dr_font(doc, &da.font);
+    let drawable = |text: &str| drawable_hangul(text, dr.as_ref().map(|(_, enc)| enc));
+    let text = if f.has(flags::PASSWORD) { "*".repeat(text.chars().count()) } else { drawable(&text) };
+    let options: Vec<String> = f.options.iter().map(|(_, display)| drawable(display)).collect();
+    // Whether `enc` holds what is shown; with `skip_faces`, leaving out what the build's faces draw.
+    let can_show = |enc: &FontText, text: &str, skip_faces: bool| {
         let holds = |s: &str| {
-            if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
+            if skip_faces { enc.can_encode(&s.chars().filter(|c| !shaped_text::face_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
         };
         if f.kind == FieldKind::List {
-            f.options.iter().all(|(_, display)| holds(display))
+            options.iter().all(|display| holds(display))
         } else if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
             text.split(['\n', '\r']).all(holds)
         } else {
             holds(text)
         }
     };
-    let dr = dr_font(doc, &da.font);
     // Thai the form's font can't hold (it isn't a simple font encoding it) is drawn from the Thai
     // face, as Add text draws it: Type 3 glyphs beside the form's font, which draws the rest. One
     // line of a text field or combo box at a time; the `/DA` is kept.
@@ -865,24 +903,29 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         && shaped_text::thai_refusal(&text).is_none();
     let latin_text: String = if thai { text.chars().filter(|c| !shaped_text::is_thai(*c)).collect() } else { text.clone() };
     // Latin, Greek and Cyrillic the form's font can't hold, nor Helvetica, are drawn from the
-    // bundled Inter face in the same way, beside the font that draws the rest (#6822): the value is
-    // stored as typed either way, and this keeps its appearance from showing `?`.
-    let latin = !dr.as_ref().is_some_and(|(_, enc)| can_show(enc, &latin_text, false));
-    let (font_name, font_obj, enc) = match dr.filter(|(_, enc)| can_show(enc, &latin_text, latin)) {
+    // bundled Inter face in the same way, beside the font that draws the rest (#6822), and Hangul
+    // from the Korean face (#9704): the value is stored as typed either way, and this keeps its
+    // appearance from showing `?`.
+    let faces = !dr.as_ref().is_some_and(|(_, enc)| can_show(enc, &latin_text, false));
+    let (font_name, font_obj, enc) = match dr.filter(|(_, enc)| can_show(enc, &latin_text, faces)) {
         Some((o, enc)) => (da.font.clone(), o, enc),
         None => ("Helv".to_string(), helvetica(), FontText::WinAnsi),
     };
     let width_of = |text: &str, size: f64| {
-        if thai || latin { shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size)) } else { enc.width(text, size) }
+        if thai || faces { shaped_text::fallback_width(text, size, thai, faces, |s, size| enc.width(s, size)) } else { enc.width(text, size) }
     };
     // How far a line's ink reaches below and above its baseline (em), where Thai stacks or
-    // descenders reach past the form font's (Helvetica's) -0.207 and 0.718; `None` otherwise.
-    let thai_ink = |line: &str| thai.then(|| shaped_text::thai_reach(line)).flatten().map(|[lo, hi]| [lo.min(-0.207), hi.max(0.718)]);
+    // descenders or Hangul reach past the form font's (Helvetica's) -0.207 and 0.718; `None`
+    // otherwise.
+    let tall_ink = |line: &str| {
+        let reaches = [thai.then(|| shaped_text::thai_reach(line)), faces.then(|| shaped_text::korean_reach(line))];
+        reaches.into_iter().flatten().flatten().reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]).map(|[lo, hi]| [lo.min(-0.207), hi.max(0.718)])
+    };
     let (mut c, bw) = frame(doc, &wd, width, height);
     let pad = 2.0 + bw;
     let inner_w = (width - 2.0 * pad).max(1.0);
     let q = wd.get(b"Q").and_then(|o| doc.resolve(o).as_int()).unwrap_or(f.quadding);
-    // The lines to draw (where, and what), drawn once all are known: their Thai shares fonts.
+    // The lines to draw (where, and what), drawn once all are known: their shaped text shares fonts.
     let mut shown: Vec<(f64, f64, String)> = Vec::new();
     let mut show = |x: f64, y: f64, text: &str| {
         // A line break in a single-line value is a space, as in viewers (multiline text is split).
@@ -909,7 +952,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             // The field's own selection (its `/I`) when these are its values; values it doesn't
             // hold yet select by export value alone.
             let picked = if values == f.value.as_slice() { f.selected.clone() } else { crate::selected_options(&f.options, values, None) };
-            for (i, (_, display)) in f.options.iter().enumerate().skip(rows.top) {
+            for (i, display) in options.iter().enumerate().skip(rows.top) {
                 if y - line < 0.0 {
                     break;
                 }
@@ -929,14 +972,14 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                 }
                 let lines = wrap_with(&text, size, inner_w, width_of);
                 // The first line hangs from the top by its ascent: higher for stacked Thai marks.
-                let mut y = height - pad - size * lines.first().and_then(|l| thai_ink(l)).map_or(0.85, |[_, hi]| hi.max(0.85));
+                let mut y = height - pad - size * lines.first().and_then(|l| tall_ink(l)).map_or(0.85, |[_, hi]| hi.max(0.85));
                 // The lines whose descent stays inside the border; the rest are cut off.
                 let mut room = 0;
                 for line in &lines {
                     if y < -size {
                         break;
                     }
-                    let descent = thai_ink(line).map_or(0.207, |[lo, _]| -lo);
+                    let descent = tall_ink(line).map_or(0.207, |[lo, _]| -lo);
                     if y - descent * size >= bw - 0.01 {
                         room += 1;
                     }
@@ -958,8 +1001,9 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
                     };
                 }
                 // Centre Helvetica's ascent (0.718) and descent (0.207) vertically, or the reach of
-                // Thai stacks and descenders, which an automatic size also keeps inside the padding.
-                let reach = thai_ink(&text);
+                // Thai stacks and descenders or Hangul, which an automatic size also keeps inside
+                // the padding.
+                let reach = tall_ink(&text);
                 if let Some([lo, hi]) = reach
                     && da.size == 0.0
                 {
@@ -993,7 +1037,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             }
         }
     }
-    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, thai, latin);
+    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, thai, faces);
     // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
     // changes), discarding what came before it (issues #1613, #633). The background and border
     // therefore go inside the marked-content block too, so a redraw keeps them with the text.
@@ -1024,9 +1068,9 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
 
 /// The text operators for the `shown` lines (where each starts, and what it says) at `size`, in
 /// the field's font `font_name` (`font`, written with `enc`); with `thai`, their Thai from the
-/// Thai face, and with `latin`, the Latin, Greek and Cyrillic characters the standard fonts lack
-/// from the bundled Inter face. Returns the font resources they use, and the first character
-/// drawn as `?` because no font here holds it, for the caller to report.
+/// Thai face, and with `faces`, the Latin, Greek and Cyrillic characters the standard fonts lack
+/// from the bundled Inter face and Hangul from the Korean face. Returns the font resources they use,
+/// and the first character drawn as `?` because no font here holds it, for the caller to report.
 fn draw_lines(
     shown: &[(f64, f64, String)],
     size: f64,
@@ -1034,13 +1078,13 @@ fn draw_lines(
     font: Object,
     enc: &FontText,
     thai: bool,
-    latin: bool,
+    faces: bool,
 ) -> (Vec<u8>, Dict, Option<char>) {
     let mut fonts = Dict::new();
     fonts.set(font_name.as_bytes().to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
-    let (pieces, shaped) = if thai || latin {
-        shaped_text::fallback_appearance_lines(&lines, thai, latin, &mut fonts)
+    let (pieces, shaped) = if thai || faces {
+        shaped_text::fallback_appearance_lines(&lines, thai, faces, &mut fonts)
     } else {
         (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
     };
