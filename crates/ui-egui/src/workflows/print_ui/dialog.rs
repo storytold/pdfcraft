@@ -411,7 +411,12 @@ impl PdfCraftApp {
     fn toggle_driver_options(&mut self) {
         let dialog = self.driver_dialog.clone();
         let paper_source = self.driver_paper_source.clone();
-        let default_source = self.default_paper_source.clone();
+        // The paper Properties opens on is the default the papers task already read for this printer;
+        // reading it here would hold the GUI thread.
+        #[cfg(not(target_arch = "wasm32"))]
+        let opened = self.print_draft.printer.as_ref().and_then(|p| self.print_tasks.papers_cache.get(p)).and_then(|(_, default)| default.clone());
+        #[cfg(target_arch = "wasm32")]
+        let opened = None;
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
@@ -432,12 +437,9 @@ impl PdfCraftApp {
             let parent = None;
             let read_paper = |settings: &spool::DriverSettings| match &paper_source {
                 Some(source) => source(settings),
-                None => spool::driver_settings_paper(settings),
+                None => pdfcraft_engine::guard(|| spool::driver_settings_paper(settings)).ok().flatten(),
             };
-            let papers = |printer: &str, settings: &spool::DriverSettings| PropertiesPapers {
-                opened: super::properties_paper::opening_paper(printer, default_source.as_ref()),
-                returned: read_paper(settings),
-            };
+            let papers = |_: &str, settings: &spool::DriverSettings| PropertiesPapers { opened, returned: read_paper(settings) };
             match d.driver_dialog_with(
                 |job| match dialog {
                     Some(dialog) => dialog(job, parent),

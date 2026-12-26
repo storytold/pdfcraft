@@ -5,7 +5,8 @@
 
 use super::{Orientation, spool};
 
-/// The sides the opening paper and the returned one may differ by and still be one sheet, in points.
+/// The sides the opening paper and the returned one may differ by and still be one sheet, in points:
+/// the returned size has been through the driver's tenth-of-a-millimetre units and the form name lookup.
 const SAME_SHEET: f64 = 2.0;
 
 /// What Properties opened on and what it returned, each `None` when the driver could not say.
@@ -32,14 +33,6 @@ pub(super) fn chosen(p: &PropertiesPapers) -> Option<Chosen> {
         return Some(Chosen::Paper(returned.clone()));
     }
     (returned.1.0 > returned.1.1 + SAME_SHEET).then_some(Chosen::Landscape)
-}
-
-/// The paper Properties opens on for `printer`: the queue's configured default.
-pub(super) fn opening_paper(printer: &str, source: Option<&super::DefaultPaperSource>) -> Option<spool::Paper> {
-    match source {
-        Some(source) => source(printer),
-        None => spool::printer_default_paper(printer),
-    }
 }
 
 impl super::draft::PrintDraft {
