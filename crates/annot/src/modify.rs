@@ -705,10 +705,19 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         (b"L", "the comment's /L", false),
         (b"CL", "the comment's /CL", true),
         (b"Vertices", "the comment's /Vertices", true),
+        (b"PCMeasurePoints", "the measurement's /PCMeasurePoints", true),
     ] {
+        // A radius or diameter is a line fitted to these points. Only move the private
+        // geometry on measured lines, where the reader uses it to check the fit.
+        if k == b"PCMeasurePoints" && (annot.name(b"Subtype") != Some(b"Line") || !annot.contains(b"Measure")) {
+            continue;
+        }
         let Some(o) = annot.get(k) else { continue };
         let Some(resolved) = resolve_present(doc, o, name)? else { continue };
         let Some(a) = resolved.as_array() else { return Err(broken(name)) };
+        if k == b"PCMeasurePoints" && a.len() / 2 > MAX_POINTS {
+            return Err(AnnotError::Invalid(format!("at most {MAX_POINTS} points")));
+        }
         let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
         moved.push((k, v));
     }
