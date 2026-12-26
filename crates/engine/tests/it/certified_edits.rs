@@ -11,13 +11,29 @@ use pdfcraft_engine::{AddedText, DocId, Edit, EditError, FieldValue, NewAnnotati
 
 /// One page holding an empty text field `name`.
 fn form() -> Vec<u8> {
-    let objs = [
+    pdf(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 250 180 270] /P 3 0 R >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    ];
+    ])
+}
+
+/// The form with a highlight (annotation 1 on its page) over a line of it.
+fn highlighted_form() -> Vec<u8> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 250 180 270] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [20 200 120 212] /QuadPoints [20 212 120 212 20 200 120 200] /C [1 1 0] /P 3 0 R >>",
+    ])
+}
+
+/// A classic-xref file of `objs`, numbered from 1, the first being the catalog.
+fn pdf(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -41,9 +57,14 @@ fn digital_id() -> sign::DigitalId {
 /// The form, certified with DocMDP `level` (None: an approval signature) by the session's own
 /// signing, saved and reopened as the signed file.
 fn certified(level: Option<u8>) -> (Session, DocId) {
+    certified_file(form(), level)
+}
+
+/// `bytes`, certified as [`certified`] certifies the form.
+fn certified_file(bytes: Vec<u8>, level: Option<u8>) -> (Session, DocId) {
     // After the test certificate's start date (2026-10-02).
     let mut s = Session::new().with_clock(|| 1_800_000_000);
-    let id = s.open("form.pdf", None, Arc::new(form()), None).unwrap();
+    let id = s.open("form.pdf", None, Arc::new(bytes), None).unwrap();
     let opts = SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), certify: level, ..SignOptions::default() };
     let signed = s.sign(id, &digital_id(), opts).unwrap();
     s.mark_signed(id, signed, None).unwrap();
@@ -308,6 +329,35 @@ fn a_measurement_scale_is_a_page_change_under_a_certification() {
     };
     assert_eq!(refused(s.apply(id, scale)), "page changes");
     assert!(s.get(id).unwrap().can_undo().is_none(), "nothing was changed");
+}
+
+/// Changing the text a highlight marks (its `/QuadPoints`) changes an existing comment: allowed
+/// by a certification that allows comments (P 3), refused by one that allows form fill only
+/// (P 2) or no changes (P 1), before anything changes.
+#[test]
+fn changing_a_markup_range_is_a_comment_edit_under_a_certification() {
+    let range = || Edit::SetMarkupRange { page: 0, index: 1, quads: vec![[20.0, 242.0, 150.0, 242.0, 20.0, 230.0, 150.0, 230.0]] };
+    let (mut s, id) = certified_file(highlighted_form(), Some(3));
+    s.apply(id, range()).expect("changing a highlight's text is allowed at P 3");
+    assert!(s.get(id).unwrap().can_undo().is_some(), "the highlight changed");
+    assert!(matches!(saved_verdict(&mut s, id), Modification::Allowed(_)), "the certification stays valid");
+    for level in [2, 1] {
+        let (mut s, id) = certified_file(highlighted_form(), Some(level));
+        assert_eq!(refused(s.apply(id, range())), "comments", "P {level}");
+        assert!(s.get(id).unwrap().can_undo().is_none(), "P {level}: nothing was changed");
+    }
+}
+
+/// The measurement groups are a record in the catalog's `/PieceInfo`, not a comment: no
+/// certification allows changing them, before anything changes.
+#[test]
+fn measurement_groups_are_a_document_change_under_every_certification() {
+    for level in [3, 2, 1] {
+        let (mut s, id) = certified(Some(level));
+        let add = Edit::MeasurementGroup(pdfcraft_engine::measure::groups::GroupEdit::Add { name: "Plan".into() });
+        assert_eq!(refused(s.apply(id, add)), "changes to the document", "P {level}");
+        assert!(s.get(id).unwrap().can_undo().is_none(), "P {level}: nothing was changed");
+    }
 }
 
 /// A script can move or resize a field's widget while filling the form in (here the changes it
