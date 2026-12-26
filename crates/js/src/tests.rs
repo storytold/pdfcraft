@@ -28,6 +28,50 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn document_info_dates_accept_hour_only_offsets() {
+    let mut d = doc();
+    for (zone, expected) in [
+        ("+05'00'", "2024-02-28T20:00:00.000Z"),
+        ("+05", "2024-02-28T20:00:00.000Z"),
+        ("+05'", "2024-02-28T20:00:00.000Z"),
+        ("-05", "2024-02-29T06:00:00.000Z"),
+    ] {
+        d.info = vec![("creationdate".into(), format!("D:20240229010000{zone}"))];
+        let o = run("this.info.creationdate.toISOString()", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(expected), "{zone}");
+    }
+}
+
+#[test]
+fn document_info_dates_keep_malformed_offsets_as_text() {
+    let mut d = doc();
+    for zone in ["+5", "+05'3", "+05x", "+05''", "+24", "-05'60'", "+0é", "+05'٣"] {
+        let raw = format!("D:20240229010000{zone}");
+        d.info = vec![("moddate".into(), raw.clone())];
+        let o = run("this.info.moddate", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(raw.as_str()), "{zone}");
+    }
+}
+
+#[test]
+fn document_info_dates_honor_pdf_offsets() {
+    let mut d = doc();
+    d.info = vec![
+        ("creationdate".into(), "D:20240229010000+05'30'".into()),
+        ("moddate".into(), "D:20240301010000Z".into()),
+        ("title".into(), "D:20240301010000Z".into()),
+    ];
+    let script = "var i = this.info; [i.creationdate.toISOString(), i.moddate.toISOString(), typeof i.title].join('|')";
+    let o = run(script, &Event::doc("Open"), &d, &[], &[], Limits::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("2024-02-28T19:30:00.000Z|2024-03-01T01:00:00.000Z|string"));
+    d.info = vec![("moddate".into(), "D:20240231010101Z".into())];
+    assert_eq!(run("this.info.moddate", &Event::doc("Open"), &d, &[], &[], Limits::default()).result.as_deref(), Some("D:20240231010101Z"));
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![

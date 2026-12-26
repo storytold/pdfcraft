@@ -528,6 +528,43 @@ fn num_pages_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::from(host(ctx)?.borrow().doc.num_pages as f64))
 }
 
+/// Full PDF timestamps with an explicit zone (ISO 32000-2, 7.9.4).
+/// Keep incomplete, unzoned or malformed values as text instead of guessing an instant.
+fn info_millis(value: &str) -> Option<i64> {
+    let raw = value.strip_prefix("D:")?;
+    let digits = raw.get(..14)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.get(12..)?.parse::<u8>().ok()? > 59 {
+        return None;
+    }
+    let local = chrono::NaiveDateTime::parse_from_str(digits, "%Y%m%d%H%M%S").ok()?;
+    let offset = match raw.get(14..)? {
+        "Z" => 0,
+        zone => {
+            let zone = zone.strip_suffix("'").unwrap_or(zone);
+            let sign = match zone.get(..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            let h = zone.get(1..3)?;
+            let m = match zone.get(3..)? {
+                "" => "00",
+                suffix => suffix.strip_prefix('\'')?,
+            };
+            if m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let hours = h.parse::<i32>().ok()?;
+            let minutes = m.parse::<i32>().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            sign * (hours * 3600 + minutes * 60)
+        }
+    };
+    Some(local.and_local_timezone(chrono::FixedOffset::east_opt(offset)?).single()?.timestamp_millis())
+}
+
 /// Read the current file name, including a completed Save As in this retained realm.
 fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(s(&host(ctx)?.borrow().doc.file_name))
@@ -538,7 +575,16 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     let info = host(ctx)?.borrow().doc.info.clone();
     let mut object = ObjectInitializer::new(ctx);
     for (key, value) in info {
-        object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
+        let property = if (key.eq_ignore_ascii_case("creationdate") || key.eq_ignore_ascii_case("moddate"))
+            && let Some(ms) = info_millis(&value)
+        {
+            let date = super::JsDate::new(object.context());
+            date.set_time(ms as f64, object.context())?;
+            date.into()
+        } else {
+            s(&value)
+        };
+        object.property(JsString::from(key.as_str()), property, Attribute::all());
     }
     Ok(object.build().into())
 }
