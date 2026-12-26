@@ -33,6 +33,16 @@ pub const DISPLAY_NO_PRINT: i32 = 2;
 
 pub const DISPLAY_NO_VIEW: i32 = 3;
 
+/// A signature field's current lock settings. Unreadable lists must never
+/// appear to a script as an empty list or a missing lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignatureLock {
+    All,
+    Include(std::sync::Arc<[String]>),
+    Exclude(std::sync::Arc<[String]>),
+    Unreadable,
+}
+
 /// A field as scripts see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldState {
@@ -42,6 +52,7 @@ pub struct FieldState {
     /// Runtime instance token; retired field references cannot alias reused PDF numbers.
     pub instance_id: u64,
     pub kind: FieldType,
+    pub signature_lock: Option<SignatureLock>,
     /// Text: the text. Check box / radio: the selected export value (empty when off). Choice:
     /// the selected export values.
     pub value: Vec<String>,
@@ -89,6 +100,7 @@ impl FieldState {
             object_id: None,
             instance_id: 0,
             kind,
+            signature_lock: None,
             value,
             default: Vec::new(),
             default_known: true,
