@@ -439,6 +439,9 @@ impl PdfCraftApp {
                     _ => tl!("This document isn't password-protected").to_string(),
                 }
             }
+            commands::Needs::Rewritable if self.active.is_some() => {
+                tl!("This document is digitally signed, and rewriting it for web viewing would break the signature").to_string()
+            }
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
             commands::Needs::Assembly
             | commands::Needs::PageExtraction
@@ -531,6 +534,7 @@ impl PdfCraftApp {
             "file.save_as" => {
                 self.save_active(ctx, SaveTarget::As);
             }
+            "file.save_linearized" => self.save_linearized_copy(),
             "file.close" => match active {
                 Some(i) => self.request_close_tab(ctx, i),
                 // macOS ⌘W closes the window when no document is open (#869), through the quit guard.

@@ -7,6 +7,7 @@ use pdfcraft_engine::Edit;
 use crate::PdfCraftApp;
 
 mod close;
+mod linearized;
 pub(crate) mod save;
 
 #[cfg(not(target_arch = "wasm32"))]

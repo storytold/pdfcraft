@@ -24,8 +24,14 @@ fn staging_dir(test: &str) -> PathBuf {
 
 /// The app on a host whose picks wait until the test answers them, in a window: the save flow
 /// takes a pick's answer on a pass, as it does for the user.
-fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFiles>, Arc<ManualJobs>) {
+pub(super) fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFiles>, Arc<ManualJobs>) {
     let files = Arc::new(ScriptedFiles::held());
+    let (h, jobs) = shown_on(files.clone());
+    (h, files, jobs)
+}
+
+/// [`shown_with_picks`] over the given scripted files.
+pub(super) fn shown_on(files: Arc<ScriptedFiles>) -> (Harness<'static, crate::PdfCraftApp>, Arc<ManualJobs>) {
     let jobs = Arc::new(ManualJobs::new());
     let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
     let host = Host::builder(info).jobs(jobs.clone()).files(files.clone()).build();
@@ -42,12 +48,12 @@ fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFile
         }
     });
     h.run_steps(2);
-    (h, files, jobs)
+    (h, jobs)
 }
 
 /// Answers the open Save picker with `path`, and lets the app take the answer on later passes and run the
 /// jobs it starts for the write.
-fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
+pub(super) fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
     assert!(files.answer(Picked::Saved { path: path.to_path_buf(), file_type: None }).is_some(), "a Save picker was open");
     for _ in 0..6 {
         jobs.run_all();
@@ -56,7 +62,7 @@ fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFil
 }
 
 /// A one-page document with a proper xref table.
-fn one_page_pdf() -> Vec<u8> {
+pub(super) fn one_page_pdf() -> Vec<u8> {
     let objs =
         ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>", "<< /Type /Page /Parent 2 0 R >>"];
     let mut out = b"%PDF-1.7\n".to_vec();

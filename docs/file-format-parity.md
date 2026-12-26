@@ -24,7 +24,7 @@ features total).
 | PDF 2.0 (ISO 32000-2) | R W | R W (2.0-only features ignored but preserved) | good | No UTF-8 strings, `/AF`, DPart, namespaces ([pdf-spec-parity.md](pdf-spec-parity.md)) |
 | Encrypted PDF (standard security R2–R6) | R W | R W | reading high; writing opens in Acrobat DC since #836 (#774; AES-256 and RC4-128 checked by hand, no automated interop suite) | `crates/crypt`, `crates/cos` tests (`the_catalog_of_an_encrypted_document_stays_outside_object_streams`); all 7 corpus encrypted files open |
 | Certificate-encrypted PDF (public-key handler) | R W | none (clear message) | none | `core.unsupported-handlers` |
-| Linearized PDF (Fast Web View) | R W | R (as normal PDF); W through `doc_save` `linearize` and `edit --linearize` (classic tables, no object streams; no desktop control yet) | own tests on synthetic files only | `core.linearization` partial |
+| Linearized PDF (Fast Web View) | R W | R (as normal PDF); W through `doc_save` `linearize` and `edit --linearize` (classic tables, no object streams; File > Save a copy for web viewing on the desktop) | own tests on synthetic files only | `core.linearization` partial |
 | Damaged PDF | R (repair) | R (repair, logged) | high | `core.repair-broken-files`, nightly fuzzing |
 | PDF/A-1, 2, 3, 4 | R W, verify | R; verify/convert 2b and 3b (partial) | basic | `optimize.pdfa-*`; veraPDF not yet used as oracle |
 | PDF/X, PDF/UA, PDF/E, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |

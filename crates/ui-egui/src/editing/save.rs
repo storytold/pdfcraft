@@ -574,6 +574,22 @@ impl PdfCraftApp {
     /// when something failed) when nothing should be written. Commits what is typed and runs the
     /// document's Will Save actions first. `dest` is the file being written, when known.
     fn document_bytes(&mut self, ctx: &egui::Context, id: DocId, target: SaveTarget, dest: Option<&str>) -> Option<(String, Arc<Vec<u8>>)> {
+        self.bytes_to_write(ctx, id, target, dest, false)
+    }
+
+    /// [`Self::document_bytes`] for a copy laid out for web viewing (a linearized full rewrite).
+    pub(super) fn linearized_bytes(&mut self, ctx: &egui::Context, id: DocId) -> Option<(String, Arc<Vec<u8>>)> {
+        self.bytes_to_write(ctx, id, SaveTarget::Copy, None, true)
+    }
+
+    fn bytes_to_write(
+        &mut self,
+        ctx: &egui::Context,
+        id: DocId,
+        target: SaveTarget,
+        dest: Option<&str>,
+        linearize: bool,
+    ) -> Option<(String, Arc<Vec<u8>>)> {
         // Save As answers on a later pass: commit what was typed meanwhile, too (#166), even if
         // another tab is active by then.
         if !self.commit_typing_in(ctx, id) || !self.flatten_fill_sign_for_save(ctx, id) {
@@ -594,7 +610,13 @@ impl PdfCraftApp {
             return None;
         };
         self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
-        let bytes = if full { self.session.save_full_bytes(id) } else { self.session.save_bytes(id) };
+        let bytes = if linearize {
+            self.session.save_linearized_bytes(id)
+        } else if full {
+            self.session.save_full_bytes(id)
+        } else {
+            self.session.save_bytes(id)
+        };
         match bytes.and_then(|b| self.session.check_save(id, &b).map(|()| b)) {
             Ok(b) => Some((name, b)),
             Err(e) => {
