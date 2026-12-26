@@ -28,9 +28,10 @@ pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize)
     Ok(())
 }
 
-/// How many pages the viewer reads from `bytes`, for a caller that tells a page count other than
-/// the one it expects apart from a file that doesn't open ([`check_pages`] reports both as
-/// [`OpenError::Invalid`]). Never panics: parser crashes are caught and reported.
+/// How many pages the renderer finds in `bytes`, without the full [`inspect`]; for a caller that
+/// words its own refusal when the count is not the one it expects, apart from a file that doesn't
+/// open ([`check_pages`] reports both as [`OpenError::Invalid`]). Never panics: parser crashes are
+/// caught and reported.
 pub fn page_count(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<usize, OpenError> {
     let pdf = crate::backend::open(bytes, password)?;
     catch_unwind(AssertUnwindSafe(|| pdf.pages().len()))

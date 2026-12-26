@@ -175,11 +175,7 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
     if let Some(chip) = availability_chip(item.availability) {
         row = row.trailing_field(Badge::new(chip).variant(Variant::look(Emphasis::Soft, Tone::Neutral)), |_| {});
     }
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
-    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
 }
 
 /// The chip beside a tool in a tool group: none for a tool that works, "Coming soon" for one that
@@ -199,8 +195,11 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
-    if let Availability::Planned(m) = g.availability {
-        Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
+    if let Availability::Planned(_) = g.availability {
+        // The sentence names the chip rows show, from the chip's own translation, so the two
+        // cannot drift apart in a language that translates one but not the other (#9961).
+        let chip = tl!("Coming soon");
+        Notice::new(Tone::Info, crate::i18n::fmt(tl!("Items marked {chip} are not available yet."), &[("chip", chip)])).show(ui);
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));

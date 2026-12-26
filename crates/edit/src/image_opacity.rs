@@ -24,7 +24,7 @@ const SAME: f64 = 1e-6;
 
 /// The fill opacity (`ca`) each of [`page_images`] is drawn at, in the same order. Read from the
 /// page's own `gs` operators and resources; a soft mask or a transparency group around it is
-/// not counted.
+/// not counted. Fails when `q` nests deeper than the reader follows.
 pub fn image_opacities(doc: &Document, page: usize) -> Result<Vec<f64>, EditError> {
     let p = crate::images::page_of(doc, page)?;
     let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
@@ -120,7 +120,7 @@ fn sub_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
 /// read, or whose content can't be read, counts as one that does.
 fn sets_own_opacity(doc: &Document, xobject: &Object, inherited: &Dict, budget: &mut usize) -> bool {
     let Object::Stream(s) = xobject else { return false };
-    if s.dict.name(b"Subtype") != Some(b"Form") || s.dict.get(b"Group").is_some() {
+    if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form") || s.dict.get(b"Group").is_some() {
         return false;
     }
     let Some(left) = budget.checked_sub(1) else { return true };

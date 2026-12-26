@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
+//!   paints inside the regions;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -86,8 +86,8 @@ type FontEntry = (Rc<Metrics>, bool, bool, Option<Matrix>);
 struct Gs {
     ctm: Matrix,
     font: Rc<Metrics>,
-    /// The current font writes vertically (a Type0 font with an `-V` encoding or a CMap whose
-    /// `/WMode` is 1). Glyph layout here is horizontal, so such text cannot be placed under a
+    /// The current font writes vertically (a Type0 font whose encoding is a CMap that does: see
+    /// [`is_vertical`]). Glyph layout here is horizontal, so such text cannot be placed under a
     /// region; apply fails closed when it meets any (see `show`).
     vertical: bool,
     size: f64,
@@ -353,16 +353,19 @@ fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
 }
 
 /// Does this font write vertically? Only a Type0 (composite) font can: its `/Encoding` is a
-/// predefined CMap name ending in `-V` (Identity-V and the like), or an embedded CMap stream
-/// that is vertical (ISO 32000-2 §9.7.5).
-fn is_vertical(doc: &Document, font: &Dict) -> bool {
+/// predefined CMap that does (`V`, or a name ending in `-V`: Identity-V and the like), or an
+/// embedded CMap stream that is vertical (ISO 32000-2 §9.7.5).
+/// The redaction proof's text reader asks it too, so the two agree on which fonts write
+/// vertically where a font's `/Subtype` is given directly: the proof reads it as written before
+/// it asks.
+pub(crate) fn is_vertical(doc: &Document, font: &Dict) -> bool {
     // `/Subtype` may be written by reference (#6750).
     let subtype = font.get(b"Subtype").map(|s| doc.resolve(s));
     if subtype.as_deref().and_then(Object::as_name) != Some(b"Type0".as_slice()) {
         return false;
     }
     match font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref() {
-        Some(Object::Name(n)) => n.ends_with(b"-V"),
+        Some(Object::Name(n)) => pdfcraft_fonts::pdf::vertical_cmap_name(n),
         Some(Object::Stream(s)) => cmap_vertical(doc, s, 0),
         _ => false,
     }
@@ -384,7 +387,7 @@ fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
         .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
         .unwrap_or_default();
     let &[a, _, c, d, e, _] = matrix.as_slice() else { return None };
-    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
+    (a != 0.0 && d != 0.0).then_some(Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
 }
 
 /// Largest embedded CMap program read for its writing mode; a larger one counts as vertical.
@@ -506,14 +509,27 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     }
     let (pieces, rewrite) = split_into_pieces(&joined, parsed.ops, streams.len(), forced_change);
     let mut processed = Vec::new();
-    for (piece, changed) in pieces.into_iter().zip(rewrite) {
-        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
+    let last = streams.len().saturating_sub(1);
+    let mut carried = false;
+    for (index, (piece, changed)) in pieces.into_iter().zip(rewrite).enumerate() {
+        // A path left open by the piece before is written, or removed, with its paint here, so
+        // this piece is rewritten too.
+        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed: changed || carried };
         for op in piece {
             walk.step(doc, scope, resources, op, &mut done);
         }
+        carried = false;
         if !walk.path.is_empty() {
-            done.ops.append(&mut walk.path);
-            done.ops.append(&mut walk.pending);
+            if index < last {
+                // The pieces are one content stream, so the path goes on into the next piece,
+                // whose painting operator is then tested against the whole path. Writing it out
+                // here would leave its outline in this piece when that paint is removed.
+                done.changed = true;
+                carried = true;
+            } else {
+                done.ops.append(&mut walk.path);
+                done.ops.append(&mut walk.pending);
+            }
         }
         processed.push((done.ops, done.changed));
     }
@@ -569,6 +585,9 @@ struct Walk {
     /// save and restore them too (ISO 32000-2 §9.4.1 as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
     stack: Vec<(Gs, Matrix, Matrix)>,
+    /// A `q` went past [`MAX_GS_STACK`](crate::verify::limits::MAX_GS_STACK) (#10335): what the
+    /// content draws after it can't be followed, and it is said once.
+    too_deep: bool,
     tm: Matrix,
     tlm: Matrix,
     fonts_res: Dict,
@@ -588,6 +607,9 @@ struct Walk {
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
     clipped: HashSet<usize>,
+    /// Clipping glyphs removed and retained across all shows in the current text object.
+    clip_removed: bool,
+    clip_kept: bool,
     out: Output,
 }
 
@@ -596,6 +618,7 @@ impl Walk {
         Self {
             gs,
             stack: Vec::new(),
+            too_deep: false,
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             fonts_res: res_dict(doc, resources, b"Font"),
@@ -608,6 +631,8 @@ impl Walk {
             clip: false,
             pending: Vec::new(),
             clipped: HashSet::new(),
+            clip_removed: false,
+            clip_kept: false,
             out: Output::default(),
         }
     }
@@ -628,8 +653,28 @@ impl Walk {
             self.pending.push(op);
             return;
         }
+        if !self.path.is_empty() && matches!(o, b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" | b"cs" | b"CS" | b"sc" | b"SC" | b"scn" | b"SCN") {
+            // Renderers read a colour operator inside a path as the colour of the paint that ends
+            // it. Ending the path here wrote it out and left the paint without one to remove.
+            self.colour_state(&op);
+            self.pending.push(op);
+            return;
+        }
         if !self.path.is_empty() {
-            // A path not ended by a painting operator: pass it through.
+            // A path not ended by a painting operator: pass it through, unless it lies under a
+            // mark, whose paint after it would then draw what the mark covers.
+            if let Some(b) = self.path_box {
+                let b = self.stroke_box(b);
+                if scope.hits(b) {
+                    if scope.mode == Mode::Apply {
+                        self.out.error.get_or_insert_with(|| {
+                            RedactError::Refused("a path under a mark is left open by other content, so its paint can't be followed".into())
+                        });
+                    } else {
+                        self.out.residue += 1;
+                    }
+                }
+            }
             piece.ops.append(&mut self.path);
             piece.ops.append(&mut self.pending);
             self.path_box = None;
@@ -644,12 +689,44 @@ impl Walk {
                 self.text_state(&op);
                 Some(op)
             }
+            b"ET" => {
+                // An empty text show does not intersect the clip; preserve the empty mask
+                // for the remainder of the original graphics-state scope.
+                let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                self.clip_removed = false;
+                self.clip_kept = false;
+                if needs_empty_clip {
+                    piece.ops.push(op);
+                    // A move-only subpath has no segments to scan-convert. A closed
+                    // zero-area rectangle can retain the pixel at the transformed origin.
+                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+                    piece.ops.push(Op::new("W", vec![]));
+                    piece.ops.push(Op::new("n", vec![]));
+                    piece.changed = true;
+                    return;
+                }
+                Some(op)
+            }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
             b"BI" => Self::inline_image(&self.gs, scope, &mut self.out, op, piece),
             b"sh" if scope.mode == Mode::Apply => Self::shading(&self.gs, scope, &mut self.clipped, op, piece),
             b"Do" => self.draw_xobject(doc, scope, resources, op, piece),
             // `/Name scn` selects a pattern as the fill colour; numbers select a plain colour
             // and clear it. `cs` with a space other than /Pattern clears it too.
+            b"scn" | b"SCN" | b"cs" | b"CS" | b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" => {
+                self.colour_state(&op);
+                Some(op)
+            }
+            _ => Some(op),
+        };
+        piece.ops.extend(kept);
+    }
+
+    /// Follows a colour operator: `/Name scn` selects a pattern as the fill colour; numbers select
+    /// a plain colour and clear it. `cs` with a space other than /Pattern clears it too.
+    fn colour_state(&mut self, op: &Op) {
+        let o = op.op.as_slice();
+        match o {
             b"scn" | b"SCN" => {
                 let fill = o == b"scn";
                 let picked = op.operands.last().and_then(Object::as_name).map(<[u8]>::to_vec);
@@ -661,7 +738,6 @@ impl Walk {
                 } else {
                     self.gs.stroke_pattern = picked;
                 }
-                Some(op)
             }
             b"cs" | b"CS" => {
                 // A Pattern space is told by the name `/Pattern` alone: one named through the
@@ -676,19 +752,11 @@ impl Walk {
                         self.gs.stroke_pattern = None;
                     }
                 }
-                Some(op)
             }
-            b"g" | b"rg" | b"k" => {
-                self.gs.fill_pattern = None;
-                Some(op)
-            }
-            b"G" | b"RG" | b"K" => {
-                self.gs.stroke_pattern = None;
-                Some(op)
-            }
-            _ => Some(op),
-        };
-        piece.ops.extend(kept);
+            b"g" | b"rg" | b"k" => self.gs.fill_pattern = None,
+            b"G" | b"RG" | b"K" => self.gs.stroke_pattern = None,
+            _ => {}
+        }
     }
 
     /// Path construction: collects the operator and grows the path's bounding box.
@@ -774,9 +842,32 @@ impl Walk {
         // behind clipping (F-008). Refuse partial clip retention and remove the path.
     }
 
+    /// Content that saves the graphics state deeper than the stack is kept: Apply refuses the
+    /// page, and the scans count it, as for a form whose `/Matrix` can't be read.
+    fn stack_too_deep(&mut self, scope: &mut Scope<'_>) {
+        if std::mem::replace(&mut self.too_deep, true) {
+            return;
+        }
+        if scope.mode == Mode::Apply {
+            self.out.error.get_or_insert_with(|| {
+                RedactError::Refused(format!(
+                    "the content saves the graphics state more than {} levels deep, so what it draws can't be followed",
+                    crate::verify::limits::MAX_GS_STACK
+                ))
+            });
+        } else if scope.everywhere() {
+            scope.layer_blocks += 1;
+        } else {
+            self.out.residue += 1;
+        }
+    }
+
     fn graphics_state(&mut self, doc: &Document, scope: &mut Scope<'_>, op: &Op) {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
+            // Each saved state is a copy of the whole state: the stack is bounded, as the proof's
+            // and the renderer's are, and content that goes deeper fails closed (#10335).
+            b"q" if self.stack.len() >= crate::verify::limits::MAX_GS_STACK => self.stack_too_deep(scope),
             b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm)),
             b"Q" => {
                 if let Some((g, m, lm)) = self.stack.pop() {
@@ -843,6 +934,8 @@ impl Walk {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
             b"BT" => {
+                self.clip_removed = false;
+                self.clip_kept = false;
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
             }
@@ -924,6 +1017,10 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
+            self.clip_kept |= !self.gs.font.type3 && shows_an_outline(&self.gs.font, &new_items);
+        }
         if removed == 0 {
             return Some(op);
         }
@@ -1047,6 +1144,19 @@ fn clean_replacements(
 /// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
 /// items with the glyphs under a region replaced by displacements, and how many were removed.
 /// In apply mode the runs removed under each region are also handed to `scope.removed`.
+/// Whether the strings of a show's `items` hold a glyph that can have an outline: one whose text isn't known, or is
+/// something other than white space. A space adds nothing to a text clip, so a clipping show that keeps only spaces
+/// keeps no clip, and the text object still needs its empty one (#10307).
+fn shows_an_outline(font: &Metrics, items: &[Object]) -> bool {
+    items.iter().any(|item| match item {
+        Object::String(s) => font
+            .codes(&s.bytes)
+            .into_iter()
+            .any(|(code, _)| font.text_of(code).is_none_or(|text| text.is_empty() || !text.chars().all(char::is_whitespace))),
+        _ => false,
+    })
+}
+
 fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (Vec<Object>, usize) {
     let f = &gs.font;
     let size = gs.size;
@@ -1392,6 +1502,9 @@ fn xobject(
             }
             let mut dict = s.dict.clone();
             dict.remove(b"Length");
+            // The form's own XMP packet describes it as it drew before, and may carry a thumbnail
+            // of it (`xmp:Thumbnails`), as an image's may (#7981).
+            dict.remove(b"Metadata");
             if new_data.is_some() {
                 // As for page content streams: the source text of an added item (Edit ▸ Add
                 // content) would keep what the rewrite removed.
@@ -1454,8 +1567,12 @@ fn xobject(
         // fills or, when it has a `/BBox`, the box a form would draw in: either one under a mark
         // counts. Both are read as the proof reads a form's, entries by reference included; a
         // `/Matrix` or `/BBox` that is present but malformed leaves its place unknown, so it counts
-        // as under a mark rather than as outside every one.
+        // as under a mark rather than as outside every one. With no mark at all (Remove Hidden
+        // Information reads hidden text and layers so), no place is under one, malformed or not.
         _ => {
+            if scope.rects.is_empty() {
+                return None;
+            }
             let unit = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
             let framed = match (crate::verify::matrix_of(doc, &s.dict), crate::verify::bbox_of(doc, &s.dict)) {
                 (Ok(m), Ok(bbox)) => bbox.is_some_and(|b| scope.hits(m.then(&gs.ctm).bbox(b))),

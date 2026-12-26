@@ -717,7 +717,11 @@ pub(super) fn collide(glyphs: &[&TextGlyph], height: &dyn Fn(usize) -> f32, h: f
             budget -= 1;
             let (ra, rb) = (union_find(&mut sc.parent, ri), union_find(&mut sc.parent, rj));
             let hj = height(j);
-            let script = is_script_on(&glyphs[i].rect, hi, &glyphs[j].rect, hj) || is_script_on(&glyphs[j].rect, hj, &glyphs[i].rect, hi);
+            // Keep a multi-glyph run crossing a host word whole. A raised reference can sit
+            // over a space or kern over punctuation even when it has more than one digit.
+            let may_kern = |host: usize, run: usize| sc.text[run].len() == 1 || !glyphs[host].text.starts_with(char::is_alphanumeric);
+            let script = (is_script_on(&glyphs[i].rect, hi, &glyphs[j].rect, hj) && may_kern(i, rj))
+                || (is_script_on(&glyphs[j].rect, hj, &glyphs[i].rect, hi) && may_kern(j, ri));
             let overlap = x1.min(glyphs[j].rect[2]) - x0(j);
             if ra != rb && !script && overlap > RUN_COLLISION * hi.min(hj) {
                 sc.parent[ra] = rb;

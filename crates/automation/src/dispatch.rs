@@ -1,4 +1,4 @@
-use super::error::{Result, ToolError, failed};
+use super::error::{Result, ToolError, failed, unnamed_character};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
 use super::{Arc, Automation, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
@@ -84,6 +84,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "page_render" => return self.page_render(&a),
+            "doc_compare_overlay" => return self.doc_compare_overlay(&a),
             "model_render" => return self.model_render(&a),
             "comment_image_preview" => return self.comment_image_preview(&a),
             "text_extract" => self.text_extract(&a)?,
@@ -348,6 +349,8 @@ impl Automation {
                 },
             )?,
             "page_set_box" => self.page_set_box(&a)?,
+            "page_scale" => self.page_scale(&a)?,
+            "page_scale_shared_measures" => self.page_scale_shared_measures(&a)?,
             "page_transition_set" => self.page_transition_set(&a)?,
             "doc_create" => self.doc_create(&a)?,
             "xfa_to_static" => self.apply(&a, Edit::XfaToStatic)?,
@@ -362,13 +365,20 @@ impl Automation {
                 let id = self.doc(&a)?.id;
                 let before = self.doc(&a)?.bytes.len();
                 let path = self.resolve(a.str("path")?, true)?;
-                let (bytes, merged, images_refused) = self.session.reduced_bytes(id).map_err(failed)?;
-                // As in the app, a copy that isn't smaller is not written (#490).
+                use pdfcraft_engine::optimize::ReduceQuality;
+                let quality = match a.opt_str("quality")? {
+                    None => ReduceQuality::default(),
+                    Some(name) => ReduceQuality::from_name(name)
+                        .ok_or_else(|| ToolError::InvalidArgs(format!("unknown reduce quality {name:?} (screen, print)")))?,
+                };
+                let (bytes, report, check) = self.session.optimized_candidate(id, &quality.settings(), &[]).map_err(failed)?;
+                // As in the app, only check copies that would be written (#490).
                 let written = bytes.len() < before;
                 if written {
+                    check.check(&bytes, pdfcraft_engine::CopyOf::Reduce).map_err(failed)?;
                     write_atomic(&path, &bytes)?;
                 }
-                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": merged, "images_refused": images_refused })
+                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": report.merged, "images_refused": report.optimize.images_refused })
             }
             "doc_optimize" => self.doc_optimize(&a)?,
             "doc_initial_view" => self.doc_initial_view(&a)?,
@@ -544,7 +554,7 @@ impl Automation {
                     .enumerate()
                     .map(|(i, b)| {
                         let (u, v) = (info.user_to_view(b.rect[0] as f32, b.rect[1] as f32), info.user_to_view(b.rect[2] as f32, b.rect[3] as f32));
-                        json!({
+                        let mut p = json!({
                             "paragraph": i + 1,
                             "text": b.text,
                             "editor_text": b.editor_text,
@@ -553,7 +563,12 @@ impl Automation {
                             "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))],
                             "font": b.base_font,
                             "size": (b.size * 100.0).round() / 100.0,
-                        })
+                        });
+                        // Text drawn as a clipping path: text_edit and moves refuse it (#4786).
+                        if b.clips {
+                            p["clipping"] = json!(true);
+                        }
+                        p
                     })
                     .collect();
                 self.record_listing(id, page, &current);
@@ -568,19 +583,22 @@ impl Automation {
                     paths
                         .iter()
                         .map(|p| self.resolve(p.as_str().ok_or_else(|| ToolError::InvalidArgs("directory must be a path".into()))?, false))
-                        .collect::<Result<Vec<_>>>()?
+                        .collect::<Result<Vec<_>>>()
+                        .map(Some)?
                 } else if let Some(roots) = &self.roots {
                     // The installed fonts are outside the roots: look in the read root instead.
                     let read = roots
                         .read_root()
                         .ok_or_else(|| failed("automation filesystem access is not granted: read authority is absent: installed fonts"))?;
-                    vec![self.resolve(&read.to_string_lossy(), false)?]
-                } else if let Some(root) = &self.root {
-                    vec![root.clone()]
+                    Some(vec![self.resolve(&read.to_string_lossy(), false)?])
                 } else {
-                    pdfcraft_engine::text_fonts::installed_directories()
+                    self.root.as_ref().map(|root| vec![root.clone()])
                 };
-                json!({"fonts": pdfcraft_engine::text_fonts::discover(&roots).into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
+                let fonts = match roots {
+                    Some(roots) => pdfcraft_engine::text_fonts::discover(&roots),
+                    None => pdfcraft_engine::text_fonts::discover_installed(),
+                };
+                json!({"fonts": fonts.into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
             }
             "text_font_import" => {
                 let page = self.page(&a)?;
@@ -624,7 +642,8 @@ impl Automation {
                     ranges: parse_style_ranges(a.get("ranges"))?,
                     ..Default::default()
                 };
-                let layout = doc.text_edit_layout(page, index, text, &style).map_err(failed)?;
+                let own_text = a.get("text").is_none() && !doc.allows_copying();
+                let layout = doc.text_edit_layout(page, index, text, &style).map_err(|e| unnamed_character(failed(e), own_text))?;
                 let info = &doc.info.pages[page];
                 let view_rect = |r: [f64; 4]| {
                     let a = info.user_to_view(r[0] as f32, r[1] as f32);
@@ -692,7 +711,9 @@ impl Automation {
                 let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
                 let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
                 let wanted: String = text.split_whitespace().collect();
-                let mut out = self.apply(&a, Edit::EditTextBlock { page, block: index, text, style })?;
+                let own_text = a.get("text").is_none() && !self.doc(&a)?.allows_copying();
+                let edit = Edit::EditTextBlock { page, block: index, text, style };
+                let mut out = self.apply(&a, edit).map_err(|e| unnamed_character(e, own_text))?;
                 let doc = self.doc(&a)?;
                 let after = doc.text_blocks(page);
                 // Without `text` the paragraph keeps the document's own words: not echoed when
@@ -1041,45 +1062,55 @@ impl Automation {
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
+    /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
+    /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Script, toggle};
+        use pdfcraft_engine::text_script::{Runs, Script, ScriptRatios, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
             "subscript" => Script::Sub,
             other => return Err(ToolError::InvalidArgs(format!("unknown script {other:?} (superscript, subscript)"))),
         };
+        let characters = match a.opt_str("mode")?.unwrap_or("rise") {
+            "rise" => false,
+            "characters" => true,
+            other => return Err(ToolError::InvalidArgs(format!("unknown mode {other:?} (rise, characters)"))),
+        };
+        let defaults = ScriptRatios::default();
+        let ratios = ScriptRatios::new(
+            a.opt_num("size_ratio")?.unwrap_or(defaults.size),
+            a.opt_num("superscript_rise")?.unwrap_or(defaults.superscript_rise),
+            a.opt_num("subscript_drop")?.unwrap_or(defaults.subscript_drop),
+        )
+        .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let text = {
+        let (block, lines) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
-            blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
+            let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            (block, doc.text_lines(page))
         };
-        let range = match a.opt_ints("range")? {
-            None => None,
-            Some(r) => {
-                let bounds = match r.as_slice() {
-                    [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
-                    _ => None,
-                };
-                let range = bounds
-                    .map(|(start, end)| start..end)
-                    .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-                let Some(range) = range else {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
-                        text.len()
-                    )));
-                };
-                Some(range)
-            }
+        let text = block.editor_text.as_str();
+        let range = script_range(a, text)?;
+        // Hidden text (an OCR layer over a scan) stays as it is: either mode rewrites the paragraph,
+        // which draws it, so its words would land on the page over the scanned ones. A line that
+        // starts visible can continue hidden, so any hidden run refuses, not only a hidden block.
+        if block.invisible || block.lines.iter().any(|&i| lines.get(i).is_some_and(|l| l.hides())) {
+            return Err(ToolError::InvalidArgs(format!(
+                "the paragraph contains hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged; text_edit rewrites it if drawing it is what you want"
+            )));
+        }
+        let args = if characters {
+            let (toggled, _) = toggle(text, range.as_ref(), script)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
+        } else {
+            let ranges = rise_ranges(Runs::of(&block, &lines).with_ratios(ratios), range.as_ref(), script, name)?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": text, "ranges": ranges })
         };
-        let (toggled, _) = toggle(&text, range.as_ref(), script)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
@@ -1087,6 +1118,75 @@ impl Automation {
         out["script"] = json!(name);
         Ok(out)
     }
+}
+
+/// `text_script`'s optional `range`: a byte range of the paragraph's editor `text`, on
+/// character boundaries.
+fn script_range(a: &Args, text: &str) -> Result<Option<std::ops::Range<usize>>> {
+    Ok(match a.opt_ints("range")? {
+        None => None,
+        Some(r) => {
+            let bounds = match r.as_slice() {
+                [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
+                _ => None,
+            };
+            let range = bounds
+                .map(|(start, end)| start..end)
+                .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+            let Some(range) = range else {
+                return Err(ToolError::InvalidArgs(format!(
+                    "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
+                    text.len()
+                )));
+            };
+            Some(range)
+        }
+    })
+}
+
+/// `text_script`'s raised or lowered runs for `range` (the whole paragraph when `None`), as
+/// `text_edit` style ranges; refused when the text would not read as off the baseline.
+fn rise_ranges(
+    runs: pdfcraft_engine::text_script::Runs<'_>,
+    range: Option<&std::ops::Range<usize>>,
+    script: pdfcraft_engine::text_script::Script,
+    name: &str,
+) -> Result<Vec<Value>> {
+    use pdfcraft_engine::text_script::{MIN_SCRIPT_SHIFT, Script};
+    // A smaller shift is refused as a policy: the run would be drawn smaller yet look as if it sat
+    // on the baseline. Clearing text already in `script` does not use the distance.
+    if runs.script(range) != Some(script) && runs.ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
+        let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
+        return Err(ToolError::InvalidArgs(format!(
+            "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a smaller shift would leave the run looking as if it were on the baseline"
+        )));
+    }
+    if runs.too_small(range, script) {
+        return Err(ToolError::InvalidArgs(format!(
+            "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
+        )));
+    }
+    let ranges: Vec<Value> = runs
+        .rise_ranges(range, script)
+        .into_iter()
+        .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
+        .collect();
+    if ranges.is_empty() {
+        // Text drawn at a size of 0 has no size to raise it from, though the range does have text.
+        return Err(ToolError::InvalidArgs(if runs.has_text(range) {
+            format!("nothing to change: the text is drawn at a size of 0, so it cannot be drawn as {name}")
+        } else {
+            "nothing to change: the range has no text".into()
+        }));
+    }
+    if ranges.len() > crate::json::MAX_STYLE_RANGES {
+        return Err(ToolError::InvalidArgs(format!(
+            "the range has {} runs of different sizes, more than the {} one edit can style: choose a shorter range",
+            ranges.len(),
+            crate::json::MAX_STYLE_RANGES
+        )));
+    }
+    Ok(ranges)
 }
 
 impl Automation {

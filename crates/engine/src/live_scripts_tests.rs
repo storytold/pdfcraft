@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::screen_config;
-use crate::{DocId, Session};
+use crate::{DocId, MAX_TIMER_RUNS, Session};
 
 /// A PDF of `objs` (object 1 the catalog), with its cross-reference table.
 fn pdf(objs: &[String]) -> Vec<u8> {
@@ -76,6 +76,26 @@ fn printed(s: &Session, id: DocId, page: usize, x: u32, y: u32) -> [u8; 4] {
     let out = r.render(pdfcraft_render::RenderRequest { page, scale: 1.0, ..Default::default() });
     let i = (((300 - y) * out.width + x) * 4) as usize;
     out.rgba[i..i + 4].try_into().unwrap()
+}
+
+#[test]
+fn page_actions_close_annotations_before_the_page_and_then_open_the_next_page() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        r"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /AA << /O << /S /JavaScript /JS (console.println\('page open'\);) >> /C << /S /JavaScript /JS (console.println\('page close'\);) >> >> >>".into(),
+        widget("button", 4, r"/AA << /PO << /S /JavaScript /JS (console.println\('widget open'\);) >> /PC << /S /JavaScript /JS (console.println\('widget close'\);) >> >>"),
+        r"<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (console.println\('next open'\);) >> >> >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("page-events.pdf", None, Arc::new(bytes), None).unwrap();
+    let opened = s.show_page(id, 0, 0.0);
+    assert!(opened.output.errors.is_empty(), "{opened:?}");
+    assert_eq!(opened.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["page open", "widget open"]);
+    assert!(s.show_page(id, 0, 1.0).is_empty());
+    let changed = s.show_page(id, 1, 2.0);
+    assert!(changed.output.errors.is_empty(), "{changed:?}");
+    assert_eq!(changed.output.console.iter().map(|l| l.trim()).collect::<Vec<_>>(), ["widget close", "page close", "next open"]);
 }
 
 #[test]
@@ -312,6 +332,27 @@ fn a_cap_of_no_timer_runs_only_moves_the_clock() {
     assert_eq!(run.ran, 0);
     assert_eq!((s.script_clock(id), s.next_timer(id)), (Some(100.0), Some(100.0)));
     assert_eq!(s.run_timers_at_most(id, 100.0, 1).ran, 1);
+}
+
+/// A caller that has used its time (the viewer's frame) stops between timer runs: the timers
+/// it didn't reach stay due and run at the next call, still earliest first (#7896).
+#[test]
+fn timers_a_caller_stops_before_stay_due_and_run_next_time_in_order() {
+    let open = "app.setTimeOut('console.println(\"t3\")', 30); app.setTimeOut('console.println(\"t1\")', 10); \
+                app.setTimeOut('console.println(\"t2\")', 20);";
+    let mut s = Session::new();
+    let id = s.open("t.pdf", None, Arc::new(timer_pdf(open)), None).unwrap();
+    assert!(s.show_page(id, 0, 0.0).output.errors.is_empty());
+    let printed = |run: &crate::live_scripts::ScriptRun| -> Vec<String> {
+        run.output.console.iter().map(|l| l.trim().to_string()).filter(|l| ["t1", "t2", "t3"].contains(&l.as_str())).collect()
+    };
+    let first = s.run_timers_while(id, 100.0, MAX_TIMER_RUNS, &mut || false);
+    assert_eq!(first.ran, 1, "{first:?}");
+    assert_eq!(printed(&first), ["t1"]);
+    assert!(s.next_timer(id).is_some_and(|at| at <= 100.0), "the others are still due");
+    let rest = s.run_timers_while(id, 100.0, MAX_TIMER_RUNS, &mut || true);
+    assert_eq!(printed(&rest), ["t2", "t3"]);
+    assert_eq!(s.next_timer(id), None);
 }
 
 /// A script refused before it runs (too long) leaves the page's timers running.

@@ -44,7 +44,6 @@ pub(crate) struct CommentsTool<'a> {
     placed: Option<&'a mut Option<Edit>>,
     notice: Option<&'a mut Option<&'static str>>,
     map: PageMap<'a>,
-    done: &'a mut bool,
     pressed: &'a mut bool,
     quick: QuickTool,
     prefs: Option<&'a CommentPrefs>,
@@ -56,15 +55,9 @@ pub(crate) struct CommentsTool<'a> {
 
 impl<'a> CommentsTool<'a> {
     /// The tool over `annotate` (kept in `CommentView::tool`, so a gesture lasts across passes), the paste slot, the
-    /// pages on screen, the flag Escape sets when it leaves the tool (`CommentView::tool_done`) and whether the
-    /// annotation tool took the open press (`CommentView::tool_pressed`, kept across passes with the gesture).
-    pub(crate) fn new(
-        annotate: &'a mut AnnotateTool,
-        paste: &'a mut Option<PastePlacement>,
-        map: PageMap<'a>,
-        done: &'a mut bool,
-        pressed: &'a mut bool,
-    ) -> Self {
+    /// pages on screen and whether the annotation tool took the open press (`CommentView::tool_pressed`, kept across
+    /// passes with the gesture).
+    pub(crate) fn new(annotate: &'a mut AnnotateTool, paste: &'a mut Option<PastePlacement>, map: PageMap<'a>, pressed: &'a mut bool) -> Self {
         CommentsTool {
             annotate,
             beneath: None,
@@ -72,7 +65,6 @@ impl<'a> CommentsTool<'a> {
             placed: None,
             notice: None,
             map,
-            done,
             pressed,
             quick: QuickTool::Select,
             prefs: None,
@@ -336,7 +328,8 @@ impl CanvasTool for CommentsTool<'_> {
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         if matches!(key, ToolKey::Cancel) {
             // One step back per press: drop a paste, cancel the drawing, deselect, then Fill & Sign's own steps (its
-            // placing closes the type box, then leaves the tool), or drop a comment tool. The text selection beneath
+            // placing closes the type box, then leaves the tool). With nothing left to step back, a comment tool lets
+            // Escape go on to the window, whose Escape arm goes back to the Select tool. The text selection beneath
             // Select or a markup tool takes no part in them.
             if self.paste.take().is_some() {
                 return true;
@@ -352,9 +345,8 @@ impl CanvasTool for CommentsTool<'_> {
             if matches!(self.quick, QuickTool::Fill(_) | QuickTool::Select) {
                 return self.beneath.as_mut().is_some_and(|beneath| beneath.key(key, cx));
             }
-            if matches!(self.quick, QuickTool::Comment(_)) {
-                *self.done = true;
-                return true;
+            if matches!(self.quick, QuickTool::Select) {
+                return self.beneath.as_mut().is_some_and(|beneath| beneath.key(key, cx));
             }
             return false;
         }

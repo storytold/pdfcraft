@@ -7,24 +7,20 @@ use craft::ui::primitives::Draw;
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::PageXform;
-use crate::canvas::image_pick::PickedImage;
+use crate::canvas::image_pick::{PendingPick, PickedImage};
 use crate::canvas::selection::{DocTexts, PointerSelection};
 
 /// What a press on the page sets or lets go: the click whose picture is still being looked for, the picture found,
 /// and the selection whose action bar Copy closed.
 pub(crate) struct PickSlots<'a> {
-    pending: &'a mut Option<(usize, [f64; 2], u64)>,
+    pending: &'a mut Option<PendingPick>,
     picked: &'a mut Option<PickedImage>,
     dismissed: &'a mut Option<TextSelection>,
 }
 
 impl<'a> PickSlots<'a> {
     /// The slots over the view's `pending_pick`, `picked_image` and `actions_dismissed`.
-    pub(crate) fn new(
-        pending: &'a mut Option<(usize, [f64; 2], u64)>,
-        picked: &'a mut Option<PickedImage>,
-        dismissed: &'a mut Option<TextSelection>,
-    ) -> Self {
+    pub(crate) fn new(pending: &'a mut Option<PendingPick>, picked: &'a mut Option<PickedImage>, dismissed: &'a mut Option<TextSelection>) -> Self {
         Self { pending, picked, dismissed }
     }
 
@@ -136,7 +132,12 @@ impl<'a> PageSelectTool<'a> {
         let Some(info_page) = self.info.pages.get(*page) else { return };
         let (vx, vy) = xf.screen_to_view(pointer.pos);
         let u = info_page.view_to_user(vx, vy);
-        *self.picks.pending = Some((*page, [f64::from(u[0]), f64::from(u[1])], self.generation));
+        *self.picks.pending = Some(PendingPick {
+            page: *page,
+            at: [f64::from(u[0]), f64::from(u[1])],
+            generation: self.generation,
+            explicit_picture: pointer.mods.cmd,
+        });
     }
 }
 
@@ -239,6 +240,11 @@ impl CanvasTool for PageSelectTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        // A plain press has an anchor, not a selection yet. The first drag drops the pending pick.
+        let holding = cx.gesture_id().is_some() && self.picks.pending.is_some();
+        if holding && !self.column && !self.cap_clicks && !cx.mods.alt && !cx.mods.shift {
+            return;
+        }
         let Some(selection) = self.text.selection else { return };
         let Some(style) = cx.style() else { return };
         self.selection.paint(draw, style.color(style.tokens.color.state.text_selection), self.pages, self.texts, &selection);

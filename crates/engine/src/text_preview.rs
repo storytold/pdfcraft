@@ -224,9 +224,8 @@ impl Document {
                 pdfcraft_edit::remove_marks(&mut cos, &all, kind).map_err(|e| e.to_string())?;
             }
             if replace_backdrops {
-                // A background that paints nothing, added as OK adds one: the backdrops go the same way.
-                let clear = pdfcraft_edit::Background { opacity: 0.0, replace_backdrop: true, ..Default::default() };
-                pdfcraft_edit::add_background(&mut cos, &all, &clear, false).map_err(|e| e.to_string())?;
+                // As OK replaces them, without adding a background a page may refuse.
+                pdfcraft_edit::replace_backdrops(&mut cos, &all).map_err(|e| e.to_string())?;
             }
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(UnmarkedPages {

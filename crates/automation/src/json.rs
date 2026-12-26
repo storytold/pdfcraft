@@ -39,9 +39,13 @@ pub(crate) fn text_style_levels(a: &Args) -> Result<Vec<pdfcraft_engine::text_st
         .collect()
 }
 
+/// The most range styles one `text_edit` call takes.
+pub(crate) const MAX_STYLE_RANGES: usize = 1024;
+
 pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_engine::RangeStyle>> {
     let Some(value) = value else { return Ok(Vec::new()) };
-    let values = value.as_array().filter(|v| v.len() <= 1024).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
+    let values =
+        value.as_array().filter(|v| v.len() <= MAX_STYLE_RANGES).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
     values
         .iter()
         .map(|v| {
@@ -69,18 +73,22 @@ pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_e
                     "courier" => Ok(pdfcraft_engine::FontFamily::Courier),
                     _ => Err(Args::wrong("font", "helvetica, times or courier")),
                 })
-                .transpose()?
-                .map(|f| -> Result<_> { Ok((f, a.opt_bool("bold")?.unwrap_or(false), a.opt_bool("italic")?.unwrap_or(false))) })
                 .transpose()?;
+            let (bold, italic) = (a.opt_bool("bold")?, a.opt_bool("italic")?);
+            // With a family, unset flags mean regular; without one they keep the source's (#7275).
+            let family = family.map(|f| (f, bold.unwrap_or(false), italic.unwrap_or(false)));
             Ok(pdfcraft_engine::RangeStyle {
                 range: start..end,
                 family,
+                bold: if family.is_none() { bold } else { None },
+                italic: if family.is_none() { italic } else { None },
                 resource: a.opt_str("font_resource")?.map(str::to_owned),
                 size: a.opt_num("size")?,
                 color: a.opt_str("color")?.map(comments::parse_color).transpose()?,
                 underline: a.opt_bool("underline")?,
                 char_spacing: a.opt_num("char_spacing")?,
                 scale: a.opt_num("scale")?,
+                rise: a.opt_num("rise")?,
             })
         })
         .collect()

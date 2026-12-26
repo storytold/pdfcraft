@@ -252,6 +252,24 @@ fn selected_text_copy_command_requires_selection() {
     assert!(!app.execute(&egui::Context::default(), "edit.copy"));
 }
 
+/// #8557: Copy with nothing selected, in a document that allows copying, says there is nothing
+/// selected. It used to blame the document's security settings, which the document doesn't have
+/// (#7841 ends that way once its selection is lost). A document that withholds copying keeps that
+/// message: `editing::copying_out_of_a_document_honours_its_security`.
+#[test]
+fn copy_with_nothing_selected_does_not_blame_the_documents_security() {
+    let clipboard = RecordingClipboard::default();
+    let (mut h, _) = harness_clip(two_lines(), clipboard.clone(), readable_zoom);
+    assert!(h.state().views[0].selected_text().is_none());
+    // ⌘C, as the key reaches the app.
+    h.event(Event::Copy);
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).expect("Copy says why it did nothing");
+    assert!(!notice.contains("security"), "{notice:?}");
+    assert!(notice.to_lowercase().contains("select"), "{notice:?}");
+    assert_eq!(clipboard.copied(), None, "nothing was copied");
+}
+
 #[test]
 fn selected_text_copy_floating_button_honours_permissions() {
     use egui_kittest::kittest::Queryable;
@@ -546,6 +564,10 @@ fn a_selection_drag_keeps_scrolling_over_the_gap_and_the_next_page() {
     assert!(over_gap && over_next, "the pointer crossed the gap ({over_gap}) onto the next page ({over_next})");
     // The next page's text layer may still be on its way: the selection reaches it once read.
     crate::support::wait_until(&mut h, "page 2's text layer", |app| app.views[0].glyph_screen_pos(1, 0).is_some());
+    // A move to the pointer's last position does not stir a pass, so the pointer moves a pixel and
+    // back, as a hand on the mouse does, for the drag to reach the page under it.
+    h.hover_at(to + egui::vec2(1.0, 0.0));
+    h.run_steps(1);
     h.hover_at(to);
     h.run_steps(2);
     let held = h.state().views[0].selected_text().expect("still selected");

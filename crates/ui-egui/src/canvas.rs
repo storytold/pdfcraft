@@ -212,6 +212,10 @@ pub struct DocView {
     pub close_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
+    /// Baseline bytes of an imported image document used to detect user edits independently of undo history (#4942).
+    pub(crate) imported_image_baseline: Option<std::sync::Arc<Vec<u8>>>,
+    /// Cached dirty state for an imported image baseline: `(generation, dirty)`.
+    pub(crate) imported_image_dirty: std::cell::Cell<Option<(u64, bool)>>,
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
@@ -257,8 +261,10 @@ pub struct DocView {
     /// take pages.
     pub grid_gap: Option<usize>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
-    /// (cleared each frame before the panels draw).
+    /// (the last place it had, when it has closed since).
     pub pages_panel: Option<Rect>,
+    /// The pass that last drew the Pages panel for this view: its place counts only while it is still drawn.
+    pub pages_panel_pass: u64,
     /// The Pages-panel gap under the pointer (where dropped files go), when it can take pages.
     pub panel_gap: Option<usize>,
     /// Files dropped on a gap of the page grid or the Pages panel, with the gap, until the app
@@ -272,6 +278,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// The thumbnail zoom the Pages panel last scrolled for.
     pub(crate) panel_zoom_followed: f32,
+    /// The view rotation the Pages panel last scrolled for.
+    pub(crate) panel_rotation_followed: u16,
     /// The page the grid scrolls into view on its next pass (Organize just opened on it).
     grid_reveal: Option<usize>,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
@@ -280,20 +288,27 @@ pub struct DocView {
     /// proposes the name with `_Redacted` ([`pdfcraft_engine::redacted_file_name`]), and while it is
     /// above `redactions_downloaded`, Save asks where.
     /// Undo of an Apply redactions step takes one off and Redo adds it back. Reload and a desktop
-    /// save set it to 0, and Revert sets it to `redactions_downloaded`; after a desktop save the document has the name it was saved
-    /// under. A web download keeps it, so later downloads carry the `_Redacted` name.
+    /// save set it to 0; after a desktop save the document has the name it was saved under. Revert
+    /// sets it to `redactions_downloaded` when the document's redaction lineage still starts with
+    /// the delivered one, and to 0 otherwise. A web download keeps it, so later downloads carry the
+    /// `_Redacted` name.
     pub redactions_applied: usize,
     /// How many Apply redactions steps saved into the document's file are undone in this view.
     /// While it is above 0, Save asks where, so the restored content is not written over the
-    /// redacted file. Redo takes one off. Revert, Reload and a desktop save set it to 0.
+    /// redacted file. Redo takes one off. Revert, Reload, a desktop save and a web delivery set it
+    /// to 0.
     pub redactions_undone_after_save: usize,
     /// Set when Apply redactions runs while saved Apply redactions steps are undone: Redo can no
-    /// longer bring those steps back, so Save asks where until a desktop save or Revert clears it.
+    /// longer bring those steps back, so Save asks where until a desktop save, a web delivery or
+    /// Reload clears it. Revert sets it when the delivered redactions are no longer in the
+    /// document's lineage, and clears it otherwise.
     pub saved_redactions_cut_off: bool,
     /// `redactions_applied` at the last web download, which Revert restores. While
     /// `redactions_applied` is below it, a delivered step is undone and Save asks where. A desktop
     /// save leaves it at 0.
     pub redactions_downloaded: usize,
+    /// Redaction identities present in the last browser delivery of this document.
+    pub(crate) redactions_delivered_lineage: Arc<Vec<u64>>,
     /// The "Signature added … Lock now" notice was dismissed; placing another signature shows it
     /// again (#2149).
     pub(crate) lock_offer_dismissed: bool,
@@ -330,6 +345,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    /// The renderer the text layers read on the UI thread share (the web).
+    pub(crate) text_renderer: cache::InlineTextRenderer,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -384,8 +401,8 @@ pub struct PageSession {
     pub(crate) image_serials: craft::ui::primitives::Serials,
     /// Select tool: the picture clicked, to copy in its original format.
     pub picked_image: Option<crate::image_pick::PickedImage>,
-    /// A click (page, user-space point, document generation) whose picture is still being looked for.
-    pub(crate) pending_pick: Option<(usize, [f64; 2], u64)>,
+    /// A click whose picture is still being looked for.
+    pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
     /// Commenting state: selected comment, the comments tool, composer.
@@ -413,6 +430,8 @@ pub struct PageSession {
     pub area_pick: Option<(usize, [f32; 4])>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
+    /// Complete the Fill & Sign draft only after its queued edit applies.
+    pub(crate) fill_text_placement: Option<crate::fill_sign::TextPlacement>,
     /// The caret and selection in the Fill & Sign text being typed.
     pub fill_selection: craft::text::ui::editor::TextSelection,
     pub(crate) signature_drag: crate::signature_drag::SignatureDrag,
@@ -455,6 +474,7 @@ impl PageSession {
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            text_renderer: Default::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),
@@ -490,6 +510,7 @@ impl PageSession {
             sign: Default::default(),
             area_pick: None,
             fill_text: None,
+            fill_text_placement: None,
             fill_selection: Default::default(),
             signature_drag: Default::default(),
             box_drag: PageBoxDrag::default(),
@@ -550,6 +571,28 @@ pub enum ViewAction {
 }
 
 impl DocView {
+    /// The Apply redactions fields Save reads, which every view of a document shares.
+    pub(crate) fn redaction_state(&self) -> (usize, usize, bool, usize, Arc<Vec<u64>>) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage.clone(),
+        )
+    }
+
+    /// Sets the fields [`Self::redaction_state`] returns.
+    pub(crate) fn set_redaction_state(&mut self, state: (usize, usize, bool, usize, Arc<Vec<u64>>)) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage,
+        ) = state;
+    }
+
     /// Whether a middle-button scrolling gesture is active (tests and automation).
     pub fn auto_scrolling(&self) -> bool {
         self.middle_scrolling
@@ -639,6 +682,8 @@ impl DocView {
             disk_changed: false,
             close_requested: false,
             snapshot: None,
+            imported_image_baseline: None,
+            imported_image_dirty: std::cell::Cell::new(None),
             back: Vec::new(),
             forward: Vec::new(),
             back_places: Vec::new(),
@@ -659,18 +704,21 @@ impl DocView {
             insert_at: None,
             grid_gap: None,
             pages_panel: None,
+            pages_panel_pass: 0,
             panel_gap: None,
             dropped_files: None,
             pages_focus_id: None,
             thumbnail_zoom: 1.0,
             panel_followed: None,
             panel_zoom_followed: 1.0,
+            panel_rotation_followed: 0,
             grid_reveal: None,
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
             redactions_applied: 0,
             redactions_undone_after_save: 0,
             saved_redactions_cut_off: false,
             redactions_downloaded: 0,
+            redactions_delivered_lineage: Arc::new(Vec::new()),
             lock_offer_dismissed: false,
         }
     }
@@ -753,13 +801,18 @@ impl DocView {
     /// points into the old version.
     pub(crate) fn follow_document(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let continuous = self.view.continuous;
+        let baseline = self.imported_image_baseline.clone();
+        let redactions = self.redaction_state();
         self.document_replaced(ctx, info);
         self.view.continuous = continuous;
+        self.imported_image_baseline = baseline;
+        self.set_redaction_state(redactions);
     }
 
     /// A second view of this document (split view), showing what this one shows.
     pub(crate) fn twin(&self, info: &DocInfo) -> Self {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        v.set_redaction_state(self.redaction_state());
         v.session.selection_footer_percent = self.session.selection_footer_percent;
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
@@ -769,6 +822,7 @@ impl DocView {
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;
         v.full_screen_fill = self.full_screen_fill;
+        v.imported_image_baseline = self.imported_image_baseline.clone();
         v
     }
 
@@ -1336,14 +1390,26 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     // 2-3. Every part on the pages, in one control: hit priority ranks parts inside one control only.
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
-    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it.
-    if !session.forms.refocus
-        && session.pending_page.is_none()
-        && let Some(Owner::Field { field, widget }) = focus
-        && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
-        && !body.pages.iter().any(|p| p.page == page)
+    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
+    // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
+    // (`forms.scroll_commit`) and undo step. A position-dependent edit in the same pass can run first. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
+    // committed again (each try would say the refusal again) until its text changes or the focus moves elsewhere,
+    // however the user scrolls meanwhile.
+    if let Some((name, obj, widget, text)) = &session.forms.refused_off_screen
+        && !session.forms.focus.as_ref().is_some_and(|f| f.name == *name && f.obj == *obj && f.widget == *widget && f.text == *text)
     {
-        session.forms.focus = None;
+        session.forms.refused_off_screen = None;
+    }
+    if let Some(Owner::Field { field, widget }) = focus
+        && let Some(f) = cx.form.get(field)
+        && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
+        && !body.pages.iter().any(|p| p.page == page)
+        && !session.forms.refocus
+        && session.pending_page.is_none()
+        && session.forms.scroll_commit.is_none()
+        && session.forms.refused_off_screen.is_none()
+    {
+        crate::forms_ui::commit_off_screen(session, cx.form);
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
@@ -1424,7 +1490,8 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             }
         }
         let button_held = ui.input(|i| i.pointer.any_down());
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, ..cx.tools };
+        let over_pages_panel = cx.tools.pages_panel.zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(panel, at)| panel.contains(at));
+        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, over_pages_panel, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1763,7 +1830,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // the user turned it off (#4035): the restrictions themselves, and Document Properties ▸
     // Security, stay as they are.
     let secured = show_secured_notice && doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
-    let repaired = !doc.repair_log().is_empty();
+    let repaired = doc.structure_repaired();
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
@@ -1874,6 +1941,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there. Whether it was drawn in this pass or the last says so for every way it can show (docked,
+    // floating, a collapsed window's flyout) or be hidden (F8, full screen); the dock's layout alone does not.
+    let pages_panel = view.pages_panel.filter(|_| ui.ctx().cumulative_pass_nr().saturating_sub(view.pages_panel_pass) <= 1);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
@@ -1888,6 +1959,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        pages_panel,
+        over_pages_panel: false,
         text_style: &app.text_style,
         text_font_page: app.text_font_page,
         allowed,
@@ -2078,7 +2151,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
-    view.want_text(&app.session, &visible_pages, &rest_pages);
+    view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
@@ -2333,6 +2406,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),
         Some(crate::edit_text_ui::ImageAction::Save(page, index)) => app.save_page_image(page, index),
+        Some(crate::edit_text_ui::ImageAction::Properties) => app.choose_right_panel(Some(crate::RightPanel::Properties)),
         Some(crate::edit_text_ui::ImageAction::Copy(page, index)) => {
             app.copy_page_image(page, index);
         }

@@ -2182,6 +2182,62 @@ fn moving_a_parentless_kid_keeps_what_the_owner_that_lists_it_gives_it() {
     }
 }
 
+/// A parentless kid whose listing owner is itself a parentless kid of a root keeps everything
+/// the reader gave it from both nodes in the `/Kids` chain. Moving it used to copy only the
+/// nearer owner's entries, so it lost the root's `/FT` and `/MaxLen` (#10019).
+#[test]
+fn moving_a_parentless_kid_keeps_what_the_whole_listing_chain_gives_it() {
+    for closer in [None, Some(3)] {
+        let max_len = closer.or(Some(5));
+        let inner = match closer {
+            Some(n) => format!("<< /T (middle) /MaxLen {n} /Kids [4 0 R] >>"),
+            None => "<< /T (middle) /Kids [4 0 R] >>".into(),
+        };
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the parentless kid
+            "<< /Fields [6 0 R] >>".into(),                                                      // 5
+            "<< /FT /Tx /T (root) /MaxLen 5 /Kids [7 0 R] >>".into(),                            // 6 the root that lists the middle
+            inner,                                                                               // 7 the parentless middle that lists the kid
+        ]);
+        let before = fields(&doc).into_iter().find(|f| f.name.ends_with("kid")).expect("the reader lists the nested parentless kid");
+        assert_eq!((before.kind, before.max_len), (FieldKind::Text, max_len), "the reader gives it the chain's type and limit");
+        set_props(&mut doc, &before.name, &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let moved = fields(doc).into_iter().find(|f| f.name == "h.kid").expect("the moved field stays in the form");
+            assert_eq!((moved.kind, moved.max_len), (FieldKind::Text, max_len), "the moved field keeps what the chain gave it");
+        }
+    }
+}
+
+/// A node listed both in `/Fields` and under its own parent is read through whichever comes
+/// first. Its parentless kid must keep that reading, not just what the back-pointer suggests.
+#[test]
+fn moving_a_parentless_kid_keeps_the_first_path_to_its_owner() {
+    for (roots, inherited) in [("6 0 R 7 0 R", true), ("7 0 R 6 0 R", false)] {
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(),
+            format!("<< /Fields [{roots}] >>"),
+            "<< /T (root) /FT /Tx /MaxLen 9 /V (moss) /Kids [7 0 R] >>".into(),
+            "<< /T (middle) /FT /Tx /Parent 6 0 R /Kids [4 0 R] >>".into(),
+        ]);
+        let before = fields(&doc);
+        let kid = field(&before, "kid");
+        assert_eq!(kid.max_len, inherited.then_some(9));
+        set_props(&mut doc, "kid", &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let after = fields(doc);
+            let moved = field(&after, "h.kid");
+            assert_eq!((moved.max_len, &moved.value), (kid.max_len, &kid.value), "Fields [{roots}]");
+        }
+    }
+}
+
 /// A root the form lists in `/Fields` is read as a root even when another root's `/Kids` lists
 /// it, and that listing gives it nothing. Moving it must keep only its own data.
 #[test]
@@ -6578,6 +6634,82 @@ fn comb_fields_show_their_cells() {
     assert!(!plain.contains(" m ") && plain.contains("(A) Tj"), "{plain}");
 }
 
+/// The characters a generated appearance draws, each with the comb cell (of `cell` points) its
+/// `Tm` starts in, and how far the glyph sits off that cell's centre.
+fn comb_cells_drawn(shown: &str, cell: f64) -> Vec<(char, usize, f64)> {
+    shown
+        .lines()
+        .filter_map(|l| {
+            let (tm, rest) = l.split_once(" Tm (")?;
+            let x: f64 = tm.split_whitespace().nth(4)?.parse().ok()?;
+            let ch = rest.strip_suffix(") Tj")?.chars().next()?;
+            let w = pdfcraft_fonts::helvetica_width(&ch.to_string(), 12.0);
+            let i = (x / cell).floor() as usize;
+            Some((ch, i, x + w / 2.0 - cell * (i as f64 + 0.5)))
+        })
+        .collect()
+}
+
+/// ISO 32000-2 12.7.4.3 Table 228 (Q) and 12.7.5.3 Table 231 (Comb): the text of a comb field is
+/// laid out into its MaxLen combs as its quadding says. Left starts at the first comb, centred at
+/// comb ⌊(MaxLen − len) / 2⌋ and right-aligned at MaxLen − len, each character centred in its
+/// comb. A full field, and one whose value runs past MaxLen (only the first MaxLen characters are
+/// drawn), start at the first comb whatever the quadding, and a MaxLen of 0 is no comb field and
+/// draws its text whole.
+#[test]
+fn comb_fields_place_their_text_by_their_quadding() {
+    // Each widget is 100 x 20 pt with no border: ten 10 pt combs at /MaxLen 10.
+    let tx = |name: &str, q: &str, max: i32, v: &str, top: i32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /DA (/Helv 12 Tf 0 g) /Ff {} /MaxLen {max} {q} /V ({v}) /Rect [50 {} 150 {top}] /P 3 0 R >>",
+            flags::COMB,
+            top - 20
+        )
+    };
+    let rows = [
+        ("left", "/Q 0", 10, "ABC"),
+        ("unset", "", 10, "ABC"),
+        ("centre", "/Q 1", 10, "ABC"),
+        ("centre-even", "/Q 1", 10, "ABCD"),
+        ("right", "/Q 2", 10, "ABC"),
+        ("full", "/Q 2", 10, "ABCDEFGHIJ"),
+        ("long", "/Q 1", 10, "ABCDEFGHIJKL"),
+        ("odd-q", "/Q 7", 10, "ABC"),
+        ("empty", "/Q 2", 10, ""),
+        ("zero", "/Q 2", 0, "ABC"),
+    ];
+    let refs: Vec<String> = (0..rows.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", refs.join(" ")),
+        format!("<< /Fields [{}] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>", refs.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    objs.extend(rows.iter().enumerate().map(|(i, (name, q, max, v))| tx(name, q, *max, v, 780 - 30 * i as i32)));
+    let doc = document(&objs);
+    let cells_of = |name: &str| -> Vec<(char, usize)> {
+        let drawn = comb_cells_drawn(&saved_look(&doc, name), 10.0);
+        for (ch, i, off) in &drawn {
+            assert!(off.abs() < 0.01, "{name}: {ch} off the centre of comb {i} by {off}");
+        }
+        drawn.into_iter().map(|(ch, i, _)| (ch, i)).collect()
+    };
+    let from = |s: &str, first: usize| -> Vec<(char, usize)> { s.chars().enumerate().map(|(i, c)| (c, first + i)).collect() };
+    assert_eq!(cells_of("left"), from("ABC", 0));
+    assert_eq!(cells_of("unset"), from("ABC", 0));
+    assert_eq!(cells_of("odd-q"), from("ABC", 0), "an unknown quadding is left");
+    assert_eq!(cells_of("centre"), from("ABC", 3), "⌊(10 − 3) / 2⌋");
+    assert_eq!(cells_of("centre-even"), from("ABCD", 3));
+    assert_eq!(cells_of("right"), from("ABC", 7));
+    assert_eq!(cells_of("full"), from("ABCDEFGHIJ", 0));
+    assert_eq!(cells_of("long"), from("ABCDEFGHIJ", 0), "past MaxLen is not drawn");
+    assert!(cells_of("empty").is_empty());
+    // MaxLen 0: no combs, the value drawn whole.
+    let zero = saved_look(&doc, "zero");
+    assert!(zero.contains("(ABC) Tj"), "{zero}");
+}
+
 /// Check boxes and radio buttons with an `/MK` look and appearances of their own, in a form that
 /// sets `/NeedAppearances` (`need`) or not.
 fn mk_buttons(need: bool) -> Document {
@@ -8344,7 +8476,7 @@ fn simple_calculation_counts_the_first_value_of_a_multiple_selection_list() {
 
 /// A page with open and close actions of its own (one script a stream), an animation's widget
 /// with page actions (one of them not a script), buttons acting on mouse down, and a screen
-/// annotation with a page-open action.
+/// annotation with page-open and page-close actions.
 fn page_actions_fixture() -> Document {
     document(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>".into(), // 1
@@ -8354,19 +8486,23 @@ fn page_actions_fixture() -> Document {
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (step) /Rect [0 0 10 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (step\\(\\);) >> >> >>".into(), // 5
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (both) /Rect [20 0 30 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (down\\(\\);) >> /U << /S /JavaScript /JS (up\\(\\);) >> >> >>".into(), // 6
         "<< /Length 7 >>\nstream\nclose()\nendstream".into(), // 7
-        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> >> >>".into(), // 8
+        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> /PC << /S /JavaScript /JS (screen_close\\(\\);) >> /PI << /S /JavaScript /JS (screen_hide\\(\\);) >> >> >>".into(), // 8
     ])
 }
 
 #[test]
-fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
+fn page_scripts_open_the_page_first_and_close_its_annotations_first() {
     let doc = page_actions_fixture();
     let open = page_scripts(&doc, 0, PageEvent::Open);
     let got: Vec<(Option<&str>, &str)> = open.iter().map(|s| (s.field.as_deref(), s.script.as_str())).collect();
     assert_eq!(got, [(None, "page_open();"), (Some("anim"), "start();"), (Some("anim"), "start();"), (None, "screen();")]);
     let close = page_scripts(&doc, 0, PageEvent::Close);
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
-    assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
+    assert_eq!(
+        got,
+        [(Some("anim"), "stop();"), (None, "screen_close();"), (None, "screen_hide();"), (None, "close()")],
+        "a URI action is not a script"
+    );
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
 }
 
@@ -8734,4 +8870,29 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     let (sa, ca) = (normal_look(&doc, s).unwrap(), normal_look(&doc, c).unwrap());
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
+}
+
+/// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
+/// the new alignment too, so the text moves.
+#[test]
+fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /FT /Tx /T (f) /Q 0 /V (AB) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Q 0 /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let text_x = |doc: &Document| {
+        let look = saved_look(doc, "f");
+        let tm = pdfcraft_content::parse(look.as_bytes()).ops.into_iter().find(|op| op.is("Tm")).expect("the value is drawn");
+        tm.operands[4].as_f64().unwrap()
+    };
+    let left = text_x(&doc);
+    set_props(&mut doc, "f", &FieldProps { quadding: Some(2), ..FieldProps::default() }).unwrap();
+    let doc = reopen(&doc);
+    let right = text_x(&doc);
+    assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }

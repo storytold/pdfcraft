@@ -268,6 +268,31 @@ fn disabled_commands_explain_themselves() {
     assert!(!h.execute("no.such.command"));
 }
 
+#[test]
+fn disabled_view_history_and_comment_copy_explain_why_on_each_tab() {
+    for (command, active_reason) in
+        [("view.previous_view", "No previous view"), ("view.next_view", "No next view"), ("comment.copy", "Select a comment to copy")]
+    {
+        let mut h = harness_picking(None, |_| {});
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("Open a document first"), "{command}");
+
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "doc.pdf", None, fixture(2)).unwrap();
+        h.run_steps(2);
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some(active_reason), "{command}");
+
+        h.state_mut().active = None;
+        h.run_steps(2);
+        assert!(!h.execute(command));
+        h.run_steps(2);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("Switch to a document tab first"), "{command}");
+    }
+}
+
 /// An app on a file service that answers the first pick with `picked`, none queued when `None`.
 fn harness_picking(picked: Option<&std::path::Path>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
     let files = match picked {
@@ -712,6 +737,7 @@ fn palette_search_by_command_id_runs_the_command_in_a_translated_interface() {
 #[test]
 fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
     for (os, modifiers) in [
+        (OperatingSystem::Nix, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Windows, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Mac, Modifiers { mac_cmd: true, command: true, ..Default::default() }),
     ] {
@@ -728,8 +754,11 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
             h.step();
             // Catalog commands run in the next frame's input hook.
             h.step();
+            // Windows' Exit has no keyboard shortcut (#9227): Ctrl+Q does nothing there.
+            let bound = os != OperatingSystem::Windows;
+            let should_close = should_close && bound;
             assert_eq!(close_requested(&h), should_close, "{os:?}, extra={extra:?}, dirty={dirty}");
-            if dirty {
+            if dirty && bound {
                 // The save prompt is a modal laid out after the key pass; let that pass settle
                 // before looking it up.
                 h.run_steps(2);
@@ -738,6 +767,15 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
                 assert!(!close_requested(&h));
+            } else if dirty {
+                // Ctrl+Q does nothing on Windows: no save prompt opens, and the document stays open and unsaved.
+                h.run_steps(2);
+                let dialog = h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog);
+                assert!(dialog.is_none(), "no alert dialog is open on {os:?}");
+                assert!(!support::dialog_open(&h), "no dialog is open on {os:?}");
+                assert!(!close_requested(&h), "no close request on {os:?}");
+                assert_eq!(h.state().views.len(), 1);
+                assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }
         }
     }

@@ -12,8 +12,10 @@ use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
 use craft::ui::contract::{
-    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
+use craft::ui::display::Divider;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
@@ -65,7 +67,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<StripTab>, _| true))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
-            .drag_badge(false)
+            .drag_preview(RowPreview::None)
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -147,7 +149,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
         entries.push(StripEntry {
             key: StripTab::View(view.pane.key),
             label: name,
-            modified: doc.dirty,
+            modified: app.has_unsaved_work(index),
             closable: !view.pinned,
             tooltip,
             icon: Some(IconId::new(if view.pinned { "pin" } else { "file-text" })),
@@ -174,6 +176,15 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     }
 
     (entries, seen_groups, has_combine)
+}
+
+/// The strip's Open button shares the menu item's translation and drops its trailing ellipsis (#9220).
+fn open_button_label() -> String {
+    let label = crate::commands::control_label("file.open");
+    match label.strip_suffix('…') {
+        Some(text) => text.trim_end().to_owned(),
+        None => label,
+    }
 }
 
 fn show_strip_row<'a>(
@@ -216,7 +227,7 @@ fn show_strip_row<'a>(
         let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
             Button::command("file.open")
-                .label(crate::commands::control_label("file.open"))
+                .label(open_button_label())
                 .variant(craft::theme::Variant::GHOST)
                 .icon(IconId::new("plus"))
                 .show(ui)
@@ -328,7 +339,7 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 for key in keys {
                     select_strip_tab(app, key);
                 }
@@ -496,7 +507,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
                     if MenuItem::new(tl!("New group").to_string()).show(ui).ran {
                         chosen = Some(Action::AddToNewGroup(tab));
                     }
-                    ui.separator();
+                    Divider::horizontal().show(ui);
                     for g in &app.tab_groups {
                         if MenuItem::new(group_label(g)).show(ui).ran {
                             chosen = Some(Action::AddToGroup { tab, group_id: g.id });
@@ -506,7 +517,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             }
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         // Pinning (Edge standard)
         let pin_label = if is_pinned { tl!("Unpin tab") } else { tl!("Pin tab") }.to_string();
@@ -519,7 +530,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::Duplicate(tab));
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         if MenuItem::new(tl!("Close Tab").to_string()).show(ui).ran {
             chosen = Some(Action::Close(tab));
@@ -533,14 +544,14 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         if MenuItem::new(tl!("Reopen Closed Tab").to_string()).enabled(can_reopen).show(ui).ran {
             chosen = Some(Action::Reopen);
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: false });
         }
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran
             && let Some(id) = doc
         {
@@ -557,5 +568,29 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     }
     if let Some(action) = chosen {
         app.tab_action(ui.ctx(), action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_button_label;
+    use crate::i18n;
+
+    #[test]
+    fn open_button_uses_the_translated_command_label_without_its_ellipsis() {
+        let fixture = i18n::fixture_lang("x-open-strip", "@id\tfile.open\tÖffnen…\n");
+        i18n::set_current(fixture);
+        assert_eq!(crate::commands::control_label("file.open"), "Öffnen…");
+        assert_eq!(open_button_label(), "Öffnen");
+        i18n::set_current(i18n::Lang::EN);
+        assert_eq!(open_button_label(), "Open");
+    }
+
+    #[test]
+    fn open_button_follows_the_command_row_when_the_generic_open_differs() {
+        let fixture = i18n::fixture_lang("x-open-differs", "@id\tfile.open\tÖffnen…\n\tOpen\tGenerisch\n\tOpen…\tGenerisch…\n");
+        i18n::set_current(fixture);
+        assert_eq!(open_button_label(), "Öffnen", "the command's @id row, not the generic Open or Open… translation");
+        i18n::set_current(i18n::Lang::EN);
     }
 }

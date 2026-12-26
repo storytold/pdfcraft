@@ -335,7 +335,8 @@ impl DocView {
     /// Retain the current page when `typed` exactly matches its displayed label, even if
     /// another page has that label. Otherwise resolve a trimmed label (case-insensitive),
     /// then a position in parentheses ("(3)", as print ranges take it), then a physical page
-    /// number. `false` when it names no page.
+    /// number; a number past the last page goes to the last, and zero or less to the first, as other
+    /// viewers do. `false` when it names no page.
     pub fn go_to_typed(&mut self, typed: &str, labels: &[String]) -> bool {
         // Compare the displayed value before trimming: a label may itself contain spaces.
         // Repeated labels occur in restarted sections and prefix-only ranges.
@@ -343,17 +344,12 @@ impl DocView {
         if current < self.page_count && self.current_page_label(labels.get(current).map(String::as_str)) == typed {
             return true;
         }
-        let t = typed.trim();
-        let page = labels
-            .iter()
-            .position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t))
-            .or_else(|| pdfcraft_engine::print::position(t).or_else(|| t.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1));
-        match page {
-            Some(p) if p < self.page_count => {
+        match resolve_typed(typed, labels, self.page_count) {
+            Typed::Page(p) => {
                 self.go_to_page(p);
                 true
             }
-            _ => false,
+            Typed::Unknown => false,
         }
     }
 
@@ -381,5 +377,78 @@ impl DocView {
         self.view.current = clamped;
         self.view.go_to = Some(restored);
         true
+    }
+}
+
+/// What the page box's text names.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// A 0-based page inside the document.
+    Page(usize),
+    /// Not a label and not a number.
+    Unknown,
+}
+
+/// Resolve box text against the page `labels` of a document of `count` pages: a label
+/// (case-insensitive), a position in parentheses ("(3)"), then a physical page number. A number
+/// past the end names the last page and zero or a negative number the first.
+pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typed {
+    if count == 0 {
+        return Typed::Unknown;
+    }
+    let t = typed.trim();
+    if let Some(p) = labels.iter().position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t)) {
+        return if p < count { Typed::Page(p) } else { Typed::Unknown };
+    }
+    let number = pdfcraft_engine::print::position(t).or_else(|| {
+        // A position in parentheses that `position` could not parse is one too long for a `usize`.
+        let (negative, digits) = match t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            Some(inner) => (false, inner.trim()),
+            None => t.strip_prefix('-').map_or((false, t.strip_prefix('+').unwrap_or(t)), |d| (true, d)),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // Digits too long for a `usize` are still a number past the end.
+        Some(if negative { 0 } else { digits.parse().unwrap_or(usize::MAX) })
+    });
+    number.map_or(Typed::Unknown, |n| Typed::Page(n.clamp(1, count) - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn numbers_past_the_ends_are_clamped() {
+        let none = labels(&["", "", "", ""]);
+        assert_eq!(resolve_typed("2", &none, 4), Typed::Page(1));
+        assert_eq!(resolve_typed(" 999 ", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("(999)", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("99999999999999999999999999", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("0", &none, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("-3", &none, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("(0)", &none, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("(99999999999999999999)", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("( 99999999999999999999 )", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("(-3)", &none, 4), Typed::Unknown);
+        assert_eq!(resolve_typed("()", &none, 4), Typed::Unknown);
+    }
+
+    #[test]
+    fn labels_win_over_numbers_and_unknown_text_names_nothing() {
+        let roman = labels(&["i", "ii", "1", "2"]);
+        assert_eq!(resolve_typed("II", &roman, 4), Typed::Page(1));
+        // The label "2" belongs to the last page, not to the second.
+        assert_eq!(resolve_typed("2", &roman, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("(2)", &roman, 4), Typed::Page(1));
+        assert_eq!(resolve_typed("xx", &roman, 4), Typed::Unknown);
+        assert_eq!(resolve_typed("", &roman, 4), Typed::Unknown);
+        assert_eq!(resolve_typed("-", &roman, 4), Typed::Unknown);
+        assert_eq!(resolve_typed("1", &[], 0), Typed::Unknown);
     }
 }

@@ -10,7 +10,7 @@ use pdfcraft_cos::Document;
 use pdfcraft_edit::PageImage;
 use pdfcraft_preflight::{Issue, Level};
 
-use crate::Document as OpenDocument;
+use crate::{Document as OpenDocument, EditError};
 
 mod overprint;
 pub use overprint::Overprint;
@@ -143,25 +143,20 @@ impl PrintReadiness {
 
 impl OpenDocument {
     /// A print-readiness report. Reads the file and does not edit it.
-    pub fn print_readiness(&self) -> PrintReadiness {
-        match &self.editor {
-            Some(editor) => inspect(&editor.cos),
-            None => PrintReadiness {
-                pages: Vec::new(),
-                images: Vec::new(),
-                output_intents: Vec::new(),
-                fonts_not_embedded: Vec::new(),
-                pdfa_issues: Vec::new(),
-                resolution_unknown: 0,
-                overprint: Overprint { unwalked: vec!["the document has no object graph".into()], ..Overprint::default() },
-                findings: vec![Finding {
-                    id: "document",
-                    severity: "info",
-                    message: "The document has no object graph to measure.".into(),
-                    page: None,
-                }],
-            },
-        }
+    ///
+    /// Every part of the report reads the object graph. A document whose objects could not be
+    /// read (opened read-only) was not checked, so it is an error rather than an empty report:
+    /// "every referenced font is embedded" and "no problems found" must not be said of a file
+    /// nobody looked at.
+    pub fn print_readiness(&self) -> Result<PrintReadiness, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| {
+            let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
+            EditError::Invalid(format!(
+                "the document's objects could not be read ({why}), so its page boxes, images, output intents, fonts and {} were not checked",
+                Level::A2b.label()
+            ))
+        })?;
+        Ok(inspect(&editor.cos))
     }
 }
 
@@ -357,9 +352,12 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
     for (i, page) in pages.iter().enumerate() {
         let page_no = (i + 1) as u32;
         if let Ok(placed) = pdfcraft_edit::page_images(doc, i) {
+            // Placements are in user units, `/UserUnit` points each (as for the forms below).
+            // Both resolution and dimensions are measured in physical page units.
+            let u = page.user_unit(doc);
             for mut image in placed {
-                // Both resolution and dimensions are measured in physical page units.
-                image.matrix = image.matrix.map(|v| v * page.user_unit(doc));
+                image.matrix = image.matrix.map(|v| v * u);
+                image.rect = image.rect.map(|v| v * u);
                 if let Some(ppi) = placed_ppi(&image) {
                     if !ppi.is_finite() {
                         unknown = unknown.saturating_add(1);
@@ -738,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn box_sizes_and_bleed_follow_the_pages_user_unit() {
+    fn box_sizes_bleed_and_images_follow_the_pages_user_unit() {
         let mut doc = Document::new_empty();
         let img = image(&mut doc, 600, 600);
         let p = page(&mut doc, "Im", img, "q 72 0 0 72 36 36 cm /Im Do Q");
@@ -747,7 +745,12 @@ mod tests {
             d.set(b"TrimBox".to_vec(), Object::Array(vec![1.into(), 1.into(), 611.into(), 791.into()]));
         })
         .unwrap();
-        let page = &inspect(&doc).pages[0];
+        let report = inspect(&doc);
+        // 600 px across 72 units of 2 pt (2 in) is 300 ppi, on a picture 50.8 mm wide.
+        let im = report.images.iter().find(|i| i.name == "Im").unwrap();
+        assert!((im.ppi - 300.0).abs() < 0.01, "{}", im.ppi);
+        assert!((im.size_mm[0] - 50.8).abs() < 0.01, "{:?}", im.size_mm);
+        let page = &report.pages[0];
         // 612 x 792 user units of 2 points each.
         assert!((page.media_mm[0] - 612.0 * 2.0 * 25.4 / 72.0).abs() < 1e-9, "{:?}", page.media_mm);
         assert!((page.bleed_margin_mm[0] - 2.0 * 25.4 / 72.0).abs() < 1e-9, "{:?}", page.bleed_margin_mm);

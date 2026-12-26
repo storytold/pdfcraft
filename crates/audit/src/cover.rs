@@ -9,8 +9,9 @@
 //! stroked (`S`) wide enough to blot the text out ("marker" style), counts as the rectangle the
 //! stroke paints (#2385). Operands are taken from the end of the operand list, as the renderer
 //! takes them. Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`),
-//! the colors (`g`/`rg`/`k`/`cs`/`sc`/`scn` and `G`/`RG`/`K`), the line width (`w`) and what
-//! ExtGState sets of them (`gs` reading `/ca`, `/CA` and `/LW`), rectangular and glyph clipping,
+//! the colors and each side's colour space (`g`/`rg`/`k`/`cs`/`sc`/`scn` for fills and
+//! `G`/`RG`/`K`/`CS`/`SC`/`SCN` for strokes, #10235), the line width (`w`) and what ExtGState
+//! sets of them (`gs` reading `/ca`, `/CA` and `/LW`), rectangular and glyph clipping,
 //! form bounds, and default-off optional-content groups. Rotated rectangles are conservatively
 //! bounded in user space. If only the source of a glyph clip is known, the audit excludes fills
 //! of that text object from its own cover findings and retains potential covers on independently
@@ -112,7 +113,10 @@ enum ColorSpace {
 #[derive(Clone)]
 struct Gs {
     ctm: Matrix,
+    /// The non-stroking colour space (`cs`), which `sc`/`scn` read.
     cs: ColorSpace,
+    /// The stroking colour space (`CS`), which `SC`/`SCN` read.
+    stroke_cs: ColorSpace,
     fill: [f64; 3],
     alpha: f64,
     stroke: [f64; 3],
@@ -434,22 +438,34 @@ enum Rule {
     Union,
 }
 
+fn inside(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
+/// A rectangle contained in another adds nothing to the union. Keep the first of equal ones.
+fn outer_rects(rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| !rects.iter().enumerate().any(|(j, o)| j != *i && inside(r, o) && (!inside(o, r) || j < *i)))
+        .map(|(_, r)| *r)
+        .collect()
+}
+
 /// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
-    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
     // Past the subpaths whose region is worked out, the union is the rectangles themselves.
-    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
-        return Ok(own);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
-    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
-    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
-    // added only where no rectangle holds it.
-    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-    let pieces = painted_by(rects, Rule::Union, work)?;
-    let mut out = own.clone();
-    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
-    Ok(out)
+    let mut own: Vec<_> = rects.iter().map(|(r, _)| *r).collect();
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole.
+    // Keep the original rectangles, including a contained one that can join a neighbour (#10034).
+    let mut pieces = painted_by(rects, Rule::Union, work)?;
+    pieces.retain(|p| !own.iter().any(|r| inside(p, r)));
+    own.extend(pieces);
+    Ok(own)
 }
 
 fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
@@ -458,14 +474,8 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
     if rule == Rule::NonZero && same_winding {
-        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
-        // would only report the same cover twice.
-        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-        let kept = rects
-            .iter()
-            .enumerate()
-            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
-        return Ok(kept.map(|(_, (r, _))| *r).collect());
+        let boxes: Vec<_> = rects.into_iter().map(|(r, _)| r).collect();
+        return Ok(outer_rects(&boxes));
     }
     let edges = |lo: usize, hi: usize| {
         let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
@@ -541,6 +551,7 @@ impl Default for Gs {
         Gs {
             ctm: Matrix::IDENTITY,
             cs: ColorSpace::Base(BaseSpace::Gray),
+            stroke_cs: ColorSpace::Base(BaseSpace::Gray),
             fill: [0.0, 0.0, 0.0],
             alpha: 1.0,
             stroke: [0.0, 0.0, 0.0],
@@ -633,8 +644,14 @@ impl<'a> Walker<'a> {
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
+            let exact_whole = whole && rects.len() <= MAX_EXACT_SUBPATHS;
             let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
-            let painted = join_touching(painted);
+            let mut painted = join_touching(painted);
+            // Only now is a contained cover redundant. The union may have added many bands,
+            // so bound the pairwise comparison on the joined result too.
+            if exact_whole && (2..=MAX_PAIRWISE).contains(&painted.len()) {
+                painted = outer_rects(&painted);
+            }
             self.other_paint |= has_shape && painted.is_empty() && !matches!(gs.clip, Clip::Empty);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
@@ -697,7 +714,7 @@ impl<'a> Walker<'a> {
                         path.unreadable = true;
                     }
                 }
-                b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"sc" | b"scn" => {
+                b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"CS" | b"sc" | b"SC" | b"scn" | b"SCN" => {
                     self.apply_color_op(op, gs, resources);
                 }
                 b"w" => {
@@ -902,28 +919,24 @@ impl<'a> Walker<'a> {
         self.walk_ops(ops(&data), &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))
     }
 
-    /// Updates fill/stroke colour and active colour space for a single colour operator.
+    /// Updates the fill or stroke colour, and that side's colour space, for one colour operator:
+    /// the upper-case operators set the stroking side, the lower-case ones the non-stroking side.
     fn apply_color_op(&mut self, op: &Op, gs: &mut Gs, resources: &Dict) {
+        let stroking = op.op.first().is_some_and(u8::is_ascii_uppercase);
         match op.op.as_slice() {
             b"g" | b"G" => {
                 // The renderer takes operands from the end and ignores any surplus before
                 // them, so the gray level is the last operand, as for `rg` and `k`.
                 if let Some([v]) = op.nums::<1>().filter(|v| v[0].is_finite()) {
                     let v = v.clamp(0.0, 1.0);
-                    if op.op[0] == b'g' {
-                        gs.cs = ColorSpace::Base(BaseSpace::Gray);
-                    }
-                    *gs.color(op.op[0] == b'G') = [v, v, v];
+                    gs.set_color(stroking, ColorSpace::Base(BaseSpace::Gray), [v, v, v]);
                 }
             }
             b"rg" | b"RG" => {
                 if let Some([r, g, b]) = op.nums::<3>()
                     && [r, g, b].iter().all(|v| v.is_finite())
                 {
-                    if op.op[0] == b'r' {
-                        gs.cs = ColorSpace::Base(BaseSpace::Rgb);
-                    }
-                    *gs.color(op.op[0] == b'R') = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
+                    gs.set_color(stroking, ColorSpace::Base(BaseSpace::Rgb), [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]);
                 }
             }
             b"k" | b"K" => {
@@ -932,19 +945,21 @@ impl<'a> Walker<'a> {
                 {
                     // Naive CMYK -> RGB; good enough to tell black from white.
                     let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
-                    if op.op[0] == b'k' {
-                        gs.cs = ColorSpace::Base(BaseSpace::Cmyk);
-                    }
-                    *gs.color(op.op[0] == b'K') = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
+                    let rgb = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
+                    gs.set_color(stroking, ColorSpace::Base(BaseSpace::Cmyk), rgb);
                 }
             }
-            b"cs" => {
-                gs.cs = self.resolve_color_space(&op.operands, resources);
-                gs.fill = initial_rgb(&gs.cs);
+            b"cs" | b"CS" => {
+                let space = self.resolve_color_space(&op.operands, resources);
+                let rgb = initial_rgb(&space);
+                gs.set_color(stroking, space, rgb);
             }
             // A colour that cannot be worked out is taken as black, never left as an earlier,
-            // perhaps light, fill: a dark cover painted that way must not go unreported.
-            b"sc" | b"scn" => gs.fill = sc_rgb(&gs.cs, op).unwrap_or([0.0; 3]),
+            // perhaps light, one: a dark cover painted that way must not go unreported.
+            b"sc" | b"scn" | b"SC" | b"SCN" => {
+                let rgb = sc_rgb(gs.space(stroking), op).unwrap_or([0.0; 3]);
+                *gs.color(stroking) = rgb;
+            }
             _ => {}
         }
     }
@@ -1126,7 +1141,8 @@ fn initial_rgb(cs: &ColorSpace) -> [f64; 3] {
     }
 }
 
-/// Evaluates `sc` or `scn` operands against the active non-stroking [`ColorSpace`].
+/// Evaluates `sc`/`scn` (or `SC`/`SCN`) operands against the non-stroking (or stroking)
+/// [`ColorSpace`] in force.
 fn sc_rgb(cs: &ColorSpace, op: &Op) -> Option<[f64; 3]> {
     let values: Vec<f64> = op.operands.iter().map(Object::as_f64).collect::<Option<_>>()?;
     if !values.iter().all(|v| v.is_finite()) {
@@ -1153,6 +1169,22 @@ impl Gs {
     /// The stroking or the non-stroking color.
     fn color(&mut self, stroking: bool) -> &mut [f64; 3] {
         if stroking { &mut self.stroke } else { &mut self.fill }
+    }
+
+    /// The stroking or the non-stroking colour space.
+    fn space(&self, stroking: bool) -> &ColorSpace {
+        if stroking { &self.stroke_cs } else { &self.cs }
+    }
+
+    /// Sets one side's colour space and its colour in it, as `G`/`g`, `RG`/`rg`, `K`/`k` and
+    /// `CS`/`cs` do.
+    fn set_color(&mut self, stroking: bool, space: ColorSpace, rgb: [f64; 3]) {
+        if stroking {
+            self.stroke_cs = space;
+        } else {
+            self.cs = space;
+        }
+        *self.color(stroking) = rgb;
     }
 }
 
