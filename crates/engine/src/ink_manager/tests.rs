@@ -108,9 +108,11 @@ fn a_step_that_changes_nothing_is_dropped_instead_of_failing_the_run() {
     let plan = s.plan_ink_choices(id, &choices).expect("plans");
     let Some(Edit::Batch { edits, .. }) = plan.edit else { panic!("a batch") };
     assert_eq!(edits.len(), 1, "only the alias remains");
-    assert!(plan.converted.is_none());
+    assert_eq!(plan.converted.as_ref().map(SpotsConverted::converted), Some(0), "the report is kept, with nothing converted");
     let only = InkChoices { aliases: Vec::new(), convert: vec!["Silver".into()] };
-    assert!(s.plan_ink_choices(id, &only).expect("plans").edit.is_none(), "nothing to do is no edit");
+    let plan = s.plan_ink_choices(id, &only).expect("plans");
+    assert!(plan.edit.is_none(), "nothing to do is no edit");
+    assert_eq!(plan.converted.as_ref().map(SpotsConverted::converted), Some(0), "and the conversion still reports");
 }
 
 #[test]
@@ -123,13 +125,19 @@ fn refused_choices_change_nothing() {
 }
 
 fn pdf_with_spaces(spaces: &str) -> Vec<u8> {
-    let o = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+    pdf_built(spaces, "", "", &[])
+}
+
+/// As [`pdf_with_spaces`], with extra catalog and page entries and extra objects numbered from 6.
+fn pdf_built(spaces: &str, catalog: &str, page: &str, more: &[&str]) -> Vec<u8> {
+    let mut o = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog}>>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
-        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << {spaces} >> >> >>"),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page}/Resources << /ColorSpace << {spaces} >> >> >>"),
         "<< /Length 54 >>\nstream\n/A cs 1 scn 0 0 50 50 re f /B cs 1 scn 60 0 50 50 re f\nendstream".to_owned(),
         "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
     ];
+    o.extend(more.iter().map(|m| (*m).to_owned()));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in o.iter().enumerate() {
@@ -165,10 +173,9 @@ fn all_and_none_are_not_inks_to_convert_or_alias() {
 fn a_devicen_ink_converts_only_with_the_inks_it_shares_a_space_with() {
     let (mut s, id) = open_spaces("/A [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] /B [/Separation /Navy /DeviceCMYK 5 0 R]");
     assert_eq!(names(&s, id), vec!["Gold".to_owned(), "Navy".to_owned(), "Silver".to_owned()]);
-    // Converting one ink of a two-ink space is refused, with the reason, and is no edit at all.
-    let plan = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] }).expect("plans");
-    assert!(plan.edit.is_none(), "{plan:?}");
-    assert!(plan.refused.iter().any(|r| r.ink == "Gold" && r.reason.contains("Silver")), "{:?}", plan.refused);
+    // Converting one ink of a two-ink space is refused, with the reason, and changes nothing.
+    let err = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] });
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("Gold") && why.contains("Silver")), "{err:?}");
     // Printing it as another ink still works, inside the space.
     let plan = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")])).expect("plans");
     s.apply(id, plan.edit.expect("an edit")).expect("applies");
@@ -192,4 +199,60 @@ fn an_alias_a_devicen_space_would_leave_half_done_is_refused_whole() {
     let (s, id) = open_spaces("/A [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] /B [/Separation /Gold /DeviceCMYK 5 0 R]");
     let err = s.plan_ink_choices(id, &aliases(&[("Gold", "Silver")]));
     assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("DeviceN") && why.contains("nothing was changed")), "{err:?}");
+}
+
+#[test]
+fn an_alias_a_devicen_space_alone_would_leave_is_not_called_unchanged() {
+    let (s, id) = open_spaces("/A [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R]");
+    let err = s.plan_ink_choices(id, &aliases(&[("Gold", "Silver")]));
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("DeviceN") && why.contains("nothing was changed")), "{err:?}");
+}
+
+#[test]
+fn a_chosen_ink_the_conversion_would_leave_alone_refuses_the_whole_run() {
+    // Navy's alternate is DeviceRGB, which the conversion won't take, so Gold's alias and conversion go with it.
+    let (s, id) = open_spaces("/A [/Separation /Gold /DeviceCMYK 5 0 R] /B [/Separation /Navy /DeviceRGB 5 0 R]");
+    for choices in [
+        InkChoices { aliases: Vec::new(), convert: vec!["Gold".into(), "Navy".into()] },
+        InkChoices { aliases: vec![pair("Gold", "Black")], convert: vec!["Navy".into()] },
+    ] {
+        let err = s.plan_ink_choices(id, &choices);
+        assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("Navy") && why.contains("nothing was changed")), "{err:?}");
+    }
+}
+
+fn signed() -> Vec<u8> {
+    let field = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 7 0 R /Rect [20 20 180 60] /P 3 0 R >>";
+    let sig = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 1] /Contents <00> >>";
+    pdf_built("/A [/Separation /Gold /DeviceCMYK 5 0 R]", "/AcroForm << /Fields [6 0 R] >> ", "/Annots [6 0 R] ", &[field, sig])
+}
+
+#[test]
+fn a_signed_document_is_refused_for_every_choice() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("signed.pdf", None, Arc::new(signed()), None).expect("opens");
+    assert!(s.get(id).is_some_and(|d| d.is_signed()), "the fixture is signed");
+    let err = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")]));
+    assert_eq!(err, Err(EditError::Invalid(SIGNED_REASON.into())));
+}
+
+#[test]
+fn converting_needs_the_permission_to_change_comments_but_an_alias_does_not() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdf_with_spaces("/A [/Separation /Gold /DeviceCMYK 5 0 R]"))).expect("parses");
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b1100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .expect("encrypts");
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("p.pdf", None, Arc::new(bytes), None).expect("opens");
+    assert!(s.get(id).is_some_and(|d| d.allows_modification() && !d.allows_annotation()), "modify without comments");
+    let err = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] });
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("permissions")), "{err:?}");
+    assert!(s.plan_ink_choices(id, &aliases(&[("Gold", "Black")])).is_ok());
 }

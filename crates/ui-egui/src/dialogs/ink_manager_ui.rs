@@ -54,6 +54,13 @@ impl Draft {
     }
 }
 
+/// The answered dialog: the choices, and the document and edit generation they were made against.
+pub(crate) struct InkAnswer {
+    doc: DocId,
+    generation: u64,
+    choices: InkChoices,
+}
+
 /// The ink manager, owned by the dialog host.
 pub(crate) struct InkManagerDialog {
     id: DialogId,
@@ -65,6 +72,9 @@ pub(crate) struct InkManagerDialog {
     blocked: Option<String>,
     signed: bool,
     draft: Draft,
+    /// The choices the engine last tried on a copy of the document, and why it refused them.
+    planned: Option<InkChoices>,
+    plan_problem: Option<String>,
 }
 
 impl InkManagerDialog {
@@ -78,6 +88,8 @@ impl InkManagerDialog {
             blocked: None,
             signed: false,
             draft: Draft::default(),
+            planned: None,
+            plan_problem: None,
         };
         d.load(doc);
         d
@@ -90,6 +102,8 @@ impl InkManagerDialog {
         self.list = doc.inks();
         self.signed = doc.is_signed();
         self.draft = Draft::default();
+        self.planned = None;
+        self.plan_problem = None;
         self.blocked = if !doc.editable() {
             Some(doc.read_only_reason.clone().unwrap_or_else(|| tl!("The document can't be edited.").to_string()))
         } else if !doc.allows_modification() {
@@ -108,12 +122,33 @@ impl InkManagerDialog {
             return Some(tl!("The document is signed, so its inks can't be changed.").to_string());
         }
         let list = self.list.as_ref()?;
+        if has_no_spots(list) {
+            return Some(tl!("This document has no spot inks.").to_string());
+        }
         match check_choices(list, &self.draft.to_choices(list)) {
-            Ok(()) => None,
+            Ok(()) => self.plan_problem.clone(),
             Err(InkChoiceError::Nothing) => Some(tl!("Choose what to do with at least one spot ink.").to_string()),
             Err(e) => Some(explain(&e)),
         }
     }
+
+    /// The choices to try on a copy of the document: only choices that pass the shared checks.
+    fn to_plan(&self) -> Option<InkChoices> {
+        let list = self.list.as_ref()?;
+        let choices = self.draft.to_choices(list);
+        (self.blocked.is_none() && !self.signed && check_choices(list, &choices).is_ok()).then_some(choices)
+    }
+}
+
+/// A complete list that names no spot ink, so there is nothing to choose.
+fn has_no_spots(list: &InkList) -> bool {
+    list.complete && list.dropped == 0 && list.inks.iter().all(|i| i.process)
+}
+
+/// The engine's reason as a sentence.
+fn sentence(why: &str) -> String {
+    let mut chars = why.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// The refusal in the user's language.
@@ -136,21 +171,6 @@ fn explain(e: &InkChoiceError) -> String {
             &[("from", from), ("to", to)],
         ),
     }
-}
-
-/// What the conversion left alone, for a notice; `None` when it left nothing. The engine's reason is shown as it
-/// gives it.
-fn left_alone(refused: &[pdfcraft_engine::SpotRefusal]) -> Option<String> {
-    let first = refused.first()?;
-    let others = refused.len().saturating_sub(1);
-    let ink = first.ink.as_str();
-    let why = first.reason.as_str();
-    Some(match (ink.is_empty(), others) {
-        (true, 0) => crate::i18n::fmt(tl!("Not converted: {why}"), &[("why", why)]),
-        (true, n) => crate::i18n::fmt(tl!("Not converted: {why} (and {n} more)"), &[("why", why), ("n", &n.to_string())]),
-        (false, 0) => crate::i18n::fmt(tl!("{ink} was not converted: {why}"), &[("ink", ink), ("why", why)]),
-        (false, n) => crate::i18n::fmt(tl!("{ink} was not converted: {why} (and {n} more)"), &[("ink", ink), ("why", why), ("n", &n.to_string())]),
-    })
 }
 
 /// The inks `name` may print as: every other listed ink, then the process inks not yet listed.
@@ -245,6 +265,7 @@ impl InkManagerDialog {
         let refusal =
             self.problem().filter(|_| self.blocked.is_none() && !self.draft.choices.is_empty() && self.list.as_ref().is_some_and(|l| l.complete));
         let Self { name, list, blocked, signed, draft, .. } = self;
+        let editable = blocked.is_none() && !*signed;
         Notice::new(
             Tone::Info,
             tl!("This edits the document itself: the saved file carries the new inks. It is not a print setting. One undo takes the whole change back.")
@@ -253,12 +274,7 @@ impl InkManagerDialog {
         .layout(NoticeLayout::Inline)
         .show(ui);
         if *signed {
-            Notice::new(
-                Tone::Warn,
-                tl!("The document is signed. A change that needs the file rewritten is refused, and nothing is changed.").to_string(),
-            )
-            .layout(NoticeLayout::Inline)
-            .show(ui);
+            Notice::new(Tone::Warn, tl!("The document is signed, so its inks can't be changed.").to_string()).layout(NoticeLayout::Inline).show(ui);
         }
         if let Some(why) = blocked {
             Notice::new(Tone::Bad, why.clone()).layout(NoticeLayout::Inline).show(ui);
@@ -271,16 +287,19 @@ impl InkManagerDialog {
             Text::new(tl!("The inks of this document can't be read.").to_string()).show(ui);
             return;
         };
-        if list.inks.is_empty() {
+        if list.inks.is_empty() && list.complete && list.dropped == 0 {
             Text::new(tl!("No colour space in this document names an ink.").to_string()).show(ui);
             return;
+        }
+        if has_no_spots(list) {
+            Notice::new(Tone::Info, tl!("This document has no spot inks.").to_string()).layout(NoticeLayout::Inline).show(ui);
         }
         if !list.complete || list.dropped > 0 {
             Notice::new(Tone::Warn, tl!("This list may be missing inks: the document has more than could be read.").to_string())
                 .layout(NoticeLayout::Inline)
                 .show(ui);
         }
-        table(ui, list, draft, blocked.is_none());
+        table(ui, list, draft, editable);
     }
 }
 
@@ -306,13 +325,13 @@ fn table(ui: &mut Ui, list: &InkList, draft: &mut Draft, editable: bool) {
 }
 
 impl StackDialog for InkManagerDialog {
-    type Result = InkChoices;
+    type Result = InkAnswer;
 
     fn id(&self) -> DialogId {
         self.id
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<InkChoices>> {
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<InkAnswer>> {
         let problem = self.problem();
         let ok = problem.is_none();
         let mut draft = self.draft.clone();
@@ -332,7 +351,10 @@ impl StackDialog for InkManagerDialog {
             true
         });
         match (shown.accepted, shown.closed) {
-            (Some(_), _) => self.list.as_ref().map(|l| DialogResult::Ok(self.draft.to_choices(l))),
+            (Some(_), _) => self
+                .list
+                .as_ref()
+                .map(|l| DialogResult::Ok(InkAnswer { doc: self.doc, generation: self.generation, choices: self.draft.to_choices(l) })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
@@ -348,10 +370,11 @@ impl PdfCraftApp {
         crate::dialogs::host::open(self, dialog);
     }
 
-    /// Keeps the open Ink Manager on the active document, and applies it when it was answered with Apply.
+    /// Keeps the open Ink Manager on the active document, tries its choices on a copy of the document, and applies
+    /// them when it was answered with Apply.
     pub(crate) fn ink_manager_pass(&mut self, ctx: &egui::Context) {
-        if let Some(DialogResult::Ok(choices)) = self.dialogs.take::<InkManagerDialog>() {
-            self.apply_ink_choices(ctx, &choices);
+        if let Some(DialogResult::Ok(answer)) = self.dialogs.take::<InkManagerDialog>() {
+            self.apply_ink_choices(ctx, &answer);
             return;
         }
         let Some((doc_id, generation)) = self.dialogs.get::<InkManagerDialog>().map(|d| (d.doc, d.generation)) else { return };
@@ -362,37 +385,73 @@ impl PdfCraftApp {
             return;
         }
         let Some(doc) = self.session.get(doc_id) else { return };
-        if doc.edit_generation() != generation
-            && let Some(dialog) = self.dialogs.get_mut::<InkManagerDialog>()
-        {
-            dialog.load(doc);
+        if doc.edit_generation() != generation {
+            if let Some(dialog) = self.dialogs.get_mut::<InkManagerDialog>() {
+                dialog.load(doc);
+            }
+            return;
         }
+        self.plan_ink_draft(ctx, doc_id);
     }
 
-    /// Plans on a copy first, then makes the one edit and says what it did.
-    fn apply_ink_choices(&mut self, ctx: &egui::Context, choices: &InkChoices) {
-        let Some((_, id)) = self.active_ids() else { return };
-        let plan = match self.session.plan_ink_choices(id, choices) {
+    /// Tries the dialog's choices on a copy of the document when they changed, so a refusal only the engine can
+    /// find is shown while the choices are still there.
+    fn plan_ink_draft(&mut self, ctx: &egui::Context, doc_id: DocId) {
+        let Some(wanted) = self.dialogs.get::<InkManagerDialog>().map(InkManagerDialog::to_plan) else { return };
+        if self.dialogs.get::<InkManagerDialog>().is_some_and(|d| d.planned == wanted) {
+            return;
+        }
+        let why = wanted.as_ref().and_then(|c| match self.session.plan_ink_choices(doc_id, c) {
+            Ok(_) => None,
+            Err(pdfcraft_engine::EditError::Invalid(why)) => Some(sentence(&why)),
+            Err(e) => Some(sentence(&e.to_string())),
+        });
+        if let Some(dialog) = self.dialogs.get_mut::<InkManagerDialog>() {
+            dialog.planned = wanted;
+            dialog.plan_problem = why;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Plans on a copy first, then makes the one edit and says what it did. Choices made against another
+    /// document, or an earlier state of this one, change nothing.
+    fn apply_ink_choices(&mut self, ctx: &egui::Context, answer: &InkAnswer) {
+        let id = answer.doc;
+        let current = self.active_ids().is_some_and(|(_, active)| active == id);
+        if !current || self.session.get(id).is_none() {
+            self.notify_tr("The Ink Manager closed because the active document changed. Nothing was changed.");
+            return;
+        }
+        if self.session.get(id).is_some_and(|d| d.edit_generation() != answer.generation) {
+            self.notify_tr("The document changed while the Ink Manager was open. Nothing was changed.");
+            return;
+        }
+        let plan = match self.session.plan_ink_choices(id, &answer.choices) {
             Ok(plan) => plan,
             Err(e) => {
                 self.notify_error(e);
                 return;
             }
         };
-        let left = left_alone(&plan.refused);
         let Some(edit) = plan.edit.clone() else {
-            match left {
-                Some(why) => self.notify(why),
-                None => self.notify_tr("Nothing needed changing: no colour space uses those inks."),
-            }
+            self.notify_tr("Nothing needed changing: no colour space uses those inks.");
             return;
         };
         if self.apply_edit(ctx, edit) {
             let aliased = plan.aliases.len().to_string();
-            let converted = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
-            self.notify_fmt("Ink Manager: {a} aliased, {c} converted to process colour", &[("a", &aliased), ("c", &converted)]);
-            if let Some(why) = left {
-                self.notify(why);
+            let colours = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
+            self.notify_fmt(
+                "Ink Manager: inks printed as another ink: {a}; colours converted to process colour: {c}",
+                &[("a", &aliased), ("c", &colours)],
+            );
+            if let Some(done) = &plan.converted {
+                if !done.overprint_changed.is_empty() {
+                    let n = done.overprint_changed.len().to_string();
+                    self.notify_fmt("Objects painted with overprint now print differently: {n}", &[("n", &n)]);
+                }
+                if !done.notes.is_empty() {
+                    self.notify(done.notes.join(" "));
+                }
             }
         }
     }

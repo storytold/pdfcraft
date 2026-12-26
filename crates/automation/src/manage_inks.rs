@@ -52,7 +52,6 @@ impl Automation {
         if let Some(fields) = out.as_object_mut() {
             fields.insert("aliased".into(), json!(aliased));
             fields.insert("unchanged".into(), json!(plan.unchanged));
-            fields.insert("refused".into(), json!(plan.refused.iter().map(|r| json!({ "ink": r.ink, "reason": r.reason })).collect::<Vec<_>>()));
             if let Some(Value::Object(c)) = converted {
                 fields.extend(c);
             }

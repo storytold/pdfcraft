@@ -18,7 +18,12 @@ fn pdf(spots: &[&str]) -> Vec<u8> {
 /// A page painting with `count` colour spaces `/S0`.., defined by `spaces`, with extra catalog and
 /// page entries and extra objects numbered from 6.
 fn build(spaces: &str, count: usize, catalog: &str, page: &str, more: &[String]) -> Vec<u8> {
-    let content: String = (0..count).map(|i| format!("/S{i} cs 1 scn {} 0 40 40 re f ", i * 50)).collect();
+    build_painting(spaces, count, catalog, page, more, "")
+}
+
+/// As [`build`], with `prefix` at the start of the page content (a `gs` selecting a graphics state, say).
+fn build_painting(spaces: &str, count: usize, catalog: &str, page: &str, more: &[String], prefix: &str) -> Vec<u8> {
+    let content: String = (0..count).map(|i| format!("{prefix}/S{i} cs 1 scn {} 0 40 40 re f ", i * 50)).collect();
     let mut objs = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {catalog}>>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 200] >>".to_owned(),
@@ -52,12 +57,17 @@ fn signed_pdf(spots: &[&str]) -> Vec<u8> {
 
 /// A document that opens with only printing allowed.
 fn restricted_pdf(spots: &[&str]) -> Vec<u8> {
+    with_permissions(spots, 0b0100)
+}
+
+/// A document that opens with the given permission bits.
+fn with_permissions(spots: &[&str], permissions: i32) -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf(spots))).unwrap();
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
-        permissions: 0b0100,
+        permissions,
         encrypt_metadata: true,
         seed: [5; 32],
     })
@@ -166,8 +176,8 @@ fn a_signed_document_keeps_apply_off_and_says_why() {
     assert!(h.state().session.get(id).unwrap().is_signed(), "the fixture is signed");
     assert!(h.execute("prepress.ink_manager"));
     h.run_steps(3);
-    h.get_by_label("The document is signed. A change that needs the file rewritten is refused, and nothing is changed.");
-    choose(&mut h, "Gold", "Print as Black");
+    h.get_by_label("The document is signed, so its inks can't be changed.");
+    assert!(h.get_by_label("Prints as, Gold").accesskit_node().is_disabled(), "the choices are off too");
     assert!(apply_is_off(&h), "a signed document can't be applied");
     assert!(h.state().session.get(id).unwrap().can_undo().is_none());
 }
@@ -202,19 +212,92 @@ fn all_and_none_are_never_offered_as_spot_inks() {
 }
 
 #[test]
-fn a_conversion_the_engine_refuses_says_why_instead_of_nothing_needed_changing() {
-    // Gold shares its DeviceN space with Silver, so converting Gold alone is refused.
-    let spaces = "/S0 [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] ";
-    let mut h = harness(build(spaces, 1, "", "", &[]));
+fn a_conversion_the_engine_refuses_says_why_before_apply_and_keeps_the_choices() {
+    // Navy's alternate is DeviceRGB, which the conversion won't take; Gold's own conversion is fine.
+    let spaces = "/S0 [/Separation /Gold /DeviceCMYK 5 0 R] /S1 [/Separation /Navy /DeviceRGB 5 0 R] ";
+    let mut h = harness(build(spaces, 2, "", "", &[]));
     let id = h.state().views[0].id;
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Convert to process colour");
+    assert!(!apply_is_off(&h), "Gold alone can be converted");
+    choose(&mut h, "Navy", "Convert to process colour");
+    h.run_steps(3);
+    assert!(apply_is_off(&h), "a refused conversion leaves Apply off");
+    h.get_by_label_contains("Navy can't be converted");
+    assert!(!h.state().dialogs.is_empty(), "the dialog and its choices stay");
+    assert!(h.state().session.get(id).unwrap().can_undo().is_none(), "and nothing changed");
+}
+
+#[test]
+fn a_document_that_allows_changes_but_not_comments_refuses_a_conversion_and_not_an_alias() {
+    let mut h = harness(with_permissions(&["Gold", "Navy"], 0b1100));
+    let id = h.state().views[0].id;
+    assert!(h.state().session.get(id).unwrap().allows_modification(), "the fixture allows changes");
+    assert!(!h.state().session.get(id).unwrap().allows_annotation(), "and forbids comments");
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Convert to process colour");
+    h.run_steps(3);
+    assert!(apply_is_off(&h), "converting is refused while the dialog is open");
+    h.get_by_label_contains("permissions don't allow");
+    choose(&mut h, "Gold", "Print as Black");
+    h.run_steps(3);
+    assert!(!apply_is_off(&h), "an alias needs no comment permission");
+}
+
+#[test]
+fn a_list_with_no_readable_ink_does_not_say_the_document_names_none() {
+    let long = "A".repeat(130);
+    let mut h = harness(pdf(&[long.as_str()]));
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    assert!(h.query_by_label("No colour space in this document names an ink.").is_none());
+    h.get_by_label("This list may be missing inks: the document has more than could be read.");
+    assert!(apply_is_off(&h));
+}
+
+#[test]
+fn a_document_with_only_process_inks_says_it_has_no_spot_inks() {
+    let spaces = "/S0 [/DeviceN [/Cyan /Magenta] /DeviceCMYK 5 0 R] ";
+    let mut h = harness(build(spaces, 1, "", "", &[]));
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    h.get_by_label("Cyan");
+    h.get_by_label_contains("This document has no spot inks.");
+    assert!(apply_is_off(&h));
+}
+
+#[test]
+fn choices_made_for_one_document_never_land_on_another_opened_in_the_same_frame() {
+    let mut h = harness(pdf(&["Gold"]));
+    let first = h.state().views[0].id;
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Print as Black");
+    h.get_by_label("Apply").click();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, pdf(&["Gold"])).expect("opens");
+    h.run_steps(4);
+    let second = h.state().views.iter().map(|v| v.id).find(|id| *id != first).expect("a second document");
+    assert!(h.state().session.get(second).unwrap().can_undo().is_none(), "the new document was not changed");
+    assert!(h.state().session.get(first).unwrap().can_undo().is_none(), "nor was the first");
+    let notices = support::shown_notices(&h).join("\n");
+    assert!(notices.contains("Nothing was changed."), "the answer was refused, not lost: {notices:?}");
+}
+
+#[test]
+fn converting_overprinted_colours_says_so_and_counts_colours() {
+    let spaces = "/S0 [/Separation /Gold /DeviceCMYK 5 0 R] >> /ExtGState << /G0 << /op true /OP true >> ";
+    let mut h = harness(build_painting(spaces, 1, "", "", &[], "/G0 gs "));
     assert!(h.execute("prepress.ink_manager"));
     h.run_steps(3);
     choose(&mut h, "Gold", "Convert to process colour");
     h.get_by_label("Apply").click();
     h.run_steps(4);
-    assert!(h.state().session.get(id).unwrap().can_undo().is_none(), "nothing changed");
-    let notice = support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("Gold was not converted") && notice.contains("Silver"), "the refusal is named: {notice:?}");
+    let notices = support::shown_notices(&h).join("\n");
+    assert!(notices.contains("inks printed as another ink: 0; colours converted to process colour: 2"), "{notices:?}");
+    assert!(notices.contains("Objects painted with overprint now print differently: 1"), "{notices:?}");
 }
 
 /// Renders the dialog for review when `PDFCRAFT_INK_SHOTS` names a folder; otherwise a no-op.

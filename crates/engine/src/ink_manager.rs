@@ -11,7 +11,7 @@
 //! Aliases run first, in the order given, then the conversion, so an ink aliased onto a converted
 //! ink is converted with it.
 
-use pdfcraft_edit::{InkRenamed, SpotRefusal, SpotsConverted};
+use pdfcraft_edit::{InkRenamed, SpotsConverted};
 use pdfcraft_preflight::InkList;
 
 use crate::doc_state::guard;
@@ -19,6 +19,9 @@ use crate::{DocId, Edit, EditError, Session};
 
 /// The undo label of the run.
 pub const INK_MANAGER_LABEL: &str = "Ink Manager";
+
+/// Why a signed document's inks are left alone.
+pub const SIGNED_REASON: &str = "the document is signed, so its inks can't be changed";
 
 /// The process inks: never renamed or converted, always offered as the ink to print as.
 pub const PROCESS_INKS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
@@ -143,12 +146,9 @@ pub struct InkPlan {
     pub aliases: Vec<AliasStep>,
     /// Aliases dropped because they would change no colour space.
     pub unchanged: Vec<String>,
-    /// What converting changes; `None` when no conversion was chosen or none converts anything.
+    /// What converting changes (possibly nothing, with its notes); `None` when no conversion was
+    /// chosen. A chosen ink the conversion would leave alone refuses the run, so none is left here.
     pub converted: Option<SpotsConverted>,
-    /// Chosen inks the conversion left alone, and why.
-    pub refused: Vec<SpotRefusal>,
-    /// Whether the list the choices were checked against was complete.
-    pub list_complete: bool,
 }
 
 impl Session {
@@ -159,16 +159,22 @@ impl Session {
     /// # Errors
     ///
     /// [`EditError::ReadOnly`] when the document can't be edited, [`EditError::Invalid`] with the
-    /// reason when the choices are refused or a step can't be run completely.
+    /// reason when the document is signed, a conversion isn't allowed by its permissions, the
+    /// choices are refused, or a step can't be run completely or would leave a chosen ink alone.
     pub fn plan_ink_choices(&self, id: DocId, choices: &InkChoices) -> Result<InkPlan, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let list = doc.inks().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        if doc.is_signed() {
+            return Err(EditError::Invalid(SIGNED_REASON.into()));
+        }
         check_choices(&list, choices).map_err(|e| EditError::Invalid(e.to_string()))?;
+        if !choices.convert.is_empty() && !doc.allows_annotation() {
+            return Err(EditError::Invalid("the document's permissions don't allow converting the colours of its comments and form fields".into()));
+        }
         let mut cos = editor.cos.clone();
         let mut edits = Vec::new();
-        let mut plan =
-            InkPlan { edit: None, aliases: Vec::new(), unchanged: Vec::new(), converted: None, refused: Vec::new(), list_complete: list.complete };
+        let mut plan = InkPlan { edit: None, aliases: Vec::new(), unchanged: Vec::new(), converted: None };
         for (from, to) in &choices.aliases {
             let counts = pdfcraft_edit::rename_ink(&mut cos, from, to).map_err(EditError::Edit)?;
             if !counts.complete {
@@ -196,11 +202,16 @@ impl Session {
             let done = guard(|| pdfcraft_edit::convert_spots_to_process(&mut cos, &choices.convert))
                 .map_err(EditError::Invalid)?
                 .map_err(EditError::Edit)?;
-            plan.refused.clone_from(&done.refused);
+            if let Some(first) = done.refused.first() {
+                let more = done.refused.len() - 1;
+                let and = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+                let ink = if first.ink.is_empty() { String::new() } else { format!("{} ", first.ink) };
+                return Err(EditError::Invalid(format!("{ink}can't be converted: {}{and}; nothing was changed", first.reason)));
+            }
             if done.converted() > 0 {
                 edits.push(Edit::ConvertSpotsToProcess { inks: choices.convert.clone() });
-                plan.converted = Some(done);
             }
+            plan.converted = Some(done);
         }
         if !edits.is_empty() {
             plan.edit = Some(Edit::Batch { label: INK_MANAGER_LABEL.into(), edits });
