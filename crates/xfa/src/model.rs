@@ -94,14 +94,40 @@ impl Color {
     }
 }
 
+/// How an edge is stroked (XFA 3.3, "The edge element", `stroke`, p. 688).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stroke {
     #[default]
     Solid,
     Dashed,
     Dotted,
-    /// Raised, lowered, etched and embossed: drawn as a solid grey line.
-    Relief,
+    DashDot,
+    DashDotDot,
+    /// Shaded to look pressed into the page.
+    Lowered,
+    /// Shaded to look standing out of the page.
+    Raised,
+    /// A lowered band inside a raised one: a groove.
+    Etched,
+    /// A raised band inside a lowered one: a ridge.
+    Embossed,
+}
+
+impl Stroke {
+    /// Whether the edge is shaded in two tones rather than drawn in its colour.
+    pub fn is_3d(self) -> bool {
+        matches!(self, Stroke::Lowered | Stroke::Raised | Stroke::Etched | Stroke::Embossed)
+    }
+}
+
+/// How the ends of a line or an open edge are finished (XFA 3.3, "The edge element", `cap`,
+/// p. 687): squared off past the end by half the width, cut at the end, or rounded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cap {
+    #[default]
+    Square,
+    Butt,
+    Round,
 }
 
 /// One side of a border.
@@ -111,11 +137,12 @@ pub struct Edge {
     pub thickness: f64,
     pub color: Color,
     pub stroke: Stroke,
+    pub cap: Cap,
 }
 
 impl Default for Edge {
     fn default() -> Self {
-        Edge { presence: Presence::Visible, thickness: 0.5, color: Color::BLACK, stroke: Stroke::Solid }
+        Edge { presence: Presence::Visible, thickness: 0.5, color: Color::BLACK, stroke: Stroke::Solid, cap: Cap::Square }
     }
 }
 

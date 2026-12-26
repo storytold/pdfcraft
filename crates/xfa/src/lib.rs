@@ -196,6 +196,9 @@ mod break_tests;
 mod repeat_tests;
 
 #[cfg(test)]
+mod stroke_tests;
+
+#[cfg(test)]
 mod table_repeat_tests;
 
 #[cfg(test)]
