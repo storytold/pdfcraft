@@ -128,6 +128,7 @@ impl PdfCraftApp {
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
                     "properties" => Some(RightPanel::Properties),
+                    "output-preview" => Some(RightPanel::OutputPreview),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };

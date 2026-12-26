@@ -1,0 +1,27 @@
+TabPanel "Output preview"
+  Button "Move tab group"
+  Label "Output preview"
+  Button "Close Output preview"
+  Label "Simulate overprinting"
+  CheckBox "Simulate overprinting" [on]
+  Label "Simulation: device formulas"
+  Label "No usable CMYK output intent: RGB and CIE-based colours separate by the ISO 32000 device formulas."
+  Label "Plates follow the layers' default state in the file, not the layers shown in this tab."
+  Label "Inks"
+  Label "Cyan"
+  CheckBox "Cyan" [on]
+  Label "Magenta"
+  CheckBox "Magenta" [on]
+  Label "Yellow"
+  CheckBox "Yellow" [on]
+  Label "Black"
+  CheckBox "Black" [on]
+  Label "Total area coverage"
+  Label "Page maximum: 118%"
+  Label "Point at the page to read its ink coverage."
+  Label "Highlight coverage above"
+  CheckBox "Highlight coverage above" [off]
+  Group
+    Label "Highlight coverage above"
+    SpinButton "Highlight coverage above" = "300 %"
+    TextInput = "300"

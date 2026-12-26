@@ -31,6 +31,12 @@ impl PdfCraftApp {
     /// Shows `panel` as the right panel, or closes the one showing for `None`.
     pub(crate) fn set_right(&mut self, panel: Option<RightPanel>) {
         use crate::side_panels::{PanelId, set_panel_visible};
+        // The panel reads the page, which the Organize pages grid replaces.
+        if panel == Some(RightPanel::OutputPreview)
+            && let Some(v) = self.active.and_then(|i| self.views.get_mut(i))
+        {
+            v.organize = false;
+        }
         match panel {
             Some(panel) => set_panel_visible(self, PanelId::from(panel), true),
             None => {

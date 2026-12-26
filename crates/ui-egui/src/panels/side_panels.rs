@@ -68,10 +68,12 @@ pub enum PanelId {
     Compare,
     /// [`RightPanel::Properties`].
     Properties,
+    /// [`RightPanel::OutputPreview`].
+    OutputPreview,
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 12] = [
+const SIDE: [PanelId; 13] = [
     PanelId::Comments,
     PanelId::Bookmarks,
     PanelId::Pages,
@@ -84,6 +86,7 @@ const SIDE: [PanelId; 12] = [
     PanelId::Search,
     PanelId::Compare,
     PanelId::Properties,
+    PanelId::OutputPreview,
 ];
 
 impl PanelId {
@@ -105,6 +108,7 @@ impl PanelId {
             Self::Search => "search",
             Self::Compare => "compare",
             Self::Properties => "properties",
+            Self::OutputPreview => "output-preview",
         }
     }
 
@@ -128,6 +132,7 @@ impl PanelId {
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
             Self::Properties => RightPanel::Properties,
+            Self::OutputPreview => RightPanel::OutputPreview,
             Self::Tools | Self::Toolbar | Self::Document => return None,
         })
     }
@@ -149,6 +154,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
             RightPanel::Properties => Self::Properties,
+            RightPanel::OutputPreview => Self::OutputPreview,
         }
     }
 }
@@ -501,6 +507,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
         RightPanel::Properties => "Properties",
+        RightPanel::OutputPreview => "Output preview",
     };
     crate::i18n::t(title).to_owned()
 }
@@ -520,6 +527,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
         RightPanel::Properties => "info",
+        RightPanel::OutputPreview => "layers",
     }
 }
 
@@ -852,8 +860,10 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
             }
         }
     } else if app.ocr_verify.open {
+        crate::canvas::release_output_previews(app);
         crate::ocr_verify::show(app, ui);
     } else if app.mode == Mode::AllTools && app.all_tools_full && !app.hidden_interface().window_ui {
+        crate::canvas::release_output_previews(app);
         crate::all_tools_ui::show(app, ui);
     } else {
         crate::panes::page_area(app, ui);
@@ -872,7 +882,7 @@ pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
         SIDE.contains(panel)
             && match panel {
                 PanelId::Accessibility => checked || open == Some(*panel),
-                PanelId::Search | PanelId::Compare => open == Some(*panel),
+                PanelId::Search | PanelId::Compare | PanelId::OutputPreview => open == Some(*panel),
                 _ => true,
             }
     })
@@ -900,13 +910,13 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         restore_toolbar_steps(app, ui);
     }
     let workspace = Arc::clone(&app.dock);
-    // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
+    // The rail lists the Accessibility Checker once the document has a report, and Search, Compare and Output preview only while
     // they show; their commands open them.
     let open = open_side(&workspace);
     let checked = app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id));
     let listed = |panel: &PanelId| match panel {
         PanelId::Accessibility => checked || open == Some(*panel),
-        PanelId::Search | PanelId::Compare => open == Some(*panel),
+        PanelId::Search | PanelId::Compare | PanelId::OutputPreview => open == Some(*panel),
         _ => true,
     };
     let inset = app.notice_inset;
