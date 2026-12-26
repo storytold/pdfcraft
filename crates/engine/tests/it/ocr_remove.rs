@@ -109,3 +109,17 @@ fn a_page_past_the_end_is_an_error() {
     assert!(matches!(s.remove_recognized_text(id, &[0, 4]), Err(EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(4)))));
     assert_eq!(s.get(id).unwrap().undo_depth(), 0);
 }
+
+/// A report checked earlier makes the one edit that clears its removable pages, so a caller that
+/// has already counted them need not plan them again; with nothing removable it makes none.
+#[test]
+fn a_checked_report_makes_the_edit_that_clears_its_removable_pages() {
+    let (mut s, id) = scans();
+    assert!(s.check_remove_allowed(id).is_ok());
+    let none = s.check_recognized_text(id, &[2, 3]).unwrap();
+    assert!(none.edit().is_none(), "no removable page, no edit");
+    let report = s.check_recognized_text(id, &[0, 1, 2, 3]).unwrap();
+    s.apply(id, report.edit().expect("two pages can be cleared")).unwrap();
+    assert_eq!(outcomes(&s, id), [PageOutcome::NoRecognizedText, PageOutcome::NoRecognizedText, PageOutcome::NoRecognizedText, PageOutcome::Refused]);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1, "one undo step");
+}

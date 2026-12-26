@@ -65,6 +65,19 @@ impl RemoveReport {
         self.count(|o| *o == PageOutcome::NoRecognizedText)
     }
 
+    /// The one edit that takes the recognized text off the pages this report found removable
+    /// (`None` when there are none), for a caller that checked pages earlier and applies the result
+    /// itself.
+    pub fn edit(&self) -> Option<Edit> {
+        let edits: Vec<Edit> = self
+            .pages
+            .iter()
+            .filter(|p| matches!(p.outcome, PageOutcome::Removed { .. }))
+            .map(|p| Edit::RemoveInvisibleText { page: p.page })
+            .collect();
+        (!edits.is_empty()).then(|| Edit::Batch { label: "Remove recognized text".into(), edits })
+    }
+
     /// The 0-based pages left alone because they cannot be cleared, in page order.
     pub fn refused_pages(&self) -> Vec<usize> {
         self.pages.iter().filter(|p| p.outcome == PageOutcome::Refused).map(|p| p.page).collect()
@@ -114,6 +127,15 @@ impl Session {
     /// no page has anything to remove), with the same refusals and nothing changed. For a caller
     /// that applies edits through its own path, such as the app, which keeps its views in step.
     pub fn plan_remove_recognized_text(&self, id: DocId, pages: &[usize]) -> Result<(RemoveReport, Option<Edit>), EditError> {
+        self.check_remove_allowed(id)?;
+        let report = self.check_recognized_text(id, pages)?;
+        let edit = report.edit();
+        Ok((report, edit))
+    }
+
+    /// Whether the text of `id` may be removed at all: not when there is no such document, it cannot
+    /// be edited, or its security forbids changes.
+    pub fn check_remove_allowed(&self, id: DocId) -> Result<(), EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         if !doc.editable() {
             return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
@@ -121,15 +143,7 @@ impl Session {
         if !doc.allows_modification() {
             return Err(EditError::NotPermitted("changes to the document"));
         }
-        let report = self.check_recognized_text(id, pages)?;
-        let edits: Vec<Edit> = report
-            .pages
-            .iter()
-            .filter(|p| matches!(p.outcome, PageOutcome::Removed { .. }))
-            .map(|p| Edit::RemoveInvisibleText { page: p.page })
-            .collect();
-        let edit = (!edits.is_empty()).then(|| Edit::Batch { label: "Remove recognized text".into(), edits });
-        Ok((report, edit))
+        Ok(())
     }
 }
 
