@@ -247,6 +247,29 @@ binaries; check the tarball against `SHA256SUMS.txt`.
 with sample `_headers` and `.htaccess` files. Hosting (MIME types, compression, caching, iframes) is
 covered in [`packaging/web/README.md`](../packaging/web/README.md).
 
+## Check the desktop CLI
+
+For each release package and architecture, follow the [desktop CLI guide](desktop-cli.md)
+on a clean installation without a separate CLI on `PATH`. Include a path with spaces
+where the installer permits it. From an unrelated working directory, check that
+`--version` matches the desktop release.
+
+Use that same invocation with `mcp --headless --automation-read-root DIR --automation-write-root DIR`
+in place of `--version`. Use an empty, accessible directory for both paths, quoted
+and absolute. For release 0.23.2 omit `--headless`, which that version does not accept.
+Send these three lines to standard input, then close it.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+```
+
+Check that reply 1 reports the release in `result.serverInfo.version`, reply 2 has a
+nonempty `result.tools` array and the process exits on EOF. Repeat after an upgrade
+using the updated installation. After uninstalling, verify the package's CLI is gone
+and any independently installed CLI still works.
+
 ## Secrets
 
 The signing secrets live in the repository's **`release` environment** (*Settings ▸ Environments ▸

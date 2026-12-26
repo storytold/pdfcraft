@@ -17,6 +17,8 @@ script is read or server is started. Prefix a directory name beginning with `--`
 
 ## Install
 
+Already have the desktop app? [Use its bundled CLI](desktop-cli.md) and skip the source build.
+
 From the root of a PdfCraft checkout, with Rust 1.95+ and a native linker installed
 (see [development](development.md) for build and environment notes):
 
