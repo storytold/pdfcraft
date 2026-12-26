@@ -540,10 +540,10 @@ fn restyling_a_squiggly_refuses_more_quads_than_the_minimum_vertex_budget_allows
 #[test]
 fn set_style_refusal_leaves_an_inline_annotation_unpromoted() {
     let short = [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
-    let cloud = Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))]));
+    let measure = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))]));
     let cases: [(Markup, &[u8], Object); 3] = [
         (Markup::Squiggly, b"QuadPoints", create::num_array(&vec![short; 66_667].concat())),
-        (Markup::Highlight, b"BE", cloud),
+        (Markup::Highlight, b"Measure", measure),
         (Markup::Highlight, b"F", Object::Int(crate::types::FLAG_LOCKED)),
     ];
     for (kind, key, value) in cases {
@@ -696,8 +696,9 @@ fn set_quads_refuses_inline_locked_or_non_markup_annotations_without_promotion()
     assert!(changed.is_empty(), "refusal changed objects or page entries: {changed:?}");
 }
 
-/// A cloudy imported markup cannot be redrawn. Refusal must not promote an inline dictionary,
-/// rewrite either form of /Annots, allocate objects, or replace the existing appearance.
+/// An imported markup with a measurement dictionary cannot be redrawn. Refusal must not promote
+/// an inline dictionary, rewrite either form of /Annots, allocate objects, or replace the
+/// existing appearance.
 #[test]
 fn set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_byte() {
     let q = [72.0, 712.0, 200.0, 712.0, 72.0, 700.0, 200.0, 700.0];
@@ -708,8 +709,8 @@ fn set_quads_redraw_failure_preserves_inline_and_indirect_annotations_byte_for_b
             let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![q] }), &meta("source")).unwrap();
             let page = page_refs(&doc).unwrap()[0];
             let mut dict = list(&doc, 0)[h].clone();
-            dict.set(b"BE".to_vec(), Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))])));
-            assert!(appearance::build(&doc, &dict).is_none(), "cloudy highlight appearances are unsupported");
+            dict.set(b"Measure".to_vec(), Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))])));
+            assert!(appearance::build(&doc, &dict).is_none(), "imported measurement appearances are kept");
             let mut entries = annots(&doc, page);
             entries[h] = if inline { Object::Dict(dict) } else { Object::Ref(doc.add(Object::Dict(dict))) };
             if indirect_annots {
@@ -2346,13 +2347,16 @@ fn restyling_a_replace_text_pair_restyles_both_members() {
     assert!(set_style(&mut locked, 0, c, StyleChange::new(Some(green), None, None, None), &meta("")).is_err());
     assert_eq!(color(&locked, c), red.color.to_vec(), "the caret keeps its colour");
 
-    // A width takes no part of the strikeout, so one that can't be redrawn doesn't refuse it.
-    let mut cloudy = doc.clone();
-    let (_, sr) = crate::lookup::annot_ref(&mut cloudy, 0, s).unwrap();
-    let cloud = Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("C")), (b"I".to_vec(), Object::Int(2))]));
-    cloudy.update_dict(sr, |d| d.set(b"BE".to_vec(), cloud)).unwrap();
-    assert!(!crate::draw::can_draw(&cloudy, &crate::lookup::annot_dict(&cloudy, sr)), "a cloudy strikeout can't be drawn");
-    set_style(&mut cloudy, 0, c, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
+    // A width takes no part of the strikeout, so one that can't be redrawn (an imported
+    // measurement's) doesn't refuse it. A `/BE` no longer serves: on a strikeout it means
+    // nothing (Table 181) and is drawn as without one.
+    let mut measured = doc.clone();
+    let (_, sr) = crate::lookup::annot_ref(&mut measured, 0, s).unwrap();
+    let measure = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Measure"))]));
+    measured.update_dict(sr, |d| d.set(b"Measure".to_vec(), measure)).unwrap();
+    let listing = page_refs(&measured).unwrap()[0];
+    assert!(!crate::draw::can_draw(&measured, &crate::lookup::annot_dict(&measured, sr), listing), "a measured strikeout can't be redrawn");
+    set_style(&mut measured, 0, c, StyleChange::new(None, None, Some(3.0), None), &meta("")).unwrap();
 }
 
 #[test]
@@ -3910,10 +3914,234 @@ fn cloudy_borders_are_drawn_on_squares_circles_polygons_and_text_boxes() {
         built("<< /Type /Annot /Subtype /Polygon /Rect [0 0 100 100] /C [1 0 0] /Vertices [10 10 90 10 90 90 10 90] /BE << /S /C /I 1 >> >>")
             .unwrap();
     assert!(cloudy_polygon.contains(" c\n"));
-    // A cloudy callout is still left to its own appearance.
-    assert!(
-        built(&format!("<< {base} /Subtype /FreeText /DA (0 g /Helv 10 Tf) /CL [10 10 100 100] /RD [5 5 5 5] /BE << /S /C /I 1 >> >>")).is_none()
-    );
+}
+
+/// ISO 32000-2 Table 169 honours the `/BS` width and dashes and leaves the bumps' size open.
+/// A cloudy square whose bumps, at their nominal size for a thick line and intensity 2, would
+/// fill its `/Rect` was not drawn at all (an 8-pt square 164 by 71, as a LaTeX pdfcomment file
+/// has it); its bumps now shrink so the cloud keeps half the box, dashed and filled, inside
+/// `/Rect`.
+#[test]
+fn a_cloudy_dashed_square_too_small_for_its_bumps_is_drawn() {
+    let ops = built(
+        "<< /Type /Annot /Subtype /Square /Rect [117.638 218.681 282.047 289.547] /C [1 .7 0] /IC [.392 .585 .93] \
+         /BS << /W 7.9701 /S /D /D [3 3] >> /BE << /S /C /I 2.5 >> >>",
+    )
+    .expect("the square is drawn");
+    let bumps = |ops: &str| ops.lines().filter(|l| l.ends_with(" c")).count();
+    assert!(ops.contains("[3 3] 0 d") && bumps(&ops) > 8 && ops.lines().any(|l| l == "B"), "dashed, cloudy, filled: {ops}");
+    let e = extent(&ops);
+    assert!(e[0] >= 117.0 && e[1] >= 218.0 && e[2] <= 283.0 && e[3] <= 290.0, "inside /Rect: {e:?}");
+    // The cloud's inner rectangle (its path's start, the lower-left corner) leaves half the height.
+    let start: Vec<f64> = ops.lines().find(|l| l.ends_with(" m")).unwrap().split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
+    assert!(start[1] <= 218.681 + 70.866 / 4.0 + 0.01, "the bumps take at most a quarter of the height: {start:?}");
+    let circle = built("<< /Type /Annot /Subtype /Circle /Rect [0 0 60 30] /C [0 0 1] /BS << /W 6 >> /BE << /S /C /I 2 >> >>").expect("drawn");
+    assert!(bumps(&circle) >= 8, "a small cloudy circle too: {circle}");
+}
+
+/// ISO 32000-2 Table 181: a border effect is "meaningful only for polygon annotations", so a
+/// polyline with a cloudy `/BE` is drawn as without one, through its vertices (Table 181
+/// `/Vertices`) even where its `/Rect` is a point beside them. It was not drawn at all; a line
+/// (no `/BE` entry in Table 178) the same.
+#[test]
+fn a_cloudy_polyline_with_a_point_rect_is_drawn_through_its_vertices() {
+    let doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        b"<< /Type /Annot /Subtype /PolyLine /Rect [100.2 298.051 100.2 298.051] /C [0 1 0] /IC [0 0 1] \
+          /Vertices [150 120 260 120 300 150 400 80] /LE [/Slash /Diamond] /BS << /W 3 /S /S /D [3 3] >> /BE << /S /C /I 1 >> >>",
+        b"<< /Type /Annot /Subtype /Line /Rect [10 10 10 10] /C [1 0 0] /L [50 500 250 500] /BE << /S /C /I 1 >> >>",
+    ]);
+    let display = with_missing_appearances(&doc).expect("both are drawn");
+    let shown = list(&display, 0);
+    let polyline = ap_content(&display, &shown[0]);
+    assert!(polyline.contains("150 120 m\n260 120 l\n300 150 l\n400 80 l\nS"), "straight through the vertices: {polyline}");
+    let r = nums_of(&shown[0], b"Rect");
+    assert!(r[0] <= 150.0 && r[1] <= 80.0 && r[2] >= 400.0 && r[3] >= 298.051, "the box takes in the vertices: {r:?}");
+    assert!(ap_content(&display, &shown[1]).contains("50 500 m"), "the line too");
+}
+
+/// ISO 32000-2 Table 177 `/RD`: "Any border styles and/or border effects specified by BS and BE
+/// entries, respectively, shall be applied to the border of the inner rectangle", the text box
+/// of a callout too. A cloudy callout was not drawn at all; it now gets its callout line
+/// (`/CL`, arrowhead at the first point) and a cloud round its text.
+#[test]
+fn a_cloudy_callout_is_drawn_with_its_callout_line() {
+    let ops = built(
+        "<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 100 400 300] /RD [110 60 10 60] /C [1 .7 0] \
+         /DA (/Helv 9 Tf 1 0 0 rg) /Contents (Look here) /BS << /W 2 /S /D /D [3 3] >> /BE << /S /C /I 1.3 >> \
+         /CL [170 280 120 200 210 200] /LE /ClosedArrow >>",
+    )
+    .expect("the callout is drawn");
+    assert!(ops.contains("170 280 m\n120 200 l\n210 200 l\nS"), "the callout line: {ops}");
+    assert!(ops.lines().any(|l| l.starts_with("210 160 m")), "a cloud round the text box /RD leaves: {ops}");
+    assert!(ops.lines().filter(|l| l.ends_with(" c")).count() > 8 && ops.contains("[3 3] 0 d"), "a dashed cloud: {ops}");
+    assert!(ops.contains("(Look here) Tj"), "the text: {ops}");
+    // With `/RD`, the cloud goes round the text box it leaves.
+    let rd = built(
+        "<< /Type /Annot /Subtype /FreeText /Rect [100 100 400 200] /DA (/Helv 9 Tf 0 g) /Contents (x) /RD [40 10 10 10] \
+         /BE << /S /C /I 1 >> /CL [50 50 60 60] >>",
+    )
+    .expect("drawn");
+    let cloud: Vec<&str> = rd.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).collect();
+    assert!(cloud.contains(&"140 111.75 m"), "the bumps start at the text box's corner, 40 in from the left: {rd}");
+    let e = extent(&cloud.join("\n"));
+    assert!(e[0] >= 100.0 && e[1] >= 100.0 && e[2] <= 400.0 && e[3] <= 200.0, "inside /Rect: {e:?}");
+}
+
+/// A cloudy callout's cloud goes round the same text box as its leader line and text: `/RD`
+/// [110 20 10 80] is read left, bottom, right, top for a callout, so the text box is
+/// [210 120 390 220]. The cloud was built from `/RD` read left, top, right, bottom, round
+/// [210 180 390 280], away from the text box the leader line ends at.
+#[test]
+fn a_cloudy_callout_with_an_uneven_rd_goes_round_its_text_box() {
+    let ops = built(
+        "<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 100 400 300] /RD [110 20 10 80] /C [1 1 0] \
+         /DA (/Helv 9 Tf 0 g) /Contents (Look here) /BS << /W 1 >> /BE << /S /C /I 1 >> /CL [120 290 150 250 210 170] >>",
+    )
+    .expect("the callout is drawn");
+    let cloud: Vec<&str> = ops.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).collect();
+    assert!(cloud.contains(&"210 120 m"), "the bumps start at the text box's lower-left corner: {ops}");
+    let e = extent(&cloud.join("\n"));
+    assert!(e[0] <= 210.0 && e[1] <= 120.0 && e[2] >= 390.0 && e[3] >= 220.0, "round the text box: {e:?}");
+    assert!(e[0] >= 100.0 && e[1] >= 100.0 && e[2] <= 400.0 && e[3] <= 300.0, "inside /Rect: {e:?}");
+    assert!(e[3] < 240.0, "not round the box /RD read left, top, right, bottom leaves: {e:?}");
+}
+
+/// How far the point `p` is from the closed outline the path `ops` draws (sampled along each
+/// curve), or 0 when `p` lies inside it.
+fn gap_to_outline(ops: &str, p: (f64, f64)) -> f64 {
+    let mut pts = Vec::new();
+    let mut at = (0.0, 0.0);
+    for line in ops.lines() {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let Some((op, nums)) = t.split_last() else { continue };
+        let v: Vec<f64> = nums.iter().filter_map(|n| n.parse().ok()).collect();
+        match (*op, v.as_slice()) {
+            ("m" | "l", [x, y]) => {
+                at = (*x, *y);
+                pts.push(at);
+            }
+            ("c", [x1, y1, x2, y2, x3, y3]) => {
+                for i in 1..=32 {
+                    let t = f64::from(i) / 32.0;
+                    let u = 1.0 - t;
+                    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                    pts.push((a * at.0 + b * x1 + c * x2 + d * x3, a * at.1 + b * y1 + c * y2 + d * y3));
+                }
+                at = (*x3, *y3);
+            }
+            _ => {}
+        }
+    }
+    let edges = || pts.iter().zip(pts.iter().cycle().skip(1));
+    let inside = edges().filter(|(a, b)| (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) * (b.0 - a.0) / (b.1 - a.1)).count() % 2 == 1;
+    if inside {
+        return 0.0;
+    }
+    edges()
+        .map(|(a, b)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+/// A cloudy callout's leader line reaches its cloud. Without `/RD` the cloud keeps its bumps
+/// inside `/Rect` (Table 169 leaves their size open), which moves it in from the text box the
+/// leader line ends at; the leader line now ends on the cloud's inner rectangle. The values are
+/// the cloudy callout of the public CTAN pdfcomment example (PDFBOX-3353,
+/// `CTAN-example-Annotations.pdf`), whose leader line ended 5.9 pt short of the cloud.
+#[test]
+fn a_cloudy_callout_leader_line_reaches_the_cloud_moved_in_from_its_text_box() {
+    let ops = built(
+        "<< /Type /Annot /Subtype /FreeText /C [1 .7 0] /DA (/Georgia 8.96635 Tf 1 0 0 rg) /Contents (This one was placed) /F 4 /Q 0 \
+         /BS << /W 1.99998 /S /S /D [3 3] >> /BE << /S /C /I 1.3 >> /IT /FreeTextCallout /CL [170 515 120 460 200 460] /LE /ClosedArrow \
+         /Rect [198.425 430.866 453.543 484.724] >>",
+    )
+    .expect("the callout is drawn");
+    let leader: Vec<&str> = ops.lines().skip_while(|l| !l.ends_with(" w 1 J 1 j")).skip(1).take_while(|l| *l != "S").collect();
+    let end: Vec<f64> = leader.last().expect("a leader line").split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
+    assert!(leader.first().is_some_and(|l| l.starts_with("170 515 m")) && end[1] == 460.0, "the leader line keeps its course: {ops}");
+    let cloud: Vec<&str> = ops.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).collect();
+    let gap = gap_to_outline(&cloud.join("\n"), (end[0], end[1]));
+    assert!(gap <= 0.0, "the leader line ends {gap} pt short of the cloud: {ops}");
+    // A leader line ending where the cloud already is keeps its end.
+    let kept = built(
+        "<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 100 400 300] /RD [110 60 10 60] /DA (/Helv 9 Tf 0 g) \
+         /Contents (x) /BS << /W 2 >> /BE << /S /C /I 1.3 >> /CL [170 280 120 200 210 200] >>",
+    )
+    .expect("drawn");
+    assert!(kept.contains("170 280 m\n120 200 l\n210 200 l\nS"), "the callout line as it was: {kept}");
+}
+
+/// A cloudy callout keeps its cloud and text where they are when it is restyled again. Saving
+/// widens `/Rect` to take in the leader line and grows `/RD` so the text box stays (Table 177
+/// `/RD`); the cloud, kept inside the `/Rect` it was drawn in, moved left and up by its margin on
+/// the next restyle, 13.5 pt on the cloudy callout of the public CTAN pdfcomment example
+/// (PDFBOX-3353, `CTAN-example-Annotations.pdf`, whose values these are). It is now kept inside
+/// the widened box from the first draw, still round the text box, and the leader line still
+/// reaches it.
+#[test]
+fn a_cloudy_callout_keeps_its_place_after_its_rect_is_widened() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /C [1 .7 0] /DA (/Helv 8.96635 Tf 1 0 0 rg) /Contents (This one was placed) /F 4 /Q 0 \
+          /BS << /W 1.99998 /S /S /D [3 3] >> /BE << /S /C /I 1.3 >> /IT /FreeTextCallout /CL [170 515 120 460 200 460] /LE /ClosedArrow \
+          /Rect [198.425 430.866 453.543 484.724] >>",
+    ]);
+    let drawn = |doc: &Document| {
+        let d = &list(doc, 0)[0];
+        let ops = ap_content(doc, d);
+        let cloud: Vec<String> = ops.lines().skip_while(|l| !l.contains(" w 1 j")).take_while(|l| !l.ends_with('h')).map(String::from).collect();
+        let leader: Vec<String> =
+            ops.lines().skip_while(|l| !l.ends_with(" w 1 J 1 j")).skip(1).take_while(|l| *l != "S").map(String::from).collect();
+        // The text is laid out in the box it is clipped to.
+        let text: Vec<String> = ops.lines().filter(|l| l.ends_with(" re W n")).map(String::from).collect();
+        (cloud, leader, text, nums_of(d, b"Rect"), nums_of(d, b"RD"))
+    };
+    let mut draws = Vec::new();
+    for c in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.6, 0.0]] {
+        set_style(&mut doc, 0, 0, StyleChange::new(Some(c), None, None, None), &meta("")).unwrap();
+        draws.push(drawn(&doc));
+    }
+    let (cloud, leader, text, r, rd) = &draws[0];
+    assert!(!text.is_empty(), "the text box is drawn: {text:?}");
+    assert!(r[0] <= 120.0 && r[3] >= 515.0 && rd[0] > 0.0 && rd[3] > 0.0, "the first save widened /Rect, /RD keeping the text box: {r:?} {rd:?}");
+    for later in &draws[1..] {
+        assert_eq!(&draws[0], later, "the cloud, leader line, text and box stay where the first save put them");
+    }
+    assert!(cloud.get(1).is_some_and(|l| l.starts_with("198.425 ")), "the cloud goes round the text box, not moved in from it: {cloud:?}");
+    let e = extent(&cloud.join("\n"));
+    assert!(e[0] >= r[0] && e[1] >= r[1] && e[2] <= r[2] && e[3] <= r[3], "inside the widened /Rect: {e:?} {r:?}");
+    assert!(e[2] < 453.543, "and inside the right edge, which did not widen: {e:?}");
+    let end: Vec<f64> = leader.last().expect("a leader line").split_whitespace().take(2).map(|n| n.parse().unwrap()).collect();
+    let gap = gap_to_outline(&cloud.join("\n"), (end[0], end[1]));
+    assert!(gap <= 0.0, "the leader line ends {gap} pt short of the cloud: {leader:?}");
+}
+
+/// A cloudy callout that can be drawn on its page can be restyled. Its cloud is placed in the
+/// appearance's box, which takes in a leader line reaching past `/Rect`, but the check an edit
+/// makes first built it without the page, in `/Rect` alone: in a `/Rect` 1.5 pt high the cloud
+/// had no room there, so the restyle was refused and the comment reported as not restylable,
+/// although on the page its inner rectangle is 1.125 pt high and it is drawn.
+#[test]
+fn a_cloudy_callout_drawn_on_its_page_can_be_restyled() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [0 0 100 1.5] /DA (/Helv 1 Tf 0 g) /Contents (x) \
+          /BS << /W 0.5 >> /BE << /S /C /I 1 >> /CL [50 0.75 50 20] >>",
+    ]);
+    assert!(with_missing_appearances(&doc).is_some_and(|shown| list(&shown, 0)[0].contains(b"AP")), "drawn on its page");
+    assert!(crate::info::props(&doc, 0, 0).is_some_and(|p| p.restylable), "reported as restylable");
+    set_style(&mut doc, 0, 0, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).expect("restyled");
+    set_fill(&mut doc, 0, 0, Some([1.0, 1.0, 0.0]), &meta("")).expect("filled");
 }
 
 /// Table 180: `/RD` gives the differences between "the left, top, right, and bottom coordinates
