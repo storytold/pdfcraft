@@ -16,6 +16,7 @@ use crate::canvas::{DocView, Snapshot, SnapshotKind};
 pub(crate) mod cert_viewer;
 pub(crate) mod dialog;
 mod panel;
+pub(crate) mod presets;
 pub(crate) mod tool;
 
 #[cfg(test)]
@@ -146,6 +147,9 @@ pub struct SignDraft {
     pub graphic: SignGraphic,
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
     pub image: Option<SignatureImage>,
+    preset: String,
+    unavailable_preset: Option<String>,
+    preset_name: String,
     pub new_id: NewIdDraft,
     pub error: Option<String>,
     /// Sign with a Digital ID ▸ Remove was clicked for this list entry: asking to confirm.
@@ -169,6 +173,9 @@ impl SignDraft {
             appearance: Appearance::default(),
             graphic: SignGraphic::Name,
             image: None,
+            preset: String::new(),
+            unavailable_preset: None,
+            preset_name: String::new(),
             new_id: NewIdDraft::default(),
             error: None,
             confirm_remove: None,
@@ -648,6 +655,7 @@ impl PdfCraftApp {
             match (image, app.sign_draft.as_mut()) {
                 (Ok(image), Some(d)) => {
                     d.graphic = SignGraphic::Image(image.clone());
+                    d.preset.clear();
                     d.image = Some(image);
                     d.error = None;
                 }
@@ -1351,6 +1359,71 @@ mod tests {
         // then, so the dialog falls back to it.
         let old = DigitalIdEntry { sign_name: String::new(), ..entry.clone() };
         assert_eq!(old.signed_name(), old.name);
+    }
+
+    #[test]
+    fn named_appearances_restore_different_graphics_and_fields_without_signing_details() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.digital_ids = vec![listed("/ids/example.p12", "Example")];
+            let mut draft = SignDraft::new(0, Some([50.0, 50.0, 250.0, 150.0]), None, None, &app.digital_ids);
+            draft.step = SignStep::SignAs;
+            app.sign_draft = Some(draft);
+            app
+        });
+        h.run_steps(3);
+        let save = |h: &mut Harness<'static, PdfCraftApp>, name: &str| {
+            h.get_by_label("Preset name").click();
+            h.run_steps(2);
+            h.get_by_label("Preset name").type_text(name);
+            h.run_steps(2);
+            h.get_by_label("Save preset").click();
+            h.run_steps(3);
+            assert!(h.state().settings_snapshot().signature.sign_presets.unwrap().contains_key(name));
+        };
+        let seal = SignatureImage::new(32, 16, [200, 0, 0, 255].repeat(32 * 16));
+        let draft = h.state_mut().sign_draft.as_mut().unwrap();
+        draft.graphic = SignGraphic::Image(seal.clone());
+        draft.appearance.reason = true;
+        draft.reason = "First document".into();
+        save(&mut h, "Seal");
+        let draft = h.state_mut().sign_draft.as_mut().unwrap();
+        draft.graphic = SignGraphic::Name;
+        draft.appearance.reason = false;
+        save(&mut h, "Name only");
+        let saved = h.state().settings_snapshot();
+        let mut restored = PdfCraftApp::for_unit_tests();
+        restored.apply_settings(&saved);
+        let app = h.state_mut();
+        app.sign_presets = restored.sign_presets;
+        let draft = app.sign_draft.as_mut().unwrap();
+        draft.reason = "Next document".into();
+        draft.preset.clear();
+        h.run_steps(2);
+        h.get_by_label("Appearance preset").click();
+        h.run_steps(2);
+        h.get_by_label("Seal").click();
+        h.run_steps(2);
+        let draft = h.state().sign_draft.as_ref().unwrap();
+        assert_eq!(draft.graphic, SignGraphic::Image(seal));
+        assert!(draft.appearance.reason);
+        assert_eq!(draft.reason, "Next document");
+        h.get_by_label("Reason").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().preset.is_empty());
+        h.get_by_label("Appearance preset").click();
+        h.run_steps(2);
+        h.get_by_label("Seal").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().appearance.reason);
+        h.get_by_label("Remove preset").click();
+        h.run_steps(2);
+        let presets = h.state().settings_snapshot().signature.sign_presets.unwrap();
+        assert!(!presets.contains_key("Seal") && presets.contains_key("Name only"));
     }
 
     #[test]

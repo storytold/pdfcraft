@@ -64,6 +64,7 @@ impl ItemSource<usize> for IdRows<'_> {}
 /// What a pass of the body asks of the app, which the body cannot do while it borrows the draft.
 #[derive(Default)]
 struct Asked {
+    added_preset: Option<String>,
     /// Remove the digital ID at this list index (its confirmation was accepted).
     remove: Option<usize>,
     /// Browse… for a Digital ID file.
@@ -100,7 +101,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut asked = Asked::default();
     let mut open = true;
     let out = {
-        let PdfCraftApp { sign_draft, digital_ids, signature, .. } = &mut *app;
+        let PdfCraftApp { sign_draft, digital_ids, signature, sign_presets, .. } = &mut *app;
         let Some(draft) = sign_draft.as_mut() else { return };
         let ids: &[DigitalIdEntry] = digital_ids;
         let extras = extra_buttons(draft, ids);
@@ -116,11 +117,19 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 match d.step {
                     SignStep::Choose => choose(ui, d, ids, &mut asked),
                     SignStep::Configure => configure(ui, d, &mut asked),
-                    SignStep::SignAs => sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked),
+                    SignStep::SignAs => {
+                        if d.rect.is_some() || d.field.is_some() {
+                            asked.added_preset = sign_presets.controls(ui, d, signature.as_ref());
+                        }
+                        sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked);
+                    }
                 }
                 true
             })
     };
+    if let Some(name) = asked.added_preset.take() {
+        super::presets::Presets::persist_added(app, name);
+    }
     if out.closed.is_some() {
         // Escape and Cancel; the draft's `Drop` clears the passwords.
         app.sign_draft = None;
@@ -480,6 +489,8 @@ fn sign_as(
         if in_english && d.appearance.labels {
             caption(english_note).show(ui);
         }
+        let previous = d.appearance.clone();
+        let previous_graphic = d.graphic.clone();
         let a = &mut d.appearance;
         for (label, value) in [
             (tl!("Name"), &mut a.name),
@@ -509,6 +520,9 @@ fn sign_as(
             (2, Some(image), _) => SignGraphic::Image(image.clone()),
             (_, _, current) => current.clone(),
         };
+        if previous != d.appearance || previous_graphic != d.graphic {
+            d.preset.clear();
+        }
         if Button::new(tl!("Choose image…")).show(ui).clicked() {
             asked.image = true;
         }
