@@ -524,6 +524,7 @@ pub struct PdfCraftApp {
     /// links (#4207).
     pub text_links: bool,
     pub(crate) selection_footer_percent: u8,
+    pub(crate) remove_copy_hyphenation: bool,
     /// Preferences: open every document at Default zoom and Default page display, whatever
     /// layout or zoom it asks for (#1618).
     pub always_default_view: bool,

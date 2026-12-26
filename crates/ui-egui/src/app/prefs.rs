@@ -152,6 +152,7 @@ impl PdfCraftApp {
             show_signature_badges: Some(self.show_signature_badges),
             text_links: Some(self.text_links),
             selection_footer_percent: Some(self.selection_footer_percent),
+            remove_copy_hyphenation: Some(self.remove_copy_hyphenation),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
@@ -379,6 +380,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.show_signature_badges {
             self.show_signature_badges = on;
+        }
+        if let Some(on) = s.remove_copy_hyphenation {
+            self.remove_copy_hyphenation = on;
         }
         if let Some(percent) = s.selection_footer_percent {
             self.set_selection_footer_percent(percent);

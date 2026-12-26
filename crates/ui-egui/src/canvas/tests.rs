@@ -791,7 +791,11 @@ fn a_page_turned_by_hand_starts_its_own_display_time() {
 
 /// Three pages: two hold "fox", the third has no text at all.
 fn fox_pages_pdf() -> Vec<u8> {
-    let body = "BT /F1 14 Tf 20 150 Td (fox) Tj ET";
+    text_pages_pdf("BT /F1 14 Tf 20 150 Td (fox) Tj ET")
+}
+
+/// Three pages: two hold the same text stream and the third is blank.
+fn text_pages_pdf(body: &str) -> Vec<u8> {
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
     let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] {contents}/Resources << /Font << /F1 7 0 R >> >> >>");
     let objects = [
@@ -922,10 +926,12 @@ fn native_text_layers_still_submit_all_find_demand_to_workers() {
 /// The fox document's app as on the web (text layers and copies run by the app, a page per pass), with what reaches
 /// its clipboard.
 fn web_copy_app() -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    copy_app_with(web_text_app(None))
+}
+
+fn copy_app_with(mut app: PdfCraftApp) -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
     use craft::host::{InlineJobs, Wake};
     use craft::platform::clipboard::{Clipboard, EventClipboard, TEXT};
-
-    let mut app = web_text_app(None);
     let copied: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let record = copied.clone();
     app.clipboard = Clipboard::new(EventClipboard::new(
@@ -963,6 +969,22 @@ fn web_copy_of_select_all_on_unread_pages_reaches_the_clipboard() {
     let passes = passes_to_clipboard(&mut app, &copied);
     assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "the whole document's text, once");
     assert!(passes > 1, "no pass read the whole document");
+}
+
+/// Deferred Select All applies the same preference to each page in order, never joining the last
+/// word on one page to the first word on another.
+#[test]
+fn deferred_copy_joins_divided_words_within_each_page() {
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    let pdf = text_pages_pdf("BT /F1 14 Tf 20 150 Td (split-) Tj 0 -20 Td (word end-) Tj ET");
+    app.open_bytes(&ctx, "divided.pdf", None, pdf).unwrap();
+    let (mut app, copied) = copy_app_with(app);
+    app.set_option(&ctx, "remove_copy_hyphenation", "true").unwrap();
+    app.views[0].session.all_text = true;
+    assert!(app.execute(&ctx, "edit.copy"));
+    passes_to_clipboard(&mut app, &copied);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["splitword end-\nsplitword end-"]);
 }
 
 /// On the web, Copy of a selection across pages, one of them not read yet, reaches the clipboard with each page's part.

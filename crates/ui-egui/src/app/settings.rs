@@ -29,6 +29,7 @@ pub struct Layout {
     pub show_signature_badges: Option<bool>,
     pub text_links: Option<bool>,
     pub selection_footer_percent: Option<u8>,
+    pub remove_copy_hyphenation: Option<bool>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
     /// JSON text: which pinned folders are collapsed.
@@ -642,6 +643,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             show_signature_badges: r.bool("show_signature_badges"),
             text_links: r.bool("text_links"),
             selection_footer_percent: r.typed("selection_footer_percent"),
+            remove_copy_hyphenation: r.bool("remove_copy_hyphenation"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
