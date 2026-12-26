@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfcraft_engine::{CopyOf, Session, ocr, optimize};
+use pdfcraft_engine::{CopyOf, Edit, Session, ocr, optimize};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, failed};
@@ -16,6 +16,7 @@ const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 struct Recipe<'a> {
     steps: Vec<&'a str>,
+    metadata: Vec<Edit>,
     images: optimize::ImageSettings,
     mono: optimize::MonoSettings,
     ocr: ocr::OcrSettings,
@@ -28,19 +29,42 @@ impl<'a> Recipe<'a> {
     /// `auto`'s session.
     fn parse(auto: &Automation, args: &'a Args) -> Result<Self> {
         let steps = args.strs("steps")?;
-        if steps.is_empty() || steps.len() > 3 {
-            return Err(Args::wrong("steps", "one to three unique steps: convert, ocr, optimize"));
+        if steps.is_empty() || steps.len() > 4 {
+            return Err(Args::wrong("steps", "one to four unique steps from convert, ocr, optimize and metadata"));
         }
         let mut seen = HashSet::new();
         for (i, step) in steps.iter().enumerate() {
-            if !matches!(*step, "convert" | "ocr" | "optimize") || !seen.insert(*step) || (*step == "convert" && i != 0) {
-                return Err(Args::wrong("steps", "unique convert/ocr/optimize steps, with convert first when present"));
+            if !matches!(*step, "convert" | "ocr" | "optimize" | "metadata") || !seen.insert(*step) || (*step == "convert" && i != 0) {
+                return Err(Args::wrong("steps", "unique convert/ocr/optimize/metadata steps, with convert first when present"));
             }
         }
         for (keys, step) in [(&["ppi", "quality"][..], "optimize"), (&["dpi", "language", "skip_text_pages"][..], "ocr")] {
             if !steps.contains(&step) && keys.iter().any(|k| args.get(k).is_some()) {
                 return Err(failed(format!("{} settings need the {step} step", keys.join("/"))));
             }
+        }
+        let mut metadata = Vec::new();
+        if steps.contains(&"metadata") {
+            if steps.last() != Some(&"metadata") {
+                return Err(Args::wrong("steps", "ordered with metadata last so other steps cannot discard the new properties"));
+            }
+            let entries = args
+                .get("metadata")
+                .and_then(Value::as_object)
+                .filter(|m| (1..=32).contains(&m.len()))
+                .ok_or_else(|| Args::wrong("metadata", "an object with 1 to 32 document properties"))?;
+            for (key, value) in entries {
+                if !pdfcraft_organize::INFO_KEYS.contains(&key.as_str()) {
+                    pdfcraft_organize::check_custom_key(key).map_err(|e| crate::ToolError::InvalidArgs(e.to_string()))?;
+                }
+                let value = value
+                    .as_str()
+                    .filter(|v| v.len() <= 4096)
+                    .ok_or_else(|| Args::wrong("metadata", "a map of property names to strings of at most 4096 bytes each"))?;
+                metadata.push(Edit::SetInfo { key: key.clone(), value: value.to_string() });
+            }
+        } else if args.get("metadata").is_some() {
+            return Err(Args::wrong("metadata", "used only with the metadata step"));
         }
         let mut images = optimize::ImageSettings::REDUCE;
         let mut mono = optimize::MonoSettings::REDUCE;
@@ -64,7 +88,7 @@ impl<'a> Recipe<'a> {
         if args.opt_num("dpi")?.is_some_and(|dpi| !(72.0..=600.0).contains(&dpi)) {
             return Err(Args::wrong("dpi", "72 to 600"));
         }
-        Ok(Self { steps, images, mono, ocr: auto.ocr_settings(args)?, javascript: auto.session.javascript() })
+        Ok(Self { steps, metadata, images, mono, ocr: auto.ocr_settings(args)?, javascript: auto.session.javascript() })
     }
 
     fn accepts(&self, path: &Path) -> bool {
@@ -100,6 +124,16 @@ impl<'a> Recipe<'a> {
                     );
                     bytes = result.bytes;
                     continue;
+                }
+                "metadata" => {
+                    // This is the final step. Opening the copy to change its description
+                    // must not run a document script that changes field values.
+                    session.set_javascript(false);
+                    let id = session.open(name, None, bytes, None).map_err(|e| failed(format!("metadata: {e}")))?;
+                    let edit = Edit::Batch { label: "Document properties".into(), edits: self.metadata.clone() };
+                    session.apply(id, edit).map_err(|e| failed(format!("metadata: {e}")))?;
+                    bytes = session.save_bytes(id).map_err(|e| failed(format!("metadata: {e}")))?;
+                    session.close(id);
                 }
                 "optimize" => {
                     let id = session.open(name, None, bytes.clone(), None).map_err(|e| failed(format!("optimize: {e}")))?;
@@ -490,6 +524,7 @@ mod tests {
     fn batch_log_names_failed_file_step_and_reason() {
         let recipe = Recipe {
             steps: vec!["optimize"],
+            metadata: Vec::new(),
             images: optimize::ImageSettings::REDUCE,
             mono: optimize::MonoSettings::REDUCE,
             ocr: ocr::OcrSettings::default(),

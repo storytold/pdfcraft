@@ -1,4 +1,4 @@
-# Batch conversion, OCR and compression
+# Batch conversion, OCR, compression and metadata edits
 
 `pdfcraft-cli batch` runs the same steps over files or folders, one file at a time.
 It writes separate PDF outputs and a JSON report to stdout. It does not change
@@ -11,6 +11,9 @@ pdfcraft-cli batch scans --root . --recursive --steps optimize --out-dir compres
 # Convert images and text, then compress. Existing PDFs are accepted too.
 pdfcraft-cli batch inputs --root . --recursive --steps convert,optimize --out-dir pdfs --ppi 150 --quality 80
 
+# Set properties on PDF copies, preserving the original files.
+pdfcraft-cli batch reports --root . --steps metadata --metadata '{"Subject":"Annual report","Keywords":"review, finance"}' --out-dir tagged
+
 # Add searchable text before compression. Requires the installed OCR models.
 pdfcraft-cli batch scans --root . --recursive --steps ocr,optimize --out-dir searchable
 ```
@@ -21,11 +24,17 @@ folder are retained inside the output folder. Files encountered more than once
 through overlapping selections run once; the first selection determines their
 relative output path. Processing order is sorted by input path.
 
-Steps are `convert`, `ocr` and `optimize`, each at most once. `convert`, when used,
+Steps are `convert`, `ocr`, `optimize` and `metadata`, each at most once. `convert`, when used,
 must come first. Conversion uses the same supported extensions as Create PDF;
 new engine importers become available here automatically. Without `convert`,
 only `.pdf` inputs are processed. Unsupported extensions are reported as skipped.
 
+- Put `metadata` last so earlier steps cannot discard the new properties. Supply
+  `--metadata` as a JSON object, or pass the same object as `metadata` to `doc_batch`.
+  Use `Title`, `Author`, `Subject`, `Keywords` or custom names accepted by
+  `doc_set_info`. An empty string clears the property. Other entries stay unchanged.
+  Each batch accepts up to 32 properties with at most 4096 UTF-8 bytes per value.
+  The metadata step opens each copy with document scripts disabled.
 - `optimize` uses Reduce File Size settings: JPEG quality 60, resampling to 150 ppi
   above 225 ppi (black-and-white images to 300 ppi above 450 ppi, stored as CCITT
   Group 4 when smaller), plus the existing document cleanup. `--ppi` (9–1600) sets the
