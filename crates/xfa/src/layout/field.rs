@@ -200,6 +200,12 @@ impl Layouter<'_> {
             (Ui::Button, Some(cap)) => ctx.para.apply(&cap.para).h_align,
             _ => fctx.para.h_align,
         };
+        let h_align = if h_align == HAlign::Radix {
+            self.warn_once("radix alignment is unavailable for PDF widgets; they use right alignment");
+            HAlign::Right
+        } else {
+            h_align
+        };
         let name = self.unique_name(f.common.name.as_deref().unwrap_or("field"), f.common.name.is_none());
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
@@ -217,7 +223,7 @@ impl Layouter<'_> {
                 // act on; beside a caption that alignment places it. The box's own margin doesn't
                 // move it.
                 let x = match (cap_rect, fctx.para.h_align) {
-                    (None, _) | (Some(_), HAlign::Right) => ui.right() - s,
+                    (None, _) | (Some(_), HAlign::Right | HAlign::Radix) => ui.right() - s,
                     (Some(_), HAlign::Center) => ui.x + (ui.w - s) / 2.0,
                     (Some(_), HAlign::Left | HAlign::Justify) => ui.x,
                 };

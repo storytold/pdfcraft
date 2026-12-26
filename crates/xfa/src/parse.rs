@@ -7,8 +7,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, RadixSymbol, Rect, RichText, Run,
+    Script, Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -223,7 +223,95 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        radix_offset: attr_measure(n, "radixOffset").map(|v| v.max(0.0)),
+        radix_symbol: None,
     }
+}
+
+/// Resolve the small part of locale inheritance used by radix-aligned text. The localeSet is
+/// read from the XDP packet, never from imported data or an external URI (XFA 3.3 pp. 152–154).
+fn apply_radix_symbols(root: XmlNode, subform: &mut Subform) {
+    type Symbols = std::collections::BTreeMap<String, char>;
+    fn symbol_for(locale: &str, symbols: &Symbols) -> RadixSymbol {
+        if locale.len() > 128 {
+            return RadixSymbol::Unavailable;
+        }
+        let normalized = locale.replace('-', "_").to_ascii_lowercase();
+        let mut name = normalized.as_str();
+        loop {
+            if let Some(&symbol) = symbols.get(name) {
+                return RadixSymbol::Known(symbol);
+            }
+            let Some((parent, _)) = name.rsplit_once('_') else {
+                return if name == "en" { RadixSymbol::default() } else { RadixSymbol::Unavailable };
+            };
+            name = parent;
+        }
+    }
+    fn common(c: &mut Common, inherited: RadixSymbol, symbols: &Symbols) -> RadixSymbol {
+        let symbol = c
+            .props
+            .attrs
+            .iter()
+            .find(|(k, v)| k == "locale" && !v.trim().is_empty())
+            .map_or(inherited, |(_, locale)| symbol_for(locale.trim(), symbols));
+        c.para.radix_symbol = Some(symbol);
+        symbol
+    }
+    fn field(f: &mut Field, inherited: RadixSymbol, symbols: &Symbols) {
+        let symbol = common(&mut f.common, inherited, symbols);
+        if let Some(caption) = &mut f.caption {
+            caption.para.radix_symbol = Some(symbol);
+        }
+    }
+    fn walk(s: &mut Subform, inherited: RadixSymbol, symbols: &Symbols) {
+        let symbol = common(&mut s.common, inherited, symbols);
+        nodes(&mut s.children, symbol, symbols);
+        if let Some(ps) = &mut s.page_set {
+            for page in &mut ps.areas {
+                nodes(&mut page.items, symbol, symbols);
+            }
+        }
+    }
+    fn nodes(ns: &mut [Node], inherited: RadixSymbol, symbols: &Symbols) {
+        for n in ns {
+            match n {
+                Node::Subform(s) => walk(s, inherited, symbols),
+                Node::Field(f) => field(f, inherited, symbols),
+                Node::Draw(d) => {
+                    common(&mut d.common, inherited, symbols);
+                }
+                Node::Area(a) => {
+                    let symbol = common(&mut a.common, inherited, symbols);
+                    nodes(&mut a.children, symbol, symbols);
+                }
+                Node::ExclGroup(g) => {
+                    let symbol = common(&mut g.common, inherited, symbols);
+                    for f in &mut g.fields {
+                        field(f, symbol, symbols);
+                    }
+                }
+            }
+        }
+    }
+    let mut symbols = Symbols::new();
+    if root.tag_name().name() == "xdp"
+        && let Some(set) = children(root, "localeSet").find(|n| n.tag_name().namespace().is_none_or(|ns| ns.contains("xfa-locale-set")))
+    {
+        for locale in children(set, "locale").take(256) {
+            let Some(name) = locale.attribute("name").filter(|n| !n.is_empty() && n.len() <= 128) else { continue };
+            let decimal = child(locale, "numberSymbols")
+                .and_then(|n| children(n, "numberSymbol").find(|s| s.attribute("name") == Some("decimal")))
+                .and_then(|n| n.text());
+            if let Some(decimal) = decimal {
+                let mut chars = decimal.trim().chars();
+                if let (Some(c), None) = (chars.next(), chars.next()) {
+                    symbols.entry(name.replace('-', "_").to_ascii_lowercase()).or_insert(c);
+                }
+            }
+        }
+    }
+    walk(subform, RadixSymbol::default(), &symbols);
 }
 
 /// `relevant`: a space-separated list of views, each `+name` (or `name`) or `-name`. What it says
@@ -1410,6 +1498,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         // A page set may sit beside the root subform.
         root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
     }
+    apply_radix_symbols(root, &mut root_sf);
     // The form packet beside the template holds the state the form was saved in.
     let saved = root
         .children()

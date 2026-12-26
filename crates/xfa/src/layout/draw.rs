@@ -4,6 +4,7 @@ use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
     Subform, Value, XfaError, data_path, text,
 };
+use crate::model::{HAlign, RadixSymbol};
 
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
@@ -292,6 +293,9 @@ impl Layouter<'_> {
             Value::Rich(r) => r.clone(),
             _ => return Ok(()),
         };
+        if para.radix_symbol == RadixSymbol::Unavailable && rich.paragraphs.iter().any(|p| p.h_align.unwrap_or(para.h_align) == HAlign::Radix) {
+            self.warn_once("the locale's decimal symbol is unavailable; radix alignment uses a period");
+        }
         let face = Face::of(font);
         // Each pass over the text — a re-measure that shrinks it, or the final layout — counts
         // its characters against the draw budget, so large text drawn in many instances stops.
@@ -326,7 +330,8 @@ impl Layouter<'_> {
         }
         self.drawn_chars.set(self.drawn_chars.get().saturating_add(cost));
         self.check_drawn_chars()?;
-        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, rect.w / scale, rect.h / scale), para, &face, &embed);
+        let scaled_para = Para { radix_offset: para.radix_offset / scale, ..para.clone() };
+        let mut block = text::layout(&rich, Rect::new(rect.x, rect.y, rect.w / scale, rect.h / scale), &scaled_para, &face, &embed);
         // The layout itself expands the embedded values once more.
         self.check_drawn_chars()?;
         if scale < 1.0 {

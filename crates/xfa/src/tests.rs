@@ -5795,6 +5795,56 @@ fn a_space_at_the_end_of_a_line_does_not_count_when_fitting_it() {
     assert_eq!(baselines.len(), 2, "{spans:?}");
 }
 
+#[test]
+fn radix_alignment_uses_the_declared_offset_and_locale_separator() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+ <subform name="form" layout="tb" locale="en_US">
+  <pageSet><pageArea><medium short="8in" long="10in"/><contentArea x="20pt" y="20pt" w="500pt" h="600pt"/></pageArea></pageSet>
+  <para hAlign="radix" radixOffset="24pt" marginRight="5pt"/>
+  <draw w="100pt" h="20pt"><value><text>12.5</text></value></draw>
+  <draw w="100pt" h="20pt"><value><text>1,234.00</text></value></draw>
+  <draw w="100pt" h="20pt"><value><text>7  </text></value></draw>
+  <draw w="100pt" h="20pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><b>123</b>.4</p></body></exData></value></draw>
+  <field name="amount" access="nonInteractive" w="100pt" h="20pt"><ui><textEdit/></ui><value><text>9.2</text></value></field>
+  <subform name="local" layout="tb" locale="fr_FR">
+   <draw w="100pt" h="20pt"><value><text>1.234,56</text></value></draw>
+   <draw w="100pt" h="20pt"><value><text>2,5</text></value></draw>
+  </subform>
+  <draw w="100pt" h="20pt" locale="xx_YY"><value><text>8.3</text></value></draw>
+  <field name="editable" w="100pt" h="20pt"><ui><numericEdit/></ui></field>
+ </subform>
+</template>
+<localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/">
+ <locale name="fr"><numberSymbols><numberSymbol name="decimal">,</numberSymbol></numberSymbols></locale>
+</localeSet></xdp:xdp>"#;
+    let form = layout_xml(xml).unwrap();
+    let page = &form.pages[0];
+    let spans: Vec<_> = page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
+    let radix_x = |wanted: &str, radix: char| {
+        let s = spans.iter().find(|s| s.text.trim_end() == wanted).unwrap_or_else(|| panic!("no span {wanted}: {spans:?}"));
+        let prefix = s.text.find(radix).map_or_else(|| s.text.trim_end(), |b| &s.text[..b]);
+        s.x + s.face.width(prefix)
+    };
+    let expected = 20.0 + 100.0 - 5.0 - 24.0;
+    for (text, radix) in [("12.5", '.'), ("1,234.00", '.'), ("7", '.'), (".4", '.'), ("9.2", '.'), ("1.234,56", ','), ("2,5", ','), ("8.3", '.')] {
+        let actual = radix_x(text, radix);
+        assert!((actual - expected).abs() < 0.01, "{text}: {actual}, expected {expected}");
+    }
+    assert_eq!(widgets(page).iter().find(|w| w.name == "editable").unwrap().h_align, HAlign::Right);
+    assert!(form.warnings.iter().any(|w| w.contains("radix") && w.contains("locale")), "{:?}", form.warnings);
+    assert!(form.warnings.iter().any(|w| w.contains("radix") && w.contains("right")), "{:?}", form.warnings);
+
+    // A draw sized by its contents reserves the distance after an integer's units column.
+    let para = Para { h_align: HAlign::Radix, radix_offset: 24.0, ..Para::default() };
+    let face = crate::text::Face::of(&Font::default());
+    let rich = crate::text::plain("7");
+    let width = crate::text::natural_width(&rich, &para, &face, &|_, _| String::new());
+    let block = crate::text::layout(&rich, Rect::new(0.0, 0.0, width, 20.0), &para, &face, &|_, _| String::new());
+    let span = &block.spans[0];
+    assert!((width - (span.x + span.face.width(&span.text)) - 24.0).abs() < 0.01);
+}
+
 /// Centered and right-aligned text is placed by its drawn width, whatever spaces follow it.
 #[test]
 fn trailing_spaces_do_not_shift_centered_or_right_aligned_text() {
