@@ -287,7 +287,7 @@ pub fn strip(doc: &mut Document) -> Result<Stripped, XfaError> {
                 }
             })?;
         }
-        let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, b"PCItems".as_slice()]
+        let private: Vec<Vec<u8>> = [SOM_KEY, CLICK_KEY, IMAGE_FIELD_KEY, DATE_KEY, NODE_KEY, super::INDIVIDUAL_RADIO_KEY, b"PCItems".as_slice()]
             .iter()
             .filter(|k| d.contains(k))
             .map(|k| k.to_vec())

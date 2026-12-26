@@ -35,9 +35,15 @@ fn som_of(doc: &Document, f: &FieldDatum) -> String {
     doc.get(f.obj).as_dict().and_then(|d| text_of(doc, d, crate::pdf::SOM_KEY)).unwrap_or_else(|| f.name.clone())
 }
 
-/// Each button of a radio group, in `/Kids` order: its (`/PCOn` item, on-state name, `/Opt`
-/// entry). A group without `/Kids` is its own one widget.
-fn radio_widgets(doc: &Document, f: &FieldDatum) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+struct RadioWidget {
+    original: Option<String>,
+    state: Option<String>,
+    export: Option<String>,
+    individual_som: Option<String>,
+}
+
+/// Each button of a radio group, in `/Kids` order. A group without `/Kids` is its own one widget.
+fn radio_widgets(doc: &Document, f: &FieldDatum) -> Vec<RadioWidget> {
     let Some(group) = doc.get(f.obj).as_dict().cloned() else { return Vec::new() };
     let kids = group.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_else(|| vec![Object::Ref(f.obj)]);
     // One export value per widget, as the field's `/Opt` lists them (an entry may be an
@@ -67,7 +73,11 @@ fn radio_widgets(doc: &Document, f: &FieldDatum) -> Vec<(Option<String>, Option<
                 .and_then(|n| doc.resolve(&n).as_dict().cloned())
                 .and_then(|n| n.iter().map(|(k, _)| name_text(k)).find(|k| k != "Off"));
             let export = exports.as_ref().and_then(|e| e.get(i).cloned().flatten());
-            Some((original, state, export))
+            let individual_som = match widget.get(crate::pdf::INDIVIDUAL_RADIO_KEY) {
+                Some(Object::Bool(true)) => text_of(doc, &widget, crate::pdf::SOM_KEY),
+                _ => None,
+            };
+            Some(RadioWidget { original, state, export, individual_som })
         })
         .collect()
 }
@@ -93,17 +103,20 @@ pub fn name_text(bytes: &[u8]) -> String {
 /// `sel` is the selected on-state name; with none selected the text is empty.
 /// [`radio_state_for_item`] reads it back.
 pub fn radio_dataset_value(doc: &Document, f: &FieldDatum, sel: &Option<String>) -> String {
+    radio_item(&radio_widgets(doc, f), sel)
+}
+
+fn radio_item(widgets: &[RadioWidget], sel: &Option<String>) -> String {
     let Some(selected) = sel.as_deref().filter(|s| !s.is_empty() && *s != "Off") else {
         return String::new();
     };
-    let widgets = radio_widgets(doc, f);
     // `sel` is an on-state name, so every widget's state is compared before any `/PCOn`: with
     // states `/0` `/1` and items `1` `2`, the state `1` is the second widget, not the first
     // one's item.
-    let by_state = widgets.iter().find(|(_, state, _)| state.as_deref() == Some(selected));
-    let by_item = || widgets.iter().find(|(original, _, _)| original.as_deref() == Some(selected));
+    let by_state = widgets.iter().find(|w| w.state.as_deref() == Some(selected));
+    let by_item = || widgets.iter().find(|w| w.original.as_deref() == Some(selected));
     match by_state.or_else(by_item) {
-        Some((original, _, export)) => original.clone().or_else(|| export.clone()).unwrap_or_else(|| selected.to_string()),
+        Some(w) => w.original.clone().or_else(|| w.export.clone()).unwrap_or_else(|| selected.to_string()),
         None => selected.to_string(),
     }
 }
@@ -114,9 +127,9 @@ pub fn radio_dataset_value(doc: &Document, f: &FieldDatum, sel: &Option<String>)
 /// when one button's `/PCOn` equals another's `/Opt` entry. `None` when no button writes `item`
 /// (data from elsewhere); the caller then reads it as an export value or state name.
 pub fn radio_state_for_item(doc: &Document, f: &FieldDatum, item: &str) -> Option<String> {
-    radio_widgets(doc, f).into_iter().find_map(|(original, state, export)| {
-        let state = state?;
-        let written = original.or(export).unwrap_or_else(|| state.clone());
+    radio_widgets(doc, f).into_iter().find_map(|w| {
+        let state = w.state?;
+        let written = w.original.or(w.export).unwrap_or_else(|| state.clone());
         (written == item).then_some(state)
     })
 }
@@ -209,7 +222,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
-        if path.is_empty() {
+        if path.is_empty() && !matches!(f.data, FieldData::Radio(_)) {
             continue;
         }
         let text = match &f.data {
@@ -231,7 +244,25 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 let (on_item, off_item) = items_of(doc, f);
                 if *on { on_item } else { off_item }
             }
-            FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
+            FieldData::Radio(sel) => {
+                let widgets = radio_widgets(doc, f);
+                if widgets.iter().any(|w| w.individual_som.is_some()) {
+                    for w in widgets {
+                        let Some(som) = w.individual_som else { continue };
+                        let path = path_of(tpl, &som);
+                        if path.is_empty() {
+                            continue;
+                        }
+                        let text = if sel.is_some() && sel == &w.state { w.original.unwrap_or_default() } else { String::new() };
+                        out.push(Want { som, path, text, ensure: false });
+                    }
+                    continue;
+                }
+                if path.is_empty() {
+                    continue;
+                }
+                radio_item(&widgets, sel)
+            }
             FieldData::None => continue,
         };
         out.push(Want { som, path, text, ensure: false });
@@ -259,6 +290,22 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
+        if matches!(f.data, FieldData::Radio(_)) {
+            let widgets = radio_widgets(doc, f);
+            if widgets.iter().any(|w| w.individual_som.is_some()) {
+                let mut present = false;
+                let selected = widgets.into_iter().find_map(|w| {
+                    let som = w.individual_som?;
+                    let text = data.text_at(&path_of(tpl, &som))?;
+                    present = true;
+                    w.original.filter(|item| item == text.trim())
+                });
+                if present {
+                    out.push((f.name.clone(), FieldData::Radio(selected)));
+                }
+                continue;
+            }
+        }
         let path = path_of(tpl, &som);
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();

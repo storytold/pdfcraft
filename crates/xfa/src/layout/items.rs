@@ -97,6 +97,8 @@ pub enum WidgetKind {
         group: String,
         on: String,
         round: bool,
+        /// The unnamed group's button binds to its own data node.
+        individual: bool,
     },
     Button {
         caption: String,

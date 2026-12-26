@@ -388,14 +388,19 @@ impl Layouter<'_> {
             self.draw_border(b, rect)?;
         }
         let ctx = ctx.with_som(&g.common, sib);
-        // The group's data node holds the selected button's on value.
-        let selected: Option<String> =
-            self.data.and_then(|d| d.text_at(&data_path(self.tpl, &ctx.som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let inner = rect.inset(&g.common.margin);
         let group = self.unique_name(g.common.name.as_deref().unwrap_or("group"), g.common.name.is_none());
         let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
         // Each field is measured under the SOM index it is drawn at.
         let sibs = SomIndices::of(&nodes);
+        let unnamed = g.common.name.is_none();
+        let selected = self.data.and_then(|d| {
+            if unnamed {
+                crate::data::unnamed_selection(self.tpl, d, &ctx.som, &g.fields, &sibs)
+            } else {
+                d.text_at(&data_path(self.tpl, &ctx.som)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+            }
+        });
         let placed: Vec<(usize, Rect)> = match g.layout {
             Layout::Tb => {
                 let mut y = 0.0;
@@ -445,7 +450,8 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
-                let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
+                let radio = super::field::Radio { group: &group, on: &on, tip, chosen, individual: unnamed && f.binds_data() };
+                let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some(radio), sibs.at(i));
                 self.views = outer;
                 drawn?;
             }

@@ -68,6 +68,23 @@ pub struct DataNode {
 /// A path into the data: `(name, index among same-named siblings)` per level.
 pub type DataPath = Vec<(String, usize)>;
 
+/// An unnamed exclusion group adds no data scope. Its buttons bind directly under their
+/// parent, and only the button whose node holds its own on value is selected (XFA 3.3 pp. 195–197).
+pub(crate) fn unnamed_selection(tpl: &Template, data: &DataNode, parent: &str, fields: &[Field], indices: &SomIndices) -> Option<String> {
+    let mut path = data_path(tpl, parent);
+    for (i, field) in fields.iter().enumerate() {
+        let Some(name) = field.common.name.as_ref().filter(|_| field.binds_data()) else { continue };
+        let on = field.items.first().filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| (i + 1).to_string());
+        path.push((name.clone(), indices.at(i)));
+        let selected = data.text_at(&path).is_some_and(|text| text.trim() == on);
+        path.pop();
+        if selected {
+            return Some(on);
+        }
+    }
+    None
+}
+
 impl DataNode {
     /// The node at `path` below this one.
     pub fn get(&self, path: &[(String, usize)]) -> Option<&DataNode> {
