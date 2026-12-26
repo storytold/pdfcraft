@@ -10928,11 +10928,11 @@ fn a_rewrites_reach_covers_its_move_width_and_lines() {
     assert_eq!(larger.bounds(), [10.0, 76.0, 30.0, 124.0], "a larger size grows the line up as well as down");
 }
 
-/// A changed-words rewrite of invisible OCR text draws only the words it changes, so it can't
-/// write spaces before the first word or after the last: such a draft takes the whole rewrite,
-/// and the draft the layout reports is the text that edit writes.
+/// A changed-words rewrite of invisible OCR text draws only the words it changes, so spaces before
+/// the first word or after the last are nothing it writes: the scan is kept, and the draft the
+/// layout reports is the text without them.
 #[test]
-fn edge_spaces_in_an_ocr_draft_take_the_whole_rewrite() {
+fn edge_spaces_in_an_ocr_draft_are_not_reported_as_written() {
     let style = text::BlockStyle { changed_words_only: true, ..Default::default() };
     for draft in ["  foo bar", "foo bar  "] {
         let mut doc = text_page("BT /F1 20 Tf 3 Tr 42 44 Td (foo bar) Tj ET");
@@ -10940,8 +10940,8 @@ fn edge_spaces_in_an_ocr_draft_take_the_whole_rewrite() {
         let layout = text::text_edit_layout(&doc, 0, 0, draft, &style).unwrap();
         text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
         let after = text::text_blocks(&reopen(&doc), 0).unwrap();
-        assert!(!after[0].invisible, "{draft:?}: the whole paragraph is rewritten: {after:?}");
-        assert_eq!(layout.draft, draft, "{draft:?}");
+        assert!(after[0].invisible, "{draft:?}: only the changed words are drawn, and none changed: {after:?}");
+        assert_eq!(layout.draft, "foo bar", "{draft:?}: the layout reports the text the edit writes");
     }
 }
 

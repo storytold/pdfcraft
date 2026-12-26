@@ -27,10 +27,7 @@ mod regions;
 mod session;
 pub use fallback::strip_subset_tag;
 pub use regions::legacy_reflow_text;
-use regions::{
-    alignment_frame, existing_gap, group_blocks, is_centred, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources,
-    source_row_step,
-};
+use regions::{alignment_frame, group_blocks, is_centred, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources};
 pub use session::TextSession;
 
 #[path = "text_containers.rs"]

@@ -276,9 +276,6 @@ pub(crate) fn rewrite_changed_words(
         || !phrase.invisible
         || phrase.rows.len() != 1
         || draft.contains(['\n', '\r'])
-        // Spaces before the first word or after the last are nothing this rewrite can draw: the
-        // whole rewrite writes them.
-        || draft.trim() != draft
         || right_to_left(draft)
         || right_to_left(&phrase.text)
     {

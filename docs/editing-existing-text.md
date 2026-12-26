@@ -159,8 +159,9 @@ ligatures (`fi`, `fl`) Word and Chrome wrap in ActualText mid-word, join their l
 A justified paragraph stretches each row but its last to the paragraph's width by widening its
 spaces. Word spacing (`Tw`) widens only single-byte code 32, so where the font shows a space with
 another code (a composite font, the generated Type 3 fallback) each space is followed by a `TJ`
-adjustment instead. Justifying a paragraph with several formats in it is not supported yet: it is
-left-aligned.
+adjustment instead. The styled rewrite (a paragraph with several formats, or an edit that takes
+that path, below) does not justify: asking it to (`align` `justify`) is refused, and it does not
+keep a paragraph's justification either.
 
 For headless editing, use `text_font_files` → `text_font_import` → `text_fonts` and pass a
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.

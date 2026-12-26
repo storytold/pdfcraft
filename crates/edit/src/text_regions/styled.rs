@@ -2314,7 +2314,7 @@ fn source_baseline(block: &TextBlock, lines: &[TextLine], row: usize) -> Option<
 }
 
 /// The ordinary step between the block's source rows: the smallest, or `fallback` for one row.
-pub(crate) fn source_row_step(block: &TextBlock, lines: &[TextLine], fallback: f64) -> f64 {
+fn source_row_step(block: &TextBlock, lines: &[TextLine], fallback: f64) -> f64 {
     (1..block.rows.len())
         .filter_map(|r| Some(source_baseline(block, lines, r - 1)? - source_baseline(block, lines, r)?))
         .filter(|v| *v > 0.0)
@@ -2323,7 +2323,7 @@ pub(crate) fn source_row_step(block: &TextBlock, lines: &[TextLine], fallback: f
 }
 
 /// The space source row `row` already had above it, beyond the ordinary `row_step`.
-pub(crate) fn existing_gap(block: &TextBlock, lines: &[TextLine], row_step: f64, row: usize) -> f64 {
+fn existing_gap(block: &TextBlock, lines: &[TextLine], row_step: f64, row: usize) -> f64 {
     match (source_baseline(block, lines, row), row.checked_sub(1).and_then(|r| source_baseline(block, lines, r))) {
         (Some(here), Some(above)) => (above - here - row_step).max(0.0),
         _ => 0.0,

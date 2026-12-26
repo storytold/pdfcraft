@@ -207,3 +207,24 @@ fn single_style_spacing_that_is_set_replaces_the_gap_a_row_had() {
     let s = steps(&doc);
     assert!(close(&s, &[22.0, 22.0]), "{s:?}");
 }
+
+/// Uneven row steps: `One` to `Two` is 14 pt (the line step the single-style writer adds),
+/// `Three` sits 20 pt below `Two`, set apart, and `Four` 12 pt below `Three`. With the first row
+/// edited and every break kept, each row stays on its source baseline (700, 686, 666, 654) on
+/// both paths. The single-style gaps were measured against the smallest step (12) while the
+/// writer adds 14, and could not go below nothing: `Two` went to 684, `Three` to 662.
+#[test]
+fn kept_paragraph_stays_on_its_baseline_with_uneven_row_steps() {
+    let source = "BT /F1 10 Tf 72 700 Td (One) Tj 0 -14 Td (Two) Tj 0 -20 Td (Three) Tj 0 -12 Td (Four) Tj ET";
+    let unset = text::BlockStyle { paragraph_spacing: None, ..styled(0.0) };
+    for style in [single(None), unset] {
+        let mut doc = page(source);
+        text::rewrite_block(&mut doc, 0, 0, Some("Uno\nTwo\nThree\nFour"), &style).unwrap();
+        let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+        for (row, want) in [("Uno", 700.0), ("Two", 686.0), ("Three", 666.0), ("Four", 654.0)] {
+            let line = lines.iter().find(|l| l.text.contains(row)).expect(row);
+            let baseline = line.frame_origin().1;
+            assert!((baseline - want).abs() < 0.01, "{row}: {baseline}");
+        }
+    }
+}
