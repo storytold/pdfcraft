@@ -11,8 +11,9 @@ the automation tools) works on it unchanged. The engine does this when it opens 
 and repeats layout after an edited multiline text field without a fixed height changes value.
 This uses the final datasets after calculations, including on forms without scripts; pages
 and widgets refresh together and undo/redo restores their layout. Text longer than a page
-uses the existing page-text fallback: the full value remains in the datasets and is shown
-across pages, with a warning that it can no longer be edited as a widget. Fixed-height fields
+splits between its lines (XFA 3.3 pp. 290–291): the pages draw it, the full value remains in
+the datasets, and the field's widget, cut at the first page break, keeps it fillable and draws
+no text over the lines (`/PCXfaPageText`). Fixed-height fields
 keep their geometry. If a value cannot be synchronized to the datasets, the engine reports
 that warning and keeps the existing layout and accepted widget values.
 
@@ -193,7 +194,9 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   engine calls it after flattening an XFA form's fields (so Adobe's viewers show the baked
   pages instead of laying the form out again from the template) and for "convert to a static
   form" (`xfa_to_static`), which keeps the laid-out pages and the fields with their values as
-  an ordinary AcroForm that no viewer lays out again and whose scripts no longer run.
+  an ordinary AcroForm that no viewer lays out again and whose scripts no longer run. A text
+  field whose text runs onto the next page (`/PCXfaPageText`) is baked into the page with its
+  widget first: nothing would lay its text out again, and the report says so.
 - **Field kinds.** Choice lists become combo boxes (editable with `textEntry`) or list boxes
   (`open="always"`, multi-select with `open="multiSelect"`), with the shown items and the saved
   values of `<items save="1">` as the options; the data holds saved values, several on

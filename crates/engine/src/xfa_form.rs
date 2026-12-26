@@ -130,8 +130,9 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
 }
 
 /// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
-/// buttons that did nothing but run scripts, and fields whose value differs from the form's
-/// data (data PdfCraft could not read into them, now lost).
+/// buttons that did nothing but run scripts, fields whose value differs from the form's data
+/// (data PdfCraft could not read into them, now lost), and text fields whose text runs onto the
+/// next page, which are baked into the page first.
 pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
     let fields = pdfcraft_forms::fields(doc);
     let data = xfa_field_data(doc);
@@ -156,8 +157,19 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
             }
         })
         .count();
+    // A text field whose text runs onto the next page is drawn by the pages, its widget cut at
+    // the first break and drawing no text over them (`PAGE_TEXT_KEY`). Without the XFA nothing
+    // lays the text out again when the value changes, and other viewers would draw the value in
+    // the cut widget over the page's lines: the widget is baked into the page with its field.
+    let n = pdfcraft_model::pages(doc).len();
+    let page_text = pdfcraft_edit::flatten_marked_widgets(doc, &(0..n).collect::<Vec<_>>(), pdfcraft_xfa::PAGE_TEXT_KEY)?;
     let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
+    if page_text > 0 {
+        cx.xfa_removed.push(format!(
+            "{page_text} text field(s) whose text ran onto the next page are now part of the page: a static form can't lay their text out again"
+        ));
+    }
     if differ > 0 {
         cx.xfa_removed.push(format!(
             "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
