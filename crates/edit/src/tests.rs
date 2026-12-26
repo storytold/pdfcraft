@@ -18525,6 +18525,16 @@ fn a_complete_program_in_another_style_does_not_keep_the_bundled_thai_face_out()
     assert_eq!(edited.substituted.as_deref(), pdfcraft_fonts::document_thai_font().map(|f| f.family));
 }
 
+/// #10036: preparing grouped text for editing is not damage, so a document with nothing to repair
+/// still has nothing in its repair log after it (the log makes the "file was damaged" notice).
+#[test]
+fn preparing_grouped_text_is_not_logged_as_a_repair() {
+    let mut doc = page_with_forms("q 1 0 0 1 12 20 cm /Body Do Q", &[("Body".into(), "BT /F1 14 Tf 40 500 Td (Original body) Tj ET".into())]);
+    assert!(doc.repair_log().is_empty());
+    assert_eq!(text::forms::prepare(&mut doc, 0).unwrap().expanded, 1);
+    assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+}
+
 #[test]
 fn grouped_source_text_preparation_edits_original_operators_without_changing_shared_forms() {
     let mut doc = page_with_forms("q 1 0 0 1 12 20 cm /Body Do Q", &[("Body".into(), "BT /F1 14 Tf 40 500 Td (Original body) Tj ET".into())]);
