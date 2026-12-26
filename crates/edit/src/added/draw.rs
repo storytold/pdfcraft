@@ -1,5 +1,6 @@
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, first_unencodable, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error,
+    wrapped,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
@@ -365,14 +366,22 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                     return draw_selected_shaped(doc, t, taken, &font_dict, out);
                 }
                 let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
+                let encode = |s: &str| {
+                    metrics.encode(s).ok_or_else(|| {
+                        let missing = first_unencodable(&metrics, s).unwrap_or('?');
+                        let face = pdfcraft_fonts::pdf::base_font_name(doc, &font_dict);
+                        let face = face.rsplit('+').next().unwrap_or_default();
+                        EditError::Invalid(format!(
+                            "the document's font {face} has no \"{missing}\" (U+{:04X}); choose another font",
+                            u32::from(missing)
+                        ))
+                    })
+                };
                 let mut fonts = Dict::new();
                 fonts.set(resource.as_bytes().to_vec(), font_obj);
                 res.set(b"Font".to_vec(), Object::Dict(fonts));
                 let all = wrap_measured(t, |s| {
-                    let encoded = metrics.encode(s).ok_or_else(|| {
-                        let missing = s.chars().find(|c| metrics.encode(&c.to_string()).is_none()).unwrap_or('?');
-                        EditError::Invalid(format!("the selected font /{resource} cannot show U+{:04X}", u32::from(missing)))
-                    })?;
+                    let encoded = encode(s)?;
                     Ok(metrics.codes(&encoded).iter().map(|(code, _)| metrics.width(*code) * t.size).sum::<f64>()
                         + t.char_spacing * s.chars().count() as f64)
                 })?;
@@ -392,13 +401,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 let paragraphs: Vec<usize> = all.iter().map(|(_, p)| *p).collect();
                 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
                 for (i, (line, _)) in all.iter().enumerate() {
-                    let encoded = metrics.encode(line).ok_or_else(|| {
-                        let unencodable = line.chars().find(|c| metrics.encode(&c.to_string()).is_none()).unwrap_or('?');
-                        EditError::Invalid(format!(
-                            "the selected font resource {resource} cannot show '{unencodable}' (U+{:04X})",
-                            u32::from(unencodable)
-                        ))
-                    })?;
+                    let encoded = encode(line)?;
                     let glyph_w: f64 = metrics.codes(&encoded).iter().map(|(c, _)| metrics.width(*c) * t.size).sum();
                     let w = glyph_w + t.char_spacing * line.chars().count() as f64;
                     let spaces = line.matches(' ').count();

@@ -577,13 +577,15 @@ impl PdfCraftApp {
     /// it is before the step, so it is applied as clicking away applies it, then closed. Left
     /// open, it kept showing what the step took away, and wrote from it when it was next applied.
     /// What was typed is then the step Undo takes back. False (nothing is undone, and the box
-    /// stays open) while it holds text the standard fonts can't draw, or text that couldn't be
+    /// stays open) while it holds text its font can't draw, or text that couldn't be
     /// applied: it is shown, never lost.
     pub(crate) fn close_text_editors(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(view) = self.views.get_mut(i) else { return true };
-        if let Some(c) = view.session.content.blocked() {
-            view.session.content.hold_blocked();
-            self.notify(crate::content_ui::undrawable_message(c));
+        if let Some(doc) = self.session.get(id)
+            && let Some(why) = view.session.content.blocked_message(doc)
+        {
+            view.session.content.hold_blocked(doc);
+            self.notify(why);
             return false;
         }
         if let Some(ed) = view.session.line_editor.take()
@@ -1757,19 +1759,20 @@ impl PdfCraftApp {
 
     /// [`Self::commit_typing_in`] for one tab of the document.
     fn commit_typing_of_tab(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
-        // Added text the standard fonts can't draw can't be saved: show it rather than drop it.
+        // Added text its font can't draw can't be saved: show it rather than drop it.
         // Its page is brought into view, so the text, the warning and Discard are on screen.
         let blocked = self.views.get_mut(i).and_then(|v| {
-            let c = v.session.content.blocked()?;
-            v.session.content.hold_blocked();
+            let doc = self.session.get(id)?;
+            let why = v.session.content.blocked_message(doc)?;
+            v.session.content.hold_blocked(doc);
             if let Some(page) = v.session.content.draft.as_ref().map(|d| d.page) {
                 v.go_to_page(page);
             }
-            Some(c)
+            Some(why)
         });
-        if let Some(c) = blocked {
+        if let Some(why) = blocked {
             self.active = Some(i);
-            self.notify(crate::content_ui::undrawable_message(c));
+            self.notify(why);
             return false;
         }
         let typing = self.views.get(i).is_some_and(|v| {
@@ -1913,7 +1916,7 @@ impl PdfCraftApp {
         let Some(doc) = self.session.get(v.id) else { return false };
         v.session.pending_edit.is_some()
             || v.session.forms.scroll_commit.is_some()
-            || v.session.content.blocked().is_some()
+            || v.session.content.blocked(doc).is_some()
             || v.session.forms.focus.as_ref().is_some_and(|f| crate::forms_ui::draft_edit(f, &doc.form).is_some())
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
             || new_text_typed(v)

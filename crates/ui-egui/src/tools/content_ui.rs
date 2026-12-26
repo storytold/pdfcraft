@@ -41,29 +41,40 @@ use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
-/// such text, #125): outside the standard fonts and not shaped with the Arabic face.
-pub(crate) fn undrawable(d: &TextDraft, memo: &UndrawableMemo) -> Option<char> {
+/// such text, #125): outside the standard fonts and not shaped with the Arabic face, or not in the
+/// font of the page chosen for it (#10062).
+fn undrawable(d: &TextDraft, doc: &Document, memo: &UndrawableMemo) -> Option<char> {
     // Checked as `finish` will commit it: without trailing whitespace.
     let t = AddedText { text: d.text.trim_end().to_string(), rect: d.rect, ..d.style.clone() };
-    if let Some((key, c)) = memo.borrow().as_ref()
-        && *key == t
+    let key = (d.page, doc.edit_generation(), t);
+    if let Some((checked, c)) = memo.borrow().as_ref()
+        && *checked == key
     {
         return *c;
     }
-    let c = pdfcraft_engine::first_undrawable(&t);
-    *memo.borrow_mut() = Some((t, c));
+    let c = doc.first_undrawable(d.page, &key.2);
+    *memo.borrow_mut() = Some((key, c));
     c
 }
 
 /// The last draft [`undrawable`] checked and its answer: the check lays the text out (and shapes
-/// Arabic), too slow to repeat every frame for long text, so it reruns only when the text or
-/// anything that changes its layout does.
-pub(crate) type UndrawableMemo = std::cell::RefCell<Option<(AddedText, Option<char>)>>;
+/// Arabic) or reads the page's font, too slow to repeat every frame, so it reruns only when the
+/// text, anything that changes its layout, its page or the document does.
+type UndrawableMemo = std::cell::RefCell<Option<((usize, u64, AddedText), Option<char>)>>;
 
 /// The warning shown for text with `c` in it.
 pub(crate) fn undrawable_message(c: char) -> String {
     crate::i18n::fmt(
         tl!("The PDF text fonts can't draw “{c}” ({code}). Choose supported text."),
+        &[("c", &c.to_string()), ("code", &format!("U+{:04X}", u32::from(c)))],
+    )
+}
+
+/// The warning for added text with `c` in it, which the font of the page chosen for it lacks: a PDF
+/// often carries only the letters it already shows.
+fn missing_in_font_message(c: char) -> String {
+    crate::i18n::fmt(
+        tl!("The chosen font has no “{c}” ({code}) in this PDF. Choose another font or other text."),
         &[("c", &c.to_string()), ("code", &format!("U+{:04X}", u32::from(c)))],
     )
 }
@@ -281,15 +292,22 @@ impl ContentView {
     pub(crate) fn finish_draft(&mut self, added: &[Added]) -> Option<Edit> {
         self.draft.take().and_then(|d| finish(self, d, added))
     }
-    /// The draft's first character the standard fonts can't draw. Such a draft is kept open, and
-    /// counts as unsaved work, until it is corrected or discarded.
-    pub(crate) fn blocked(&self) -> Option<char> {
-        self.draft.as_ref().and_then(|d| undrawable(d, &self.undrawable))
+    /// The draft's first character its font can't draw. Such a draft is kept open, and counts as
+    /// unsaved work, until it is corrected or discarded.
+    pub(crate) fn blocked(&self, doc: &Document) -> Option<char> {
+        self.draft.as_ref().and_then(|d| undrawable(d, doc, &self.undrawable))
+    }
+
+    /// Why the draft is kept open, when it is ([`ContentView::blocked`]).
+    pub(crate) fn blocked_message(&self, doc: &Document) -> Option<String> {
+        let c = self.blocked(doc)?;
+        let own_font = self.draft.as_ref().is_some_and(|d| d.style.font_resource.is_some());
+        Some(if own_font { missing_in_font_message(c) } else { undrawable_message(c) })
     }
 
     /// Keeps a blocked draft open and focused instead of finishing or replacing it.
-    pub(crate) fn hold_blocked(&mut self) -> bool {
-        let blocked = self.blocked().is_some();
+    pub(crate) fn hold_blocked(&mut self, doc: &Document) -> bool {
+        let blocked = self.blocked(doc).is_some();
         if let Some(d) = self.draft.as_mut().filter(|_| blocked) {
             d.focus = true;
         }
@@ -545,7 +563,7 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
                 return None;
             }
             // Text that can't be drawn stays where it is being typed (#125).
-            if cv.hold_blocked() || cv.draft.as_ref().is_some_and(|d| d.page == page && d.index == Some(index)) {
+            if cv.hold_blocked(doc) || cv.draft.as_ref().is_some_and(|d| d.page == page && d.index == Some(index)) {
                 return None;
             }
             let typed = cv.queue_draft(added);
@@ -593,7 +611,7 @@ impl<'a> AddTextTool<'a> {
         let added = self.doc.added();
         let cv = &mut self.session.content;
         // Text that can't be drawn stays where it is being typed (#125).
-        if cv.hold_blocked() {
+        if cv.hold_blocked(self.doc) {
             return;
         }
         // A click elsewhere keeps the text being typed and starts a new box (#74). The editor ends its
@@ -1103,15 +1121,15 @@ fn draft_session(
     if let Some(d) = cv.draft.as_mut() {
         d.selection = Some(selection);
     }
-    // Page text is drawn with the standard fonts; anything else would be saved as `?` (#125).
-    let blocked = cv.blocked();
+    // Text its font can't draw would be saved as `?` (#125) or refused (#10062).
+    let blocked = cv.blocked_message(doc);
     let (mut done, mut discard) = (false, false);
     // Hung below the box (above when there is no room), in place of production's bar beside it; the
     // warning for text the fonts can't draw is its first member.
     let corners = [paper.left_top(), paper.right_top(), paper.right_bottom(), paper.left_bottom()].map(|p| body.view.to_doc(p));
     let _ = TaskBar::fixed(tl!("Text box actions"), &corners).compact(true).show(ui, body.rect, |ui, _| {
-        if let Some(c) = blocked {
-            let _ = Text::new(undrawable_message(c)).tone(Tone::Bad).show(ui);
+        if let Some(why) = blocked.clone() {
+            let _ = Text::new(why).tone(Tone::Bad).show(ui);
         }
         done = IconButton::new(IconId::new("check")).label(tl!("Done adding text")).show(ui).clicks > 0;
         discard = IconButton::new(IconId::new("close")).label(tl!("Discard this text (Esc)")).show(ui).clicks > 0;

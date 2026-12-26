@@ -174,6 +174,36 @@ fn add_text_ui_draft_with_custom_font_is_not_blocked() {
     assert_eq!(saved.font_resource.as_deref(), Some(resource.as_str()));
 }
 
+/// #10062: added text holding a letter the chosen font of the page lacks stays in its box, with the
+/// reason, on Done and on Save. The edit was refused only after the box had closed, and the typed text was lost.
+#[test]
+fn added_text_its_page_font_lacks_a_letter_of_stays_in_the_box() {
+    let _gpu = gpu();
+    let mut h = harness();
+    let id = h.state().views[0].id;
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().use_files(&ctx, FilePurpose::TextFont { page: 0 }, vec![("Inter-Regular.ttf".into(), pdfcraft_fonts::INTER_REGULAR.to_vec())]);
+    h.run_steps(2);
+    let point = at(&h, 45.0, 195.0);
+    click(&mut h, point);
+    // The interface's Hack face draws the block, so it shows as it is typed; the page's Inter has none.
+    let typed = "Paid ▓";
+    h.event(egui::Event::Text(typed.into()));
+    h.run_steps(3);
+
+    let draft = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(draft(&h).as_deref(), Some(typed), "Done keeps the box open");
+    assert!(h.query_by_label_contains("U+2593").is_some(), "the box says which letter the font lacks");
+    assert!(h.execute("file.save"));
+    h.run_steps(3);
+    assert_eq!(draft(&h).as_deref(), Some(typed), "Save keeps it too");
+    assert!(h.state().session.get(id).unwrap().added().is_empty());
+}
+
 /// Verifies that the Format text font picker lists registered page fonts for added text and applies one as an undoable edit (#4978).
 #[test]
 fn format_text_font_picker_applies_document_font_to_added_text() {
