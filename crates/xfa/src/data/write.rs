@@ -1,4 +1,4 @@
-use super::build::{MAX_INDEX, build_children, fresh_datasets};
+use super::build::{MAX_INDEX, Order, build_children, fresh_datasets};
 use super::merge::{Op, Within, merge_all, readable};
 use super::path::path_som;
 use super::values::{FieldDatum, Want, wanted, with_template};
@@ -59,8 +59,8 @@ pub fn write_datasets_with(
     fields: &[FieldDatum],
     reuse: Option<ObjRef>,
 ) -> Result<DatasetsWrite, XfaError> {
-    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t));
-    rewrite(doc, &[Op::Values(&wants)], reuse)
+    let (wants, order) = with_template(doc, tpl, |t| (wanted(doc, fields, t), t.map(Order::of)));
+    rewrite(doc, &[Op::Values(&wants, order.as_ref())], reuse)
 }
 
 /// Make sure the data has at least `count` instances of `name` under `parent` (a script added
@@ -166,7 +166,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
         .zip(&removes)
         .map(|(w, r)| match r {
             Some(p) => Op::Remove(p),
-            None => Op::Values(w),
+            None => Op::Values(w, None),
         })
         .collect();
     let mut written = rewrite(doc, &plan, reuse)?;
@@ -233,9 +233,9 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 None => {
                     // No datasets packet yet: made from the first values, then the rest merged
                     // in; before the postamble, or last.
-                    let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
-                    let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
-                    let fresh = fresh_datasets(&build_children(wants, warnings));
+                    let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(..))) else { return Ok(report) };
+                    let Some(Op::Values(wants, order)) = ops.get(first) else { return Ok(report) };
+                    let fresh = fresh_datasets(&build_children(wants, *order, warnings));
                     let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);

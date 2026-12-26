@@ -1,4 +1,4 @@
-use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
+use super::build::{Build, CONFLICT, CONTROL, NewNodes, Order, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
 use super::import::{ImportNode, serialize_nodes};
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
@@ -8,7 +8,7 @@ use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 #[derive(Clone, Copy)]
 pub(super) enum Op<'a> {
     /// Put these values in (adding nodes as needed).
-    Values(&'a [Want]),
+    Values(&'a [Want], Option<&'a Order>),
     /// Take the node at this path out.
     Remove(&'a DataPath),
     /// Make these nodes the whole content of the `xfa:data` element (an import).
@@ -104,14 +104,11 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
 }
 
 fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
-    let wants: &[Want] = match op {
-        Op::Values(w) => w,
-        Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
-    };
     // Fresh data, where none exists yet (declared with the `xfa` prefix).
     let fresh_children = |warnings: &mut Vec<String>| match op {
         Op::ReplaceData(nodes) => serialize_nodes(nodes, "xfa"),
-        _ => build_children(wants, warnings),
+        Op::Values(wants, order) => build_children(wants, order, warnings),
+        _ => String::new(),
     };
     if crate::xml_nesting_depth(text) > crate::MAX_XML_DEPTH {
         warnings.push("The XFA data nests XML elements deeper than the reader accepts; the field values were not written to it".into());
@@ -177,7 +174,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
+            Op::Values(w, order) => merge_values(src, data, w, order, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -310,16 +307,17 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
 }
 
 /// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], order: Option<&Order>, edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
     // Nodes to add, per existing element they go into.
-    let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
+    let mut added: Vec<(crate::xml::NodeId, Build, Option<&Order>)> = Vec::new();
     let mut budget = NewNodes::new();
     for w in wants {
         let (escaped, dropped) = escape(&w.text);
         let mut node = data;
+        let mut scope = order;
         let mut depth = 0;
         let mut have = 0;
         for (name, idx) in &w.path {
@@ -334,6 +332,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
                 Some(next) => {
                     node = next;
+                    scope = scope.and_then(|o| o.child(name));
                     depth += 1;
                 }
                 None => {
@@ -413,14 +412,14 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if let Some(first) = rest.first_mut() {
                 first.1 = first.1.saturating_sub(have);
             }
-            let pos = match added.iter().position(|(id, _)| *id == node.id()) {
+            let pos = match added.iter().position(|(id, ..)| *id == node.id()) {
                 Some(p) => p,
                 None => {
-                    added.push((node.id(), Build::default()));
+                    added.push((node.id(), Build::default(), scope));
                     added.len() - 1
                 }
             };
-            let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
+            let built = added.get_mut(pos).and_then(|(_, b, _)| b.at(&rest, &mut budget));
             match built {
                 Some(b) => b.text = w.text.clone(),
                 None => {
@@ -433,10 +432,32 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             skipped(warnings, CONTROL, &w.som);
         }
     }
-    for (id, build) in added {
+    for (id, build, scope) in added {
         let Some(node) = tree.get_node(id) else { continue };
         let mut inner = String::new();
-        build.write_children(&mut inner);
+        let mut fresh = build.ordered(scope).into_iter().peekable();
+        if let Some(scope) = scope {
+            // Insert before the first later sibling. If the file itself is
+            // out of order, append instead of renumbering existing instances.
+            let known =
+                || node.children().filter(|n| n.is_element()).filter_map(|n| scope.child(n.tag_name().name()).map(|o| (o.rank(), n.range().start)));
+            if known().map(|(rank, _)| rank).is_sorted() {
+                for (rank, at) in known() {
+                    while let Some((_, child, rule)) = fresh.next_if(|(r, ..)| *r < rank) {
+                        child.write(&mut inner, rule);
+                    }
+                    if !inner.is_empty() {
+                        edits.push(Edit { start: at, end: at, text: std::mem::take(&mut inner) });
+                    }
+                }
+            }
+        }
+        for (_, child, rule) in fresh {
+            child.write(&mut inner, rule);
+        }
+        if inner.is_empty() {
+            continue;
+        }
         match append_edit(src, node, &inner) {
             Some(e) => edits.push(e),
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),
