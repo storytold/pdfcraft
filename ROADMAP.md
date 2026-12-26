@@ -11,6 +11,8 @@
 
 > **Last reviewed:** 2026-11-23 | **Last updated:** 2026-11-23 | **Change:** patch (M12 #7459: tag listings read table Summary and header-cell Scope through the structure class map after direct attributes; estimates unchanged)
 
+> **Last reviewed:** 2026-11-17 | **Last updated:** 2026-11-17 | **Change:** patch (M7: Georgian interface face, size stated; estimates unchanged)
+
 > **Last reviewed:** 2026-11-04 | **Last updated:** 2026-11-04 | **Change:** minor (M7: paragraph boundaries respect row typography and page-wide filled panels; estimates unchanged)
 
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M3 #7951: pinned folders update while Home is idle at the existing rescan interval, with scans on a worker thread; estimates unchanged)
@@ -304,6 +306,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 - **2026-11-23 (M12, #7459):** Tag listings read table Summary and header-cell Scope from direct attributes first, then from classes in their declared order. A headless regression covers both properties and direct-attribute precedence.
 - **2026-11-20 (M3, #7951):** Pinned folders update while Home is idle. Home schedules its next refresh at the existing rescan deadline, and scans still run on a worker thread.
 
+- **2026-11-17 (M7, Georgian interface font):** The Georgian interface face is craft-fonts' Noto Sans Georgian (`Geor`, SIL OFL-1.1, one 232 KB variable TrueType file; craft-fonts `b076417b`, the pin main already has). Desktop builds with craft-fonts embed it; the web build keeps it too (`web-craft-fonts: true` in the release workflow is left to a maintainer), so a web build with craft-fonts grows by 232 KB (231,988 bytes) before compression. Estimates unchanged.
 - **2026-11-16 (M5, #3741):** Ctrl+M opens Comments on Windows/Linux and repeated activation keeps it open. macOS leaves Command+M unbound for Minimize. Dispatch, menus, palette, shortcut help and control/headless metadata resolve the platform-specific registry binding. Mapping and real-input regressions are retained through the rebase; estimates unchanged.
 - **2026-11-15 (M1, core.password-prompt):** CLI `render` (and every page-renderer user) reports a missing or incorrect password in the words `info` and `doc_open` use, not "the document could not be parsed" (ISO 32000-2 §7.6.4.1). Synthetic RC4/AES regressions in the renderer and the CLI. Estimates unchanged.
 - **2026-11-03 (M3, #3669):** A drag across a table selects its rows, as Preview does, instead of reading order's detour down each column; a cell padded with spaces reads with the next cell of its row. Synthetic render and UI drag regressions; estimates unchanged.
