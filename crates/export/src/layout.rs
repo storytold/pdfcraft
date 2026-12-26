@@ -550,11 +550,29 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         row.iter().filter_map(|&(_, bi)| blocks.get(bi)).fold((f64::MAX, f64::MIN), |(y0, y1), b| (y0.min(b.rect[1]), y1.max(b.rect[3])))
     };
     // Measured from the upper row's cells that end above the lower row's top, so a tall cell
-    // reaching into the next row does not make every gap zero.
-    let row_gap = |upper: &[(usize, usize)], lower: &[(usize, usize)]| -> f64 {
+    // reaching into the next row does not make every gap zero. `None` when no cell does.
+    let row_gap = |upper: &[(usize, usize)], lower: &[(usize, usize)]| -> Option<f64> {
         let (_, l_y1) = row_y(lower);
         let u_y0 = upper.iter().filter_map(|&(_, bi)| blocks.get(bi)).map(|b| b.rect[1]).filter(|y| *y >= l_y1).fold(f64::MAX, f64::min);
-        if u_y0 == f64::MAX { 0.0 } else { u_y0 - l_y1 }
+        (u_y0 != f64::MAX).then_some(u_y0 - l_y1)
+    };
+    // The smallest gap between two rows' cells in one column, for rows `row_gap` cannot measure:
+    // a tall cell in the lower row can reach above every cell of the upper one (#7305).
+    // `tops` has an entry per column, all negative infinity between calls.
+    let column_gap = |upper: &[(usize, usize)], lower: &[(usize, usize)], tops: &mut [f64]| -> Option<f64> {
+        for (c, bi) in lower {
+            if let (Some(top), Some(b)) = (tops.get_mut(*c), blocks.get(*bi)) {
+                *top = top.max(b.rect[3]);
+            }
+        }
+        let gaps = upper.iter().filter_map(|(c, bi)| Some(blocks.get(*bi)?.rect[1] - tops.get(*c)?));
+        let gap = gaps.filter(|g| g.is_finite() && *g >= 0.0).reduce(f64::min);
+        for (c, _) in lower {
+            if let Some(top) = tops.get_mut(*c) {
+                *top = f64::NEG_INFINITY;
+            }
+        }
+        gap
     };
     let run_edges = |run: &[Vec<(usize, usize)>]| -> Vec<f64> {
         let mut es: Vec<f64> =
@@ -579,6 +597,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             apart && cs.len() >= 2
         })
         .collect();
+    let mut tops = vec![f64::NEG_INFINITY; cols.len()];
     let mut i = 0;
     while i < rows.len() {
         if !qual[i] {
@@ -591,7 +610,11 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         }
         let end = i; // run = rows[start..end]
         let edges = run_edges(&rows[start..end]);
-        let max_gap = rows[start..end].windows(2).map(|w| row_gap(&w[0], &w[1])).fold(0.0_f64, f64::max) + COL_TOL;
+        let max_gap =
+            rows[start..end].windows(2).filter_map(|w| row_gap(&w[0], &w[1]).or_else(|| column_gap(&w[0], &w[1], &mut tops))).fold(0.0_f64, f64::max)
+                + COL_TOL;
+        // A band that overlaps the row it is measured from is next to it.
+        let near = |upper: &[(usize, usize)], lower: &[(usize, usize)]| row_gap(upper, lower).is_none_or(|gap| gap <= max_gap);
         // A band farther off than the run's own rows still joins when rules box it in with the
         // adjacent row: the outer rule on its side and both side rules (a one-row run measures no gap).
         let mut boxed = |upper: &[(usize, usize)], lower: &[(usize, usize)], side: usize| -> bool {
@@ -609,7 +632,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         if start > 0
             && rows[start - 1].len() == 1
             && spans_run(&edges, rows[start - 1][0].1)
-            && (row_gap(&rows[start - 1], &rows[start]) <= max_gap || boxed(&rows[start - 1], &rows[start], 0))
+            && (near(&rows[start - 1], &rows[start]) || boxed(&rows[start - 1], &rows[start], 0))
         {
             if consumed.get(rows[start - 1][0].1).copied().unwrap_or(false) {
                 shared = 1;
@@ -618,10 +641,12 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             }
         }
         pieces.extend(rows[start..end].iter().cloned());
+        // A tall cell of an earlier row can reach below the last row, so a band under the run may be
+        // next to any of its rows.
         if end < rows.len()
             && rows[end].len() == 1
             && spans_run(&edges, rows[end][0].1)
-            && (row_gap(&rows[end - 1], &rows[end]) <= max_gap || boxed(&rows[end - 1], &rows[end], 2))
+            && (rows[start..end].iter().any(|row| near(row, &rows[end])) || boxed(&rows[end - 1], &rows[end], 2))
         {
             pieces.push(rows[end].clone());
         }
