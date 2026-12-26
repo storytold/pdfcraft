@@ -231,6 +231,9 @@ fn fill_and_stroke_of_one_alpha_paint_together_and_two_alphas_paint_apart() {
     assert_eq!(gs.len(), 1, "only the translucent fill needs a state");
     let alpha = gs[0].as_dict().and_then(|d| d.get(b"ca")).and_then(Object::as_f64).expect("ca");
     assert!((alpha - 128.0 / 255.0).abs() < 1e-3, "{alpha}");
+    // The fill's state is closed before the opaque stroke starts, so the stroke is not translucent.
+    let (gs_at, q_close, stroke) = (c.find(" gs").expect("gs"), c.find("\nf\nQ\n").expect("fill then Q"), c.find("\nS\n").expect("S"));
+    assert!(gs_at < q_close && q_close < stroke, "{c}");
 }
 
 #[test]
@@ -444,7 +447,10 @@ fn the_object_count_is_capped() {
     for _ in 0..objects::MAX_OBJECTS {
         assert!(table.push(Object::Null).is_ok());
     }
-    assert_eq!(table.push(Object::Null), Err(EmfImportError::TooComplex { limit: MAX_CONTENT_BYTES }));
+    let err = table.push(Object::Null).unwrap_err();
+    assert_eq!(err, EmfImportError::TooManyObjects { limit: objects::MAX_OBJECTS });
+    let msg = err.to_string();
+    assert!(msg.contains("200000 PDF objects") && !msg.contains("bytes"), "{msg}");
 }
 
 fn page_doc(w: f64, h: f64, rotate: i64) -> Document {
@@ -506,6 +512,35 @@ fn a_second_drawing_on_a_page_gets_its_own_resource_name() {
     place_emf(&mut doc, 0, None, &imported_rectangle()).unwrap();
     let text = page_content(&doc);
     assert!(text.contains("/PCEmf Do") && text.contains("/PCEmf1 Do"), "{text}");
+}
+
+fn page_font(doc: &Document, name: &[u8]) -> Option<Object> {
+    let pages = pdfcraft_model::pages(doc);
+    let res = doc.resolve(pages[0].dict.get(b"Resources")?).as_dict()?.clone();
+    doc.resolve(res.get(b"Font")?).as_dict()?.get(name).cloned()
+}
+
+#[test]
+fn placing_a_drawing_keeps_the_pages_own_font_of_the_stamps_name_and_adds_none() {
+    let mut doc = page_doc(300.0, 400.0, 0);
+    place_emf(&mut doc, 0, None, &imported_rectangle()).unwrap();
+    assert_eq!(page_font(&doc, b"PCHelv"), None, "no unused Helvetica is registered");
+
+    let mut custom = Dict::new();
+    custom.set(b"Type".to_vec(), Object::name("Font"));
+    custom.set(b"Subtype".to_vec(), Object::name("Type1"));
+    custom.set(b"BaseFont".to_vec(), Object::name("Times-Roman"));
+    let (page, mut res) = {
+        let pages = pdfcraft_model::pages(&doc);
+        (pages[0].obj, pages[0].dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default())
+    };
+    let mut fonts = Dict::new();
+    fonts.set(b"PCHelv".to_vec(), Object::Dict(custom.clone()));
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+
+    place_emf(&mut doc, 0, None, &imported_rectangle()).unwrap();
+    assert_eq!(page_font(&doc, b"PCHelv"), Some(Object::Dict(custom)), "the page's own /PCHelv is untouched");
 }
 
 #[test]

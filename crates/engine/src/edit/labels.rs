@@ -176,6 +176,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Flatten Fill & Sign",
     "Protect with password",
     "Remove security",
+    "Insert EMF page",
+    "Add EMF drawing",
 ];
 
 /// The names of the batches built below L7, which an interface shows in the same places as

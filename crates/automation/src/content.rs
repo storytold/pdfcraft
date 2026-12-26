@@ -24,8 +24,8 @@ fn to_view(r: [f64; 4], ph: f64) -> [f64; 4] {
 pub(crate) fn rect_arg(a: &Args, key: &str) -> Result<Option<[f64; 4]>> {
     a.get(key)
         .map(|v| {
-            let r: Vec<f64> = v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            <[f64; 4]>::try_from(r).map_err(|_| bad(format!("{key} must be 4 numbers")))
+            let r: Option<Vec<f64>> = v.as_array().and_then(|x| x.iter().map(Value::as_f64).collect());
+            r.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| bad(format!("{key} must be 4 numbers")))
         })
         .transpose()
 }

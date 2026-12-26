@@ -5785,6 +5785,36 @@ fn an_emf_drawing_is_one_undo_step_whether_placed_or_inserted() {
     assert_eq!(s.get(id).unwrap().can_undo(), None);
 }
 
+/// Inserting an EMF page whose drawing then fails to place must leave the document as it was:
+/// the new page exists only in the working copy, which the failed edit discards. The failure is
+/// injected after the page is added, a point no real file reaches (the page is made to fit).
+#[test]
+fn a_failed_emf_placement_after_the_page_is_added_leaves_the_document_unchanged() {
+    let (mut s, id) = session_with(2);
+    let emf = pdfcraft_emf_import::import(&red_emf()).unwrap();
+    // The carried edit is not run: the test drives `insert_emf_page` itself and hands the result to
+    // `finish_edit`, the step that keeps or discards the working copy.
+    let mut begun = s.begin_edit(id, Edit::InsertEmfPage { at: 1, name: "a.emf".into(), bytes: Arc::new(red_emf()) }).unwrap().unwrap();
+    let failed = crate::edit::insert_emf_page(&mut begun.next, 1, &emf, |_, _, _| Err(EditError::Invalid("placement failed".into())));
+    assert!(failed.is_err());
+    assert_eq!(pdfcraft_model::pages(&begun.next).len(), 3, "the page was added before the placement failed");
+    assert!(s.finish_edit(id, begun, failed).is_err());
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the failed edit left no page behind");
+    assert_eq!(s.get(id).unwrap().can_undo(), None, "and no undo step");
+}
+
+/// The history wording of both EMF edits is in `EDIT_LABELS`, which the translation report reads.
+#[test]
+fn the_emf_edit_labels_are_listed_for_translation() {
+    let bytes = Arc::new(Vec::new());
+    for edit in
+        [Edit::PlaceEmf { page: 0, rect: None, name: String::new(), bytes: bytes.clone() }, Edit::InsertEmfPage { at: 0, name: String::new(), bytes }]
+    {
+        let label = edit.label().wording;
+        assert!(crate::EDIT_LABELS.contains(&label), "{label}");
+    }
+}
+
 /// Edit ▸ Copy and Paste of added content (#2636): a text box comes back with all its style, an
 /// image with its picture and transforms, in the same document and in another.
 #[test]

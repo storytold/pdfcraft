@@ -657,6 +657,19 @@ fn an_emf_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
     assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().unwrap().len(), 2);
 }
 
+/// A box with an element that is not a number is refused, not trimmed to the numbers around it.
+#[test]
+fn an_emf_box_with_a_non_number_in_it_is_refused() {
+    let dir = workdir("emf-bad-box");
+    std::fs::write(dir.join("mark.emf"), two_colour_emf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 300, "height": 400 }))["doc"].as_u64().unwrap();
+    for rect in [json!([50, 50, "bad", 250, 150]), json!([50, 50, "bad", 150]), json!([50, 50, 250]), json!("50 50 250 150")] {
+        assert!(a.call("page_add_emf", &json!({ "doc": doc, "page": 1, "path": "mark.emf", "rect": rect })).is_err(), "{rect}");
+    }
+    assert_eq!(rgb_at(&mut a, doc, 1, 60, 80), [255, 255, 255], "nothing was drawn");
+}
+
 #[test]
 fn render_pixels_agrees_with_page_render_and_skips_the_png() {
     let dir = workdir("render-pixels");

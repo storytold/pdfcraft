@@ -15,6 +15,8 @@ mod run;
 mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
+#[cfg(test)]
+pub(crate) use run::insert_emf_page;
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 

@@ -31,7 +31,9 @@ pub fn place_emf(doc: &mut Document, page: usize, rect: Option<[f64; 4]>, emf: &
     let name = free_name(doc, &target.dict);
     let [a, b, c, d, e, f] = cm;
     let content = format!("q\n{a} {b} {c} {d} {e} {f} cm\n/{name} Do\nQ\n");
+    let helv = own_font(doc, &target.dict, b"PCHelv");
     pdfcraft_edit::stamp(doc, page, "PCEmf", content.into_bytes())?;
+    restore_font(doc, page, b"PCHelv", helv)?;
     let form = emf.add_to(doc);
     register(doc, page, &name, form)?;
     Ok(rect)
@@ -59,6 +61,33 @@ fn compose(first: [f64; 6], then: [f64; 6]) -> [f64; 6] {
 fn xobjects(doc: &Document, page: &Dict) -> Dict {
     let res = page.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
+}
+
+/// The page's own font `name` as it is now (`None` when the page has none by that name).
+fn own_font(doc: &Document, page: &Dict, name: &[u8]) -> Option<Object> {
+    let res = page.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())?;
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())?;
+    fonts.get(name).cloned()
+}
+
+/// Put the page's font `name` back as it was before the stamp, which registers its own Helvetica
+/// under `/PCHelv` whether or not the drawing uses it: a font of that name already on the page
+/// keeps its place, and a page without one is left without it.
+fn restore_font(doc: &mut Document, page: usize, name: &[u8], before: Option<Object>) -> Result<(), EditError> {
+    let pages = pdfcraft_model::pages(doc);
+    let p = pages.get(page).ok_or_else(|| EditError::Invalid("the page is gone".into()))?;
+    let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    match before {
+        Some(font) => fonts.set(name.to_vec(), font),
+        None => {
+            fonts.remove(name);
+        }
+    }
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    let obj = p.obj;
+    doc.update_dict(obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(())
 }
 
 /// A resource name no XObject on the page uses.

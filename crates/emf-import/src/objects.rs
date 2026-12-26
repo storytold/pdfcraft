@@ -20,17 +20,18 @@ pub(crate) struct ObjectTable {
 }
 
 impl ObjectTable {
-    /// Add `obj`, charging its size against [`MAX_CONTENT_BYTES`]; refuses past that or past the
-    /// object-count ceiling.
+    /// Add `obj`, charging its size against [`MAX_CONTENT_BYTES`]; refuses past that
+    /// ([`EmfImportError::TooComplex`]) or past the object-count ceiling ([`EmfImportError::TooManyObjects`]).
     pub(crate) fn push(&mut self, obj: Object) -> Result<ObjRef, EmfImportError> {
         let size = match &obj {
             Object::Stream(s) => s.raw.len().saturating_add(64),
             _ => 64,
         };
         self.charge(size)?;
-        let num = u32::try_from(self.objects.len().saturating_add(1)).map_err(|_| too_complex())?;
+        let too_many = || EmfImportError::TooManyObjects { limit: MAX_OBJECTS };
+        let num = u32::try_from(self.objects.len().saturating_add(1)).map_err(|_| too_many())?;
         if self.objects.len() >= MAX_OBJECTS {
-            return Err(too_complex());
+            return Err(too_many());
         }
         self.objects.push(obj);
         Ok(ObjRef { num, generation: 0 })

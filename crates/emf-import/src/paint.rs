@@ -28,11 +28,19 @@ impl Emitter<'_> {
                 self.canvas.op(if *even_odd { "B*" } else { "B" });
             }
             (f, s) => {
+                // Each paint keeps its own alpha: the fill's state must not reach the stroke.
+                let isolate = f.is_some() && s.is_some();
                 if let Some(f) = f {
+                    if isolate {
+                        self.canvas.op("q");
+                    }
                     self.alpha(f[3])?;
                     self.canvas.colour(f, false);
                     self.canvas.path(path);
                     self.canvas.op(if *even_odd { "f*" } else { "f" });
+                    if isolate {
+                        self.canvas.op("Q");
+                    }
                 }
                 if let Some((s, w)) = s {
                     self.alpha(s[3])?;

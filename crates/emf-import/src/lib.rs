@@ -113,10 +113,16 @@ pub enum EmfImportError {
         /// [`MAX_INPUT_BYTES`].
         limit: usize,
     },
-    /// The drawing needs more than [`MAX_CONTENT_BYTES`] of PDF content, or too many objects.
+    /// The drawing needs more than [`MAX_CONTENT_BYTES`] of PDF content.
     #[error("the drawing needs more than {limit} bytes of PDF content")]
     TooComplex {
         /// [`MAX_CONTENT_BYTES`].
+        limit: usize,
+    },
+    /// The drawing needs more than the object-count ceiling.
+    #[error("the drawing needs more than {limit} PDF objects")]
+    TooManyObjects {
+        /// The object-count ceiling.
         limit: usize,
     },
     /// The frame has no size, or one too large to draw.
@@ -144,7 +150,7 @@ pub fn import(bytes: &[u8]) -> Result<ImportedEmf, EmfImportError> {
 /// # Errors
 ///
 /// [`EmfImportError::BadSize`] for a picture without a usable size, [`EmfImportError::TooComplex`]
-/// past the output limits.
+/// or [`EmfImportError::TooManyObjects`] past the output limits.
 pub fn from_picture(picture: &Picture) -> Result<ImportedEmf, EmfImportError> {
     emit::emit_document(picture)
 }
