@@ -17986,6 +17986,38 @@ fn multiselect_calculation_matches_explicit_script_and_saved_result() {
     assert_eq!(s.get(reopened).unwrap().form.iter().find(|f| f.name == "sum").unwrap().value, ["2"]);
 }
 
+#[test]
+fn named_icons_from_the_appearance_tree_can_supply_a_button() {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+    let mut cos = Document::open(Arc::new(scripted_form())).unwrap();
+    let mut dict = Dict::new();
+    dict.set(b"Subtype".to_vec(), Object::name("Form"));
+    dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+    let icon = cos.add(Object::Stream(Stream::flate(dict, b"")));
+    let key = |name| Object::String(PdfString::text(name));
+    let mut leaf = Dict::new();
+    leaf.set(b"Names".to_vec(), Object::Array(vec![key("Alias"), icon.into(), key("Bad"), Object::Null, key("Logo"), icon.into()]));
+    let kid = cos.add(Object::Dict(leaf));
+    let mut tree = Dict::new();
+    tree.set(b"Kids".to_vec(), Object::Array(vec![kid.into(), kid.into()]));
+    let mut names = Dict::new();
+    names.set(b"AP".to_vec(), Object::Dict(tree));
+    cos.update_dict(cos.root().unwrap(), |d| d.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    let mut s = Session::new();
+    let id = s.open("icons.pdf", None, Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap()), None).unwrap();
+    let script = "var logo = getIcon('Logo'); logo.name = 'changed'; getField('go').buttonSetIcon(logo);
+        [this.icons.length,icons[0].name,icons[1] === logo,logo.name,getIcon('Bad') === null].join('/');";
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("2/Alias/true/Logo/true"));
+    let saved = Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let button = pdfcraft_forms::fields(&saved).into_iter().find(|f| f.name == "go").unwrap();
+    let mk = saved.get(button.widgets[0].obj).as_dict().unwrap().get(b"MK").cloned().unwrap();
+    // The full write may renumber objects. Compare the two references in the saved file.
+    let saved_icon = pdfcraft_forms::named_icons(&saved)["Logo"];
+    assert_eq!(saved.resolve(&mk).as_dict().unwrap().reference(b"I"), Some(saved_icon));
+}
+
 /// Real mixed widgets converge even when buttonSetIcon repeats widget zero's existing icon.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

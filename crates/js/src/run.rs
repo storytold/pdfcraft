@@ -252,7 +252,9 @@ pub(crate) fn run_in_context(
             let h = h.into_inner();
             let mut icons = h.icons;
             if h.doc.icon_epoch == doc.icon_epoch {
-                icons.retain(|(_, id)| h.doc.icon_versions.get(id) == doc.icon_versions.get(id));
+                icons.retain(|(id, name), _| {
+                    h.doc.icon_versions.get(id) == doc.icon_versions.get(id) && name.as_ref().is_none_or(|key| doc.named_icons.get(key) == Some(id))
+                });
             } else {
                 icons.clear();
             }

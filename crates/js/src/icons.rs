@@ -20,16 +20,42 @@ pub(crate) fn get(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Contex
         return Err(error("icons require a push button"));
     }
     let Some(id) = f.icon else { return Ok(JsValue::null()) };
-    if let Some((obj, _)) = host(c)?.borrow().icons.iter().find(|(_, i)| *i == id) {
+    handle(c, id, None)
+}
+
+/// Two names may share one form. Preserve both identities and the anonymous widget handle.
+fn handle(c: &mut Context, id: u64, name: Option<&str>) -> JsResult<JsValue> {
+    let key = (id, name.map(str::to_owned));
+    if let Some(obj) = host(c)?.borrow().icons.get(&key) {
         return Ok(obj.clone().into());
     }
     if host(c)?.borrow().icons.len() >= 4096 {
         return Err(error("too many icon handles"));
     }
-    let obj = ObjectInitializer::new(c).property(crate::js_string!("name"), JsValue::null(), Attribute::READONLY).build();
-    host(c)?.borrow_mut().icons.push((obj.clone(), id));
+    let label = name.map_or_else(JsValue::null, crate::host::s);
+    let obj = ObjectInitializer::new(c).property(crate::js_string!("name"), label, Attribute::READONLY).build();
+    host(c)?.borrow_mut().icons.insert(key, obj.clone());
     Ok(obj.into())
 }
+
+pub(crate) fn named(_: &JsValue, args: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let name = crate::host::text(&arg(args, 0), c)?;
+    let id = host(c)?.borrow().doc.named_icons.get(&name).copied();
+    match id {
+        Some(id) => handle(c, id, Some(&name)),
+        None => Ok(JsValue::null()),
+    }
+}
+
+pub(crate) fn list(_: &JsValue, _: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let icons = host(c)?.borrow().doc.named_icons.clone();
+    if icons.is_empty() {
+        return Ok(JsValue::null());
+    }
+    let values = icons.iter().map(|(name, &id)| handle(c, id, Some(name))).collect::<JsResult<Vec<_>>>()?;
+    Ok(crate::JsArray::from_iter(values, c).into())
+}
+
 /// Stage a normal-icon copy/clear only for a handle minted in this context, refusing forged objects.
 pub(crate) fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
     normal_face(args, 1, c)?;
@@ -46,8 +72,8 @@ pub(crate) fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Contex
                 .borrow()
                 .icons
                 .iter()
-                .find(|(o, _)| JsObject::equals(o, &object))
-                .map(|(_, i)| *i)
+                .find(|(_, o)| JsObject::equals(o, &object))
+                .map(|((id, _), _)| *id)
                 .ok_or_else(|| error("buttonSetIcon requires an icon from this document"))?,
         )
     };

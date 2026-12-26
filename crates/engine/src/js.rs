@@ -584,6 +584,7 @@ impl JsRunner {
             templates,
             zoom: 100.0,
             runtime_highlight: highlight,
+            named_icons: std::sync::Arc::new(pdfcraft_forms::named_icons(cos).into_iter().map(|(name, id)| (name, field_object_id(id))).collect()),
             icon_epoch: 0,
             icon_versions: Default::default(),
             layers: Vec::new(),
