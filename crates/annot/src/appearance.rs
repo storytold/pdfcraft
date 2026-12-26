@@ -53,8 +53,10 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 
 mod symbols;
 
-pub(crate) use symbols::display_stamp;
-use symbols::{CAPTION_SIZE, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
+#[cfg(test)]
+pub(crate) use symbols::fold_extra;
+use symbols::{CAPTION_SIZE, StampEncoding, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
+pub(crate) use symbols::{display_stamp, line_width};
 
 /// Length of an arrowhead for a line of width `w`.
 pub fn arrow_size(w: f64) -> f64 {
@@ -584,6 +586,11 @@ pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
         b"Redact" => ("the redaction's overlay text", text(b"OverlayText")?),
         _ => return None,
     };
+    if d.name(b"Subtype") == Some(b"Stamp") {
+        // The same encoding [`stamp`] draws with: its label's and "By" line's extra Latin letters.
+        let label = d.name(b"Name").and_then(crate::StampKind::from_name).map_or("", |k| k.label_in(stamp_lang(d).unwrap_or_default()));
+        return StampEncoding::new(&[label, &text]).first_undrawable(&text).map(|c| (what, c));
+    }
     Some((what, first_undrawable(&text)?))
 }
 
@@ -1319,6 +1326,13 @@ fn draw_ink(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     Some(())
 }
 
+/// The language a PdfCraft stamp is written in (`/PCLang`, English without one); `None` for one
+/// this version doesn't have.
+fn stamp_lang(d: &Dict) -> Option<crate::StampLang> {
+    let Some(code) = d.name(b"PCLang") else { return Some(crate::StampLang::En) };
+    crate::StampLang::from_code(std::str::from_utf8(code).ok()?)
+}
+
 fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -> Option<Stream> {
     let d = context.dict;
     let rect = context.rect;
@@ -1469,8 +1483,10 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             }
             let kind = crate::StampKind::from_name(other)?;
             let by = d.get(b"PCByLine").and_then(|o| o.as_string()).map(PdfString::to_text);
+            // `None` for a language a newer version wrote: the stamp's artwork is kept.
+            let lang = stamp_lang(d)?;
             let sign_here = kind.group() == crate::StampGroup::SignHere;
-            return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
+            return Some(turned(stamp(kind.label_in(lang), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
     }
     if turn != 0 {
