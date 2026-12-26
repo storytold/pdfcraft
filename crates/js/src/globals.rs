@@ -8,8 +8,8 @@ use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VI
 use boa_engine::builtins::proxy::Proxy;
 
 use super::{
-    Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
-    Source, js_string,
+    Arc, Attribute, Context, JsArray, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon,
+    NativeFunction, ObjectInitializer, Source, js_string,
 };
 
 // ── app, util, console ──────────────────────────────────────────────────────────────────────
@@ -543,15 +543,30 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
+/// A known API whose effect is unavailable. The same named exception reaches a script's
+/// catch block or the caller's ordinary script error report.
+fn unsupported(member: &'static str) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, _, ctx| {
+        let error = JsNativeError::error().with_message(format!("{member} is not supported in PdfCraft")).into_opaque(ctx);
+        error.define_property_or_throw(
+            js_string!("name"),
+            boa_engine::property::PropertyDescriptor::builder().value(js_string!("NotSupportedError")).writable(true).configurable(true),
+            ctx,
+        )?;
+        Err(JsError::from_opaque(error.into()))
+    })
+}
+
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
         ("print", 1, NativeFunction::from_fn_ptr(print)),
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
-        ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
+        ("mailDoc", 1, unsupported("this.mailDoc")),
+        ("mailForm", 1, unsupported("this.mailForm")),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
@@ -620,6 +635,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(launch_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(crate::interaction::popup_menu), js_string!("popUpMenuEx"), 0)
         .function(NativeFunction::from_fn_ptr(open_doc), js_string!("openDoc"), 1)
+        .function(unsupported("app.mailMsg"), js_string!("mailMsg"), 1)
         .function(NativeFunction::from_fn_ptr(exec_menu_item), js_string!("execMenuItem"), 1)
         .function(NativeFunction::from_fn_ptr(crate::timers::set_time_out), js_string!("setTimeOut"), 2)
         .function(NativeFunction::from_fn_ptr(crate::timers::set_interval), js_string!("setInterval"), 2)

@@ -764,6 +764,23 @@ fn a_document_script_too_big_to_run_is_skipped_and_reported() {
 }
 
 #[test]
+fn unsupported_mail_calls_report_the_member_to_scripts_and_callers() {
+    let event = Event::doc("Console");
+    for (call, member) in
+        [("this.mailDoc(true)", "this.mailDoc"), ("this.mailForm({bUI:true})", "this.mailForm"), ("app.mailMsg({bUI:true})", "app.mailMsg")]
+    {
+        let caught = go(&format!("try {{ {call}; event.value = 'accepted'; }} catch (e) {{ event.value = e.name + '|' + e.message; }}"), &event);
+        assert_eq!(caught.error, None);
+        assert!(caught.value.starts_with("NotSupportedError|") && caught.value.contains(member), "{caught:?}");
+        assert!(caught.requests.is_empty());
+
+        let uncaught = go(call, &event);
+        assert!(uncaught.error.as_deref().is_some_and(|error| error.contains(member)), "{uncaught:?}");
+        assert!(uncaught.requests.is_empty());
+    }
+}
+
+#[test]
 fn errors_and_runaway_scripts_are_contained() {
     let o = go("event.value = nosuch.thing;", &Event::field("Calculate", "total", "keep"));
     assert!(o.error.is_some());
