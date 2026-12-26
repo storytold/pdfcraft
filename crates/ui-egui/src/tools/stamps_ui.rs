@@ -350,8 +350,13 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 impl PdfCraftApp {
     pub(crate) fn set_builtin_stamps_visible(&mut self, show: bool) {
         self.show_builtin_stamps = show;
-        if !show && matches!(self.quick_tool, QuickTool::Stamp(_)) {
-            self.quick_tool = QuickTool::Select;
+        if !show {
+            if matches!(self.quick_tool, QuickTool::Stamp(_)) {
+                self.quick_tool = QuickTool::Select;
+            }
+            if matches!(self.full_screen_tool, Some(QuickTool::Stamp(_))) {
+                self.full_screen_tool = Some(QuickTool::Select);
+            }
         }
     }
 

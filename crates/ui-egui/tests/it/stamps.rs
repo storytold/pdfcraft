@@ -39,6 +39,16 @@ fn choosing_and_placing_stamps() {
     let stamps: Vec<_> = doc.info.annotations.iter().filter(|a| a.subtype == "Stamp").collect();
     assert_eq!(stamps.len(), 1);
     assert_eq!(s.quick_tool, QuickTool::Select, "back to selecting after one stamp");
+
+    let ctx = h.ctx.clone();
+    h.state_mut().quick_tool = QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved);
+    h.state_mut().set_full_screen(true);
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    h.state_mut().set_option(&ctx, "show_builtin_stamps", "false").unwrap();
+    h.state_mut().set_full_screen(false);
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
 }
 
 #[test]
