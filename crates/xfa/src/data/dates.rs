@@ -60,16 +60,23 @@ fn whole_date(clause: &str) -> Option<String> {
 /// A date as the data holds it, written in `data_pattern` (the field's data picture), read as
 /// an ISO date. A value that doesn't match, or a field without a data picture, is taken as it
 /// is: the data holds ISO dates by default. `data_pattern` may hold several `|`-separated
-/// patterns: the first is the write format and is tried first, then an ISO date (what
-/// `iso_to_data` falls back to, which a later pattern must not reinterpret), then the later
-/// patterns in order.
+/// patterns: the first is the write format and is tried first. Then comes an ISO date that the
+/// first pattern can't hold (what `iso_to_data` falls back to, which a later pattern must not
+/// reinterpret), then the later patterns in order. An ISO-looking date the first pattern could
+/// hold wasn't written as a fallback, so the later patterns read it first.
 pub(crate) fn data_to_iso(value: &str, data_pattern: Option<&str>) -> String {
     let trimmed = value.trim();
     let Some(patterns) = data_pattern else { return value.to_string() };
     let mut patterns = patterns.split('|');
-    let first = patterns.next().and_then(|p| pattern_to_iso(trimmed, p));
-    let iso = || pattern_to_iso(trimmed, "yyyy-mm-dd").filter(|d| d == trimmed);
-    first.or_else(iso).or_else(|| patterns.find_map(|p| pattern_to_iso(trimmed, p))).unwrap_or_else(|| value.to_string())
+    let first_pattern = patterns.next().unwrap_or_default();
+    if let Some(iso) = pattern_to_iso(trimmed, first_pattern) {
+        return iso;
+    }
+    let fallback = || {
+        let iso = pattern_to_iso(trimmed, "yyyy-mm-dd").filter(|d| d == trimmed)?;
+        (iso_to_data(iso.clone(), Some(first_pattern)) == iso).then_some(iso)
+    };
+    fallback().or_else(|| patterns.find_map(|p| pattern_to_iso(trimmed, p))).unwrap_or_else(|| value.to_string())
 }
 
 /// An ISO date as the data should hold it: in `data_pattern` when the field has one and the

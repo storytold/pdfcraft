@@ -1975,6 +1975,20 @@ fn iso_fallback_is_not_reread_through_later_alternatives() {
     assert_eq!(data_to_iso("260102", patterns), "2026-01-02");
 }
 
+/// A date an older version wrote in a later braced picture (`YYYY-DD-MM`) under a first picture
+/// that holds every date (`YYYYMMDD`) is read through that picture, not as ISO.
+#[test]
+fn an_iso_looking_date_the_first_picture_could_hold_is_read_through_later_alternatives() {
+    use crate::data::{data_to_iso, iso_to_data};
+    let patterns = Some("yyyymmdd|yyyy-dd-mm");
+    assert_eq!(data_to_iso("2030-06-05", patterns), "2030-05-06");
+    assert_eq!(data_to_iso("2026-05-10", patterns), "2026-10-05");
+    assert_eq!(data_to_iso("20300506", patterns), "2030-05-06");
+    assert_eq!(data_to_iso(&iso_to_data("2030-05-06".into(), patterns), patterns), "2030-05-06");
+    // A date nothing reads stays as it is.
+    assert_eq!(data_to_iso("2030-13-45", patterns), "2030-13-45");
+}
+
 /// A bind picture that shows a year, month or day twice can't be read back unambiguously, so it
 /// holds no date and the field's data keeps ISO dates, which read as they were written.
 #[test]
