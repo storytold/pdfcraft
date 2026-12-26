@@ -1693,15 +1693,18 @@ pub(crate) fn typed_date(
 }
 
 /// A button's click script (or any event, by SOM path and activity), then calculations.
-/// Returns false when access blocked the dispatch, so it leaves no undo entry.
+/// Returns false when access blocked the dispatch and nothing changed, so it leaves no undo
+/// entry: a blocked click skips the calculations too, while another blocked pointer event still
+/// gets them, and returns true when they changed something.
 pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<bool, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
+    let blocked = !accepts_event(&r.live().root, som, activity, 0);
     // A blocked click must not trigger a calculation pass either.
-    if activity == "click" && !accepts_event(&r.live().root, som, activity, 0) {
+    if blocked && activity == "click" {
         return Ok(false);
     }
     for ev in events {
@@ -1710,7 +1713,8 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
-    r.finish().map(|_| true)
+    let changes = r.finish()?;
+    Ok(!(blocked && changes.is_empty()))
 }
 
 /// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when

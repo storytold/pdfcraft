@@ -18565,3 +18565,20 @@ fn xfa_protected_fields_skip_focus_and_click_but_still_calculate() {
     s.field_focus(id, "quiet", 0, Exit).unwrap();
     assert!(!s.take_js_output(id).alerts.is_empty(), "readOnly still runs its exit");
 }
+
+#[test]
+fn xfa_blocked_pointer_events_report_unchanged_unless_calculations_change_the_form() {
+    let template = pdfcraft_xfa::fixtures::focus_template().replace(
+        "</subform>",
+        r#"
+        <field name="pressed" access="protected" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <event activity="mouseDown"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field></subform>"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("pointer.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].pressed[0]".into(), activity: "mouseDown".into() }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "a blocked mouse event with no calculation change leaves no edit");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+}
