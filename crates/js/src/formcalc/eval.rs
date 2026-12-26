@@ -394,6 +394,14 @@ impl Interp<'_> {
     // ── assignment
 
     fn assign(&mut self, target: &Expr, v: Val) -> R<()> {
+        // An explicit property is a scalar, so only a direct property write can succeed.
+        let mut selector = target;
+        while let Expr::Index(base, _) | Expr::Descend(base, _) | Expr::Member(base, _) = selector {
+            selector = base;
+            if matches!(selector, Expr::Property(..)) {
+                return Err("cannot assign through an explicit property".into());
+            }
+        }
         let v = self.deref(v);
         match target {
             Expr::Ident(name) => {

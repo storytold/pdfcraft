@@ -1516,7 +1516,15 @@ mod formcalc {
                 XfaEffect::SetValue { som: "form1[0].page1[0].qty[0]".into(), value: "9".into() },
             ]
         );
-        for script in ["page1.#name = \"oops\"", "page1.#qty = 99", "page1.#qty", "page1.#field"] {
+        for script in [
+            "page1.#name = \"oops\"",
+            "page1.#name[0] = \"oops\"",
+            "page1.#name..qty = 8",
+            "page1.#name.qty = 8",
+            "page1.#qty = 99",
+            "page1.#qty",
+            "page1.#field",
+        ] {
             let out = run(script);
             assert!(out.error.is_some(), "{script}: {out:?}");
             assert!(out.effects.is_empty(), "{script}: {out:?}");
