@@ -327,14 +327,16 @@ impl<'a> Walker<'a> {
         node.children.iter_mut().all(|child| self.reserve_pictures(child))
     }
 
-    /// Drop the queue entries of the fields of a node that is not part of the form returned,
-    /// so the queue stays aligned with the tree and they take none of the allowance.
-    fn skip_queued_fields(&mut self, node: &FormNode) {
+    /// Drop a node that is not part of the form returned: take its fields off the queue, so
+    /// the queue stays aligned with the tree and they get no picture, and give back the bytes
+    /// its values were charged. Its events stay in the list, and so stay charged.
+    fn discard_instance(&mut self, node: &FormNode) {
         if node.kind == Some(NodeKind::Field) {
             self.pending_fields.pop_front();
         }
+        self.bytes_left = self.bytes_left.saturating_add(node.value.len());
         for child in &node.children {
-            self.skip_queued_fields(child);
+            self.discard_instance(child);
         }
     }
 
@@ -540,7 +542,7 @@ pub(crate) fn form_tree_with_byte_limit(
     // Earlier instances of a repeating root are dropped: their queued fields come first in
     // creation order, so leave them out and reserve only for the instance returned.
     for node in &nodes {
-        w.skip_queued_fields(node);
+        w.discard_instance(node);
     }
     w.reserve_pictures(&mut root_node);
     LiveForm { root: root_node, events: w.events, truncated: w.truncated }
@@ -934,8 +936,9 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// rebuild of the tree. The walk follows the data path only (through areas and unnamed
 /// containers, which have no data segment), so it costs the depth, not the form. `None`: a
 /// node bound there is not a plain field the tree can refresh alone (a radio button, an
-/// exclusion group, an object the template doesn't have), or a field whose value changes
-/// has a display picture, whose reserved bytes depend on the value: rebuild the tree.
+/// exclusion group, an object the template doesn't have), or a field's new value would need
+/// more picture output than was reserved for it, or a picture left out for want of room
+/// might now fit: rebuild the tree.
 pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
@@ -978,9 +981,16 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
             let f = crate::data::template_field(tpl, &c.som)?;
             let value = Walker::plain_field_value(tpl, data, f, &c.som);
             if c.value != value {
-                // A picture was reserved (or left out) for the value the tree was built with;
-                // the new one may format longer, or fit where the old one did not.
-                if script_display_picture(f).is_some() {
+                // A picture was reserved for the value the tree was built with, or left out
+                // for want of room. Rebuild when the new value formats longer than what was
+                // reserved, or when a left-out picture may now fit; a value that formats no
+                // longer stays within its reservation and needs no rebuild.
+                let shown_len = |p: &str, v: &str| crate::formatted_value(p, v).map_or(0, |s| s.len());
+                let rebuild = match &c.display_picture {
+                    Some(p) => shown_len(p, &value) > shown_len(p, &c.value),
+                    None => script_display_picture(f).is_some(),
+                };
+                if rebuild {
                     return None;
                 }
                 c.value = value;
