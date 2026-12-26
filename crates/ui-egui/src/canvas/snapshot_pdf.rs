@@ -41,7 +41,7 @@ impl PdfCraftApp {
         let request =
             PickRequest { directory: folder, ..PickRequest::save("snapshot-pdf").file_name(format!("{stem} area.pdf")).filter("PDF", &["pdf"]) };
         let flatten_error = report.flatten_error;
-        if self.host.files().browser_saves() || self.host.files().saves_to_page() {
+        if self.host.files().browser_saves() {
             // The browser saves through the service's own save, which has no path to check.
             let request = PickRequest { directory: None, ..request };
             self.save_file(request, bytes.to_vec(), move |app, _, picked| app.area_pdf_delivered(&picked, flatten_error.as_deref()));
@@ -52,13 +52,14 @@ impl PdfCraftApp {
 
     /// Say what the browser's save did with the area.
     fn area_pdf_delivered(&mut self, picked: &Picked, flatten_error: Option<&str>) {
-        let name = match picked {
-            Picked::Saved { path, .. } => path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
-            Picked::Downloaded(file) => file.clone(),
-            Picked::Failed(e) => return self.notify_fmt("Couldn't save the area: {e}", &[("e", e)]),
+        let (name, downloaded) = match picked {
+            Picked::Saved { path, .. } => (path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()), false),
+            Picked::Downloaded(file) => (file.clone(), true),
+            Picked::Failed(e) => return self.notify_fmt("Couldn't save the area as a PDF: {e}", &[("e", e)]),
             _ => return,
         };
         match flatten_error {
+            None if downloaded => self.notify_fmt("Downloaded {name}", &[("name", &name)]),
             None => self.notify_fmt("Saved the area to {path}", &[("path", &name)]),
             Some(why) => self.notify_fmt(
                 "Saved the area to {path}, but its comments and form fields could not be drawn into it and were left out: {e}",

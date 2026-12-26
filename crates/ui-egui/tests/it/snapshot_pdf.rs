@@ -145,7 +145,7 @@ fn in_the_browser_the_area_goes_through_the_save_service_not_the_save_picker() {
     let mut h = harness(files.clone(), crate::support::fixtures::pdf_pages(1), None);
     mark(&mut h, [0.0, 0.0, 100.0, 40.0]);
     h.get_by_label("Save as PDF…").click();
-    let said = crate::support::step_until(&mut h, |h| crate::support::shown_notice(h).is_some_and(|n| n.starts_with("Saved the area to a area.pdf")));
+    let said = crate::support::step_until(&mut h, |h| crate::support::shown_notice(h).is_some_and(|n| n.starts_with("Downloaded a area.pdf")));
     assert!(said, "{:?}", crate::support::shown_notice(&h));
     assert!(files.requests().iter().all(|r| r.file_name.as_deref() == Some("a area.pdf")), "one save, named for the document");
 }
