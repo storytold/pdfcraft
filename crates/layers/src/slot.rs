@@ -74,7 +74,7 @@ impl Shared {
             && let Some(Object::Ref(head)) = entry
             && let Some((at, _)) = chase(doc, *head)
         {
-            shared.outside.insert(at);
+            shared.outside.insert(at.num);
         }
         shared
     }

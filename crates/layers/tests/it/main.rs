@@ -1,6 +1,7 @@
 //! Layer properties: each change is read back as the property it set, lands where readers look
 //! for it, and leaves the other layers alone.
 
+mod bot_fixes;
 mod delete_merge;
 mod delete_safety;
 mod review_fixes;

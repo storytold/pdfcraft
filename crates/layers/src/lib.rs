@@ -14,10 +14,12 @@
 //!   which apply only to groups listed in a matching `/AS` usage application of the default
 //!   configuration (§8.11.4.4), so both are written together.
 
+mod actions;
 mod auto;
 mod config;
 mod delete;
 mod merge;
+mod order;
 mod outputs;
 mod owners;
 mod scan;

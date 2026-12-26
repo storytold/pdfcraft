@@ -94,7 +94,10 @@ fn apply(doc: &mut Document, layer: ObjRef, policy: ContentPolicy) -> Result<Del
 fn is_alias(doc: &Document, rule: ObjRef, layer: ObjRef) -> bool {
     let object = doc.get(rule);
     let Some(dict) = object.as_dict() else { return false };
-    if dict.contains(b"VE") || !matches!(dict.name(b"P"), None | Some(b"AnyOn" | b"AllOn")) {
+    // `/P` may be written as a reference; anything but an absent entry or one of these two names refuses.
+    let policy = dict.get(b"P").map(|p| doc.resolve(p));
+    let default_policy = policy.as_deref().is_none_or(|p| p.as_name().is_some_and(|n| matches!(n, b"AnyOn" | b"AllOn")));
+    if dict.contains(b"VE") || !default_policy {
         return false;
     }
     let groups: Vec<ObjRef> = match dict.get(b"OCGs").map(|g| doc.resolve(g)).as_deref() {
@@ -277,6 +280,17 @@ fn handle_annotations(doc: &mut Document, plan: &Plan, remove: bool) -> Result<u
         entry.insert(*annot);
         entry.extend(dict.and_then(|d| d.get(b"Popup")).and_then(Object::as_ref));
     }
+    let mut released: BTreeSet<ObjRef> = BTreeSet::new();
+    for (page, annots) in &mut gone {
+        released.extend(add_replies(doc, *page, annots));
+    }
+    for member in &released {
+        edit_object(doc, *member, |_, d| {
+            d.remove(b"IRT");
+            d.remove(b"RT");
+            Ok(())
+        })?;
+    }
     for (page, annots) in &gone {
         edit_object(doc, *page, |doc, holder| {
             edit_entry(doc, holder, "Annots", |_, list| {
@@ -288,4 +302,36 @@ fn handle_annotations(doc: &mut Document, plan: &Plan, remove: bool) -> Result<u
         })?;
     }
     Ok(plan.annots.len())
+}
+
+/// Add to `gone` the annotations on `page` that answer one of them through `/IRT` (and theirs in
+/// turn), with their pop-ups, as deleting a comment does. A member of a group (`/RT /Group`) is
+/// not removed: it is returned, to lose its `/IRT` and stand alone.
+fn add_replies(doc: &Document, page: ObjRef, gone: &mut BTreeSet<ObjRef>) -> Vec<ObjRef> {
+    let mut released = Vec::new();
+    let page_object = doc.get(page);
+    let Some(list) = page_object.as_dict().and_then(|d| d.get(b"Annots")).map(|a| doc.resolve(a)) else { return released };
+    let Some(items) = list.as_array() else { return released };
+    // Each annotation on the page that answers another, keyed by the one it answers.
+    let mut answers: BTreeMap<ObjRef, Vec<(ObjRef, bool, Option<ObjRef>)>> = BTreeMap::new();
+    for annot in items.iter().filter_map(Object::as_ref) {
+        let object = doc.get(annot);
+        let Some(d) = object.as_dict() else { continue };
+        if let Some(to) = d.get(b"IRT").and_then(Object::as_ref) {
+            let group = d.name(b"RT") == Some(b"Group");
+            answers.entry(to).or_default().push((annot, group, d.get(b"Popup").and_then(Object::as_ref)));
+        }
+    }
+    let mut queue: Vec<ObjRef> = gone.iter().copied().collect();
+    while let Some(parent) = queue.pop() {
+        for (reply, group, popup) in answers.get(&parent).into_iter().flatten() {
+            if *group {
+                released.push(*reply);
+            } else if gone.insert(*reply) {
+                gone.extend(popup.iter().copied());
+                queue.push(*reply);
+            }
+        }
+    }
+    released
 }
