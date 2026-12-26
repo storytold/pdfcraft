@@ -106,7 +106,8 @@ impl crate::Document {
             let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
             EditError::Invalid(format!("the document's objects could not be read ({why}), so it was not checked for {}", level.label()))
         })?;
-        Ok(pdfcraft_preflight::verify(&editor.cos, level))
+        let verify = if self.is_signed() { pdfcraft_preflight::verify_signed } else { pdfcraft_preflight::verify };
+        Ok(verify(&editor.cos, level))
     }
 
     /// The standards the document declares (Standards panel).

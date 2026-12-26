@@ -270,8 +270,9 @@ impl Session {
         cx.pages = doc.info.pages.len();
         cx.highlight = highlight;
         cx.today = today;
+        cx.signed = doc.is_signed();
         let reason = doc.read_only_reason.clone().unwrap_or_default();
-        let signed = doc.is_signed();
+        let signed = cx.signed;
         if edits_pages(&edit) {
             doc.check_page_tree()?;
         }
