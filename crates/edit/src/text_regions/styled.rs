@@ -835,6 +835,8 @@ fn calibration_map(
             }
         }
     }
+    let shaping_required: std::collections::HashSet<usize> =
+        chars.iter().filter(|c| pdfcraft_fonts::source_shaping::required(&c.0.to_string())).map(|c| c.1).collect();
     for &index in indexes {
         let Some(source) = calibration_source(index) else { continue };
         if !calibrated_shaped_source(index) || !calibration.nominal.contains_key(&index) {
@@ -868,7 +870,7 @@ fn calibration_map(
                 Err(_) => {
                     // Drop the shaped font's factor only when a draft run of this index is shaped; a
                     // Latin-only run keeps the nominal factor of its original font.
-                    if chars.iter().any(|c| c.1 == index && pdfcraft_fonts::source_shaping::required(&c.0.to_string())) {
+                    if shaping_required.contains(&index) {
                         calibration.set_font(index, font_name, 1.0);
                     }
                     continue;
