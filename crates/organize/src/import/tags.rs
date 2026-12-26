@@ -1298,6 +1298,8 @@ impl Walk<'_> {
                 }
                 Object::Array(c)
             }
+            // An inline file specification can point to a stream with no /Type to identify it.
+            Object::Dict(d) if !self.whole && d.contains(b"EF") => Object::Null,
             Object::Dict(d) => Object::Dict(self.dict(out, d, deeper)?),
             // Copied, its encrypted bytes would read as the file (see `copy`).
             Object::Stream(s) if self.src.reads_as_stored(s) => {
