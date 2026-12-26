@@ -512,10 +512,8 @@ impl PdfCraftApp {
             return false;
         }
         if before != self.session.get(id).map(|d| d.edit_generation())
-            && let Some(doc) = self.session.get(id)
-            && let Some(view) = self.views.iter_mut().find(|v| v.id == id)
+            && let Some(view) = self.refresh_tab_in_use(ctx, id)
         {
-            view.document_changed(ctx, &doc.info);
             // The marks left the comments: a selected one is gone, and its (page, index) could
             // now name another comment.
             view.session.comments.clear_selection();

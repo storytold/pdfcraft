@@ -40,6 +40,8 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
+    /// The view the script was started in ([`crate::DocView::view_key`]): `zoom` and `page` are its own.
+    view: u64,
     /// The actions a link chains after this script, held until it has ended.
     chain: Option<crate::canvas::HeldChain>,
 }
@@ -319,7 +321,7 @@ impl PdfCraftApp {
     /// it did.
     pub(crate) fn script_follows_view(&mut self, id: DocId) {
         let Some(pending) = self.script_pending.as_mut().filter(|p| p.run.id == id) else { return };
-        if let Some(view) = self.views.iter().find(|v| v.id == id) {
+        if let Some(view) = self.views.iter().find(|v| v.view_key() == pending.view) {
             pending.zoom = view.zoom();
             pending.page = view.current();
         }
@@ -346,12 +348,13 @@ impl PdfCraftApp {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
+        let Some(view) = self.asking_tab(id).and_then(|i| self.views.get(i)) else { return };
+        let (zoom, page, highlight, view) = (view.zoom(), view.current(), view.session.highlight_fields, view.view_key());
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, chain: None });
+                self.script_pending =
+                    Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, view, chain: None });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -398,6 +401,7 @@ impl PdfCraftApp {
         let Some(mut pending) = self.script_pending.take() else { return };
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
+        let unmoved = |v: &crate::DocView| v.view_key() == pending.view && v.zoom() == pending.zoom && v.current() == pending.page;
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
@@ -405,7 +409,7 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && (xfa || self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
+            && (xfa || self.views.iter().any(unmoved));
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
@@ -454,11 +458,7 @@ impl PdfCraftApp {
                     let id = pending.run.id;
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(ctx, &info);
-                            }
+                            self.refresh_tab_in_use(ctx, id);
                             let mut out = click_output(out);
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
@@ -771,6 +771,30 @@ mod link_script_tests {
         let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
         assert_eq!(log, ["aLink"]);
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
+    }
+
+    /// In split view a script started in the second pane reads that pane's page, and what it changes shows there too.
+    #[test]
+    fn a_script_in_the_second_pane_works_on_that_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.views[1].view.current = 1;
+        app.start_ui_script(id, "getField('log').value = 'page ' + this.pageNum;", None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
+        assert_eq!(log, ["page 1"], "the script read the second pane's page");
+        assert!(app.both_panes_refreshed(ctx));
+
+        app.handle_js(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() });
+        assert_eq!(app.views[1].current(), 0, "and moves it");
     }
 
     /// The view as the link's click left it (here, another page) is the one its script is checked

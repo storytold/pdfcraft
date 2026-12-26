@@ -1048,7 +1048,7 @@ impl PdfCraftApp {
         if let Some(a) = auto
             && self.session.get(doc).map(|d| d.edit_generation()) != Some(a.generation)
         {
-            if let Some(view) = self.views.iter_mut().find(|v| v.id == doc) {
+            for view in self.views.iter_mut().filter(|v| v.id == doc) {
                 view.auto_ocr_tried.remove(&a.page);
             }
             return;
@@ -1076,11 +1076,7 @@ impl PdfCraftApp {
         let step_before = self.session.get(doc).and_then(|d| d.undo_step());
         match self.session.apply_ocr_checked(doc, &found, &guard) {
             Ok(words) => {
-                if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
-                    && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
-                {
-                    view.document_changed(ctx, &info);
-                }
+                self.refresh_tab_in_use(ctx, doc);
                 // Edit's own step is marked, by its identity in the history (a run that found
                 // nothing wrote no step). Marks of steps no document holds any more are let go.
                 let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);
@@ -1809,6 +1805,19 @@ mod tests {
             after_edit,
             "nothing was written: the last undoable step is still the edit"
         );
+    }
+
+    /// In split view the words recognized can be selected in the pane in use, the second one, too.
+    #[test]
+    fn recognized_words_reach_both_panes_of_split_view() {
+        let ctx = &egui::Context::default();
+        let mut app = app_with(scan());
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        let guard = app.session.ocr_guard(id).unwrap();
+        app.land_ocr(ctx, id, guard, None, false, Ok(vec![one_word_page(Some(95.0), Vec::new())]));
+        assert!(app.session.get(id).unwrap().can_undo().is_some(), "the words were written");
+        assert!(app.both_panes_refreshed(ctx));
     }
 
     /// A page's notes survive to the result the user sees: the editable output's

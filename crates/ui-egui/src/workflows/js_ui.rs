@@ -136,7 +136,7 @@ impl PdfCraftApp {
 
     /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
     fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
-        let view = self.views.iter().position(|v| v.id == id);
+        let view = self.asking_tab(id);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -301,7 +301,7 @@ impl PdfCraftApp {
     /// A form's script turned field highlighting on or off (`app.runtimeHighlight`): as the
     /// Highlight fields button does, for document `id` and the next ones.
     pub(crate) fn script_highlight(&mut self, id: DocId, on: bool) {
-        if let Some(v) = self.views.iter_mut().find(|v| v.id == id) {
+        if let Some(v) = self.asking_tab(id).and_then(|i| self.views.get_mut(i)) {
             v.session.highlight_fields = on;
         }
         self.highlight_fields = on;
@@ -475,11 +475,8 @@ impl PdfCraftApp {
     pub(crate) fn run_document_actions(&mut self, ctx: &egui::Context, id: DocId, event: pdfcraft_engine::js::DocumentScriptEvent) {
         let before = self.session.get(id).map(|d| d.edit_generation());
         let out = self.session.run_document_actions(id, event);
-        if self.session.get(id).map(|d| d.edit_generation()) != before
-            && let Some(i) = self.views.iter().position(|v| v.id == id)
-            && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-        {
-            self.views[i].document_changed(ctx, &info);
+        if self.session.get(id).map(|d| d.edit_generation()) != before {
+            self.refresh_tab_in_use(ctx, id);
         }
         if !out.is_empty() {
             self.handle_js(ctx, id, out);

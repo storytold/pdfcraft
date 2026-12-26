@@ -184,6 +184,36 @@ impl PdfCraftApp {
         }
     }
 
+    /// Brings the tab in use of document `id` up to date after a change that did not go through `apply_edit` (a script,
+    /// recognized text). `sync_views` refreshes the document's other tabs but skips the active one, so refreshing the
+    /// first tab instead would leave the one the user works in as it was. Returns the tab's view.
+    pub(crate) fn refresh_tab_in_use(&mut self, ctx: &egui::Context, id: DocId) -> Option<&mut crate::DocView> {
+        let i = self.asking_tab(id)?;
+        let doc = self.session.get(id)?;
+        let view = self.views.get_mut(i)?;
+        view.document_changed(ctx, &doc.info);
+        Some(view)
+    }
+
+    /// Splits the active document, the second pane in use, with text read in both panes, which a refresh drops
+    /// ([`Self::both_panes_refreshed`]).
+    #[cfg(test)]
+    pub(crate) fn split_with_text_read(&mut self, ctx: &egui::Context) {
+        self.toggle_split(ctx);
+        self.settle_panes(ctx);
+        assert_eq!((self.views.len(), self.active), (2, Some(1)), "the second pane is in use");
+        for view in &mut self.views {
+            view.session.texts.insert(0, Default::default());
+        }
+    }
+
+    /// Whether both panes of [`Self::split_with_text_read`] were refreshed by the next frame.
+    #[cfg(test)]
+    pub(crate) fn both_panes_refreshed(&mut self, ctx: &egui::Context) -> bool {
+        self.settle_panes(ctx);
+        self.views.len() == 2 && self.views.iter().all(|v| v.session.texts.is_empty())
+    }
+
     /// A document changed through one of its views (an edit, Undo, a reload): its other view
     /// starts afresh at the same place, as after a reload.
     fn sync_views(&mut self, ctx: &egui::Context) {
