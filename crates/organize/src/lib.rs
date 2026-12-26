@@ -39,8 +39,8 @@ pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
     CombineOutcome, Combiner, FieldConflicts, ImportOutcome, Run, SplitBy, combine, combine_field_conflicts, combine_grouped, combine_grouped_with,
-    combine_selected, combine_selected_with, combine_with, extract_pages, field_name_conflicts, import_pages, import_pages_with, import_value,
-    insert_file_pages, page_as_form, reachable, split, split_ranges,
+    combine_selected, combine_selected_with, combine_with, extract_pages, extract_pages_from, field_name_conflicts, import_pages, import_pages_with,
+    import_value, insert_file_pages, page_as_form, reachable, split, split_ranges,
 };
 pub use labels::{LabelRange, LabelStyle, PageLabels, number_pages, page_label_ranges, page_labels, set_page_label_ranges};
 pub use outline::{
@@ -90,6 +90,28 @@ fn pages_root(doc: &Document) -> Result<ObjRef, OrganizeError> {
 /// All leaf pages in order, with their effective inherited attributes.
 fn walk(doc: &Document) -> Result<Vec<(ObjRef, Dict)>, OrganizeError> {
     Ok(PageWalk::new(doc, pages_root(doc)?).collect())
+}
+
+/// The leaf pages of a document with their inherited attributes, walked once. Splitting or
+/// extracting many parts of one source takes this once and reuses it for every part, so the
+/// source's page tree is traversed once per batch and not once per part.
+pub struct SourcePages(Vec<(ObjRef, Dict)>);
+
+impl SourcePages {
+    /// Walk the page tree of `doc`.
+    pub fn new(doc: &Document) -> Result<Self, OrganizeError> {
+        walk(doc).map(Self)
+    }
+
+    /// The number of leaf pages.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the document has no leaf pages.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// For each of `INHERITABLE`, the nearest node that sets it, shared rather than copied.

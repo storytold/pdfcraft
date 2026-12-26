@@ -509,8 +509,15 @@ impl PdfCraftApp {
         if opts.separate {
             // Each page as its own file, in a chosen folder.
             let mut named = Vec::new();
+            let extractor = match self.session.extractor(id) {
+                Ok(e) => e,
+                Err(e) => {
+                    self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]);
+                    return;
+                }
+            };
             for &p in &pages {
-                match self.session.extract(id, &[p]) {
+                match extractor.extract(&[p]) {
                     // One page the user named is saved under exactly that name.
                     Ok(bytes) if renamed && pages.len() == 1 => named.push((format!("{base}.pdf"), bytes)),
                     Ok(bytes) => named.push((format!("{base} (page {}).pdf", p + 1), bytes)),

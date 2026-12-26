@@ -5807,3 +5807,17 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+/// Taking parts from one walked page list gives the parts that extracting each alone gives, so a
+/// split or a run of extractions walks the source's page tree once.
+#[test]
+fn extracting_from_a_shared_page_list_matches_extracting_alone() {
+    let src = doc_a();
+    let source = SourcePages::new(&src).unwrap();
+    for part in [&[0usize][..], &[2, 0], &[1, 1], &[0, 1, 2]] {
+        let shared = write_full(&extract_pages_from(&src, &source, part).unwrap(), &SaveOptions::default()).unwrap();
+        let alone = write_full(&extract_pages(&src, part).unwrap(), &SaveOptions::default()).unwrap();
+        assert_eq!(shared, alone, "pages {part:?}");
+    }
+    assert!(matches!(extract_pages_from(&src, &source, &[3]), Err(OrganizeError::NoSuchPage(3))));
+}
