@@ -4683,6 +4683,240 @@ fn hidden_ocmd_policy_matches_the_default_configuration() {
 }
 
 #[test]
+fn hidden_ocmd_ve_with_unlisted_or_indirect_operand_falls_back_to_policy() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+
+    // Object 7: listed G_on (ON)
+    // Object 8: listed G_off (OFF)
+    // Object 9: OCMD /MC0 -> /OCGs [8] /P /AnyOn /VE [/Or 10 0 R] where 10 = [/Not 8 0 R]
+    // Object 10: indirect nested expression [/Not 8 0 R]
+    // Object 11: OCMD /MC1 -> /OCGs [8] /P /AnyOn /VE [/And 12 0 R] where 12 is an unlisted OCG
+    // Object 12: unlisted /Type /OCG
+    // Object 13: OCMD /MC2 -> /OCGs [7] /P /AllOff /VE [/And 12 0 R] (fallback hides via /AllOff on ON group)
+    // Object 14: OCMD /MC3 -> /OCGs [8] /P /AnyOn /VE [/Or [/Not 8 0 R]] (valid inline nested expr -> visible)
+    let mut doc = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-NESTED-REF) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-UNLISTED-OCG) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 480 Td (SECRET-FALLBACK-ALLOFF) Tj ET EMC\n",
+            "/OC /MC3 BDC BT /F1 12 Tf 72 400 Td (VISIBLE-INLINE-NESTED) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 13 0 R /MC3 14 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Or 10 0 R] >>".to_vec(),
+            b"[/Not 8 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/And 12 0 R] >>".to_vec(),
+            b"<< /Type /OCG /Name (G_unlisted) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AllOff /VE [/And 12 0 R] >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [8 0 R] /P /AnyOn /VE [/Or [/Not 8 0 R]] >>".to_vec(),
+        ],
+    );
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    let (_, removed) = remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap()[0];
+    assert_eq!(removed, 4, "three hidden OCMD blocks plus the off layer");
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(text.contains("VISIBLE-INLINE-NESTED"), "valid inline nested /VE must survive: {text}");
+    assert!(!text.contains("SECRET-NESTED-REF"), "nested expression by reference must be removed: {text}");
+    assert!(!text.contains("SECRET-UNLISTED-OCG"), "unlisted /Type /OCG ref must be removed: {text}");
+    assert!(!text.contains("SECRET-FALLBACK-ALLOFF"), "/AllOff fallback on ON group must be removed: {text}");
+
+    // The off group stays in /OCProperties /OFF because VISIBLE-INLINE-NESTED references it.
+    let oc = doc.get(doc.root().unwrap()).as_dict().unwrap().get(b"OCProperties").unwrap().clone();
+    let oc = doc.resolve(&oc).as_dict().unwrap().clone();
+    let default = oc.get(b"D").unwrap().clone();
+    let off = doc.resolve(&default).as_dict().unwrap().get(b"OFF").unwrap().clone();
+    let off_refs: Vec<ObjRef> = doc.resolve(&off).as_array().unwrap().iter().filter_map(Object::as_ref).collect();
+    assert_eq!(off_refs, [ObjRef::new(8, 0)], "retained visible /VE block must keep G_off in /OFF");
+
+    // Without the kept inline block, removing both #10092 shapes leaves 0 hidden layers.
+    let mut doc_only_hidden = one_page(
+        concat!(
+            "BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n",
+            "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-NESTED-REF) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 560 Td (SECRET-UNLISTED-OCG) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 8 0 R /MC1 10 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 9 0 R] >>".to_vec(),
+            b"[/Not 7 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/And 11 0 R] >>".to_vec(),
+            b"<< /Type /OCG /Name (G_unlisted) >>".to_vec(),
+        ],
+    );
+    let root = doc_only_hidden.root().unwrap();
+    doc_only_hidden
+        .update_dict(root, |d| {
+            d.set(
+                b"OCProperties".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                    (
+                        b"D".to_vec(),
+                        Object::Dict(Dict::from_iter([
+                            (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                            (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))])),
+                        ])),
+                    ),
+                ])),
+            );
+        })
+        .unwrap();
+    let (_, removed) = remove_hidden(&mut doc_only_hidden, &[Hidden::HiddenLayers]).unwrap()[0];
+    assert_eq!(removed, 3, "two hidden blocks plus the unlinked off layer");
+    assert_eq!(scan_only(&doc_only_hidden, &[Hidden::HiddenLayers]), [(Hidden::HiddenLayers, 0)]);
+    let saved = Document::open(Arc::new(write_full(&doc_only_hidden, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(!text.contains("SECRET-NESTED-REF"), "nested ref must be gone: {text}");
+    assert!(!text.contains("SECRET-UNLISTED-OCG"), "unlisted OCG ref must be gone: {text}");
+}
+
+#[test]
+fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    fn nested_not(leaf: ObjRef, levels: usize) -> Object {
+        let mut expr = Object::Ref(leaf);
+        for _ in 0..levels {
+            expr = Object::Array(vec![Object::name("Not"), expr]);
+        }
+        expr
+    }
+
+    // Object 7: listed G_on (ON)
+    // Object 8: listed G_off (OFF)
+    // Object 9: /MC0 -> /OCGs [7] /P /AnyOn /VE [/Or 10 0 R] (10 = [/Not 8 0 R], indirect -> malformed, /AnyOn keeps visible)
+    // Object 10: indirect nested expression [/Not 8 0 R]
+    // Object 11: /MC1 -> /OCGs [7] /P /AnyOn /VE with 33 nested Not around 7 (depth 32, valid -> odd Not hides G_on)
+    // Object 12: /MC2 -> /OCGs [7] /P /AnyOn /VE with 34 nested Not around 7 (depth 33 > 32, malformed -> /AnyOn keeps visible)
+    let mut doc = one_page(
+        concat!(
+            "/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE-POLICY-FALLBACK) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 640 Td (SECRET-DEPTH-32) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 560 Td (VISIBLE-DEPTH-33) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 12 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 10 0 R] >>".to_vec(),
+            b"[/Not 8 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+        ],
+    );
+    doc.update_dict(ObjRef::new(11, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 33));
+    })
+    .unwrap();
+    doc.update_dict(ObjRef::new(12, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 34));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-POLICY-FALLBACK"), "explicit /AnyOn fallback must keep visible content: {text}");
+    assert!(!text.contains("SECRET-DEPTH-32"), "33 nested arrays (depth 32) must still be evaluated and hidden: {text}");
+    assert!(text.contains("VISIBLE-DEPTH-33"), "34 nested arrays (depth 33 > 32) must fall back to /AnyOn and stay visible: {text}");
+}
+
+#[test]
+fn hidden_ocmd_oversized_ve_fails_closed_instead_of_policy_fallback() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // Object 7: listed G_on (ON), Object 8: listed G_off (OFF).
+    // Object 9: /OCGs [7 0 R] /P /AnyOn /VE [/And <4096 x 7 0 R> 8 0 R] (4098 items > 4097).
+    // The renderer has no operand-count cap and hides this block; redaction must fail closed
+    // rather than fall back to the visible /AnyOn policy.
+    let mut doc = one_page(
+        concat!("BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n", "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-OVERSIZED-AND) Tj ET EMC\n",)
+            .as_bytes(),
+        "/Properties << /MC0 9 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+        ],
+    );
+    let mut expr = Vec::with_capacity(4098);
+    expr.push(Object::name("And"));
+    expr.extend(std::iter::repeat_n(Object::Ref(ObjRef::new(7, 0)), 4096));
+    expr.push(Object::Ref(ObjRef::new(8, 0)));
+    doc.update_dict(ObjRef::new(9, 0), |d| {
+        d.set(b"VE".to_vec(), Object::Array(expr));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(!text.contains("SECRET-OVERSIZED-AND"), "oversized /And must fail closed and be removed: {text}");
+}
+
+#[test]
 fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     // A static AcroForm+XFA form whose field value lives both in the widget /V and in the XFA
     // datasets packet (Designer-style /XFA array). Redacting the widget must delete the field and

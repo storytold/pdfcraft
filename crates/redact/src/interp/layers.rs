@@ -1,5 +1,20 @@
 use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
 
+/// Maximum nesting depth for visibility expressions (`/VE`), matching `hayro-interpret`.
+const MAX_VISIBILITY_EXPRESSION_DEPTH: usize = 32;
+
+/// Outcome of evaluating an optional-content visibility expression (`/VE`).
+enum VeEval {
+    /// Well-formed expression evaluated to this visibility state.
+    Visible(bool),
+    /// Malformed by the renderer's rules (depth > 32, bad operator/arity, unlisted reference, or
+    /// non-inline nested array): fall through to `/OCGs` and `/P`.
+    Malformed,
+    /// Hit a redaction-only resource limit (operand count or evaluation budget) that the renderer
+    /// does not enforce: fail closed rather than trust `/OCGs` and `/P`.
+    Exhausted,
+}
+
 impl<'a> Scope<'a> {
     /// Is this optional-content reference (an OCG or OCMD) hidden?
     fn layer_hidden(&mut self, doc: &Document, o: &Object) -> bool {
@@ -29,32 +44,47 @@ impl<'a> Scope<'a> {
             None => Vec::new(),
         };
         let fail_closed = || groups.iter().any(|g| self.hidden_layers.contains(g));
-        let hidden = if let Some(expression) = d.get(b"VE") {
-            let visible = self.visibility_expression(doc, expression, 0, &mut HashSet::new(), &mut 4096);
-            match visible {
-                Some(visible) => !visible,
-                None => fail_closed() || self.expression_mentions_hidden(doc, expression, 0, &mut HashSet::new(), &mut 4096),
+        let policy_hidden = || -> Option<bool> {
+            if groups.is_empty() {
+                return None;
             }
-        } else if groups.is_empty() {
-            false
-        } else {
             let any_on = groups.iter().any(|g| !self.hidden_layers.contains(g));
             let all_on = groups.iter().all(|g| !self.hidden_layers.contains(g));
             let policy = d.get(b"P").map(|p| doc.resolve(p)).and_then(|p| p.as_name().map(|name| name.to_vec()));
             match (d.get(b"P"), policy.as_deref()) {
-                (None, _) | (Some(_), Some(b"AnyOn")) => !any_on,
-                (Some(_), Some(b"AllOn")) => !all_on,
-                (Some(_), Some(b"AnyOff")) => all_on,
-                (Some(_), Some(b"AllOff")) => any_on,
-                // An invalid policy must not make a candidate hidden block survive sanitization.
-                _ => fail_closed(),
+                (Some(_), Some(b"AnyOn")) => Some(!any_on),
+                (Some(_), Some(b"AllOn")) => Some(!all_on),
+                (Some(_), Some(b"AnyOff")) => Some(all_on),
+                (Some(_), Some(b"AllOff")) => Some(any_on),
+                // Absent or invalid /P: indeterminate, so a malformed /VE can fail closed.
+                _ => None,
             }
+        };
+        let hidden = if let Some(expression) = d.get(b"VE") {
+            match self.visibility_expression(doc, expression, &mut 4096) {
+                VeEval::Visible(visible) => !visible,
+                VeEval::Exhausted => true,
+                VeEval::Malformed => {
+                    policy_hidden().unwrap_or_else(|| fail_closed() || self.expression_mentions_hidden(doc, expression, 0, &mut 4096))
+                }
+            }
+        } else {
+            policy_hidden().unwrap_or_else(|| {
+                if groups.is_empty() {
+                    false
+                } else if d.get(b"P").is_none() {
+                    !groups.iter().any(|g| !self.hidden_layers.contains(g))
+                } else {
+                    // An invalid policy must not make a candidate hidden block survive sanitization.
+                    fail_closed()
+                }
+            })
         };
         if !hidden {
             self.retained_off_layers.extend(groups.iter().filter(|g| self.hidden_layers.contains(g)).copied());
             if let Some(expression) = d.get(b"VE") {
                 let mut referenced = HashSet::new();
-                if Self::collect_hidden_expression_groups(doc, expression, &self.hidden_layers, 0, &mut HashSet::new(), &mut 4096, &mut referenced) {
+                if Self::collect_hidden_expression_groups(doc, expression, &self.hidden_layers, &self.listed_layers, &mut 4096, &mut referenced) {
                     self.retained_off_layers.extend(referenced);
                 } else {
                     // If an expression cannot be fully walked, preserve every off group so that
@@ -85,139 +115,156 @@ impl<'a> Scope<'a> {
         doc: &Document,
         expression: &Object,
         hidden_layers: &HashSet<ObjRef>,
-        depth: usize,
-        path: &mut HashSet<ObjRef>,
+        listed_layers: &HashSet<ObjRef>,
         budget: &mut usize,
         found: &mut HashSet<ObjRef>,
     ) -> bool {
-        if depth > 64 || *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let reference = expression.as_ref();
-        if let Some(r) = reference
-            && !path.insert(r)
-        {
+        if expression.as_ref().is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
             return false;
         }
         let resolved = doc.resolve(expression);
-        let complete = match &*resolved {
-            Object::Dict(d) if has_type(doc, d, b"OCG") => {
-                if let Some(r) = reference
-                    && hidden_layers.contains(&r)
-                {
-                    found.insert(r);
-                }
-                reference.is_some()
-            }
-            Object::Array(items) => {
-                let Some(Object::Name(operator)) = items.first() else { return false };
-                let operands = match operator.as_slice() {
-                    b"And" | b"Or" if (2..=4097).contains(&items.len()) => items.get(1..),
-                    b"Not" if items.len() == 2 => items.get(1..),
-                    _ => None,
-                };
-                operands.is_some_and(|operands| {
-                    operands.iter().all(|item| Self::collect_hidden_expression_groups(doc, item, hidden_layers, depth + 1, path, budget, found))
-                })
-            }
+        match &*resolved {
+            Object::Array(items) => Self::collect_hidden_expression_array(items, hidden_layers, listed_layers, 0, budget, found),
             _ => false,
-        };
-        if let Some(r) = reference {
-            path.remove(&r);
         }
-        complete
+    }
+
+    fn collect_hidden_expression_array(
+        items: &[Object],
+        hidden_layers: &HashSet<ObjRef>,
+        listed_layers: &HashSet<ObjRef>,
+        depth: usize,
+        budget: &mut usize,
+        found: &mut HashSet<ObjRef>,
+    ) -> bool {
+        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(Object::Name(operator)) = items.first() else { return false };
+        let operands = match operator.as_slice() {
+            b"And" | b"Or" if (2..=4097).contains(&items.len()) => items.get(1..),
+            b"Not" if items.len() == 2 => items.get(1..),
+            _ => None,
+        };
+        operands.is_some_and(|operands| {
+            operands.iter().all(|item| match item {
+                // Match the renderer: operands by reference must name a group listed in
+                // /OCProperties /OCGs, and nested expressions must be written in place.
+                Object::Ref(r) => {
+                    if !listed_layers.contains(r) {
+                        return false;
+                    }
+                    if hidden_layers.contains(r) {
+                        found.insert(*r);
+                    }
+                    true
+                }
+                Object::Array(nested) => Self::collect_hidden_expression_array(nested, hidden_layers, listed_layers, depth + 1, budget, found),
+                _ => false,
+            })
+        })
     }
 
     /// Evaluate an optional-content visibility expression (`/VE`) against the default config.
-    /// Malformed, cyclic, or excessive expressions return `None` so the caller can fail closed.
-    fn visibility_expression(
-        &self,
-        doc: &Document,
-        expression: &Object,
-        depth: usize,
-        path: &mut HashSet<ObjRef>,
-        budget: &mut usize,
-    ) -> Option<bool> {
-        if depth > 64 || *budget == 0 {
-            return None;
-        }
-        *budget -= 1;
-        let reference = expression.as_ref();
-        // A reference to a reference is no listed group: the renderer rejects the alias, so it
-        // is not taken as visible because the object it names isn't hidden.
-        if reference.is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
-            return None;
-        }
-        if let Some(r) = reference
-            && !path.insert(r)
-        {
-            return None;
+    /// Renderer-malformed expressions return [`VeEval::Malformed`] so the caller can fall through
+    /// to `/OCGs` and `/P`; redaction-only resource limits return [`VeEval::Exhausted`] so the
+    /// caller fails closed.
+    fn visibility_expression(&self, doc: &Document, expression: &Object, budget: &mut usize) -> VeEval {
+        // A reference to a reference is no valid expression: the renderer rejects the alias.
+        if expression.as_ref().is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
+            return VeEval::Malformed;
         }
         let resolved = doc.resolve(expression);
-        let result = match &*resolved {
-            Object::Dict(d) if has_type(doc, d, b"OCG") => reference.map(|r| !self.hidden_layers.contains(&r)),
-            Object::Array(items) if (2..=4097).contains(&items.len()) => {
-                let operator = match items.first() {
-                    Some(Object::Name(n)) => n.as_slice(),
-                    _ => return None,
-                };
-                match operator {
-                    b"And" if items.len() >= 2 => {
-                        let mut visible = true;
-                        for item in items.iter().skip(1) {
-                            visible &= self.visibility_expression(doc, item, depth + 1, path, budget)?;
-                        }
-                        Some(visible)
-                    }
-                    b"Or" if items.len() >= 2 => {
-                        let mut visible = false;
-                        for item in items.iter().skip(1) {
-                            visible |= self.visibility_expression(doc, item, depth + 1, path, budget)?;
-                        }
-                        Some(visible)
-                    }
-                    b"Not" if items.len() == 2 => Some(!self.visibility_expression(doc, &items[1], depth + 1, path, budget)?),
-                    _ => None,
+        match &*resolved {
+            Object::Array(items) => self.visibility_expression_array(items, 0, budget),
+            _ => VeEval::Malformed,
+        }
+    }
+
+    fn visibility_expression_array(&self, items: &[Object], depth: usize, budget: &mut usize) -> VeEval {
+        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH {
+            return VeEval::Malformed;
+        }
+        if *budget == 0 {
+            return VeEval::Exhausted;
+        }
+        *budget -= 1;
+        let operator = match items.first() {
+            Some(Object::Name(n)) => n.as_slice(),
+            _ => return VeEval::Malformed,
+        };
+        if items.len() < 2 {
+            return VeEval::Malformed;
+        }
+        let eval = |item: &Object, budget: &mut usize| match item {
+            // Match the renderer: operands by reference must name a group listed in
+            // /OCProperties /OCGs, and nested expressions must be written in place.
+            Object::Ref(r) => {
+                if self.listed_layers.contains(r) {
+                    VeEval::Visible(!self.hidden_layers.contains(r))
+                } else {
+                    VeEval::Malformed
                 }
             }
-            _ => None,
+            Object::Array(nested) => self.visibility_expression_array(nested, depth + 1, budget),
+            _ => VeEval::Malformed,
         };
-        if let Some(r) = reference {
-            path.remove(&r);
+        match operator {
+            b"And" if items.len() > 4097 => VeEval::Exhausted,
+            b"And" => {
+                let mut visible = true;
+                for item in items.iter().skip(1) {
+                    match eval(item, budget) {
+                        VeEval::Visible(v) => visible &= v,
+                        other => return other,
+                    }
+                }
+                VeEval::Visible(visible)
+            }
+            b"Or" if items.len() > 4097 => VeEval::Exhausted,
+            b"Or" => {
+                let mut visible = false;
+                for item in items.iter().skip(1) {
+                    match eval(item, budget) {
+                        VeEval::Visible(v) => visible |= v,
+                        other => return other,
+                    }
+                }
+                VeEval::Visible(visible)
+            }
+            b"Not" if items.len() == 2 => match eval(&items[1], budget) {
+                VeEval::Visible(v) => VeEval::Visible(!v),
+                other => other,
+            },
+            _ => VeEval::Malformed,
         }
-        result
     }
 
     /// Conservatively find hidden groups in an expression that could not be evaluated. Unknown
-    /// syntax, cycles, and exhausted budgets count as a possible hidden reference.
-    fn expression_mentions_hidden(&self, doc: &Document, expression: &Object, depth: usize, path: &mut HashSet<ObjRef>, budget: &mut usize) -> bool {
-        if depth > 64 || *budget == 0 {
+    /// syntax, unlisted references, and exhausted budgets count as a possible hidden reference.
+    fn expression_mentions_hidden(&self, doc: &Document, expression: &Object, depth: usize, budget: &mut usize) -> bool {
+        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH || *budget == 0 {
             return true;
         }
         *budget -= 1;
-        if let Some(r) = expression.as_ref() {
-            if self.hidden_layers.contains(&r) {
-                return true;
-            }
-            if matches!(*doc.get(r), Object::Ref(_)) {
-                return true;
-            }
-            if !path.insert(r) {
-                return true;
-            }
+        if depth > 0 {
+            return match expression {
+                Object::Ref(r) => !self.listed_layers.contains(r) || self.hidden_layers.contains(r),
+                Object::Array(items) => items.iter().any(|item| self.expression_mentions_hidden(doc, item, depth + 1, budget)),
+                Object::Dict(_) => true,
+                _ => false,
+            };
+        }
+        if expression.as_ref().is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
+            return true;
         }
         let resolved = doc.resolve(expression);
-        let found = match &*resolved {
-            Object::Array(items) => items.iter().any(|item| self.expression_mentions_hidden(doc, item, depth + 1, path, budget)),
-            Object::Dict(d) if has_type(doc, d, b"OCG") => expression.as_ref().is_none_or(|r| self.hidden_layers.contains(&r)),
+        match &*resolved {
+            Object::Array(items) => items.iter().any(|item| self.expression_mentions_hidden(doc, item, depth + 1, budget)),
             Object::Dict(_) => true,
             _ => false,
-        };
-        if let Some(r) = expression.as_ref() {
-            path.remove(&r);
         }
-        found
     }
 }
 
