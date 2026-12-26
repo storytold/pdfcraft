@@ -832,6 +832,9 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for (i, f) in all.iter().enumerate() {
         by_name.entry(f.name.as_str()).or_insert(i);
     }
+    let mut batch: Vec<(String, FieldValue)> = Vec::new();
+    // The read-only fields whose flag was cleared for the import, and what it was.
+    let mut restore: Vec<(ObjRef, u32)> = Vec::new();
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
@@ -863,17 +866,28 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
             FieldKind::PushButton | FieldKind::Signature => continue,
         };
         // Read-only fields still take imported data, as in Acrobat.
-        let ro = f.read_only();
-        if ro {
+        if f.read_only() {
             let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int((f.flags & !pdfcraft_forms::flags::READ_ONLY) as i64)));
+            restore.push((f.obj, f.flags));
         }
-        match pdfcraft_forms::set_value(doc, name, &v) {
-            Ok(()) => report.fields += 1,
-            Err(_) => report.rejected.push(name.clone()),
+        batch.push((name.clone(), v));
+    }
+    // One read of the form and one recalculation for all of them: a value at a time reads the
+    // whole form twice per value, which is quadratic in the number of fields.
+    match pdfcraft_forms::set_values(doc, &batch) {
+        Ok(results) => {
+            for ((name, _), result) in batch.iter().zip(results) {
+                match result {
+                    Ok(()) => report.fields += 1,
+                    Err(_) => report.rejected.push(name.clone()),
+                }
+            }
         }
-        if ro {
-            let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(f.flags as i64)));
-        }
+        // The recalculation failed: as with a single value, none of them counts as filled.
+        Err(_) => report.rejected.extend(batch.iter().map(|(name, _)| name.clone())),
+    }
+    for (obj, flags) in restore.into_iter().rev() {
+        let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags as i64)));
     }
 }
 

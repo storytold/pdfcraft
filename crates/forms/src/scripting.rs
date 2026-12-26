@@ -665,7 +665,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
     let mut out = Vec::new();
-    let own_script = |budget: &mut pdfcraft_cos::DecodeBudget| {
+    let own_script = |budget: &mut crate::read::ScriptBudget| {
         let action = additional(pd).and_then(|aa| aa.get(own).cloned())?;
         let script = javascript(doc, &action, budget)?;
         Some(PageScript { field: None, script })
@@ -697,7 +697,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
 }
 
 /// The script of a JavaScript action (`/S /JavaScript`); `None` for any other action.
-fn javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::DecodeBudget) -> Option<String> {
+fn javascript(doc: &Document, action: &Object, budget: &mut crate::read::ScriptBudget) -> Option<String> {
     let a = doc.resolve(action);
     if a.as_dict()?.name(b"S")? != b"JavaScript" {
         return None;

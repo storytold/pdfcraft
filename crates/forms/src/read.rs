@@ -5,7 +5,7 @@ use super::{DecodeBudget, Dict, Document, Field, FieldKind, ObjRef, Object, PdfS
 const MAX_LAYER_STATE: usize = 1024;
 
 /// A push button's mouse-up action (`/A`, or `/AA /U`, on the field or its widget).
-fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> Option<af::ButtonAction> {
+fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut ScriptBudget) -> Option<af::ButtonAction> {
     // A button PdfCraft generated for an XFA image field (`/PCXfaImage true`, no PDF action):
     // clicking it picks a picture, as `buttonImportIcon()` does.
     if matches!(d.get(b"PCXfaImage").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))) {
@@ -148,18 +148,56 @@ pub(crate) fn listing_fields_named(doc: &Document, name: &str, kids: &[ObjRef]) 
 /// in all, however many actions name the same stream.
 pub(crate) const MAX_SCRIPT_BYTES: usize = 64 << 20;
 
-/// A budget for the script streams of one reading of the form.
-pub(crate) fn script_budget() -> DecodeBudget {
-    DecodeBudget::new(MAX_SCRIPT_BYTES, 0)
+/// An allowance for the text one reading of the form copies out of the file: script and value
+/// streams are decoded against `streams` (it dereferences to it), and every string a script or a
+/// value holds is charged to `text_left`, however many actions or fields name the same string.
+pub(crate) struct ScriptBudget {
+    streams: DecodeBudget,
+    text_left: usize,
+}
+
+impl ScriptBudget {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self { streams: DecodeBudget::new(bytes, 0), text_left: bytes }
+    }
+
+    /// Charge `bytes` of copied text; `false` (and nothing charged) once the allowance is spent.
+    fn take_text(&mut self, bytes: usize) -> bool {
+        match self.text_left.checked_sub(bytes) {
+            Some(left) => {
+                self.text_left = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl std::ops::Deref for ScriptBudget {
+    type Target = DecodeBudget;
+    fn deref(&self) -> &DecodeBudget {
+        &self.streams
+    }
+}
+
+impl std::ops::DerefMut for ScriptBudget {
+    fn deref_mut(&mut self) -> &mut DecodeBudget {
+        &mut self.streams
+    }
+}
+
+/// A budget for the script streams and strings of one reading of the form.
+pub(crate) fn script_budget() -> ScriptBudget {
+    ScriptBudget::new(MAX_SCRIPT_BYTES)
 }
 
 /// The JavaScript of an action dictionary (`/JS` string or stream). A stream is decoded against
 /// `budget`, and is `None` once it is spent.
-pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget) -> Option<String> {
+pub(crate) fn script(doc: &Document, action: &Object, budget: &mut ScriptBudget) -> Option<String> {
     let a = doc.resolve(action);
     let js = a.as_dict()?.get(b"JS")?.clone();
     match &*doc.resolve(&js) {
-        Object::String(s) => Some(s.to_text()),
+        Object::String(s) => budget.take_text(s.bytes.len()).then(|| s.to_text()),
         Object::Stream(s) => budget.decode(s).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
         _ => None,
     }
@@ -167,7 +205,7 @@ pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget)
 
 /// A field's format/keystroke, validate and calculate scripts (field dictionary, or its only
 /// widget's when the field has none).
-fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
+fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut ScriptBudget) -> af::Actions {
     let aa = d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).or_else(|| {
         (widgets.len() == 1)
             .then(|| doc.get(widgets[0]))
@@ -246,12 +284,15 @@ pub(crate) const MAX_VALUE_BYTES: usize = 64 << 20;
 
 /// A field's value or default value (`/V`, `/DV`). A text stream is decoded against `budget`, and
 /// reads as no value once it is spent, as one that won't decode does.
-fn values_of(doc: &Document, o: Option<&Object>, budget: &mut DecodeBudget) -> Vec<String> {
+fn values_of(doc: &Document, o: Option<&Object>, budget: &mut ScriptBudget) -> Vec<String> {
     let Some(o) = o else { return Vec::new() };
+    // A string value is charged too: an array of references to one long string, listed by many
+    // fields, would copy it once per entry. Past the allowance an entry reads as no value.
+    let charged = |t: Option<String>, budget: &mut ScriptBudget| t.filter(|t| budget.take_text(t.len()));
     match &*doc.resolve(o) {
-        Object::Array(a) => a.iter().filter_map(|x| text_of(&doc.resolve(x))).collect(),
+        Object::Array(a) => a.iter().filter_map(|x| charged(text_of(&doc.resolve(x)), budget)).collect(),
         Object::Stream(s) => budget.decode(s).ok().map(|b| PdfString::literal(b).to_text()).into_iter().collect(),
-        other => text_of(other).filter(|s| s != "Off" && !s.is_empty()).into_iter().collect(),
+        other => charged(text_of(other).filter(|s| s != "Off" && !s.is_empty()), budget).into_iter().collect(),
     }
 }
 
@@ -523,7 +564,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         track,
         by_parent,
         scripts: script_budget(),
-        values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
+        values: ScriptBudget::new(MAX_VALUE_BYTES),
     };
     for r in listed_roots {
         // A `/Fields` entry that is a nameless kid of a field `/Fields` doesn't list is read
@@ -618,8 +659,8 @@ struct Seen<'a> {
     path: Vec<ObjRef>,
     /// The page widgets (no `/T`) that name each field as their `/Parent`, in page-annotation order.
     by_parent: std::collections::HashMap<ObjRef, Vec<ObjRef>>,
-    scripts: DecodeBudget,
-    values: DecodeBudget,
+    scripts: ScriptBudget,
+    values: ScriptBudget,
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its
