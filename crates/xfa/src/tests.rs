@@ -2423,6 +2423,25 @@ fn spaced_radio_values_stay_in_the_datasets() {
 }
 
 #[test]
+fn static_dates_without_actions_round_trip_through_template_pictures() {
+    let xml = bound_date_template("").replace("</ui>", "</ui><format><picture>date{DD.MM.YYYY}</picture></format>");
+    let (tpl, _) = crate::parse::parse(&xml).unwrap();
+    let mut doc = Document::open(Arc::new(static_shell("<form><page><due>20261018</due></page></form>"))).unwrap();
+    let name = "form[0].page[0].due[0]".to_string();
+    let mut field = FieldDatum { obj: pdfcraft_cos::ObjRef::new(8, 0), name: name.clone(), data: FieldData::Text(String::new()) };
+    let read = |doc: &Document, f: &FieldDatum| read_values_with(doc, Some(&tpl), std::slice::from_ref(f));
+    assert_eq!(read(&doc, &field), [(name.clone(), FieldData::Text("18.10.2026".into()))]);
+    field.data = FieldData::Text("19.10.2026".into());
+    assert!(write_datasets_with(&mut doc, Some(&tpl), std::slice::from_ref(&field), None).unwrap().written);
+    assert!(read_packets(&doc).unwrap().unwrap().xdp.contains("<due>20261019</due>"));
+    assert_eq!(read(&doc, &field), [(name.clone(), field.data.clone())]);
+    for (picture, expected) in [("", "10/19/2026"), ("date{DD/MM/YY}", "20261019"), ("time{HH:MM}", "20261019")] {
+        let (other, _) = crate::parse::parse(&xml.replace("date{DD.MM.YYYY}", picture)).unwrap();
+        assert_eq!(read_values_with(&doc, Some(&other), std::slice::from_ref(&field)), [(name.clone(), FieldData::Text(expected.into()))]);
+    }
+}
+
+#[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
     assert!(!is_dynamic(&doc));
