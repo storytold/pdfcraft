@@ -589,7 +589,7 @@ impl PdfCraftApp {
                 }
                 self.send_to_printer(printer, bytes, job)
             }
-            None => self.save_print_pdf(&name, bytes),
+            None => self.save_print_pdf(id, &name, bytes),
         }?;
         // What this printer printed with is what it starts with next time (#2001).
         if to_printer {
@@ -706,8 +706,10 @@ impl PdfCraftApp {
 
     /// Print ▸ Save as PDF on the desktop: ask where, and write on a later frame. The write
     /// answers the dialog's held OK; a cancelled pick gives the OK back with the settings kept.
+    /// On Windows the file carries the Mark-of-the-Web of document `id` (#9118).
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, id: crate::DocId, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+        let zone = self.output_zone(id);
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let request = craft::host::PickRequest::save("print").file_name(format!("{stem} (print).pdf")).filter("PDF", &["pdf"]);
         self.pick_file(request, None, move |app, _, picked| {
@@ -722,7 +724,10 @@ impl PdfCraftApp {
                         return;
                     }
                     Some(path) => match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
-                        Ok(_) => {
+                        Ok(taken_by_host) => {
+                            if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                                Self::mark_written(&path, zone);
+                            }
                             app.notify_fmt("Saved the print-ready PDF to {path}", &[("path", &path.display().to_string())]);
                             Ok(())
                         }
@@ -744,7 +749,7 @@ impl PdfCraftApp {
     /// Print ▸ Save as PDF in a browser: download it, as Save does (#170). There is no folder to
     /// choose and no file system to write to.
     #[cfg(target_arch = "wasm32")]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, _id: crate::DocId, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let file = format!("{stem} (print).pdf");
         match self.host.files().write(std::path::Path::new(&file), &bytes, craft::host::WriteIntent::SaveAs) {

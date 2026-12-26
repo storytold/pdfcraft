@@ -294,6 +294,8 @@ impl PdfCraftApp {
                         }
                         if let Some(path) = pending.path.as_deref() {
                             self.watch.known_as(id, std::path::Path::new(path), pending.stamp);
+                            #[cfg(windows)]
+                            self.distrust_replaced_source(id, std::path::Path::new(path), pending.stamp);
                             if pending.reopen {
                                 self.forget_closed_tab(path);
                             }
@@ -496,6 +498,11 @@ impl PdfCraftApp {
                 self.set_left_open(left_open);
             }
         }
+        // Windows: the document keeps the Mark-of-the-Web its file had as it was read (#9118).
+        #[cfg(windows)]
+        if let Some(p) = path.as_deref() {
+            self.record_source_zone(id, p);
+        }
         if let Some(p) = path {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(std::path::Path::new(&p));
@@ -620,7 +627,7 @@ impl PdfCraftApp {
             let source = self.session.get(doc).and_then(|d| d.path.clone());
             source
                 .is_none()
-                .then(|| self.attachment_zones.get(&doc).cloned())
+                .then(|| self.attachment_zones.get(&doc).cloned().flatten())
                 .flatten()
                 .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)))
         };
@@ -636,7 +643,7 @@ impl PdfCraftApp {
         let Some(id) = self.views.last().map(|v| v.id) else { return Ok(None) };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(zone) = zone {
-            self.attachment_zones.insert(id, zone);
+            self.attachment_zones.insert(id, Some(zone));
         }
         Ok(Some(id))
     }
@@ -660,25 +667,64 @@ impl PdfCraftApp {
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
     /// it is open. `None` off Windows.
     pub fn attachment_zone(&self, id: DocId) -> Option<&[u8]> {
-        self.attachment_zones.get(&id).map(Vec::as_slice)
+        self.attachment_zones.get(&id).and_then(Option::as_deref)
     }
 
     /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
     /// opened from an attachment (#7888), while `id` is open; see [`Self::mark_written`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_written_from(&self, id: DocId, path: &std::path::Path) {
-        if let Some(zone) = self.attachment_zones.get(&id) {
+        if let Some(zone) = self.attachment_zone(id) {
             Self::mark_written(path, zone);
         }
     }
 
-    /// Windows: give `path`, just written from an attachment's tab, the zone that tab recorded
-    /// (#7888). Best effort, as for a saved attachment (#3990): a volume without alternate data
-    /// streams can't carry it.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Windows: the Mark-of-the-Web for files made from document `id` (#9118): the zone it recorded
+    /// (#7888), or the one its file had when it was opened or last reloaded from it
+    /// ([`Self::record_source_zone`]), so a file another program replaced, or saved over, since
+    /// doesn't change it. `None` for a local document, whose files stay local, and off Windows.
+    /// Read it before asking where to write: the picker doesn't stop the app, and the document may
+    /// close or be saved elsewhere before the answer comes.
+    pub(crate) fn output_zone(&self, id: DocId) -> Option<Vec<u8>> {
+        match self.attachment_zones.get(&id) {
+            Some(zone) => zone.clone(),
+            None => self.source_zones.get(&id).cloned(),
+        }
+    }
+
+    /// Windows: record the Mark-of-the-Web of `path`, the file document `id` was just read from, or
+    /// forget the one recorded when it has none now: the record belongs to the version the
+    /// document holds. A document recovered from a copy has no file of its own to read, and the
+    /// path a recovery sidecar suggests is not vouched for, so it records nothing.
+    #[cfg(windows)]
+    pub(crate) fn record_source_zone(&mut self, id: DocId, path: &str) {
+        match pdfcraft_platform::zone::read_zone(std::path::Path::new(path)) {
+            Some(zone) => {
+                self.source_zones.insert(id, zone);
+            }
+            None => {
+                self.source_zones.remove(&id);
+            }
+        }
+    }
+
+    /// Windows: `stamp` is the version of `path` that document `id` was read from. When another one
+    /// is there, or none, once the document opens (a password prompt can wait long) or reloads (a
+    /// dialog holds a new version back), the zone just recorded is not that version's: it is
+    /// unknown, so it counts as from the internet.
+    #[cfg(windows)]
+    pub(super) fn distrust_replaced_source(&mut self, id: DocId, path: &std::path::Path, stamp: Option<FileStamp>) {
+        if stamp.is_some() && FileStamp::at(path) != stamp {
+            self.source_zones.insert(id, pdfcraft_platform::zone::INTERNET_ZONE.as_bytes().to_vec());
+        }
+    }
+
+    /// Windows: give `path`, just written from a document, that document's zone (#7888, #9118).
+    /// Best effort, as for a saved attachment (#3990): a volume without alternate data streams
+    /// can't carry it.
     pub(crate) fn mark_written(path: &std::path::Path, zone: &[u8]) {
         if let Err(e) = pdfcraft_platform::zone::mark_with(path, zone) {
-            log::warn!("a file written from an attachment's tab was not given its zone: {e}");
+            log::warn!("a file written from a document was not given its zone: {e}");
         }
     }
 
@@ -1261,6 +1307,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.source_zones.remove(&id);
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);

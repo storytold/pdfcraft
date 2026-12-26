@@ -88,6 +88,12 @@ impl PdfCraftApp {
             && self.session.get(change.key).is_some_and(|d| d.file_bytes().as_slice() == bytes.as_slice())
         {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
+            // A browser marks a download once it is written, maybe after the document was read from it.
+            // A zone already recorded stays: the file loses its mark in a save in place, not the document.
+            #[cfg(windows)]
+            if self.output_zone(change.key).is_none() {
+                self.take_file_zone(change.key, None);
+            }
             return;
         }
         if self.has_unsaved_work(i) {
@@ -97,7 +103,7 @@ impl PdfCraftApp {
             return;
         }
         match change.bytes {
-            Some(bytes) => self.reload_view(ctx, i, bytes),
+            Some(bytes) => self.reload_view(ctx, i, bytes, Some(change.stamp)),
             // The watch reads every change whole (`document_watch`); one reported by its stamp
             // alone is read here.
             None => self.reload_from_disk(ctx, change.key),
@@ -115,7 +121,7 @@ impl PdfCraftApp {
         match std::fs::read(path) {
             Ok(bytes) => {
                 self.watch.known_as(doc, path, stamp);
-                self.reload_view(ctx, i, Arc::new(bytes));
+                self.reload_view(ctx, i, Arc::new(bytes), stamp);
             }
             Err(e) => {
                 let name = self.session.get(doc).map(|d| d.name.clone()).unwrap_or_default();
@@ -124,10 +130,24 @@ impl PdfCraftApp {
         }
     }
 
-    /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
-    /// version that can't be opened leaves the document as it was, and says so. The one place a
-    /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
+    /// Windows: document `id` takes the zone its file has now, in place of the one an attachment's,
+    /// extract's or recovered tab recorded (#9118). `stamp` is the version just read from the file,
+    /// `None` when the document already held its bytes.
+    #[cfg(windows)]
+    fn take_file_zone(&mut self, id: DocId, stamp: Option<FileStamp>) {
+        let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else { return };
+        self.record_source_zone(id, &path);
+        // The file may have changed again, or gone, while a dialog held this version back.
+        self.distrust_replaced_source(id, Path::new(&path), stamp);
+        if let Some(zone) = self.attachment_zones.get_mut(&id) {
+            *zone = self.source_zones.get(&id).cloned();
+        }
+    }
+
+    /// Open `bytes`, version `stamp` of the file, in place of tab `i`'s document, keeping the tab
+    /// and the reader's place. A version that can't be opened leaves the document as it was, and
+    /// says so. The one place a reload resets what the view holds about the old version.
+    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>, stamp: Option<FileStamp>) {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return };
         match self.session.reload(id, bytes) {
             Ok(()) => {
@@ -135,6 +155,11 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
+                // The new version's file may carry another zone than the old one's did (#9118).
+                #[cfg(windows)]
+                self.take_file_zone(id, stamp);
+                #[cfg(not(windows))]
+                let _ = stamp;
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
@@ -280,7 +305,7 @@ mod tests {
         app.views.push(twin);
         app.views[0].redactions_applied = 1;
         app.views[1].redactions_applied = 1;
-        app.reload_view(&ctx, 0, Arc::new(fixture(2)));
+        app.reload_view(&ctx, 0, Arc::new(fixture(2)), None);
         assert_eq!(app.views[1].redactions_applied, 0);
     }
 
@@ -335,5 +360,48 @@ mod tests {
         assert_eq!(d.info.pages.len(), 2, "the stale version was not applied over the saved one");
         assert!(d.can_undo().is_some(), "the saved document and its history stay");
         assert_eq!(std::fs::read(&path).unwrap(), d.saved_bytes().as_slice(), "C is still on disk");
+    }
+
+    /// Windows: a browser marks a download after writing it, which changes the file's stamp and not
+    /// its bytes. The document already open takes the zone, and keeps it when the same bytes are
+    /// written again without a mark, as after a save in place (#9118).
+    #[cfg(windows)]
+    #[test]
+    fn a_mark_written_after_the_document_opened_is_taken() {
+        let (_dir, path) = TempDir::new("late-zone", &fixture(2));
+        let mut r = Rig::new(&path);
+        let id = r.app().views[0].id;
+        assert_eq!(r.app().output_zone(id), None, "the file has no mark yet");
+        let stream = format!("{path}:Zone.Identifier");
+        let zone = pdfcraft_platform::zone::INTERNET_ZONE.as_bytes();
+        std::fs::write(&stream, zone).unwrap();
+        r.steps(4);
+        assert_eq!(r.app().output_zone(id).as_deref(), Some(zone), "the late mark");
+
+        std::fs::remove_file(&stream).unwrap();
+        rebuild(&path, &fixture(2), 1);
+        r.steps(4);
+        assert_eq!(r.app().output_zone(id).as_deref(), Some(zone), "the zone stays with the document");
+    }
+
+    /// Windows: the watch read a downloaded version, and its file was gone before the version was
+    /// applied, as when a dialog holds it back. Its zone can no longer be read, so it counts as from
+    /// the internet (#9118).
+    #[cfg(windows)]
+    #[test]
+    fn a_version_whose_file_is_gone_reloads_as_from_the_internet() {
+        let (_dir, path) = TempDir::new("stale-zone", &fixture(2));
+        let mut r = Rig::new(&path);
+        let id = r.app().views[0].id;
+        assert_eq!(r.app().output_zone(id), None, "the first version is local");
+        rebuild(&path, &fixture(3), 1);
+        std::fs::write(format!("{path}:Zone.Identifier"), pdfcraft_platform::zone::INTERNET_ZONE).unwrap();
+        // One look sees the version, the next sees it settled and reads it.
+        r.app().watch.tick();
+        r.app().watch.tick();
+        std::fs::remove_file(&path).unwrap();
+        r.steps(2);
+        assert_eq!(r.doc().info.pages.len(), 3, "the version read is applied");
+        assert_eq!(r.app().output_zone(id).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()));
     }
 }

@@ -151,6 +151,89 @@ fn a_crashed_session_is_offered_and_recovered_unsaved() {
     assert_eq!(files_in(&dir), 2, "the entry stays until the document is saved or closed");
 }
 
+/// The zone the documents below were downloaded with.
+#[cfg(windows)]
+const DOWNLOADED: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://www.example/report.pdf\r\n";
+
+/// Windows: `path`'s `Zone.Identifier` stream, when it has one.
+#[cfg(windows)]
+fn zone_of(path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(format!("{}:Zone.Identifier", path.display())).ok()
+}
+
+/// Windows: a session recovering in `dir`, with a page extracted into the tab in front from the
+/// downloaded document it writes at `source`.
+#[cfg(windows)]
+fn downloaded_extract(dir: &Path, source: &Path) -> (Harness<'static, PdfCraftApp>, Rig) {
+    std::fs::write(source, fixture(2)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", source.display()), DOWNLOADED).unwrap();
+    let (app, rig) = new_app(dir);
+    let mut h = harness_of(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "report.pdf", Some(source.to_string_lossy().into_owned()), fixture(2)).unwrap();
+    settle(&mut h, &rig, "the document opening", |app| app.views.len() == 1);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions::default());
+    settle(&mut h, &rig, "the extract opening", |app| app.views.len() == 2);
+    (h, rig)
+}
+
+/// Windows: pages extracted from a downloaded document into a tab keep its Mark-of-the-Web through
+/// a crash, so their first save after recovering carries it (#9118).
+#[cfg(windows)]
+#[test]
+fn a_recovered_extract_keeps_its_documents_zone() {
+    // Declared first, so removed once the apps have released their files.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("recovery");
+    {
+        let (mut h, _rig) = downloaded_extract(&dir, &root.path().join("report.pdf"));
+        h.state_mut().autosave_now();
+        // Dropped without a clean quit: the recovery entry stays.
+    }
+    assert_eq!(leftovers(&dir).len(), 1, "only the extract has unsaved work");
+
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "the recovered extract", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().attachment_zone(id), Some(DOWNLOADED.as_bytes()), "the recovered tab has the zone");
+    assert_eq!(zone_of(&file_with(&dir, "pdf")).as_deref(), Some(DOWNLOADED.as_bytes()), "the copy keeps it for another crash");
+}
+
+/// Windows: a recovery copy is replaced before its sidecar, so it keeps the Mark-of-the-Web also
+/// when the sidecar can't be written, at an autosave and at a recovery (#9118).
+#[cfg(windows)]
+#[test]
+fn a_recovery_copy_keeps_its_zone_when_its_sidecar_cannot_be_written() {
+    // Declared first, so removed once the apps have released their files.
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("recovery");
+    {
+        let (mut h, _rig) = downloaded_extract(&dir, &root.path().join("report.pdf"));
+        h.state_mut().autosave_now();
+        let copy = file_with(&dir, "pdf");
+        let before = std::fs::read(&copy).unwrap();
+        // A folder with a file in it takes the sidecar's place: nothing can be renamed over it.
+        let sidecar = file_with(&dir, "json");
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        std::fs::write(sidecar.join("in the way"), b"").unwrap();
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        h.state_mut().autosave_now();
+        assert_ne!(std::fs::read(&copy).unwrap(), before, "the copy is replaced");
+        assert_eq!(zone_of(&copy).as_deref(), Some(DOWNLOADED.as_bytes()), "the autosave's copy");
+        // Dropped without a clean quit: the recovery copy stays.
+    }
+
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "the recovered extract", |app| app.views.len() == 1);
+    assert_eq!(zone_of(&file_with(&dir, "pdf")).as_deref(), Some(DOWNLOADED.as_bytes()), "the copy the recovery wrote again");
+}
+
 #[test]
 fn discarding_removes_the_autosaves() {
     let dir = folder("discard");

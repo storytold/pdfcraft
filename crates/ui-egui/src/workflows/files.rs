@@ -561,12 +561,12 @@ impl PdfCraftApp {
                 let name = if renamed { format!("{base}.pdf") } else { format!("{stem} (extract).pdf") };
                 let before = self.views.len();
                 self.open_created(&name, bytes, &message);
-                // The extract's tab keeps the Mark-of-the-Web an attachment's tab recorded (#7888).
+                // The extract's tab keeps the document's Mark-of-the-Web (#7888, #9118).
                 if self.views.len() > before
-                    && let Some(zone) = self.attachment_zones.get(&id).cloned()
+                    && let Some(zone) = self.output_zone(id)
                     && let Some(extract) = self.views.last().map(|v| v.id)
                 {
-                    self.attachment_zones.insert(extract, zone);
+                    self.attachment_zones.insert(extract, Some(zone));
                 }
             }
             Err(e) => {
@@ -587,7 +587,7 @@ impl PdfCraftApp {
     }
 
     /// [`Self::write_files`] for files made from document `from`: on Windows each carries the
-    /// Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
+    /// Mark-of-the-Web of `from` (#7888, #9118).
     pub(crate) fn write_files_from(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
         self.write_files_then(named.to_vec(), title, from, |_, _| {});
@@ -623,7 +623,7 @@ impl PdfCraftApp {
         {
             // The zone is read now, not once the folder is chosen: the picker doesn't stop the
             // app, and `from`'s tab may close, forgetting its zone, before the answer comes.
-            let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
+            let zone = from.and_then(|from| self.output_zone(from));
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
                 if let Some(id) = active {
@@ -859,6 +859,8 @@ impl PdfCraftApp {
         let ext = format.extension();
         let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
         let bytes = doc.export_office(format);
+        // Word and Excel open a file from the internet in Protected View (#9118).
+        let zone = self.output_zone(id);
         let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
@@ -871,7 +873,12 @@ impl PdfCraftApp {
                 app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
-                Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
+                Ok(taken_by_host) => {
+                    if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                        Self::mark_written(&path, zone);
+                    }
+                    app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]);
+                }
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
             }
         });
