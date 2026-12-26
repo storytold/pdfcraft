@@ -550,6 +550,38 @@ RISC-V (riscv64) builds come as `pdfcraft-<ver>-linux-riscv64.deb`, `.rpm` and `
 
 Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10).
 
+#### Verify a Linux download
+
+Download the package and its matching signature from the same release. Arch packages
+(`.pkg.tar.zst`) use `.sig`. For an AppImage, Debian package, RPM or tarball with a
+detached signature, use the matching `.asc`.
+
+Save PdfCraft's [Linux public key](https://github.com/storytold/pdfcraft/blob/76488a84fc00473a0c2878013a426ddefcfbe5a8/.github/nightly-linux-signing-key.asc)
+as `nightly-linux-signing-key.asc` using **Download raw file**. The primary fingerprint is
+`2B76741B414AAD6CD33E631213A005C0B9D7C3ED`. The signing subkey for v0.23.2 is
+`568DC1F68F8FAECC797F3C7B006DAF6BB0EF334E`, which is why pacman asks for `006DAF6BB0EF334E`.
+
+With GnuPG that supports `--assert-signer`, run this in the download folder. Change
+the filenames for your download. The example uses a temporary keyring and requires
+a valid signature from the specified primary key or one of its signing subkeys.
+
+```sh
+(
+  GNUPGHOME=$(mktemp -d) || exit 1
+  export GNUPGHOME
+  trap 'rm -rf "$GNUPGHOME"' EXIT
+  gpg --batch --no-autostart --import nightly-linux-signing-key.asc || exit 1
+  file=pdfcraft-0.23.2-linux-x86_64.pkg.tar.zst
+  gpg --assert-signer 2B76741B414AAD6CD33E631213A005C0B9D7C3ED --verify "$file.sig" "$file"
+)
+```
+
+Check that the command succeeds and reports the expected signer. A fresh keyring
+may warn that the key's owner is unknown. Confirm the full primary fingerprint through
+a channel you trust before relying on it. This check leaves pacman's keyring unchanged.
+Keep the signature alongside the package and follow your distribution's key trust
+procedure if pacman requires a trusted local key.
+
 ### FreeBSD
 
 Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They are built using the shared FreeBSD 15.1-STABLE release target; older FreeBSD releases are not supported by these binaries.
