@@ -179,6 +179,21 @@ fn sync_ratio_text(state: &mut MeasureView, display: crate::units::Unit) {
     state.ratio_text = ratio_of_fields(state, display).map(format_ratio).unwrap_or_default();
     state.ratio_dirty = false;
 }
+/// The notice for a ratio whose real distance doesn't fit the field.
+fn range_error_text() -> &'static str {
+    tl!("The real distance is outside the allowed range. Change the page length or scale.")
+}
+/// Apply a typed or picked ratio to the fields. When refused, show the range error and put the old ratio back.
+fn accept_ratio(state: &mut MeasureView, n: f64, units: crate::units::Unit) -> bool {
+    let accepted = set_ratio(state, n);
+    if accepted {
+        state.error = None;
+    } else {
+        state.error = Some(range_error_text().into());
+        sync_ratio_text(state, units);
+    }
+    accepted
+}
 /// What the scale fields hold, to notice a hand edit.
 fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
     (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit)
@@ -820,14 +835,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
-    if let Some(n) = chosen {
-        if set_ratio(state, n) {
-            state.error = None;
-        } else {
-            state.error = Some(tl!("The real distance is outside the allowed range. Change the page length or scale.").into());
-            sync_ratio_text(state, units);
-            chosen = None;
-        }
+    let range_failed = chosen.is_some_and(|n| !accept_ratio(state, n, units));
+    if range_failed {
+        chosen = None;
     }
     // Apply scale, or a 1:N typed or picked: the fields are applied to the document at once.
     if (apply || chosen.is_some())
@@ -841,6 +851,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             });
         match result {
             Ok(scale) => {
+                // A corrected equation makes an earlier range error stale.
+                if !range_failed && state.error.as_deref() == Some(range_error_text()) {
+                    state.error = None;
+                }
                 let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
                 let a = info.view_to_user(x as f32, y as f32);
                 let b = info.view_to_user((x + w) as f32, (y + h) as f32);
