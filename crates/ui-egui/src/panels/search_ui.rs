@@ -5,11 +5,13 @@
 use std::collections::HashMap;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::Span;
@@ -53,6 +55,16 @@ impl DisplayOrder<Hit> for Results {
 }
 
 impl ItemSource<Hit> for Results {}
+
+/// Says that the list stops at [`MAX_RESULTS`] when the search found more: the count above it includes them all.
+fn limit_notice(ui: &mut egui::Ui, found: usize) {
+    if found > MAX_RESULTS {
+        Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Only the first {n} instances are listed."), &[("n", &MAX_RESULTS.to_string())]))
+            .layout(NoticeLayout::Inline)
+            .announce(Politeness::Polite)
+            .show(ui);
+    }
+}
 
 /// Draw the Search panel with its query, options, progress and clickable result excerpts.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
@@ -101,6 +113,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     if !status.is_empty() {
         Text::new(status).show(ui);
     }
+    limit_notice(ui, matches.len());
     let mut rows = Vec::new();
     let mut last_page = None;
     for (i, m) in matches.iter().enumerate().take(MAX_RESULTS) {
