@@ -28,18 +28,19 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
-fn dirty_access_reports_unavailable_save_state_after_a_caught_write() {
+fn dirty_writes_report_unavailable_save_state_without_stopping_the_script() {
     let ev = Event::doc("Console");
     let out = go(
-        "try { this.dirty = false; } catch (e) { event.value = String(e); } \
+        "this.dirty = false; this.dirty = true; event.value = 'continued'; \
          try { this.dirty; } catch (e) { event.change = String(e); } this.documentFileName;",
         &ev,
     );
     assert_eq!(out.error, None);
-    assert!(out.value.contains("Doc.dirty"), "write: {out:?}");
+    assert_eq!(out.value, "continued");
+    assert_eq!(out.console.iter().filter(|message| message.contains("Doc.dirty")).count(), 1);
     assert!(out.change.contains("Doc.dirty"), "read: {out:?}");
     assert_eq!(out.result.as_deref(), Some("order.pdf"));
-    assert!(go("this.dirty = true", &ev).error.is_some_and(|e| e.contains("Doc.dirty")));
+    assert!(go("this.dirty", &ev).error.is_some_and(|e| e.contains("Doc.dirty")));
 }
 
 #[test]

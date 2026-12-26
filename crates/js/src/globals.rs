@@ -543,9 +543,18 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
-/// The script snapshot cannot read or change the document's save state (#8692).
+/// The script snapshot cannot read or change the document's save state (#8720).
 fn unavailable_dirty(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Err(error("Doc.dirty is not supported"))
+}
+
+fn set_dirty(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    const NOTICE: &str = "Doc.dirty is not supported. The document's save state was not changed.";
+    let mut host = host(ctx)?.borrow_mut();
+    if !host.console.iter().any(|message| message == NOTICE) {
+        host.notice(NOTICE);
+    }
+    Ok(JsValue::undefined())
 }
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
@@ -593,7 +602,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let xfa = host(ctx)?.borrow().doc.xfa;
     use boa_engine::property::PropertyDescriptor;
     let dirty = function(ctx, NativeFunction::from_fn_ptr(unavailable_dirty));
-    global.define_property_or_throw(js_string!("dirty"), PropertyDescriptor::builder().get(dirty.clone()).set(dirty).configurable(true), ctx)?;
+    let set_dirty = function(ctx, NativeFunction::from_fn_ptr(set_dirty));
+    global.define_property_or_throw(js_string!("dirty"), PropertyDescriptor::builder().get(dirty).set(set_dirty).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("numFields"), PropertyDescriptor::builder().get(nf).configurable(true), ctx)?;
     global.define_property_or_throw(js_string!("pageNum"), PropertyDescriptor::builder().get(pg).set(ps).configurable(true), ctx)?;
     for (name, getter) in [
