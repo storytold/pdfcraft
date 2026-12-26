@@ -183,15 +183,26 @@ fn sync_ratio_text(state: &mut MeasureView, display: crate::units::Unit) {
 fn scale_fields(state: &MeasureView) -> (f64, f64, String, Option<PageUnit>) {
     (state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit)
 }
-/// Fill the scale fields for 1:N: 1 mm on the page is N mm, shown in metres. Returns `false`, changing nothing, when `n` is not a usable ratio.
+/// Keep the page length for a millimetre scale or an explicitly chosen page unit. Otherwise
+/// use the usual 1 mm on the page, shown in metres. Refuse an equation the fields can't hold.
 pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
     if !RATIO_RANGE.contains(&n) {
         return false;
     }
-    state.unit = "m".into();
-    state.page_unit = Some(PageUnit::Mm);
-    state.drawing_points = 1.0;
-    state.real_distance = n / 1000.0;
+    let (page, length, unit) = match (state.unit.trim(), state.page_unit) {
+        ("mm", picked) => (picked.unwrap_or(PageUnit::Mm), state.drawing_points, "mm"),
+        ("m", Some(picked)) => (picked, state.drawing_points, "m"),
+        _ => (PageUnit::Mm, 1.0, "m"),
+    };
+    let real_mm = length * page.points() * 25.4 / 72.0 * n;
+    let real = if unit == "mm" { real_mm } else { real_mm / 1000.0 };
+    if !(0.000001..=1e9).contains(&real) {
+        return false;
+    }
+    state.unit = unit.into();
+    state.page_unit = Some(page);
+    state.drawing_points = length;
+    state.real_distance = real;
     state.ratio_text = format_ratio(n);
     true
 }
@@ -809,10 +820,14 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
-    if let Some(n) = chosen
-        && set_ratio(state, n)
-    {
-        state.error = None;
+    if let Some(n) = chosen {
+        if set_ratio(state, n) {
+            state.error = None;
+        } else {
+            state.error = Some(tl!("The real distance is outside the allowed range. Change the page length or scale.").into());
+            sync_ratio_text(state, units);
+            chosen = None;
+        }
     }
     // Apply scale, or a 1:N typed or picked: the fields are applied to the document at once.
     if (apply || chosen.is_some())
@@ -1093,18 +1108,26 @@ mod tests {
     }
 
     #[test]
-    fn every_offered_ratio_reads_paper_length_times_n_in_metres_whatever_the_unit_was() {
+    fn every_offered_ratio_reads_paper_length_times_n_in_the_displayed_unit() {
         for unit in ["mm", "cm", "m", "km", "in", "ft"] {
             for n in RATIOS {
                 let mut state = MeasureView { unit: unit.into(), ..Default::default() };
                 assert!(set_ratio(&mut state, n));
-                assert_eq!(state.unit, "m");
-                // 72 pt is one inch of paper: 25.4 mm x N, shown in metres.
+                assert_eq!(state.unit, if unit == "mm" { "mm" } else { "m" });
+                // 72 pt is one inch of paper: 25.4 mm x N.
                 let v = measured(&state, [0.0, 0.0], [0.0, 72.0]);
-                let expected = 25.4 * n / 1000.0;
+                let expected = if unit == "mm" { 25.4 * n } else { 25.4 * n / 1000.0 };
                 assert!((v - expected).abs() < 1e-9 * expected.max(1.0), "1:{n} in {unit} gave {v}, wanted {expected}");
             }
         }
+    }
+
+    #[test]
+    fn choosing_a_ratio_outside_the_real_distance_field_keeps_the_equation() {
+        let mut state = MeasureView { unit: "mm".into(), drawing_points: 10.0, ..Default::default() };
+        let original = scale_fields(&state);
+        assert!(!set_ratio(&mut state, 1e9));
+        assert_eq!(scale_fields(&state), original);
     }
 
     #[test]
