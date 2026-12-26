@@ -20,7 +20,7 @@ pub(super) const SHALLOW: usize = 24;
 /// The limits an import parses within: the input (unpacked, if SVGZ), element nesting, nesting
 /// with references followed (`tree_depth`), and the XML node count.
 fn limits(tree_depth: usize) -> Limits {
-    Limits { bytes: 32 << 20, depth: 128, tree_depth, xml_nodes: 500_000, ..Limits::default() }
+    Limits { bytes: super::MAX_INPUT_BYTES, depth: 128, tree_depth, xml_nodes: 500_000, ..Limits::default() }
 }
 
 /// Parse `bytes` and note what the tree already leaves out. Images are never read: a `data:`
