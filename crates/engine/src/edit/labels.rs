@@ -120,6 +120,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Set alternate text",
     "Mark figure as decorative",
     "Recognize text",
+    crate::ocr::remove::LABEL,
     "Enhance scanned file",
     "Run JavaScript",
     "Run form script",

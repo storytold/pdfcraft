@@ -36,6 +36,9 @@ pub struct PageResult {
 pub const REFUSED_WHY: &str = "its content could not all be read, or some of its invisible text is drawn together with text that shows, is marked with a replacement text, \
                                or sits in content that cannot be rewritten whole, so taking it off could change the page";
 
+/// The name of the undo step a removal makes, one of [`crate::BATCH_LABELS`].
+pub const LABEL: &str = "Remove recognized text";
+
 /// The wordings above that reach a person, for the translation gaps report.
 pub const WORDINGS: &[&str] = &[REFUSED_WHY];
 
@@ -75,7 +78,7 @@ impl RemoveReport {
             .filter(|p| matches!(p.outcome, PageOutcome::Removed { .. }))
             .map(|p| Edit::RemoveInvisibleText { page: p.page })
             .collect();
-        (!edits.is_empty()).then(|| Edit::Batch { label: "Remove recognized text".into(), edits })
+        (!edits.is_empty()).then(|| Edit::Batch { label: LABEL.into(), edits })
     }
 
     /// The 0-based pages left alone because they cannot be cleared, in page order.
@@ -173,6 +176,23 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("one.pdf", None, std::sync::Arc::new(pdf.build()), None).unwrap();
         (s, id)
+    }
+
+    #[test]
+    fn the_undo_step_name_is_one_the_catalogues_translate() {
+        assert!(crate::BATCH_LABELS.contains(&LABEL));
+        let (mut s, id) = one_page();
+        s.remove_recognized_text(id, &[]).unwrap();
+        let label = s.get(id).unwrap().undo_label().cloned().unwrap();
+        assert!(crate::BATCH_LABELS.contains(&label.as_str()), "{}", label.as_str());
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_edited_is_said_not_to_allow_removal() {
+        let (mut s, id) = one_page();
+        assert!(s.check_remove_allowed(id).is_ok());
+        s.doc_mut(id).unwrap().editor = None;
+        assert!(matches!(s.check_remove_allowed(id), Err(EditError::ReadOnly(_))));
     }
 
     /// A document the renderer opened but the editing parser did not has nothing looked at, so a

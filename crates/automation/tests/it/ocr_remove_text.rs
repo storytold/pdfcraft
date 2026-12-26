@@ -144,3 +144,14 @@ fn a_document_that_forbids_changes_is_refused() {
     let check = ok(&mut a, "ocr_remove_text", json!({ "doc": locked, "check": true }));
     assert_eq!(statuses(&check)[0], "would_remove", "a check changes nothing, so it still answers");
 }
+
+#[test]
+fn a_check_on_a_document_that_forbids_changes_says_nothing_would_be_removed() {
+    let (mut a, doc) = open_scans("protected-check");
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "none" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked-check.pdf" }));
+    let locked = ok(&mut a, "doc_open", json!({ "path": "locked-check.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+    let check = ok(&mut a, "ocr_remove_text", json!({ "doc": locked, "check": true }));
+    let said = check["warnings"][0].as_str().unwrap_or_default();
+    assert!(said.contains("nothing would be removed"), "{check}");
+}
