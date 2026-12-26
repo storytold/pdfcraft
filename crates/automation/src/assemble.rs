@@ -5,24 +5,49 @@ use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
-    /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
-    /// is the size of its own image, which is what a phone photo's pixels give.
+    /// `[width, height]` in points, with the image as large as `image_size` says and centred between
+    /// the `margins`. Absent, each page is the size of its own image, which is what a phone photo's
+    /// pixels give.
     fn image_page(a: &Args) -> Result<pdfcraft_engine::ImagePage> {
         let turn = a.opt_bool("page_turn")?.unwrap_or(true);
         let bad = || ToolError::InvalidArgs("page_size must be a paper name or [width, height] in points".into());
-        let page = match a.get("page_size") {
-            None | Some(Value::Null) => pdfcraft_engine::ImagePage::Image,
-            Some(Value::String(s)) => pdfcraft_engine::ImagePage::fixed(super::printing::paper_named(Some(s))?.1, turn),
+        let (width, height) = match a.get("page_size") {
+            None => {
+                return match ["image_size", "margins"].into_iter().find(|key| a.get(key).is_some()) {
+                    Some(key) => Err(ToolError::InvalidArgs(format!("{key} needs a page_size"))),
+                    None => Ok(pdfcraft_engine::ImagePage::Image),
+                };
+            }
+            Some(Value::String(s)) => super::printing::paper_named(Some(s))?.1,
             Some(Value::Array(v)) if v.len() == 2 => {
                 let side = |i: usize| v.get(i).and_then(Value::as_f64).ok_or_else(bad);
-                pdfcraft_engine::ImagePage::fixed((side(0)?, side(1)?), turn)
+                (side(0)?, side(1)?)
             }
             Some(_) => return Err(bad()),
         };
+        let page = pdfcraft_engine::ImagePage::Fixed { width, height, turn, size: Self::image_size(a)?, margins: Self::image_margins(a)? };
         // A page the creator cannot make is the caller's argument being wrong, not a conversion
         // failure, and refusing it here is what keeps mode "separate" from making out_dir first.
         page.check().map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         Ok(page)
+    }
+
+    /// `image_size`: "fit", "original" or a percentage of the original size.
+    fn image_size(a: &Args) -> Result<pdfcraft_engine::ImageSize> {
+        use pdfcraft_engine::ImageSize;
+        match a.get("image_size") {
+            None => Ok(ImageSize::Fit),
+            Some(Value::String(s)) if s == "fit" => Ok(ImageSize::Fit),
+            Some(Value::String(s)) if s == "original" => Ok(ImageSize::Percent(100.0)),
+            Some(v) => v.as_f64().map(ImageSize::Percent).ok_or_else(|| Args::wrong("image_size", "\"fit\", \"original\" or a percentage")),
+        }
+    }
+
+    /// `margins`: top, bottom, left and right in points, none when absent.
+    fn image_margins(a: &Args) -> Result<[f64; 4]> {
+        let Some(v) = a.get("margins") else { return Ok([0.0; 4]) };
+        let sides: Option<Vec<f64>> = v.as_array().and_then(|v| v.iter().map(Value::as_f64).collect());
+        sides.and_then(|v| v.try_into().ok()).ok_or_else(|| Args::wrong("margins", "4 numbers"))
     }
 
     pub(crate) fn doc_create(&mut self, a: &Args) -> Result<Value> {

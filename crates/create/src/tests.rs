@@ -3496,6 +3496,67 @@ fn turning_the_sheet_follows_the_image_but_leaves_a_square_alone() {
     assert_eq!(ImagePage::fixed(A4, false).place(4.0, 2.0).0, A4);
 }
 
+/// #7117: a small image on a sheet at its own size or a percentage of it, between margins.
+#[test]
+fn an_image_keeps_the_chosen_size_between_the_margins_unless_it_is_too_large() {
+    let [top, bottom, left, right] = [72.0, 36.0, 20.0, 50.0];
+    let sheet = |size, turn| ImagePage::Fixed { width: A4.0, height: A4.1, turn, size, margins: [top, bottom, left, right] };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // Inside the margins and as far from one as from the one facing it, with the image's proportions.
+    let placed = |page: ImagePage, w: f64, h: f64| {
+        assert!(page.check().is_ok(), "{page:?}");
+        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+        assert!(near(dw / dh, w / h), "{page:?} stretched {w} x {h} to {dw} x {dh}");
+        assert!(x >= left - 1e-9 && y >= bottom - 1e-9, "{page:?}: {x}, {y}");
+        assert!(near(x - left, pw - right - x - dw) && near(y - bottom, ph - top - y - dh), "{page:?}: not centred at {x}, {y}");
+        ((pw, ph), (dw, dh))
+    };
+    let (original, half) = (ImageSize::Percent(100.0), ImageSize::Percent(50.0));
+    assert_eq!(placed(sheet(original, false), 120.0, 80.0), (A4, (120.0, 80.0)));
+    assert_eq!(placed(sheet(half, false), 120.0, 80.0), (A4, (60.0, 40.0)));
+    // A wide image turns the sheet, and the margins stay on the sides they were given for.
+    assert_eq!(placed(sheet(original, true), 120.0, 80.0), ((A4.1, A4.0), (120.0, 80.0)));
+    // An image too large for the space is as large as one that is fitted, whatever its size says.
+    let fitted = placed(sheet(ImageSize::Fit, false), 3000.0, 4000.0);
+    assert_eq!(placed(sheet(original, false), 3000.0, 4000.0), fitted);
+    // A percentage is of the image's own size, though that is larger than any PDF page.
+    let hundredth = placed(sheet(ImageSize::Percent(1.0), false), 20_000.0, 10_000.0);
+    assert_eq!(hundredth.1, (200.0, 100.0));
+}
+
+/// A small percentage of an image of a few pixels is less than the smallest length written.
+#[test]
+fn an_image_too_small_to_measure_is_still_drawn() {
+    for (width, height) in [(1, 1), (1, 400), (400, 1)] {
+        let gray = craft_image_codecs::ChannelLayout::Gray;
+        let mut img = craft_image_codecs::Image::from_u8(width, height, gray, vec![0; (width * height) as usize]).unwrap();
+        img.meta.dpi = Some((2400.0, 2400.0));
+        let options = craft_image_codecs::EncodeOptions::default();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &options).unwrap();
+        let page = ImagePage::Fixed { width: A4.0, height: A4.1, turn: false, size: ImageSize::Percent(1.0), margins: [0.0; 4] };
+        let doc = reopen(&from_images_with(&[("dot.png".into(), png)], ImageResolution::Embedded, page).unwrap());
+        let Object::Stream(s) = &*doc.resolve(pages(&doc)[0].get(b"Contents").unwrap()) else { panic!("expected a content stream") };
+        let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+        let matrix: Vec<f64> = text.split_whitespace().skip(1).map_while(|n| n.parse().ok()).collect();
+        assert!(matrix.len() == 6 && matrix[0] > 0.0 && matrix[3] > 0.0, "{width} x {height}: {text}");
+    }
+}
+
+#[test]
+fn margins_and_sizes_that_make_no_page_are_refused() {
+    let page = |turn, size, margins| ImagePage::Fixed { width: A4.0, height: A4.1, turn, size, margins };
+    let refused = |page: ImagePage| matches!(page.check(), Err(CreateError::Invalid(_)));
+    for margins in [[-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, f64::NAN, 0.0], [f64::MAX; 4], [0.0, 0.0, A4.0 / 2.0, A4.0 / 2.0]] {
+        assert!(refused(page(false, ImageSize::Fit, margins)), "{margins:?}");
+    }
+    for percent in [0.0, -50.0, f64::NAN, f64::INFINITY] {
+        assert!(refused(page(false, ImageSize::Percent(percent), [0.0; 4])), "{percent}");
+    }
+    // Room above and below while the sheet is upright, but none once it is turned.
+    let tall = [A4.0 / 2.0, A4.0 / 2.0, 0.0, 0.0];
+    assert!(!refused(page(false, ImageSize::Fit, tall)) && refused(page(true, ImageSize::Fit, tall)));
+}
+
 #[test]
 fn image_pages_sized_by_the_image_are_unchanged() {
     // The default must still put the page exactly on the image, at the origin.

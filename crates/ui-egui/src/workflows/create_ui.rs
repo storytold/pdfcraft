@@ -9,18 +9,25 @@ use craft::platform::clipboard::TEXT;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::runtime::env::UnitKind;
 use pdfcraft_engine::optimize::ReduceQuality;
+use pdfcraft_engine::print::PAPERS;
+use pdfcraft_engine::{ImagePage, ImageResolution, ImageSize};
 
 use crate::PdfCraftApp;
+use crate::pageboxes::unit_kind;
+use crate::units::Unit;
 
 /// The dialog key of the image import: the id its result is taken by.
 const IMAGES_DIALOG: &str = "create.images";
 const REDUCE_DIALOG: &str = "optimize.reduce";
 const QUALITY: &str = "quality";
 
-/// The images staged for the resolution dialog; no document exists until the dialog confirms.
+/// The images staged for the import dialog; no document exists until the dialog confirms.
 pub struct ImageImport {
     pub images: Vec<(String, Vec<u8>)>,
+    /// The unit the dialog shows its margins in.
+    unit: Unit,
 }
 
 /// What Create ▸ Clipboard found on the clipboard.
@@ -54,9 +61,73 @@ fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
-/// The resolution dialog over `count` staged images. The values are the host's; `build` makes the dialog over them
-/// each pass.
-fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
+/// The margin rows' keys, in the order [`ImagePage::Fixed`] keeps the margins.
+const MARGINS: [&str; 4] = ["margin.top", "margin.bottom", "margin.left", "margin.right"];
+
+/// The paper row, and the rows that place the images on a chosen paper, with margins in `unit`.
+fn sheet_rows(unit: Unit) -> Vec<Param> {
+    let papers = std::iter::once(("image".to_string(), tl!("Same size as the image").into()))
+        .chain(PAPERS.iter().map(|(name, _)| ((*name).to_string(), tl!(name).into())))
+        .collect();
+    let orientations = vec![
+        ("auto".to_string(), tl!("Auto portrait/landscape").into()),
+        ("portrait".to_string(), tl!("Portrait").into()),
+        ("landscape".to_string(), tl!("Landscape").into()),
+    ];
+    let sizes = vec![
+        ("fit".to_string(), tl!("Fit to page").into()),
+        ("original".to_string(), tl!("Original size").into()),
+        ("custom".to_string(), tl!("Custom scale").into()),
+    ];
+    let mut rows = vec![
+        Param::new("orientation", tl!("Orientation"), ParamKind::choice(orientations, Some("auto".to_string()))),
+        Param::new("size", tl!("Image size"), ParamKind::radio(sizes, Some("fit".to_string()))),
+        Param::number("scale", tl!("Custom scale"), 100.0, 1.0, 0)
+            .bounds(Some(1.0), Some(1000.0))
+            .unit(UnitKind::Percent)
+            .enabled_when("size", "custom"),
+    ];
+    let labels = [tl!("Top margin"), tl!("Bottom margin"), tl!("Left margin"), tl!("Right margin")];
+    for (i, (key, label)) in MARGINS.into_iter().zip(labels).enumerate() {
+        let margin = Param::number(key, label, 0.0, unit.speed(), unit.decimals() as u32).bounds(Some(0.0), None).unit(unit_kind(unit));
+        rows.push(if i % 2 == 0 { margin } else { margin.beside_previous() });
+    }
+    let on_paper = rows.into_iter().map(|row| row.visible_when_in("paper", PAPERS.map(|(name, _)| name)));
+    std::iter::once(Param::new("paper", tl!("Paper size"), ParamKind::choice(papers, Some("image".to_string())))).chain(on_paper).collect()
+}
+
+/// The page the dialog's rows ask for, their margins being in `unit`.
+fn image_page_of(fields: &DialogFields, unit: Unit) -> ImagePage {
+    let Some((_, (width, height))) = PAPERS.iter().find(|(name, _)| fields.text("paper") == Some(name)) else { return ImagePage::Image };
+    let orientation = fields.text("orientation");
+    let (width, height) = if orientation == Some("landscape") { (*height, *width) } else { (*width, *height) };
+    let size = match fields.text("size") {
+        Some("original") => ImageSize::Percent(100.0),
+        Some("custom") => ImageSize::Percent(fields.number("scale").unwrap_or(100.0)),
+        _ => ImageSize::Fit,
+    };
+    let turn = !matches!(orientation, Some("portrait" | "landscape"));
+    ImagePage::Fixed { width, height, turn, size, margins: MARGINS.map(|key| fields.number(key).unwrap_or(0.0) / unit.per_point()) }
+}
+
+/// Whether the resolution sets how large images are on `page`: one fitted to the paper fills it at any.
+fn sized_by_resolution(page: ImagePage) -> bool {
+    !matches!(page, ImagePage::Fixed { size: ImageSize::Fit, .. })
+}
+
+/// The resolution the dialog's rows ask for. The rows are hidden for images fitted to `page`, so one chosen before
+/// that doesn't count: it would stretch an image whose own resolution differs across and down.
+fn image_resolution_of(fields: &DialogFields, page: ImagePage) -> ImageResolution {
+    match fields.text("resolution").filter(|_| sized_by_resolution(page)) {
+        Some("72") => ImageResolution::Dpi(72.0),
+        Some("custom") => ImageResolution::Dpi(fields.int("dpi").unwrap_or(300) as f64),
+        _ => ImageResolution::Embedded,
+    }
+}
+
+/// The page and resolution dialog over `count` staged images, with margins in `unit`. The values are the host's;
+/// `build` makes the dialog over them each pass.
+fn image_import_dialog(ctx: &egui::Context, count: usize, unit: Unit) -> HostedParamDialog {
     let mut fields = DialogFields::new();
     fields.set("resolution", FieldValue::Text("image".into()));
     fields.set("dpi", FieldValue::Int(300));
@@ -66,17 +137,48 @@ fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
             ("72".to_string(), tl!("Use 72 DPI (one point per pixel)").into()),
             ("custom".to_string(), tl!("Use custom DPI").into()),
         ];
-        let params = vec![
-            Param::read_only_text("count", tl!("Images"), crate::i18n::fmt(tl!("Selected image files: {count}"), &[("count", &count.to_string())])),
+        let page = image_page_of(fields, unit);
+        let resolution = [
             Param::new("resolution", tl!("Resolution"), ParamKind::radio(options, Some("image".to_string()))),
             Param::read_only_text("embedded", tl!("Image resolution"), tl!("Use each image's embedded DPI; use 72 DPI when it is absent.")),
             Param::new("dpi", tl!("DPI"), ParamKind::int(Some(1), Some(1200), 300)).enabled_when("resolution", FieldValue::Text("custom".into())),
         ];
-        ParamDialog::new(IMAGES_DIALOG, tl!("Create PDF from Images"), params)
+        let mut params = vec![Param::read_only_text(
+            "count",
+            tl!("Images"),
+            crate::i18n::fmt(tl!("Selected image files: {count}"), &[("count", &count.to_string())]),
+        )];
+        params.extend(sheet_rows(unit));
+        params.extend(resolution.map(|row| row.shown(sized_by_resolution(page))));
+        // Every other row is bounded, so only the margins can make a page the engine refuses.
+        let refusal = page.check().is_err().then(|| tl!("The margins leave no room for the image."));
+        let note = match (refusal, page) {
+            (Some(refusal), _) => refusal,
+            (None, ImagePage::Image) => tl!("DPI sets the printed page size without resampling the image."),
+            (None, ImagePage::Fixed { .. }) => {
+                tl!("Images are centred between the margins. One that is too large for the page is made smaller to fit.")
+            }
+        };
+        let dialog = ParamDialog::new(IMAGES_DIALOG, tl!("Create PDF from Images"), params)
             .values(Bind::bound(fields))
             .ok_label(tl!("Create").into())
-            .footer_note(tl!("DPI sets the printed page size without resampling the image."))
+            .ok_enabled(refusal.is_none())
+            .footer_note(note);
+        match refusal {
+            Some(refusal) => dialog.ok_reason(refusal.into()),
+            None => dialog,
+        }
     })
+    .held_ok()
+}
+
+/// Answers a pressed Create: margins typed or pasted in the same pass as its Enter are only checked here. When they
+/// leave no room the dialog stays open with its images, and its notice says why.
+fn answer_create(app: &mut PdfCraftApp) {
+    let Some(unit) = app.image_import.as_ref().map(|import| import.unit) else { return };
+    let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
+    let Some(pressed) = dialog.take_ok() else { return };
+    if image_page_of(&pressed.fields, unit).check().is_ok() { dialog.answer_ok(Ok(())) } else { dialog.withdraw_ok() }
 }
 
 fn reduce_dialog(ctx: &egui::Context, quality: ReduceQuality) -> HostedParamDialog {
@@ -120,15 +222,12 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
         }
     }
+    answer_create(app);
     let Some(result) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
     let Some(draft) = app.image_import.take() else { return };
     let DialogResult::Ok(answer) = result else { return };
-    let resolution = match answer.fields.text("resolution") {
-        Some("72") => pdfcraft_engine::ImageResolution::Dpi(72.0),
-        Some("custom") => pdfcraft_engine::ImageResolution::Dpi(answer.fields.int("dpi").unwrap_or(300) as f64),
-        _ => pdfcraft_engine::ImageResolution::Embedded,
-    };
-    app.create_from_images_with_resolution(draft.images, resolution);
+    let page = image_page_of(&answer.fields, draft.unit);
+    app.create_from_images_with(draft.images, image_resolution_of(&answer.fields, page), page);
 }
 
 impl PdfCraftApp {
@@ -273,10 +372,15 @@ impl PdfCraftApp {
 
     /// One new document from images (tests and automation call this directly).
     pub fn create_from_images(&mut self, images: Vec<(String, Vec<u8>)>) {
-        self.create_from_images_with_resolution(images, pdfcraft_engine::ImageResolution::Embedded);
+        self.create_from_images_with_resolution(images, ImageResolution::Embedded);
     }
 
-    /// Stage selected images for the DPI chooser; no document is created until confirmed.
+    /// [`create_from_images`](Self::create_from_images) at the requested resolution, without the dialog.
+    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: ImageResolution) {
+        self.create_from_images_with(images, resolution, ImagePage::Image);
+    }
+
+    /// Stage selected images for the page and DPI chooser; no document is created until confirmed.
     // PLAN: `apps/pdfcraft/src/main.rs:536` must pass its `egui::Context` (the owner of that caller)
     #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_image_import_paths(&mut self, ctx: &egui::Context, paths: &[String]) -> Result<(), String> {
@@ -293,24 +397,24 @@ impl PdfCraftApp {
         Ok(())
     }
 
-    /// Stage selected images for the DPI chooser; no document is created until confirmed.
+    /// Stage selected images for the page and DPI chooser; no document is created until confirmed.
     pub fn begin_image_import(&mut self, ctx: &egui::Context, images: Vec<(String, Vec<u8>)>) {
         if images.is_empty() {
             return;
         }
-        let dialog = image_import_dialog(ctx, images.len());
-        self.image_import = Some(ImageImport { images });
+        let dialog = image_import_dialog(ctx, images.len(), self.units);
+        self.image_import = Some(ImageImport { images, unit: self.units });
         crate::dialogs::host::open(self, dialog);
     }
 
-    /// Create directly at the requested resolution (also used by UI tests).
-    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pdfcraft_engine::ImageResolution) {
+    /// Create directly at the requested resolution and page.
+    fn create_from_images_with(&mut self, images: Vec<(String, Vec<u8>)>, resolution: ImageResolution, page: ImagePage) {
         if images.is_empty() {
             return;
         }
         let name =
             if let Some((name, _)) = images.first().filter(|_| images.len() == 1) { format!("{}.pdf", stem(name)) } else { "Images.pdf".to_string() };
-        let created = self.session.create_from_images_with_resolution(&images, resolution).map_err(|e| e.to_string());
+        let created = self.session.create_from_images_with(&images, resolution, page).map_err(|e| e.to_string());
         if let Err(e) = created.and_then(|bytes| self.open_new_document(&name, bytes)) {
             self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
         }

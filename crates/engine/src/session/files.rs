@@ -36,8 +36,8 @@ impl Session {
         self.create_from_images_with(images, resolution, ImagePage::Image)
     }
 
-    /// Create image pages at a resolution, each on its own size or on one fixed sheet (scaled to
-    /// fit and centred). Pixels are never resampled either way.
+    /// Create image pages at a resolution, each on its own size or on one fixed sheet (centred, as
+    /// large as `page` says). Pixels are never resampled either way.
     pub fn create_from_images_with(
         &self,
         images: &[(String, Vec<u8>)],

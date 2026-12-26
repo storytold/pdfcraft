@@ -18164,6 +18164,58 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
 
+/// #7117: `image_size` and `margins` place an image on the sheet, through every tool that takes a `page_size`.
+#[test]
+fn image_pages_take_an_image_size_and_margins_through_every_create_tool() {
+    let dir = workdir("image-size-on-page");
+    let mut a = auto(&dir);
+    std::fs::write(dir.join("small.png"), encode_png(40, 20, craft_image_codecs::ChannelLayout::Rgb, vec![90; 40 * 20 * 3])).unwrap();
+    // Where the first page draws its image: left, top, right, bottom from the page's top left corner.
+    let drawn = |a: &mut Automation, doc: u64| -> [f64; 4] {
+        let images = ok(a, "page_images", json!({ "doc": doc, "page": 1 }));
+        serde_json::from_value(images["images"][0]["rect"].clone()).unwrap()
+    };
+    let (margins, page) = ([100, 20, 30, 10], [300, 400]);
+    let wanted =
+        |image_size: Value| json!({ "paths": ["small.png"], "page_size": page, "page_turn": false, "image_size": image_size, "margins": margins });
+    let with = |mut args: Value, more: Value| {
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    for (image_size, width) in [(json!("original"), 40.0), (json!(200), 80.0), (json!("fit"), 260.0)] {
+        let doc = ok(&mut a, "doc_create", with(wanted(image_size.clone()), json!({ "from": "images" })))["doc"].as_u64().unwrap();
+        let [left, top, right, bottom] = drawn(&mut a, doc);
+        assert!((right - left - width).abs() < 0.01 && (bottom - top - width / 2.0).abs() < 0.01, "{image_size}: {left}, {top}, {right}, {bottom}");
+        assert!((left - 30.0 - (290.0 - right)).abs() < 0.01 && (top - 100.0 - (380.0 - bottom)).abs() < 0.01, "centred between the margins");
+        let place = drawn(&mut a, doc);
+        let combined = ok(&mut a, "doc_create_multiple", with(wanted(image_size.clone()), json!({ "open": true })));
+        assert_eq!(drawn(&mut a, combined["document"]["doc"].as_u64().unwrap()), place, "doc_create_multiple");
+        ok(&mut a, "doc_create_multiple", with(wanted(image_size), json!({ "mode": "separate", "out_dir": "out" })));
+        let file = std::fs::read_dir(dir.join("out")).unwrap().next().unwrap().unwrap().path();
+        let separate = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
+        assert_eq!(drawn(&mut a, separate), place, "mode separate");
+        std::fs::remove_dir_all(dir.join("out")).unwrap();
+    }
+    // Refused before mode "separate" makes its folder, and never ignored for want of a page_size.
+    for bad in [
+        json!({ "page_size": "A4", "image_size": "huge" }),
+        json!({ "page_size": "A4", "image_size": 0 }),
+        json!({ "page_size": "A4", "margins": 20 }),
+        json!({ "page_size": "A4", "margins": [0, 0, 300, 300] }),
+        json!({ "page_size": "A4", "margins": [0, 0, "0", 0, 0] }),
+        json!({ "image_size": "original" }),
+        json!({ "margins": [20, 20, 20, 20] }),
+    ] {
+        for (tool, more) in
+            [("doc_create", json!({ "from": "images" })), ("doc_create_multiple", json!({ "mode": "separate", "out_dir": "refused" }))]
+        {
+            let args = with(with(bad.clone(), json!({ "paths": ["small.png"] })), more);
+            assert!(matches!(a.call(tool, &args), Err(ToolError::InvalidArgs(_))), "{tool}: {args}");
+        }
+    }
+    assert!(!dir.join("refused").exists(), "a refused layout leaves no folder behind");
+}
+
 /// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
 /// scale and the existing one that matches; reusing it points the scaled page there, a scale that
 /// doesn't match is refused, and one undo restores both pages.

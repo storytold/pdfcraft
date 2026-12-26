@@ -714,6 +714,17 @@ pub enum ImageResolution {
     Dpi(f64),
 }
 
+/// How large an image is drawn on a fixed sheet. It is never cropped: one too large for the space
+/// inside the margins is shrunk to fit it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ImageSize {
+    /// As large as the space inside the margins, a small image enlarged to it.
+    #[default]
+    Fit,
+    /// A percentage of the image's size at its resolution; 100 is its original size.
+    Percent(f64),
+}
+
 /// How the page an image is placed on is sized.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ImagePage {
@@ -721,22 +732,27 @@ pub enum ImagePage {
     /// (a 4000 × 3000 phone picture with no stored resolution gives a 4000 × 3000 pt page).
     #[default]
     Image,
-    /// Every page is this size in points, with the image scaled to fit inside it and centred,
-    /// so a set of photos of different pixel sizes gives one paper size throughout.
+    /// Every page is this size in points, with the image centred between the margins, so a set of
+    /// photos of different pixel sizes gives one paper size throughout.
     Fixed {
         width: f64,
         height: f64,
         /// Turn the sheet to match each image, so a landscape photo gets a landscape page
         /// instead of being shrunk into a portrait one.
         turn: bool,
+        size: ImageSize,
+        /// Top, bottom, left and right in points, on the sheet as turned.
+        margins: [f64; 4],
     },
 }
 
 impl ImagePage {
+    /// A sheet its image fills, without margins.
+    ///
     /// A4, Letter and the rest are resolved by the caller: the paper table lives in
     /// `pdfcraft-print`, which is this crate's own layer, so names are parsed above both.
     pub fn fixed(size: (f64, f64), turn: bool) -> Self {
-        Self::Fixed { width: size.0, height: size.1, turn }
+        Self::Fixed { width: size.0, height: size.1, turn, size: ImageSize::Fit, margins: [0.0; 4] }
     }
 
     /// Refuse a page this crate cannot make.
@@ -745,9 +761,25 @@ impl ImagePage {
     /// `doc_create_multiple` in mode "separate" makes `out_dir` first, and an out-of-range size
     /// reported only by the conversion would leave the folder behind.
     pub fn check(self) -> Result<(), CreateError> {
-        let Self::Fixed { width, height, .. } = self else { return Ok(()) };
+        let Self::Fixed { width, height, turn, size, margins } = self else { return Ok(()) };
         if !(width.is_finite() && height.is_finite() && (3.0..=MAX_SIDE).contains(&width) && (3.0..=MAX_SIDE).contains(&height)) {
             return Err(CreateError::Invalid(format!("the page must be between 3 and {MAX_SIDE} points on each side")));
+        }
+        if let ImageSize::Percent(percent) = size
+            && !(1.0..=1000.0).contains(&percent)
+        {
+            return Err(CreateError::Invalid("the image size must be between 1 and 1000 percent".into()));
+        }
+        if !margins.iter().all(|m| m.is_finite() && *m >= 0.0) {
+            return Err(CreateError::Invalid("each margin must be zero or more points".into()));
+        }
+        let leaves_room = |(w, h): (f64, f64)| {
+            let (_, (w, h)) = inside_margins((w, h), margins);
+            w >= 3.0 && h >= 3.0
+        };
+        // A sheet that turns needs the room both ways up: its images decide which way it goes.
+        if !leaves_room((width, height)) || (turn && !leaves_room((height, width))) {
+            return Err(CreateError::Invalid("the margins leave no room for the image".into()));
         }
         Ok(())
     }
@@ -755,22 +787,36 @@ impl ImagePage {
     /// The page `(width, height)` for an image of `(w, h)` points, and where to draw it:
     /// `(scaled width, scaled height, x, y)`.
     fn place(self, w: f64, h: f64) -> ((f64, f64), (f64, f64, f64, f64)) {
-        let Self::Fixed { width, height, turn } = self else { return ((w, h), (w, h, 0.0, 0.0)) };
+        let Self::Fixed { width, height, turn, size, margins } = self else {
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            return ((w * k, h * k), (w * k, h * k, 0.0, 0.0));
+        };
         // A square image keeps the page as given; only a clear difference turns the sheet.
         let (pw, ph) = if turn && (w > h) != (width > height) && w != h { (height, width) } else { (width, height) };
         // A scale is a ratio, not a length, so `MAX_SIDE` has no business capping it: it bounds
         // a page side, which `ImagePage::check` has already applied. Capping the scale with it
         // only shrank a small image on a large sheet (a 4 x 2 image at 1200 dpi covered 3456 pt
         // of a 14400 pt page instead of all of it). The fit scale needs no cap of its own: it is
-        // `min(pw / w, ph / h)`, so the drawn size is the page's by construction.
+        // `min(sw / w, sh / h)`, so the drawn size is the page's by construction.
         //
         // `w` and `h` are above zero, so the division is defined: a decoded image has at least
         // one pixel, and every decoder here falls back to 72 dpi rather than pass on a
         // non-positive resolution (`xppu > 0 && yppu > 0` for PNG, `> 1.0` for JPEG).
-        let k = (pw / w).min(ph / h);
+        let ((left, bottom), (sw, sh)) = inside_margins((pw, ph), margins);
+        let fit = (sw / w).min(sh / h);
+        let k = match size {
+            ImageSize::Fit => fit,
+            ImageSize::Percent(percent) => fit.min(percent / 100.0),
+        };
         let (dw, dh) = (w * k, h * k);
-        ((pw, ph), (dw, dh, (pw - dw) / 2.0, (ph - dh) / 2.0))
+        ((pw, ph), (dw, dh, left + (sw - dw) / 2.0, bottom + (sh - dh) / 2.0))
     }
+}
+
+/// The lower left corner and the size of the space inside `margins` (top, bottom, left, right).
+fn inside_margins((width, height): (f64, f64), [top, bottom, left, right]: [f64; 4]) -> ((f64, f64), (f64, f64)) {
+    ((left, bottom), (width - left - right, height - top - bottom))
 }
 
 /// One page per image, each the size of its image at the image's resolution.
@@ -802,17 +848,15 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
             ImageResolution::Embedded => img.dpi,
             ImageResolution::Dpi(dpi) => (dpi, dpi),
         };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
+        let (w, h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
         let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
         let xr = add_image(&mut doc, img, &mut profiles);
         let mut xobj = Dict::new();
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
         let mut res = Dict::new();
         res.set(b"XObject".to_vec(), Object::Dict(xobj));
+        // Never written as 0, which draws nothing.
+        let (dw, dh) = (dw.max(0.001), dh.max(0.001));
         let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
         tree.add(&mut doc, pw, ph, res, Some(content));
     }

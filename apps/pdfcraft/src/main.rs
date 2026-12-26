@@ -3,7 +3,7 @@
 //! Usage: `pdfcraft [options] [files…]` (`-h` / `--help` prints a short version of this, [`USAGE`]).
 //! `--two-paged` opens each command-line PDF in noncontinuous two-page view, without changing defaults.
 //! An explicit `--layout` takes precedence for the active document, regardless of argument order.
-//! `--create-images [images…]` stages the images in one PDF and asks for the page DPI.
+//! `--create-images [images…]` stages the images in one PDF and asks for the page size and DPI.
 //!
 //! View options (applied after the files open; also the seed of the UI control channel):
 //! `--page N  --zoom 150  --layout single|continuous|two-up|two-page  --continuous on|off  --panel comments|bookmarks|pages|fields|layers|attachments|none
@@ -173,7 +173,7 @@ Opens the files in the PdfCraft desktop app.
 Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
-  --create-images [images…]   put the images in one PDF and ask for the page DPI
+  --create-images [images…]   put the images in one PDF and ask for the page size and DPI
   --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one (not on macOS);
                               every argument after it is a file
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)

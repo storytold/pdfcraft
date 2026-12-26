@@ -82,6 +82,150 @@ fn image_import_dialog_chooses_dpi_and_cancels() {
     assert_eq!(h.state().session.docs().len(), 2);
 }
 
+/// #7117: the import dialog puts the images on a chosen paper, at a chosen size and between margins.
+#[test]
+fn image_import_dialog_places_images_on_a_chosen_paper() {
+    use egui::{Key, Modifiers};
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.units = pdfcraft_ui_egui::units::Unit::Millimetres;
+            app.begin_image_import(&cc.egui_ctx, vec![("scan.png".into(), png())]);
+            app
+        }
+    });
+    h.run_steps(3);
+    let on_paper = ["Orientation", "Image size", "Custom scale", "Top margin"];
+    for row in on_paper {
+        assert!(h.query_all_by_label(row).next().is_none(), "{row} has no use without a paper");
+    }
+    h.get_by_value("Same size as the image").click();
+    h.run_steps(4);
+    h.get_by_label("A4").click();
+    h.run_steps(3);
+    for row in on_paper {
+        assert!(h.query_all_by_label(row).next().is_some(), "{row} is offered for a paper");
+    }
+    assert!(h.query_by_label("Use custom DPI").is_none(), "a fitted image is as large whatever its resolution");
+    h.get_by_label("Original size").click();
+    h.run_steps(2);
+    h.get_by_label("Use custom DPI");
+    let type_top_margin = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").focus();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").type_text(text);
+        h.run_steps(2);
+    };
+    type_top_margin(&mut h, "500");
+    assert!(h.get_by_role_and_label(Role::Button, "Create").accesskit_node().is_disabled(), "the margin is taller than the paper");
+    type_top_margin(&mut h, "50.8");
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_steps(3);
+    assert!(h.state().image_import.is_none());
+    let doc = &h.state().session.docs()[0];
+    let page = &doc.info.pages[0];
+    // The 8 x 4 image is wider than high, so its sheet is turned.
+    assert!(
+        page.width > page.height && (page.width - 841.89).abs() < 0.01 && (page.height - 595.28).abs() < 0.01,
+        "{} x {}",
+        page.width,
+        page.height
+    );
+    let [left, bottom, right, top] = doc.page_images(0)[0].rect;
+    assert!((right - left - 8.0).abs() < 0.01 && (top - bottom - 4.0).abs() < 0.01, "its own size, not fitted");
+    // 50.8 mm are 144 points: the image is centred in what they leave.
+    assert!(((top + bottom) / 2.0 - (595.28 - 144.0) / 2.0).abs() < 0.01 && ((left + right) / 2.0 - 841.89 / 2.0).abs() < 0.01, "{left}, {bottom}");
+}
+
+/// The import dialog over one image, with margins in points and A4 chosen after `before` was clicked.
+fn import_on_a4(image: Vec<u8>, before: Option<&str>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.units = pdfcraft_ui_egui::units::Unit::Points;
+            app.begin_image_import(&cc.egui_ctx, vec![("scan.png".into(), image)]);
+            app
+        }
+    });
+    h.run_steps(3);
+    if let Some(label) = before {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    }
+    h.get_by_value("Same size as the image").click();
+    h.run_steps(4);
+    h.get_by_label("A4").click();
+    h.run_steps(3);
+    h
+}
+
+/// A resolution chosen before a paper stops counting while its rows are hidden, and counts again once they are shown.
+#[test]
+fn a_hidden_resolution_does_not_stretch_a_fitted_image() {
+    // Twice as many dots down as across: 4 times as wide as high, and twice when its own resolution is replaced.
+    let mut img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, vec![120u8; 8 * 4 * 3]).unwrap();
+    img.meta.dpi = Some((72.0, 144.0));
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let drawn_size = |before: Option<&str>, size: &str| {
+        let mut h = import_on_a4(png.clone(), before);
+        h.get_by_label(size).click();
+        h.run_steps(2);
+        assert_eq!(h.query_by_label("Use custom DPI").is_some(), size == "Original size");
+        h.get_by_role_and_label(Role::Button, "Create").click();
+        h.run_steps(4);
+        let [left, bottom, right, top] = h.state().session.docs()[0].page_images(0)[0].rect;
+        (right - left, top - bottom)
+    };
+    let proportions = |(width, height): (f64, f64)| width / height;
+    let own = proportions(drawn_size(None, "Fit to page"));
+    assert!((own - 4.0).abs() < 0.01, "{own}");
+    for (chosen, dpi) in [("Use 72 DPI (one point per pixel)", 72.0), ("Use custom DPI", 300.0)] {
+        let fitted = proportions(drawn_size(Some(chosen), "Fit to page"));
+        assert!((fitted - own).abs() < 0.01, "{chosen}: {fitted} is not the image's own {own}");
+        let (width, height) = drawn_size(Some(chosen), "Original size");
+        let points = |pixels: f64| pixels / dpi * 72.0;
+        assert!((width - points(8.0)).abs() < 0.01 && (height - points(4.0)).abs() < 0.01, "{chosen}: {width} x {height}");
+    }
+}
+
+/// Enter in the same pass as the margin that leaves no room keeps the dialog open with its images and its reason.
+#[test]
+fn enter_with_margins_that_leave_no_room_keeps_the_import_dialog_open() {
+    use egui::{Event, Key, Modifiers};
+    let mut h = import_on_a4(png(), None);
+    // Replaces what the top margin holds with `edit` and presses Enter in one pass, as input queued behind a slow frame comes.
+    let enter_with = |h: &mut Harness<'static, PdfCraftApp>, edit: Event| {
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").focus();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([edit, enter(true), enter(false)]);
+        h.run_steps(4);
+    };
+    let cannot_create = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Button, "Create").accesskit_node().is_disabled();
+    for refused in [Event::Text("5000".into()), Event::Paste("5000".into())] {
+        assert!(!cannot_create(&h));
+        enter_with(&mut h, refused.clone());
+        assert!(h.state().image_import.is_some(), "{refused:?} loses the images");
+        assert!(h.state().session.docs().is_empty());
+        assert!(cannot_create(&h) && h.query_all_by_label("The margins leave no room for the image.").next().is_some(), "{refused:?}");
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").focus();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_role_and_label(Role::SpinButton, "Top margin").type_text("10");
+        h.run_steps(2);
+    }
+    // A margin with room is used from the same pass.
+    enter_with(&mut h, Event::Paste("100".into()));
+    assert!(h.state().image_import.is_none());
+    let doc = &h.state().session.docs()[0];
+    let [_, bottom, _, top] = doc.page_images(0)[0].rect;
+    assert!((f64::from(doc.info.pages[0].height) - 100.0 - top - bottom).abs() < 0.01, "centred under the new margin: {bottom}, {top}");
+}
+
 #[test]
 fn opening_images_and_text_converts_them_to_new_pdfs() {
     let mut app = crate::control::new_app();
