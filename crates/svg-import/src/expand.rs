@@ -35,9 +35,10 @@ pub(super) fn check(text: &str, xml_nodes: u32) -> Result<(), SvgImportError> {
     }
 }
 
-/// usvg reads only elements in the SVG namespace; a foreign element and what is inside it adds nothing.
+/// usvg reads elements with no namespace or in the SVG namespace; a foreign element and what is
+/// inside it adds nothing.
 fn in_svg(node: Node) -> bool {
-    node.is_element() && node.tag_name().namespace() == Some(SVG_NS)
+    node.is_element() && matches!(node.tag_name().namespace(), None | Some(SVG_NS))
 }
 
 struct Walk<'a, 'i> {

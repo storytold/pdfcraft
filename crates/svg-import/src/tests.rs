@@ -614,6 +614,22 @@ fn use_bombs_are_refused_however_the_reference_is_written() {
 }
 
 #[test]
+fn a_use_bomb_without_any_namespace_is_refused_by_the_expansion_scan() {
+    let text = String::from_utf8(use_bomb(r##"href="#{t}""##)).expect("utf8").replacen(r#" xmlns="http://www.w3.org/2000/svg""#, "", 1);
+    assert!(!text.contains(r#"xmlns=""#), "{text}");
+    let err = super::expand::check(&text, 500_000).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
+}
+
+#[test]
+fn a_use_fan_out_inside_a_foreign_namespace_is_not_counted() {
+    let text = String::from_utf8(use_bomb(r##"href="#{t}""##)).expect("utf8");
+    let (head, rest) = text.split_once("<g id=\"g0\">").expect("body");
+    let wrapped = format!(r#"{head}<x:wrap xmlns:x="urn:other"><g id="g0">{}</x:wrap></svg>"#, rest.trim_end_matches("</svg>"));
+    assert!(super::expand::check(&wrapped, 500_000).is_ok());
+}
+
+#[test]
 fn a_modest_use_fan_out_still_imports() {
     let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
     for level in 1..=3 {
