@@ -281,6 +281,10 @@ fn recent_custom_colours_dedupe_cap_and_skip_swatches() {
     // #1193: "Other colour…" remembers what it applied, newest first.
     let recent = RecentColours::default();
     assert!(recent.as_srgba().is_empty());
+    let near_white = [250.0 / 255.0; 3];
+    recent.remember(near_white);
+    recent.remember([1.0; 3]);
+    assert_eq!(recent.as_srgba(), [to_srgba(near_white)]);
     for i in 0..7 {
         recent.remember([0.1 * f64::from(i), 0.3, 0.7]);
     }

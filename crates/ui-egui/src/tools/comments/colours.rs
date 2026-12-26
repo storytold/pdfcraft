@@ -48,7 +48,10 @@ pub(crate) struct RecentColours(Arc<RwLock<Vec<Rgb>>>);
 impl RecentColours {
     /// Puts `c` first (once, at most five). A colour that is a swatch, or not a finite colour, is not kept.
     pub(crate) fn remember(&self, c: Rgb) {
-        if !c.iter().all(|v| v.is_finite()) || SWATCHES.iter().any(|(_, s)| same_colour(s, &c)) {
+        // Match the picker's 8-bit channels. The looser comparison for grouping
+        // recent picks would also discard distinct shades close to a swatch.
+        let channels = |rgb: Rgb| rgb.map(|v| (v * 255.0).round() as u8);
+        if !c.iter().all(|v| v.is_finite()) || SWATCHES.iter().any(|(_, s)| channels(*s) == channels(c)) {
             return;
         }
         let c = c.map(|v| v.clamp(0.0, 1.0));
