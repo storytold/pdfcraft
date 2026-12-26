@@ -1001,7 +1001,7 @@ fn fit_the_toolbar_in_place(mut actions: Vec<Action<PanelId>>, measured: Option<
     let (Some(measured), Some(placed)) = (measured, placed) else { return actions };
     for action in &mut actions {
         if let Action::MoveFloating { panel: PanelId::Toolbar, rect, .. } = action
-            && rect.min == measured
+            && (rect.min - measured).length() < 0.5
         {
             *rect = egui::Rect::from_min_size(placed.min, rect.size());
         }
@@ -1449,6 +1449,23 @@ mod tests {
         let root = Node::split(Axis::X, SplitSize::Ratio(PAGE_SHARE), Node::tabs(vec![PanelId::Document], 0), Node::dock(DockEdge::End, vec![mixed]));
         let workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
         assert_eq!(active_side_tab(&workspace), Some(SIDE[3]));
+    }
+
+    /// The dock's fit is proposed where it measured the toolbar, give or take the rounding of its trip through the float
+    /// area's space. A move to anywhere else is the user's and stays.
+    #[test]
+    fn the_toolbars_fit_follows_it_past_rounding_and_its_moves_do_not() {
+        let size = egui::vec2(48.0, 300.0);
+        let measured = egui::pos2(210.1, 14.3);
+        let placed = egui::Rect::from_min_size(egui::pos2(260.0, 14.3), egui::vec2(48.0, 400.0));
+        let fitted = |at: egui::Pos2| {
+            let proposed = vec![Action::move_floating(PanelId::Toolbar, egui::Rect::from_min_size(at, size))];
+            fit_the_toolbar_in_place(proposed, Some(measured), Some(placed))
+        };
+        let at = |at: egui::Pos2| vec![Action::move_floating(PanelId::Toolbar, egui::Rect::from_min_size(at, size))];
+        assert_eq!(fitted(measured), at(placed.min));
+        assert_eq!(fitted(measured + egui::vec2(0.0001, -0.0001)), at(placed.min));
+        assert_eq!(fitted(measured + egui::vec2(3.0, 0.0)), at(measured + egui::vec2(3.0, 0.0)));
     }
 
     #[test]

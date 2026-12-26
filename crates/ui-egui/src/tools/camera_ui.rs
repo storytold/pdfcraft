@@ -9,6 +9,7 @@ use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState};
 use craft::draw::ui::PerspectiveCropQuad;
 use craft::pages::ui::view::{PageBody, PlacedPage};
 use craft::ui::display::Text;
+use craft::ui::runtime::env::Env;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::TaskBar;
@@ -90,6 +91,11 @@ pub(crate) fn show_quad(ui: &mut Ui, body: &PageBody<'_>, session: &mut PageSess
     let to_doc = |c: [f32; 2]| body.view.to_doc(placed.to_screen(Point::new(f64::from(c[0]), f64::from(c[1]))));
     let mut doc_quad = Some(quad.corners.map(to_doc));
     let page_bounds = DocRect::from_points(body.view.to_doc(placed.rect.min), body.view.to_doc(placed.rect.max));
+    // A handle on the page's edge reaches past it by half its size and its outline.
+    let handles = {
+        let tokens = &Env::of(ui).tokens;
+        tokens.size.handle.md / 2.0 + tokens.stroke.thin
+    };
     let mut shield = CropShield::PERSPECTIVE;
     shield.opacity = SHIELD_OPACITY;
     let out = PerspectiveCropQuad::new(tl!("Corners"), Bind::bound(&mut doc_quad))
@@ -98,7 +104,7 @@ pub(crate) fn show_quad(ui: &mut Ui, body: &PageBody<'_>, session: &mut PageSess
         .bounds(page_bounds)
         .enabled(allowed)
         // A drag outside the quadrilateral turns it: on its own page only, as a press on another page moves it there.
-        .show_at(ui, placed.rect.intersect(body.rect));
+        .show_at(ui, placed.rect.expand(handles).intersect(body.rect));
     if let Some(moved) = doc_quad {
         let to_page = |d: Point| {
             let p = placed.to_page(body.view.to_screen(d));

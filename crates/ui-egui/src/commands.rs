@@ -828,6 +828,10 @@ impl PdfCraftApp {
                 let Some(tool) = crate::comments::CommentTool::from_command(tool) else { return Some(false) };
                 self.comment_prefs.group_tool[tool.group()] = tool;
                 self.quick_tool = crate::QuickTool::Comment(tool);
+                // A right click on the toolbar's button opens the flyout: the selected text waits for the tool chosen there.
+                if self.hotbar.context_pick.take().as_deref() == Some(id) {
+                    return Some(true);
+                }
                 // Acrobat opens the Comments panel with the commenting tools, unless the user closed it.
                 if self.right().is_none() && !self.comments_panel_closed {
                     self.choose_right_panel(Some(RightPanel::Comments));

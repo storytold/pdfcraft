@@ -1,7 +1,7 @@
 //! Prepare a form in the real shell (egui_kittest): field tools, placing, selecting, moving,
 //! Field Properties and deleting.
 
-use crate::support::AppHarness as _;
+use crate::support::{self, AppHarness as _};
 use craft::ui::dialog::StackDialog;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::runtime::toast;
@@ -1850,9 +1850,12 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     for row in ["total: 0", "sub: 6", "other: $4.00"] {
         assert!(h.query_by_label(row).is_some(), "{row}");
     }
-    // The selected field's arrows move it.
+    // The selected field's arrows move it. Every row's arrows are in the accessibility tree.
+    let later = h.get_by_label("Later in calculation order: total").rect();
+    assert!(!support::painted_in(&h, later), "arrows show only on the selected field or the one pointed at");
     order_row(&h, "total").click();
     h.run_steps(3);
+    assert!(support::painted_in(&h, later), "the selected field shows its arrows");
     h.get_by_label("Later in calculation order: total").click();
     h.run_steps(3);
     assert_eq!(order(&h), ["sub", "total", "other"]);

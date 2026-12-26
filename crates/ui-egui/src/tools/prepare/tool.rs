@@ -551,7 +551,9 @@ pub(crate) struct PrepareOverlayStyle {
     /// A selected field's name tag: the accent pair that carries text.
     selected_tag: StyleColor,
     selected_tag_text: StyleColor,
+    /// A tab-order badge: the same accent pair.
     badge: StyleColor,
+    badge_text: StyleColor,
 }
 
 impl Component for PrepareOverlay {
@@ -577,7 +579,8 @@ impl Component for PrepareOverlay {
             tag_text: cx.color(colors.text.normal),
             selected_tag: cx.color(colors.accent.fill),
             selected_tag_text: cx.color(colors.text.on_accent_fill),
-            badge: cx.color(colors.accent.indicator),
+            badge: cx.color(colors.accent.fill),
+            badge_text: cx.color(colors.text.on_accent_fill),
         }
     }
 
@@ -611,7 +614,7 @@ impl Component for PrepareOverlay {
         }
         let mut placed: Vec<Rect> = Vec::new();
         for (rect, number) in &self.tabs {
-            let run = TextRun::new(number.to_string()).role(TypeRole::Caption).color(style.tag_text);
+            let run = TextRun::new(number.to_string()).role(TypeRole::Caption).color(style.badge_text);
             let layout = draw.layout(&run, f32::INFINITY);
             let size = layout.galley.size() + vec2(8.0, 5.0);
             let Some(badge) = place_tab_badge(*rect, self.page, size, &placed) else { continue };

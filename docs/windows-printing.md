@@ -8,7 +8,7 @@ The winprint loader uses `CreateRandomAccessStreamOnFile` with read-only access,
 
 Upstream loader: https://github.com/storytold/winprint.rs/pull/15 (`51934db3`). Dependency follow-up: https://github.com/storytold/craft-libs/pull/636 (`7ee35a9f`, includes merged #605). PdfCraft updates only its normal `craft-print` dependency. There is no global patch or personal-fork source. The loader revision descends from `64e7afd4`, preserving the multi-threaded Direct2D factory fix for #5006. Upstream reviews are still required before release.
 
-The public `craft_print::rgb` GDI transport remains pinned to main's `64e7afd4` revision. It is independent of the internal PDF-loader pin `51934db3`: retaining the public source identity avoids incompatible Rust types when a downstream application also uses that GDI revision directly. PdfCraft resolves one GDI package at that stable revision.
+The public `craft_print::rgb` GDI transport is pinned to winprint.rs `bedb1ab8`, the revision craft-print now uses for its PDF loader too. PdfCraft resolves one GDI package, at that revision. A downstream application that also uses the GDI package directly must pin the same revision, or its Rust types are incompatible.
 
 ## Evidence
 
