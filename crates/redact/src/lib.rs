@@ -2,9 +2,10 @@
 //!
 //! Content is marked for redaction with Redact annotations (§12.5.6.23); `pdfcraft-annot`
 //! creates them. [`apply`] then removes everything under the marks, for good:
-//! - text glyphs (the rest of each line keeps its position), inline images and vector paths
-//!   that intersect a mark are removed; partially covered image XObjects and shadings are clipped
-//!   at the marks;
+//! - text glyphs (the rest of each line keeps its position), inline images that intersect a
+//!   mark, and paths that paint under the marks (by what they paint inside the clip in force, not
+//!   by their bounding boxes) are removed; a path partly under a mark goes whole, and partially
+//!   covered image XObjects and shadings are clipped at the marks;
 //! - content inside form XObjects (rewritten as new objects, so pages sharing them keep theirs);
 //! - comments, links and form fields whose rectangle overlaps a mark;
 //! - the marks themselves, replaced by boxes in their fill colour (with their overlay text)
