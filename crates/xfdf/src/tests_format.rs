@@ -709,6 +709,202 @@ fn fdf_comments_off_the_document_copy_no_streams_in() {
     assert_eq!(after.num, before.num + 1, "the stamp's appearance and image were not copied in");
 }
 
+/// A distance as another program saves it: a scale, and none of PdfCraft's own keys.
+fn measured_line(nm: &str, scale: Object) -> Dict {
+    let mut d = formatted_line();
+    d.set(b"NM".to_vec(), PdfString::text(nm));
+    d.set(b"Contents".to_vec(), PdfString::text("5 m²"));
+    // A line without a colour is never drawn, with or without a scale.
+    d.set(b"C".to_vec(), nums(&[1.0, 0.0, 0.0]));
+    d.set(b"Measure".to_vec(), scale);
+    d
+}
+
+/// The object `text` spells in PDF syntax.
+fn parsed(text: &str) -> Object {
+    pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object().unwrap()
+}
+
+const SCALE: &str = "<< /Subtype /RL /R (1 pt = 0.0352 m) /X [<< /U (m) /C 0.0352 >>] /D [<< /U (m) /C 1 >>] /A [<< /U (m2) /C 1 >>] >>";
+
+/// A scale kept in objects of its own arrives whole, and the line is still drawn. A scale that
+/// isn't rectilinear, never ends or is far too large stays behind, and import names its line.
+#[test]
+fn a_line_takes_its_scale_through_xfdf_or_is_named() {
+    let mut src = pages(1);
+    let Object::Dict(mut shared) = parsed(SCALE) else { panic!("a dictionary") };
+    let units = src.add(shared.get(b"X").cloned().unwrap());
+    shared.set(b"X".to_vec(), Object::Ref(units));
+    let shared = src.add(Object::Dict(shared));
+    let endless = src.add(Object::Null);
+    src.set(endless, Object::Array(vec![Object::Ref(endless); 2]));
+    let mut huge = parsed(SCALE);
+    if let Object::Dict(d) = &mut huge {
+        d.set(b"R".to_vec(), PdfString::text(&"m".repeat(100_000)));
+    }
+    put(&mut src, measured_line("good", Object::Ref(shared)));
+    put(&mut src, measured_line("map", parsed("<< /Type /Measure /Subtype /GEO >>")));
+    put(&mut src, measured_line("endless", Object::Ref(endless)));
+    put(&mut src, measured_line("huge", huge));
+    let mut dst = pages(1);
+    let report = import(&mut dst, export_xfdf(&src, true, false, "src.pdf").as_bytes()).unwrap();
+    assert_eq!(report.without_scale, ["map", "endless", "huge"]);
+    let good = named(&dst, "good");
+    assert_eq!(good.get(b"Measure"), Some(&parsed(SCALE)));
+    assert!(good.contains(b"AP"), "drawn: {good:?}");
+    assert!(!named(&dst, "map").contains(b"Measure"));
+}
+
+/// A measured line whose file gives an appearance nothing can be drawn from (its last `/N` is a
+/// number) is drawn, as one that comes without an appearance is, and keeps its scale.
+#[test]
+fn a_measured_line_with_an_unusable_appearance_is_drawn() {
+    let ap = r#"<DICT KEY="AP"><STREAM KEY="N"><DATA/></STREAM><INT KEY="N" VAL="0"/></DICT>"#;
+    let ap = base64::engine::general_purpose::STANDARD.encode(ap);
+    let keys = common::esc(&format!("<< /Measure {SCALE} >>"));
+    let line = r##"<line page="0" name="wall" rect="10,10,110,60" start="20,20" end="100,20" color="#FF0000" IT="LineDimension""##;
+    let line = format!(r#"{line} pdfcraft:keys="{keys}"><appearance>{ap}</appearance></line>"#);
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="{}"><annots>{line}</annots></xfdf>"#, xfdf::PDFCRAFT_NS);
+    let mut dst = pages(1);
+    let report = import(&mut dst, xml.as_bytes()).unwrap();
+    assert!(report.skipped.is_empty(), "the appearance was read: {:?}", report.skipped);
+    let wall = named(&dst, "wall");
+    assert_eq!(wall.get(b"Measure"), Some(&parsed(SCALE)));
+    let normal = sub_dict(&dst, &wall, b"AP").get(b"N").map(|n| dst.resolve(n));
+    assert!(matches!(normal.as_deref(), Some(Object::Stream(_))), "drawn: {wall:?}");
+}
+
+/// What is said of a measurement's scale is said of the record that stays: one replaced by a later
+/// record of its name is not named, whether the later one has a scale, lacks one or isn't a
+/// measurement.
+#[test]
+fn a_replaced_measurement_is_not_said_to_lack_a_scale() {
+    let line = |name: &str, more: &str| format!(r#"<line page="0" name="{name}" rect="10,10,110,60" start="20,20" end="100,20" {more}/>"#);
+    let bare = r#"IT="LineDimension""#;
+    let scaled = format!(r#"{bare} pdfcraft:keys="{}""#, common::esc(&format!("<< /Measure {SCALE} >>")));
+    let annots = [
+        line("mended", bare),
+        line("mended", &scaled),
+        line("plain", bare),
+        line("plain", ""),
+        line("twice", bare),
+        line("twice", bare),
+        line("lost", &scaled),
+        line("lost", bare),
+    ]
+    .concat();
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="{}"><annots>{annots}</annots></xfdf>"#, xfdf::PDFCRAFT_NS);
+    let mut dst = pages(1);
+    let report = import(&mut dst, xml.as_bytes()).unwrap();
+    assert_eq!(report.without_scale, ["twice", "lost"]);
+    let with: Vec<&str> = report.with_scale.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(with, ["mended"]);
+    assert!(named(&dst, "mended").contains(b"Measure"));
+}
+
+/// Only the entries of a scale are written: what else a program keeps in the dictionary, or in one
+/// of its units, has nothing to do with the measurement and stays in the document.
+#[test]
+fn a_scale_leaves_entries_that_are_not_its_own_behind() {
+    let private = SCALE.replace("/Subtype /RL", "/Subtype /RL /Owner (private note)").replace("/U (m2)", "/U (m2) /Memo [(private note)]");
+    let mut src = pages(1);
+    put(&mut src, measured_line("wall", parsed(&private)));
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(!xml.contains("private note"), "{xml}");
+    assert_eq!(named(&dst, "wall").get(b"Measure"), Some(&parsed(SCALE)));
+}
+
+/// A file may be shared: only the keys PdfCraft gives a measurement are written, and only on one.
+#[test]
+fn a_file_carries_only_the_keys_of_a_measurement() {
+    let note = || PdfString::text("private note");
+    let mut src = pages(1);
+    let mut line = measured_line("wall", parsed(SCALE));
+    line.set(b"PCMeasureLabel".to_vec(), PdfString::text("Wall"));
+    line.set(b"PCMeasureMemo".to_vec(), note());
+    put(&mut src, line);
+    let mut plain = formatted_line();
+    plain.remove(b"IT");
+    plain.set(b"NM".to_vec(), PdfString::text("plain"));
+    plain.set(b"PCMeasureLabel".to_vec(), note());
+    put(&mut src, plain);
+    let mut square = annot("Square", "box", [10.0, 10.0, 50.0, 50.0]);
+    square.set(b"PCMeasureLabel".to_vec(), note());
+    put(&mut src, square);
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(!xml.contains("PCMeasureMemo") && !xml.contains("private note"), "{xml}");
+    assert_eq!(text(&dst, &named(&dst, "wall"), b"PCMeasureLabel").as_deref(), Some("Wall"));
+    for name in ["plain", "box"] {
+        assert!(!named(&dst, name).contains(b"PCMeasureLabel"), "{name}");
+    }
+}
+
+/// A scale's origin is two numbers: anything else in its place is left out, the scale is not.
+#[test]
+fn a_scale_origin_that_is_not_two_numbers_stays_behind() {
+    let with_origin = |origin: &str| parsed(&SCALE.replace("/Subtype /RL", &format!("/Subtype /RL /O {origin}")));
+    let mut src = pages(1);
+    put(&mut src, measured_line("good", with_origin("[3 4]")));
+    put(&mut src, measured_line("long", with_origin("[3 4 (more)]")));
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(f64s(&dst, sub_dict(&dst, &named(&dst, "good"), b"Measure").get(b"O")), [3.0, 4.0]);
+    assert_eq!(named(&dst, "long").get(b"Measure"), Some(&parsed(SCALE)));
+}
+
+/// A measurement with a label too long for the attribute import reads loses the label, not its
+/// kind or its scale.
+#[test]
+fn a_label_too_long_to_carry_does_not_take_the_measurement_along() {
+    let mut src = pages(1);
+    let label = PdfString::text(&"m".repeat(100_000));
+    let mut line = measured_line("wall", parsed(SCALE));
+    line.set(b"PCMeasureLabel".to_vec(), label.clone());
+    put(&mut src, line);
+    let mut angle = annot("PolyLine", "corner", [10.0, 10.0, 110.0, 110.0]);
+    angle.set(b"Vertices".to_vec(), nums(&[20.0, 100.0, 20.0, 20.0, 100.0, 20.0]));
+    angle.set(b"PCMeasureLabel".to_vec(), label);
+    angle.set(b"PCMeasureKind".to_vec(), Object::name("Angle"));
+    put(&mut src, angle);
+    let (_, dst) = round_trip_xfdf(&src);
+    assert!(named(&dst, "wall").contains(b"Measure"));
+    assert_eq!(named(&dst, "corner").name(b"PCMeasureKind"), Some(b"Angle".as_slice()));
+}
+
+/// A scale in a file is taken only when it is one, and only by a comment that can measure.
+#[test]
+fn a_malformed_scale_in_xfdf_is_refused_and_named() {
+    let bad = [
+        "<< /Measure 5 >>".to_string(),
+        "<< /Measure << /X [] /D [] /A [] >> >>".to_string(),
+        "<< /Measure 3 0 R >>".to_string(),
+        format!("<< /Measure {} >>", SCALE.replace("0.0352 >>", "0 >>")),
+        format!("<< /Measure {} >>", SCALE.replace("/U (m) /C 0.0352", "/U 7 /C 0.0352")),
+        format!("<< /Measure {} >>", SCALE.replace("/RL", "/GEO")),
+        format!("<< /Measure {}", "[".repeat(10_000)),
+    ];
+    let element = |tag: &str, name: &str, keys: &str| {
+        format!(
+            r#"<{tag} page="0" name="{name}" rect="10,10,110,60" start="20,20" end="100,20" IT="LineDimension" pdfcraft:keys="{}"/>"#,
+            common::esc(keys)
+        )
+    };
+    let mut annots: String = bad.iter().enumerate().map(|(i, keys)| element("line", &format!("bad{i}"), keys)).collect();
+    let good = format!("<< /Measure {SCALE} >>");
+    annots.push_str(&element("line", "good", &good));
+    annots.push_str(&element("square", "box", &good));
+    let xml = format!(r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:pdfcraft="{}"><annots>{annots}</annots></xfdf>"#, xfdf::PDFCRAFT_NS);
+    let mut dst = pages(1);
+    let report = import(&mut dst, xml.as_bytes()).unwrap();
+    assert_eq!(report.comments, bad.len() + 2);
+    assert!(named(&dst, "good").contains(b"Measure"));
+    let mut without: Vec<String> = (0..bad.len()).map(|i| format!("bad{i}")).collect();
+    without.push("box".into());
+    assert_eq!(report.without_scale, without);
+    for name in &without {
+        assert!(!named(&dst, name).contains(b"Measure"), "{name}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
