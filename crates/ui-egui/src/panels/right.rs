@@ -18,6 +18,10 @@ pub(crate) struct PanelResult {
     pub attachment: Option<(usize, bool)>,
     /// A layer and its new visibility.
     pub layer: Option<(usize, bool)>,
+    /// The layer whose properties dialog opens.
+    pub layer_properties: Option<usize>,
+    /// The layer of the row the panel last selected.
+    pub layer_lead: Option<usize>,
     /// A command to run, by id.
     pub command: Option<&'static str>,
 }
@@ -32,7 +36,7 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     let mut result = match panel {
         RightPanel::Bookmarks => super::bookmarks::body(app, ui),
         RightPanel::Pages => super::pages::body(app, ui),
-        RightPanel::Layers => super::layers::show(app, ui),
+        RightPanel::Layers => super::layers::show(app, ui, cx),
         RightPanel::Attachments => super::attachments::show(app, ui, cx),
         RightPanel::Fields => super::fields::show(app, ui),
         RightPanel::Search => super::search_ui::show(app, ui),
@@ -154,6 +158,12 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     }
     if let Some((ai, open)) = result.attachment {
         app.attachment_action(ui.ctx(), id, ai, open);
+    }
+    if let Some(layer) = result.layer_lead {
+        app.layers_ui.lead = app.session.get(id).and_then(|d| d.info.layers.get(layer)).map(|l| (id, l.id));
+    }
+    if let Some(layer) = result.layer_properties {
+        app.open_layer_properties(&ctx, layer);
     }
     if let Some((layer, visible)) = result.layer
         && app.session.set_layer_visible(id, layer, visible)

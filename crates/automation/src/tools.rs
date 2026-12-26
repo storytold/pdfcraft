@@ -1167,6 +1167,31 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, whether it shows when the file opens (visible; it is saved with the file and does not change what the open session shows, though a layer whose print state follows its view state may print differently; layer_set changes the current view), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "name": { "type": "string", "description": "A new name; not empty." },
+                    "visible": { "type": "boolean", "description": "Shown when the file opens." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "layer"],
+            )),
+        t("layer_add", "New layer", "Add an empty layer (optional content group) to the document, listed after the others, with the given properties; it shows when the file opens unless visible is false. Content is not moved onto it.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "name": { "type": "string", "description": "Its name; not empty." },
+                    "visible": { "type": "boolean", "description": "Shown when the file opens; default true." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "name"],
+            )),
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),

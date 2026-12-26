@@ -547,6 +547,7 @@ impl PdfCraftApp {
             boxes_draft: Default::default(),
             marks_draft: Default::default(),
             marks_preview: None,
+            layers_ui: Default::default(),
             attachment_description: None,
             page_scale_doc: None,
             page_scale_shared: None,

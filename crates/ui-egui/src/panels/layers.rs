@@ -4,9 +4,9 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
-use craft::ui::contract::{CollectionEvent, ColumnSpec, SelectMode, ShowCollection as _};
+use craft::ui::contract::{BodyCx, CollectionEvent, ColumnSpec, Entry, SelectMode, ShowCollection as _};
 use craft::ui::list::{List, ListRow, RowInk, ToggleCell};
-use craft::ui::menu::PanelRow;
+use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::runtime::env::Label;
 use pdfcraft_render::{DocInfo, LayerItem};
 
@@ -16,10 +16,15 @@ use crate::PdfCraftApp;
 
 /// The eye column.
 const EYE: ColumnKey = ColumnKey::new("eye");
+/// The lock column.
+const LOCK: ColumnKey = ColumnKey::new("lock");
 /// The label column.
 const NAME: ColumnKey = ColumnKey::new("name");
 /// The deepest level of `/Order` shown indented; deeper rows stay at it.
 const MAX_DEPTH: usize = 8;
+/// The row menu's entries.
+const MENU_PROPERTIES: u8 = 0;
+const MENU_NEW: u8 = 1;
 
 /// The `/Order` rows, keyed by their position in `info.layer_order`.
 struct Order<'a>(&'a DocInfo);
@@ -35,6 +40,10 @@ impl Order<'_> {
 
     fn visible(&self, at: usize) -> bool {
         self.layer(at).and_then(|li| self.0.layers.get(li)).is_some_and(|l| l.visible)
+    }
+
+    fn locked(&self, at: usize) -> bool {
+        self.layer(at).and_then(|li| self.0.layers.get(li)).is_some_and(|l| l.locked)
     }
 }
 
@@ -61,13 +70,15 @@ impl DisplayOrder<usize> for Order<'_> {
 
 impl ItemSource<usize> for Order<'_> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
-        *column == EYE && self.visible(at)
+        (*column == EYE && self.visible(at)) || (*column == LOCK && self.locked(at))
     }
 }
 
 /// Show the Layers panel for the active document. A layer's eye, or a click on its row, turns it on
-/// or off; a label of `/Order` heads the rows under it and does nothing.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+/// or off unless it is locked; its lock column locks and unlocks it in the file; Enter, a double click or the row's
+/// menu opens its properties, and a double click puts back what its first click flipped. A label of `/Order` heads
+/// the rows under it and does nothing.
+pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((_, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };
@@ -85,6 +96,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let columns = vec![
         ColumnSpec::toggle(EYE, Label::Empty, craft::ui::contract::ToggleColumn::sweepable()).icon(IconId::new("eye")),
         ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+        ColumnSpec::toggle(LOCK, Label::Empty, craft::ui::contract::ToggleColumn::default()).icon(IconId::new("lock")),
     ];
     let out = List::<usize>::new(tl!("Layers").to_string())
         .header(false)
@@ -99,41 +111,168 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 LayerItem::Label(label) => ListRow::new(label.clone()).section_heading().depth(depth).cells(icx.cells()).state(icx.row.clone()),
                 LayerItem::Layer(li) => {
                     let Some(layer) = info.layers.get(*li) else { return ListRow::new("") };
-                    let list_row = ListRow::new(layer.name.clone())
-                        .depth(depth)
-                        .cells(icx.cells())
-                        .state(icx.row.clone())
-                        .toggle(ToggleCell::eye(EYE, layer.visible).always_visible().row_press());
+                    let mut eye = ToggleCell::eye(EYE, layer.visible).always_visible().row_press();
+                    if layer.locked {
+                        eye = eye.tooltip(tl!("This layer is locked. Unlock it to show or hide it."));
+                    }
+                    let list_row = ListRow::new(layer.name.clone()).depth(depth).cells(icx.cells()).state(icx.row.clone()).toggle(eye).toggle(
+                        ToggleCell::lock(LOCK, layer.locked).tooltip(if layer.locked { tl!("Unlock this layer") } else { tl!("Lock this layer") }),
+                    );
                     if layer.visible { list_row } else { list_row.ink(RowInk::Dimmed) }
                 }
             }
         });
-    // The eye reports a toggle. A click on the row's own area is a selection: it flips what the eye shows.
+    let mut opened = None;
+    // A right or middle press picks the row it lands on, on the press frame, and its release can pick again on a
+    // later one: the pick selects the row for its menu but is not a click, so it must not flip the layer.
+    let other_button = ui.input(|i| {
+        [egui::PointerButton::Secondary, egui::PointerButton::Middle].into_iter().any(|b| i.pointer.button_pressed(b) || i.pointer.button_released(b))
+    });
+    for event in &out.events {
+        match event {
+            CollectionEvent::Activate(key) => {
+                if let Some(layer) = order.layer(*key) {
+                    result.layer_properties = Some(layer);
+                    opened = Some(layer);
+                }
+            }
+            CollectionEvent::LeadMoved { key, .. } => {
+                if let Some(layer) = order.layer(*key) {
+                    result.layer_lead = Some(layer);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The eye reports a toggle, the lock column a lock. A click on the row's own area is a selection: it
+    // flips what the eye shows. A locked layer is never flipped here. The first click of a double click
+    // picks the row like any click, so it flips; the second opens the properties and puts the layer back.
+    let now = ui.input(|i| i.time);
+    let flip_id = ui.scope_id().with("layer-first-click-flip");
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
             && let Some(cell) = edit.landed()
             && let Some(layer) = order.layer(cell.key)
         {
-            result.layer = Some((layer, cell.on));
             toggled = true;
+            if cell.column == LOCK {
+                result.edit = info.layers.get(layer).map(|l| pdfcraft_engine::Edit::SetLayerProperties {
+                    layers: vec![l.id],
+                    edit: pdfcraft_engine::LayerEdit { locked: Some(cell.on), ..Default::default() },
+                });
+            } else if !order.locked(cell.key) {
+                result.layer = Some((layer, cell.on));
+                ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: !cell.on, at: now }));
+            }
         }
     }
-    if !toggled {
-        for event in &out.events {
-            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                && let Some(key) = keys.last()
-                && let Some(layer) = order.layer(*key)
-            {
-                result.layer = Some((layer, !order.visible(*key)));
-            }
+    if !toggled
+        && opened.is_none()
+        && let Some((layer, key)) = selected_layer(&out.events, &order)
+    {
+        result.layer_lead = Some(layer);
+        if !other_button && !order.locked(key) {
+            result.layer = Some((layer, !order.visible(key)));
+            ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: order.visible(key), at: now }));
+        }
+    }
+    if let Some(layer) = opened
+        && let Some(was) = restore_after_open(ui.data(|d| d.get_temp::<Flip>(flip_id)), layer, now)
+    {
+        result.layer = Some((layer, was));
+        ui.data_mut(|d| d.remove::<Flip>(flip_id));
+    }
+    // The menu belongs to the row it was asked on, a layer (a label of `/Order` has none).
+    if let Some(layer) = out.menu.as_ref().and_then(|request| order.layer(request.key)) {
+        let entries = [Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()), Entry::new(MENU_NEW, tl!("New Layer…").to_string())];
+        match Menu::context(tl!("Layer").to_string(), &out.response).pick(ui, &entries).picked {
+            Some(MENU_PROPERTIES) => result.layer_properties = Some(layer),
+            Some(MENU_NEW) => result.command = Some("layers.new"),
+            _ => {}
         }
     }
     result
 }
 
-/// The rows of the Layers panel's menu: Reset to Initial Visibility while the document has layers.
+/// A layer a row click just flipped, and whether it showed before.
+#[derive(Clone, Copy)]
+struct Flip {
+    layer: usize,
+    was: bool,
+    at: f64,
+}
+
+/// Seconds after a row click within which opening the same layer's properties counts as the second click of a
+/// double click, whose first click only picked the row.
+const DOUBLE_CLICK_WINDOW: f64 = 1.0;
+
+/// The visibility to put back when `layer`'s properties open at `now`: what it showed before the click that flipped
+/// it, if that click was recent. Opening a layer's properties leaves the plan as it was.
+fn restore_after_open(flip: Option<Flip>, layer: usize, now: f64) -> Option<bool> {
+    let flip = flip.filter(|f| f.layer == layer && (0.0..=DOUBLE_CLICK_WINDOW).contains(&(now - f.at)))?;
+    Some(flip.was)
+}
+
+/// The layer a selection event picked, as (layer, row key).
+fn selected_layer<E>(events: &[CollectionEvent<usize, E>], order: &Order<'_>) -> Option<(usize, usize)> {
+    events.iter().rev().find_map(|event| {
+        let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event else { return None };
+        let key = *keys.last()?;
+        Some((order.layer(key)?, key))
+    })
+}
+
+/// The rows of the Layers panel's menu: New Layer, and with layers Layer Properties and Reset to Initial Visibility.
 pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
-    let has_layers = app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|d| !d.info.layers.is_empty());
-    if has_layers { vec![PanelRow::Command(CommandRef::new("layers.reset_visibility"))] } else { Vec::new() }
+    let Some(doc) = app.active_ids().and_then(|(_, id)| app.session.get(id)) else { return Vec::new() };
+    let mut rows = vec![PanelRow::Command(CommandRef::new("layers.new"))];
+    if !doc.info.layers.is_empty() {
+        rows.push(PanelRow::Command(CommandRef::new("layers.properties")));
+        rows.push(PanelRow::Command(CommandRef::new("layers.reset_visibility")));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_render::{Layer, LayerRow};
+
+    use super::*;
+
+    fn info() -> DocInfo {
+        let mut info = DocInfo::default();
+        info.layers.push(Layer { id: (1, 0), name: "A".into(), visible: true, initial: true, locked: false });
+        info.layer_order.push(LayerRow { depth: 0, item: LayerItem::Layer(0) });
+        info
+    }
+
+    fn selection() -> CollectionEvent<usize, ()> {
+        CollectionEvent::Selection {
+            change: SelectionChange::Set(vec![0]),
+            by: craft::ui::contract::LeadSource::Pointer,
+            mods: craft::keymap::Mods::NONE,
+        }
+    }
+
+    #[test]
+    fn opening_a_layer_right_after_its_row_click_puts_its_visibility_back() {
+        let flip = Some(Flip { layer: 2, was: true, at: 10.0 });
+        assert_eq!(restore_after_open(flip, 2, 10.2), Some(true));
+        assert_eq!(restore_after_open(Some(Flip { layer: 2, was: false, at: 10.0 }), 2, 10.2), Some(false));
+    }
+
+    #[test]
+    fn a_late_or_other_layer_open_changes_nothing() {
+        let flip = Some(Flip { layer: 2, was: true, at: 10.0 });
+        assert_eq!(restore_after_open(flip, 3, 10.2), None);
+        assert_eq!(restore_after_open(flip, 2, 12.0), None);
+        assert_eq!(restore_after_open(None, 2, 10.2), None);
+    }
+
+    #[test]
+    fn a_pick_names_its_layer_and_row() {
+        let info = info();
+        assert_eq!(selected_layer(&[selection()], &Order(&info)), Some((0, 0)));
+    }
 }

@@ -58,6 +58,7 @@ mod identity;
 mod image_opacity;
 mod javascript;
 mod layer_actions;
+mod layer_properties;
 mod legacy_settings;
 mod link_actions;
 mod links;
