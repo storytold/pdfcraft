@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer-gui (https://github.com/KenM76/pdfcer-gui, commit 5dc7184dcf). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
 //! The Layers panel's Delete Layer and Merge Layers commands: the confirmation before a layer and what it
 //! drew are removed, and the dialog that picks the layers to merge and the one that is kept.
 

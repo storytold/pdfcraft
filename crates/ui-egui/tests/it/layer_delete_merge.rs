@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer-gui (https://github.com/KenM76/pdfcer-gui, commit 5dc7184dcf). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
 //! The Layers panel's Delete Layer, Delete Layer and Its Content, and Merge Layers commands.
 
 use egui::accesskit::Role;
