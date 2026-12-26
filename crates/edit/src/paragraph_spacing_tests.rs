@@ -87,6 +87,60 @@ fn reapplying_paragraph_spacing_replaces_the_gap() {
     assert!(close(&s, &[12.0, 12.0, 12.0]), "none: {s:?}");
 }
 
+/// Rows of 12 pt text with the given steps between them, in one text object or one object per row.
+fn rows_with_steps(steps: &[f64], one_object: bool) -> Document {
+    let mut y = 700.0;
+    let mut content = format!("BT /F1 12 Tf 1 0 0 1 72 {y} Tm (Row 0 of the text) Tj");
+    for (i, step) in steps.iter().enumerate() {
+        y -= step;
+        let object = if one_object { "" } else { " ET BT /F1 12 Tf" };
+        content += &format!("{object} 1 0 0 1 72 {y} Tm (Row {} of the text) Tj", i + 1);
+    }
+    page(&(content + " ET"))
+}
+
+/// A 25 pt gap between paragraphs set at 17 pt is under the blank-line limit of 25.5 pt, but the
+/// even steps on both sides show that it is a break (#8541).
+#[test]
+fn a_wider_gap_between_evenly_set_rows_starts_a_paragraph() {
+    for one_object in [false, true] {
+        for steps in [&[17.0, 17.0, 25.0, 17.0, 17.0][..], &[17.0, 25.0, 17.0][..]] {
+            let mut doc = rows_with_steps(steps, one_object);
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(blocks.len(), 2, "{steps:?}, one object: {one_object}");
+            assert_eq!(blocks[0].rows.len(), blocks[1].rows.len());
+            let neighbour = &blocks[1];
+            text::replace_block(&mut doc, 0, 0, "Changed").unwrap();
+            let saved = text::text_blocks(&reopen(&doc), 0).unwrap();
+            let kept = saved.last().unwrap();
+            assert_eq!((&kept.text, kept.rect), (&neighbour.text, neighbour.rect), "{steps:?}, one object: {one_object}");
+        }
+    }
+}
+
+/// Uneven leading within a paragraph, and an even one with a gap that is only a little wider.
+#[test]
+fn uneven_leading_stays_one_paragraph() {
+    for one_object in [false, true] {
+        for steps in [&[17.0, 25.0, 16.0][..], &[17.0, 23.0, 17.0][..], &[17.0, 25.0][..]] {
+            let blocks = text::text_blocks(&rows_with_steps(steps, one_object), 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{steps:?}, one object: {one_object}");
+        }
+    }
+}
+
+/// The editor puts half the size (6 pt here) before a line break typed into a paragraph. At the
+/// default 14.4 pt step that is a 20.4 pt gap, and the rows are still one paragraph.
+#[test]
+fn the_editors_own_paragraph_gap_stays_one_paragraph() {
+    for one_object in [false, true] {
+        for steps in [&[14.4, 20.4, 14.4][..], &[14.4, 14.4, 20.4, 14.4, 14.4][..]] {
+            let blocks = text::text_blocks(&rows_with_steps(steps, one_object), 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{steps:?}, one object: {one_object}");
+        }
+    }
+}
+
 /// A word processor can put each body paragraph in a text object, using extra space
 /// between objects or just the short final line of justified text to mark the break.
 #[test]
