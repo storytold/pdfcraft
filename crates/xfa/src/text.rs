@@ -16,12 +16,19 @@ pub enum Family {
 impl Family {
     pub fn of(typeface: &str) -> Family {
         let t = typeface.to_ascii_lowercase();
-        if t.contains("courier") || t.contains("mono") {
+        // Preserve the pitch of common form fonts, including PostScript family
+        // names with a style suffix. Both line breaking and drawing use this face.
+        let family = t.split_once('-').map_or(t.as_str(), |(name, _)| name);
+        if t.contains("courier")
+            || t.contains("mono")
+            || matches!(family, "consolas" | "lucida console" | "lucidaconsole" | "menlo" | "monaco" | "source code pro" | "sourcecodepro")
+        {
             Family::Courier
         } else if t.contains("times")
             || t.contains("georgia")
             || t.contains("garamond")
             || t.contains("minion")
+            || matches!(family, "cambria" | "palatino" | "palatino linotype" | "palatinolinotype" | "book antiqua" | "bookantiqua")
             || t.contains("serif") && !t.contains("sans")
         {
             Family::Times
@@ -441,5 +448,22 @@ pub fn plain(text: &str) -> RichText {
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
             .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
             .collect(),
+    }
+}
+
+#[test]
+fn fallback_metrics_preserve_columns_and_serif_wrapping() {
+    let face = |name: &str| Face::of(&Font { typeface: name.into(), ..Font::default() });
+    let height = |name: &str, width| measure_height(&plain("iiii iiii"), width, &Para::default(), &face(name), &|_, _| String::new());
+    let sans = face("Arial");
+    let fixed = face("Courier");
+    let width = (sans.width("iiii iiii") + fixed.width("iiii iiii")) / 2.0;
+    for name in ["Consolas", "Lucida Console", "Menlo-Bold", "SourceCodePro-Regular"] {
+        assert_eq!(face(name).width("iiii"), face(name).width("WWWW"), "{name}");
+        assert!(height(name, width) > height("Arial", width), "{name}");
+    }
+    let serif_width = (sans.width("iiii iiii") + face("Times").width("iiii iiii")) / 2.0;
+    for name in ["Cambria", "Palatino Linotype", "Book Antiqua"] {
+        assert!(height(name, serif_width) > height("sans-serif", serif_width), "{name}");
     }
 }
