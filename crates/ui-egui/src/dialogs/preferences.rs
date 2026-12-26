@@ -258,6 +258,7 @@ struct PrefsDraft {
     selection_footer_percent: u8,
     units: Unit,
     show_page_boxes: bool,
+    new_window: bool,
     scroll_speed: ScrollSpeed,
     invert_middle_drag: bool,
     author: String,
@@ -301,6 +302,7 @@ impl PrefsDraft {
             selection_footer_percent: app.selection_footer_percent,
             units: app.units,
             show_page_boxes: app.show_page_boxes,
+            new_window: app.windows.open_separately,
             scroll_speed: app.scroll_speed,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
@@ -349,6 +351,7 @@ impl PrefsDraft {
             selection_footer_percent: 0,
             units: Unit::default(),
             show_page_boxes: false,
+            new_window: false,
             scroll_speed: ScrollSpeed::default(),
             invert_middle_drag: false,
             author: prefs.author,
@@ -743,6 +746,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.always", PrefValue::Bool(v)) => d.always_default_view = v,
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
             ("view.selection_footer_percent", PrefValue::Int(v)) => d.selection_footer_percent = v.clamp(0, 100) as u8,
+            ("view.new_window", PrefValue::Bool(on)) => d.new_window = on,
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
@@ -856,6 +860,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.selection_footer_percent = fresh.selection_footer_percent;
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
+                d.new_window = fresh.new_window;
                 d.scroll_speed = fresh.scroll_speed;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
@@ -966,6 +971,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.set_selection_footer_percent(d.selection_footer_percent);
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
+        self.app.windows.open_separately = d.new_window;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
         // A name of only spaces is no name, as it is when the settings are read back.
@@ -1100,7 +1106,7 @@ impl Prefs<'_> {
     fn documents_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
         let v = &d.view_defaults;
-        let rows = vec![
+        let mut rows = vec![
             choice_row("view.mode", tl!("Default workspace mode"), d.default_mode, &mode_table())
                 .help(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
             RowSpec::new("view.form_reminder", tl!("Show form field reminder"), RowKind::Bool(d.show_form_field_reminder)),
@@ -1131,6 +1137,9 @@ impl Prefs<'_> {
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),
         ];
+        if craft::ui::runtime::windows::windowless_root(self.ctx) {
+            rows.insert(0, RowSpec::new("view.new_window", tl!("Open documents in a new window instead of a new tab"), RowKind::Bool(d.new_window)));
+        }
         PageSpec::new("documents", tl!("Documents and view"), rows)
     }
 

@@ -170,7 +170,7 @@ impl PdfCraftApp {
         if self.full_screen() {
             view.enter_full_screen(self.full_screen_fill);
         }
-        self.views.push(view);
+        self.add_document_view(view);
         self.active = Some(self.views.len() - 1);
         Ok(())
     }

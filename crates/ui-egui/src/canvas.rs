@@ -813,6 +813,7 @@ impl DocView {
     /// A second view of this document (split view), showing what this one shows.
     pub(crate) fn twin(&self, info: &DocInfo) -> Self {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        v.pane.window = self.pane.window;
         v.set_redaction_state(self.redaction_state());
         v.session.selection_footer_percent = self.session.selection_footer_percent;
         v.view = self.view.clone();

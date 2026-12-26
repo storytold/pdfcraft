@@ -53,6 +53,9 @@ pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
 mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
+mod document_windows;
+#[cfg(target_os = "macos")]
+pub use document_windows::DialogWindows;
 mod editing;
 mod home;
 mod hotbar;
@@ -244,6 +247,8 @@ pub struct PdfCraftApp {
     /// The native file panels the host's file service asks through; pumped every pass.
     #[cfg(not(target_arch = "wasm32"))]
     file_panels: Option<craft::dialogs::service::FilePanels>,
+    #[cfg(target_os = "macos")]
+    pub dialog_windows: std::sync::Arc<DialogWindows>,
     /// The settings store the preferences are read from and written to.
     pub(crate) settings: Option<settings::Store>,
     /// The dialogs, prompts and notices the app has open, and their results.
@@ -256,6 +261,7 @@ pub struct PdfCraftApp {
     pub(crate) shortcuts: Option<dialogs::shortcuts::ShortcutsSession>,
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
+    pub(crate) windows: document_windows::Windows,
     /// Where the side panels are docked, their sizes and which are open. One `Arc` across frames: the dock area keys
     /// what it derives on the workspace's revision, so edits go through `Arc::make_mut`.
     pub dock: std::sync::Arc<craft::behavior::dock::Workspace<side_panels::PanelId>>,

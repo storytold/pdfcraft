@@ -15,6 +15,7 @@ pub(crate) enum Action {
     CloseToRight(u64),
     /// Duplicate this tab as a second view of the document.
     Duplicate(u64),
+    NewWindow(u64),
     /// Toggle pinned state of this tab.
     TogglePin(u64),
     /// Create a new group and add this tab to it.
@@ -90,6 +91,7 @@ impl crate::PdfCraftApp {
                     self.close_tabs_to_right(ctx, i);
                 }
             }
+            Action::NewWindow(tab) => self.detach_tab(tab),
             Action::Duplicate(tab) => {
                 if let Some(i) = self.tab_with_key(tab) {
                     self.duplicate_tab(i);

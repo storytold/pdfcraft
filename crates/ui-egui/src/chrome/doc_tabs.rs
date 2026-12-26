@@ -363,6 +363,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
                     app.start_rename(ui.ctx(), id);
                 }
             }
+            CollectionEvent::DragStarted(StripTab::View(tab)) if windows::windowless_root(ui.ctx()) => app.windows.drag = Some(tab),
             CollectionEvent::Reorder(edit) => {
                 if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
                     let remaining: Vec<&StripTab> = entries.iter().map(|e| &e.key).filter(|id| !moved.keys.contains(id)).collect();
@@ -385,13 +386,21 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
                     }
                 }
             }
-            CollectionEvent::Dropped { at: DropAt::Gap { key: Some(_), .. }, payload, .. } => {
+            CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
                 if let Some(drag) = payload.get::<ListDrag<StripTab>>() {
                     for document in &drag.keys {
                         if let StripTab::View(key) = document
                             && let Some(i) = app.tab_with_key(*key)
                         {
-                            app.move_tab_to(i, place);
+                            if app.views[i].pane.window != app.windows.live {
+                                let before = entries.iter().skip(insert).find_map(|e| match e.key {
+                                    StripTab::View(k) => Some(k),
+                                    _ => None,
+                                });
+                                app.receive_tab(*key, place, before);
+                            } else {
+                                app.move_tab_to(i, place);
+                            }
                         }
                     }
                 }
@@ -531,6 +540,9 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::TogglePin(tab));
         }
 
+        if windows::windowless_root(ui.ctx()) && MenuItem::new(tl!("Move tab to new window").to_string()).show(ui).ran {
+            chosen = Some(Action::NewWindow(tab));
+        }
         // Duplicate tab (Edge standard)
         if MenuItem::new(tl!("Duplicate tab").to_string()).show(ui).ran {
             chosen = Some(Action::Duplicate(tab));

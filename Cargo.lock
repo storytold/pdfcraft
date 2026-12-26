@@ -6978,6 +6978,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "winit",
  "winsafe",
  "xattr",
  "zeroize",

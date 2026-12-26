@@ -443,7 +443,7 @@ impl PdfCraftApp {
         if opens_with.is_some() {
             self.set_right(opens_with);
         }
-        self.views.push(view);
+        self.add_document_view(view);
         if activate {
             self.active = Some(self.views.len() - 1);
         }
@@ -1151,6 +1151,7 @@ impl PdfCraftApp {
             if let Some(view) = self.views.get_mut(index)
                 && !view.pane.placed
             {
+                view.pane.window = self.windows.live;
                 view.pane.place = if self.panes.split.is_some() { target_place } else { crate::panes::Place::Main };
                 view.pane.placed = true;
             }
