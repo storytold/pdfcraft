@@ -299,13 +299,15 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
     app.prompts.apply_redactions = Some(crate::dialogs::host::open(app, prompt));
 }
 
-/// Opens the Sanitize prompt; `prompts_pass` routes a Proceed to `finish_sanitize`.
+/// Sanitize immediately or open the category checklist before changing the document.
 pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
     let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
         .title(tl!("Sanitize document"))
         .paragraph(tl!("Save the document afterwards; saving rewrites the whole file so nothing removed stays in it."))
         .button(PromptChoice::Proceed, tl!("Sanitize"))
+        .button(PromptChoice::Alternate, tl!("Choose what to remove…"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
+        .alternate_role(craft::ui::sections::DialogRole::Alternative)
         .instance("redact-sanitize");
     app.prompts.sanitize = Some(crate::dialogs::host::open(app, prompt));
 }

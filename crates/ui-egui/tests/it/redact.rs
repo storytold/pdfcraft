@@ -784,6 +784,36 @@ fn redaction_search_can_match_case_and_whole_words() {
 }
 
 #[test]
+fn sanitize_can_remove_only_the_chosen_categories() {
+    let mut h = harness();
+    let id = h.state().views[0].id;
+    h.state_mut().session.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Internal".into() }).unwrap();
+    let choose = |h: &mut Harness<'static, PdfCraftApp>| {
+        assert!(h.execute("redact.sanitize"));
+        h.run_steps(3);
+        h.get_by_label("Choose what to remove…").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Dialog, "Remove hidden information");
+    };
+    choose(&mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.title.as_deref(), Some("Internal"));
+    assert!(!doc.form.is_empty());
+
+    choose(&mut h);
+    h.get_by_role_and_label(Role::CheckBox, "Form fields").click();
+    h.run_steps(2);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.can_undo(), Some("Remove hidden information"));
+    assert!(doc.info.title.is_none());
+    assert!(!doc.form.is_empty(), "unchecked form fields stay editable");
+}
+
+#[test]
 fn removing_hidden_information_and_sanitizing() {
     let mut h = harness();
     h.execute("protect.remove_hidden");
