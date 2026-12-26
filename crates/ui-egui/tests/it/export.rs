@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::support::AppHarness as _;
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
+use pdfcraft_ui_egui::PdfCraftApp;
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -218,4 +220,172 @@ fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_s
     jobs.run_all();
     h.run_steps(4);
     assert_eq!(files.requests()[4].directory, Some(doc_b_dir));
+}
+
+/// The app with a document open, every folder pick answered with /out.
+struct Rig {
+    h: Harness<'static, PdfCraftApp>,
+    files: Arc<ScriptedFiles>,
+    jobs: Arc<ManualJobs>,
+}
+
+impl Rig {
+    fn new(pdf: Vec<u8>) -> Self {
+        let files = Arc::new(ScriptedFiles::answering((0..8).map(|_| Picked::Paths(vec!["/out".into()]))));
+        let jobs = Arc::new(ManualJobs::new());
+        let host = crate::support::host_with(jobs.clone(), files.clone());
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::support::test_app(host);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf).unwrap();
+            app
+        });
+        h.run_steps(4);
+        Self { h, files, jobs }
+    }
+
+    fn open(&mut self, command: &str) {
+        assert!(self.h.execute(command));
+        self.h.run_steps(2);
+    }
+
+    fn click(&mut self, role: Role, label: &str) {
+        self.h.get_by_role_and_label(role, label).click();
+        self.h.run_steps(2);
+    }
+
+    /// Turns the page list on or off from the keyboard.
+    fn toggle_list(&mut self) {
+        self.h.get_by_role_and_label(Role::CheckBox, "Specify multiple page ranges").focus();
+        self.h.run_steps(1);
+        self.h.key_press(egui::Key::Space);
+        self.h.run_steps(2);
+    }
+
+    /// Types `text` over what the list holds.
+    fn type_list(&mut self, text: &str) {
+        self.click(Role::TextInput, "Page ranges");
+        self.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h.event(egui::Event::Text(text.into()));
+        self.h.run_steps(2);
+    }
+
+    /// Puts `edit` over what the list holds and presses Enter in one pass, as input queued behind a slow frame comes.
+    fn enter_with(&mut self, edit: egui::Event) {
+        self.click(Role::TextInput, "Page ranges");
+        self.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.h.run_steps(1);
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        self.h.input_mut().events.extend([edit, enter(true), enter(false)]);
+        self.h.run_steps(4);
+    }
+
+    fn holds_export(&self) -> bool {
+        self.h.get_by_role_and_label(Role::Button, "Export").accesskit_node().is_disabled()
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.h.query_all_by_label_contains(text).next().is_some()
+    }
+
+    /// Presses Enter, and returns the page numbers in the names of the files written, in order.
+    fn export(&mut self) -> Vec<usize> {
+        let before = self.files.written().len();
+        self.h.key_press(egui::Key::Enter);
+        self.h.run_steps(4);
+        self.jobs.run_all();
+        self.h.run_steps(4);
+        // "doc_page_2" for a page, "doc_Page_2_Image_1" for an image on it.
+        let page = |p: &PathBuf| p.file_stem()?.to_str()?.to_lowercase().strip_prefix("doc_page_")?.split('_').next()?.parse().ok();
+        self.files.written().iter().skip(before).filter_map(page).collect()
+    }
+}
+
+/// Nine pages with an image each, labelled i, ii, iii, 1, 2… 6, so a page's number and its label differ.
+fn labelled_pages() -> Vec<u8> {
+    let kids: String = (3..12).map(|n| format!("{n} 0 R ")).collect();
+    let page = |n| format!("{n} 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << /Im {} 0 R >> >> >> endobj\n", n + 9);
+    let pages: String = (3..12).map(page).collect();
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>";
+    let images: String = (12..21).map(|n| format!("{n} 0 obj {image} stream\nA\nendstream endobj\n")).collect();
+    format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 3 << /S /D >>] >> >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [{kids}] /Count 9 /MediaBox [0 0 200 100] >> endobj\n{pages}{images}trailer << /Root 1 0 R >>\n%%EOF"
+    )
+    .into_bytes()
+}
+
+/// #10723: a typed list takes pages by number, as From and To do, whatever the document labels them.
+#[test]
+fn export_to_image_takes_a_typed_page_list() {
+    let mut rig = Rig::new(labelled_pages());
+    rig.open("export.image");
+    rig.toggle_list();
+    for refused in ["", "2, 12", "0", "2, x"] {
+        rig.type_list(refused);
+        assert!(rig.holds_export() && rig.says("Enter valid page numbers"), "{refused:?} says why it can't export");
+        assert!(rig.export().is_empty() && rig.files.requests().is_empty(), "{refused:?} exports nothing");
+    }
+    // The other choice doesn't read the list, which is kept.
+    rig.toggle_list();
+    assert!(!rig.holds_export() && !rig.says("Enter valid page numbers"));
+    rig.toggle_list();
+    assert!(rig.holds_export());
+    rig.type_list("2, 4, 9-6, 4");
+    assert_eq!(rig.export(), [2, 4, 6, 7, 8, 9]);
+    // The next export starts from the range again.
+    rig.open("export.image");
+    assert_eq!(rig.export(), (1..=9).collect::<Vec<_>>());
+}
+
+/// Enter in the same pass as the edit that leaves no pages keeps the dialog open with its reason, and asks for no folder.
+#[test]
+fn enter_with_a_page_list_that_has_no_pages_keeps_the_export_dialog_open() {
+    let mut rig = Rig::new(labelled_pages());
+    for command in ["export.image", "export.text", "export.all_images"] {
+        rig.open(command);
+        rig.toggle_list();
+        for refused in [egui::Event::Text("0".into()), egui::Event::Paste("2, 12".into())] {
+            rig.type_list("2");
+            assert!(!rig.holds_export());
+            rig.enter_with(refused.clone());
+            assert!(rig.files.requests().is_empty(), "{command}: {refused:?} opens the folder picker");
+            assert!(rig.holds_export() && rig.says("Enter valid page numbers"), "{command}: {refused:?} says why it can't export");
+        }
+        rig.h.key_press(egui::Key::Escape);
+        rig.h.run_steps(4);
+    }
+    // A list with pages is exported from the same pass.
+    rig.open("export.image");
+    rig.toggle_list();
+    rig.type_list("2");
+    rig.enter_with(egui::Event::Paste("4".into()));
+    rig.jobs.run_all();
+    rig.h.run_steps(4);
+    assert_eq!(rig.files.written(), [PathBuf::from("/out/doc_page_4.png")]);
+}
+
+/// #10723: every Export dialog opens on the selected pages and takes all of them, whatever subset was used last.
+#[test]
+fn export_takes_the_pages_selected_in_the_pages_panel() {
+    let mut rig = Rig::new(labelled_pages());
+    rig.h.state_mut().export_draft.range.subset = craft::pages::Subset::Even;
+    rig.open("export.image");
+    assert!(rig.h.query_by_label("Selected pages").is_none(), "nothing is selected to offer");
+    assert_eq!(rig.export(), [2, 4, 6, 8]);
+    rig.h.state_mut().views[0].select_pages(&[7, 0, 4]);
+    rig.open("export.image");
+    assert_eq!(rig.export(), [1, 5, 8]);
+    rig.open("export.text");
+    rig.export();
+    assert!(rig.says("Exported the text of 3 pages"));
+    rig.open("export.all_images");
+    rig.h.get_by_role_and_label(Role::RadioButton, "Selected pages");
+    assert_eq!(rig.export(), [1, 5, 8], "the images of the selected pages");
+    // With nothing selected any more, the dialog opens on every page.
+    rig.h.state_mut().views[0].select_pages(&[]);
+    rig.open("export.image");
+    assert_eq!(rig.export().len(), 9);
 }

@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use craft::host::queue::Priority;
 use craft::host::{PickRequest, WriteIntent};
-use craft::pages::PageRange;
 use craft::pages::ui::range::{PageRangeChoices, PageRangeOptions};
-use craft::ui::contract::Bind;
+use craft::pages::{PageRange, PageScope, parse_pages};
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Politeness, Show as _};
 use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
@@ -50,6 +52,8 @@ impl ExportKind {
 pub struct ExportDraft {
     pub dpi: f64,
     pub range: PageRange,
+    /// Page numbers and ranges as typed ("2, 4, 6-9"), taken instead of `range` when the dialog lists pages.
+    pub list: Option<String>,
     pub format: ImageFormat,
     /// Export all images ▸ skip images with fewer pixels than this on their shorter side.
     pub min_side: u32,
@@ -57,7 +61,34 @@ pub struct ExportDraft {
 
 impl Default for ExportDraft {
     fn default() -> Self {
-        Self { dpi: 150.0, range: PageRange::default(), format: ImageFormat::Png, min_side: 0 }
+        Self { dpi: 150.0, range: PageRange::default(), list: None, format: ImageFormat::Png, min_side: 0 }
+    }
+}
+
+impl ExportDraft {
+    /// Takes the page choice from the dialog's values.
+    fn read_pages(&mut self, fields: &DialogFields) {
+        if let Some(range) = PageRangeOptions::value(fields, "pages") {
+            self.range = range;
+        }
+        self.list = (fields.bool("listed") == Some(true)).then(|| fields.text("list").unwrap_or_default().to_owned());
+    }
+
+    /// The pages (0-based) to export; none while the list can't be read.
+    fn pages(&self, count: usize, current: usize, selection: &[usize]) -> Vec<usize> {
+        match &self.list {
+            Some(list) => parse_pages(list, count).unwrap_or_default(),
+            None => self.range.pages(count, current, selection),
+        }
+    }
+}
+
+/// The range a dialog opens on: the selected pages when there are any, as in Print and Rotate, else the last one.
+fn opening_range(last: PageRange, selecting: bool) -> PageRange {
+    match last.scope {
+        _ if selecting => PageRange { scope: PageScope::Selection, ..PageRange::default() },
+        PageScope::Selection => PageRange::default(),
+        _ => last,
     }
 }
 
@@ -77,8 +108,8 @@ fn format_id(format: ImageFormat) -> &'static str {
     }
 }
 
-/// The dialog's rows for `kind` over a document of `count` pages.
-fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
+/// The dialog's rows for `kind` over a document of `count` pages; `selecting` offers the selected pages.
+fn params(kind: ExportKind, count: usize, current: usize, selecting: bool) -> Vec<Param> {
     let mut rows = Vec::new();
     match kind {
         ExportKind::Image => {
@@ -109,12 +140,15 @@ fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
         }
         ExportKind::Text => {}
     }
-    rows.push(PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::Acrobat));
+    let choices = if selecting { PageRangeChoices::Selection } else { PageRangeChoices::Current };
+    rows.push(Param::new("listed", tl!("Specify multiple page ranges"), ParamKind::bool(false)));
+    rows.push(PageRangeOptions::param("pages", tl!("Pages"), count, current, choices).visible_when("listed", false));
+    rows.push(Param::new("list", tl!("Page ranges"), ParamKind::text("")).visible_when("listed", true));
     rows
 }
 
-/// The dialog's opening values: the last used ones.
-fn fields_of(d: &ExportDraft) -> DialogFields {
+/// The dialog's opening values: the last used ones, and the pages of `range`.
+fn fields_of(d: &ExportDraft, range: &PageRange) -> DialogFields {
     let mut fields = DialogFields::new();
     fields.set("dpi", FieldValue::Text((d.dpi as u32).to_string()));
     fields.set("format", FieldValue::Text(format_id(d.format).into()));
@@ -122,19 +156,26 @@ fn fields_of(d: &ExportDraft) -> DialogFields {
         fields.set("quality", FieldValue::Number(f64::from(quality)));
     }
     fields.set("min", FieldValue::Text(d.min_side.to_string()));
-    fields.set("pages", PageRangeOptions::field_value(&d.range));
+    fields.set("pages", PageRangeOptions::field_value(range));
     fields
 }
 
 /// Opens the Export dialog for `kind` over the active document.
 pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind) {
-    let (count, current) = match app.active_ids() {
-        Some((i, id)) => (app.session.get(id).map_or(0, |d| d.info.pages.len()), app.views[i].current()),
-        None => (0, 0),
-    };
-    let fields = fields_of(&app.export_draft);
+    let Some((i, id)) = app.active_ids() else { return };
+    let count = app.session.get(id).map_or(0, |d| d.info.pages.len());
+    let current = app.views[i].current();
+    let selection = app.views[i].target_pages();
+    let selecting = !app.views[i].selected.items.is_empty();
+    let fields = fields_of(&app.export_draft, &opening_range(app.export_draft.range, selecting));
     let dialog = HostedParamDialog::new(ctx, kind.key(), fields, move |fields| {
-        let usable = PageRangeOptions::value(fields, "pages").is_some_and(|r| !r.pages(count, current, &[]).is_empty());
+        let mut chosen = ExportDraft::default();
+        chosen.read_pages(fields);
+        let usable = !chosen.pages(count, current, &selection).is_empty();
+        let reason = match chosen.list {
+            Some(_) => tl!("Enter valid page numbers or ranges within the document, for example 1-3, 5."),
+            None => tl!("Choose at least one page."),
+        };
         let (title, note) = match kind {
             ExportKind::Image => {
                 let f = match fields.text("format") {
@@ -150,13 +191,20 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
                 tl!("Each image once, named after the document and page. JPEG images are saved unchanged; others as PNG.").to_string(),
             ),
         };
-        ParamDialog::new(kind.key(), title, params(kind, count, current))
+        ParamDialog::new(kind.key(), title, params(kind, count, current, selecting))
             .shaped(|dialog| dialog.roomy(true))
             .values(Bind::bound(fields))
             .ok_label(tl!("Export").into())
             .ok_enabled(usable)
+            .ok_reason(reason.into())
+            .below(move |ui, _| {
+                if !usable {
+                    Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+                }
+            })
             .footer_note(note)
-    });
+    })
+    .held_ok();
     crate::dialogs::host::open(app, dialog);
 }
 
@@ -166,15 +214,29 @@ pub(crate) fn open_kind(app: &PdfCraftApp) -> Option<ExportKind> {
     ExportKind::ALL.into_iter().find(|k| app.dialogs.get_by_id::<HostedParamDialog>(dialog_id(k.key())).is_some())
 }
 
+/// Answers a pressed Export: a list typed or pasted in the same pass as its Enter is only checked here. Without
+/// pages the dialog stays open, and its notice says why.
+fn answer_ok(app: &mut PdfCraftApp, kind: ExportKind) {
+    let key = dialog_id(kind.key());
+    let Some(pressed) = app.dialogs.get_mut_by_id::<HostedParamDialog>(key).and_then(|d| d.take_ok()) else { return };
+    let mut chosen = ExportDraft::default();
+    chosen.read_pages(&pressed.fields);
+    let has_pages = app.active_ids().is_none_or(|(view, id)| {
+        let (count, view) = (app.session.get(id).map_or(0, |d| d.info.pages.len()), &app.views[view]);
+        !chosen.pages(count, view.current(), &view.target_pages()).is_empty()
+    });
+    let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(key) else { return };
+    if has_pages { dialog.answer_ok(Ok(())) } else { dialog.withdraw_ok() }
+}
+
 /// Takes what the Export dialogs answered this pass: OK stores the values and starts the export.
 pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
     for kind in ExportKind::ALL {
+        answer_ok(app, kind);
         let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(kind.key())) else { continue };
         let f = &result.fields;
         let d = &mut app.export_draft;
-        if let Some(range) = PageRangeOptions::value(f, "pages") {
-            d.range = range;
-        }
+        d.read_pages(f);
         if let Some(dpi) = f.text("dpi").and_then(|t| t.parse::<f64>().ok()) {
             d.dpi = dpi;
         }
@@ -364,8 +426,8 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         #[cfg(not(target_arch = "wasm32"))]
         let doc_path = doc.path.as_deref().map(PathBuf::from);
-        let current = self.views[view].current();
-        let pages = self.export_draft.range.pages(src.pages, current, &[]);
+        let view = &self.views[view];
+        let pages = self.export_draft.pages(src.pages, view.current(), &view.target_pages());
         let dpi = self.export_draft.dpi;
         let format = self.export_draft.format;
         let min_side = self.export_draft.min_side;
