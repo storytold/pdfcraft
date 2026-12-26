@@ -444,6 +444,23 @@ fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
 }
 
 #[test]
+fn cycling_a_single_tab_keeps_the_page_number_box_focused() {
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Mac);
+    pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &json!({ "rail_controls": "top" })).unwrap();
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::MAC_CMD | Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused());
+    let focused = h.ctx.memory(|m| m.focused());
+    for modifiers in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+        h.key_press_modifiers(modifiers, Key::Tab);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), focused, "no tab switch, no focus change");
+    }
+}
+
+#[test]
 fn cycling_tabs_keeps_page_navigation_on_the_document() {
     let mut h = harness();
     h.ctx.set_os(OperatingSystem::Mac);

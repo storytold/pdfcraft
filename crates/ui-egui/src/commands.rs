@@ -176,7 +176,9 @@ impl PdfCraftApp {
             }
             return;
         }
+        let previous = self.active;
         if self.execute(ctx, page_command.filter(|_| organize).unwrap_or(id))
+            && self.active != previous
             && fired.source == craft::ui::runtime::commands::FireSource::Key
             && matches!(id, "view.next_tab" | "view.previous_tab")
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
