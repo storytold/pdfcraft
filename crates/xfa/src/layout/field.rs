@@ -158,6 +158,10 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
+            let raw = data_value.as_ref().unwrap_or(&f.value);
+            if let Some(literal) = f.display_literal(raw) {
+                return self.draw_value_text(&Value::Text(literal), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            }
             // A list's default is a saved value. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.ui, &f.value) {
@@ -171,8 +175,7 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            let literal = f.display_literal(value).map(Value::Text);
-            return self.draw_value_text(literal.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
