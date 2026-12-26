@@ -161,6 +161,7 @@ impl PdfCraftApp {
             animation_effects: Some(self.animation_effects),
             default_mode: Some(self.default_mode),
             default_layout: Some(canvas::display_token(self.view_defaults.display, self.view_defaults.continuous).to_string()),
+            default_cover: Some(self.default_cover),
             combine_columns: Some(self.combine_columns.clone()),
             combine_view: Some(self.combine_view.as_str().to_string()),
             combine_zoom: Some(self.combine_zoom),
@@ -414,6 +415,9 @@ impl PdfCraftApp {
         }
         if let Some((layout, continuous)) = s.default_layout.as_deref().and_then(canvas::parse_display_token) {
             (self.view_defaults.display, self.view_defaults.continuous) = (layout, continuous);
+        }
+        if let Some(cover) = s.default_cover {
+            self.default_cover = cover;
         }
     }
 

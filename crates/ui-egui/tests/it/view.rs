@@ -572,6 +572,35 @@ fn default_page_display_is_used_for_new_documents() {
 }
 
 #[test]
+fn default_cover_page_respects_per_document_views() {
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    app.set_option(&ctx, "default-layout", "two-up").unwrap();
+    app.open_bytes(&ctx, "first.pdf", None, PAGES.to_vec()).unwrap();
+    assert!(!app.views[0].view.cover, "legacy settings default to facing pages from page one");
+    app.set_option(&ctx, "default-cover", "on").unwrap();
+    assert!(!app.views[0].view.cover, "the control option only changes the default");
+    assert!(app.set_option(&ctx, "default-cover", "maybe").is_err());
+    app.open_bytes(&ctx, "second.pdf", None, PAGES.to_vec()).unwrap();
+    assert!(app.views[1].view.cover);
+    app.set_option(&ctx, "cover", "off").unwrap();
+    assert!(!app.views[1].view.cover);
+    app.open_bytes(&ctx, "third.pdf", None, PAGES.to_vec()).unwrap();
+    assert!(app.views[2].view.cover, "a document's cover toggle leaves the default alone");
+
+    let asks = String::from_utf8_lossy(PAGES).replace("/Pages 2 0 R >>", "/Pages 2 0 R /PageLayout /TwoPageLeft >>");
+    app.open_bytes(&ctx, "asks.pdf", None, asks.clone().into_bytes()).unwrap();
+    assert!(!app.views[3].view.cover, "a PDF asking for facing pages from page one gets them");
+    app.set_option(&ctx, "always-default-view", "on").unwrap();
+    app.open_bytes(&ctx, "always.pdf", None, asks.into_bytes()).unwrap();
+    assert!(app.views[4].view.cover, "Always use my default zoom and page layout includes the cover");
+
+    app.set_option(&ctx, "default-cover", "off").unwrap();
+    app.open_bytes(&ctx, "last.pdf", None, PAGES.to_vec()).unwrap();
+    assert!(!app.views[5].view.cover);
+}
+
+#[test]
 fn default_zoom_is_used_for_new_documents() {
     use pdfcraft_ui_egui::canvas::Fit;
     let fit_zoom = |app: &PdfCraftApp, i: usize| (app.views[i].fit(), app.views[i].zoom());

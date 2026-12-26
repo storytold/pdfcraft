@@ -310,6 +310,7 @@ impl PdfCraftApp {
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
+            default_cover: false,
             show_form_field_reminder: true,
             highlight_fields: true,
             units: Default::default(),

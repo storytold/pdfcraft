@@ -72,8 +72,8 @@ impl PdfCraftApp {
                 L::Default => {}
                 L::SinglePage => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, false),
                 L::SinglePageContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::Single, true),
-                L::TwoUp => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, false),
-                L::TwoUpContinuous => (view.view.display, view.view.continuous) = (canvas::PageDisplay::TwoUp, true),
+                L::TwoUp => (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, false, false),
+                L::TwoUpContinuous => (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, true, false),
                 L::TwoUpCoverPage => {
                     (view.view.display, view.view.continuous, view.view.cover) = (canvas::PageDisplay::TwoUp, false, true);
                 }
@@ -439,6 +439,7 @@ impl PdfCraftApp {
             None
         };
         let mut view = DocView::new(id, &doc.info, self.view_defaults, self.highlight_fields); // PLAN: assumed signature (pdf-canvas-w8)
+        view.view.cover = self.default_cover;
         view.session.selection_footer_percent = self.selection_footer_percent;
         if opens_with.is_some() {
             self.set_right(opens_with);

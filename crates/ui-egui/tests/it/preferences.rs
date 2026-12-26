@@ -201,3 +201,22 @@ fn preference_rows_apply_live_and_survive_closing() {
         assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
     }
 }
+
+#[test]
+fn the_cover_page_preference_applies_and_is_saved() {
+    let mut h = harness();
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    choose(&mut h, "Default page display", "Two-page view");
+    click(&mut h, "Show cover page in two-page view");
+    assert!(h.state().views[0].view.cover);
+    click(&mut h, "OK");
+    assert!(!preferences_shown(&h));
+
+    let saved = h.state().settings_snapshot();
+    let mut app = crate::control::new_app();
+    app.apply_settings(&saved);
+    app.open_bytes(&egui::Context::default(), "cover.pdf", None, PDF.to_vec()).unwrap();
+    assert!(app.views[0].cover_applies());
+    assert!(app.views[0].view.cover, "the cover preference is available after restarting");
+}

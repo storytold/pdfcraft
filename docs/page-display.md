@@ -15,11 +15,18 @@ For future documents, open **Preferences → Documents and view** and uncheck
 **Show gaps between pages**. This default survives a restart. Existing documents retain their
 current view; the per-document toggle does not change the preference for future documents.
 
+Enable **Show cover page in two-page view** in the same Preferences page to give future
+two-page views a single cover followed by facing pages. A PDF's explicit initial view and a
+restored per-file view can still choose their own cover setting. Enable **Always use my default
+zoom and page layout** to give your defaults precedence. The equivalent control-channel
+option is `set key=default-cover value=on`.
+
 Desktop launch options:
 
 ```sh
 pdfcraft --layout continuous --page-gaps off document.pdf
 pdfcraft --default-page-gaps off
+pdfcraft --default-layout two-up --default-cover on
 ```
 
 The opt-in UI control channel accepts `set key=page-gaps value=off` for the active document
