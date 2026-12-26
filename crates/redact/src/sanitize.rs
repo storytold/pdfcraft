@@ -835,6 +835,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     let mut retained_off_layers = std::collections::HashSet::new();
     // The original image and form XObjects the rewrite drops or replaces, on any page.
     let mut doomed = Vec::new();
+    // Those that were replaced, each with its cleaned copy.
+    let mut cleaned = Vec::new();
     let mut retired_properties = Vec::new();
     // The page tree is read once, and again only after a page's rewrite (pinning its inherited
     // resources can change its ancestors), not once per page: a scan of many pages stays linear.
@@ -894,6 +896,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             continue;
         }
         doomed.extend_from_slice(&out.doomed);
+        cleaned.extend_from_slice(&out.cleaned);
         retired_properties.extend(out.retired_properties);
         let mut new_list = list.clone();
         let mut changed = false;
@@ -955,6 +958,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // cleanup error there would be mistaken for "nothing to remove".
     if write {
         crate::interp::unlink_doomed(doc, &doomed, &retired_properties)?;
+        // Nor through anything else that names it, a private key say (#9795).
+        crate::originals::release(doc, &[], &doomed, &cleaned)?;
     }
     Ok((total, retained_off_layers))
 }

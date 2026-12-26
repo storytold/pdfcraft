@@ -30,8 +30,11 @@ mod layers;
 mod prune;
 
 use layers::strip_hidden_layers;
+pub(crate) use prune::{
+    chain, forms_pages_draw, image_parts, prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns,
+    unlink_undrawn, with_aliases,
+};
 use prune::{clip_out, extgstate_font, prune_form_resources};
-pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -134,6 +137,8 @@ pub(crate) struct Output {
     /// dictionaries may name them too (an inherited or shared /Resources, or the caller's when a
     /// form has none of its own): [`unlink_doomed`] removes those entries.
     pub doomed: Vec<ObjRef>,
+    /// Those of `doomed` that were replaced, not dropped, each with its cleaned copy.
+    pub cleaned: Vec<(ObjRef, ObjRef)>,
     /// Pattern resource names a painting operator that survived the rewrite still uses. A name
     /// this scope saw selected but never painted with afterwards is pruned from the page's
     /// `/Resources /Pattern`, so a cell whose only drawing was redacted does not stay in the
@@ -1395,6 +1400,7 @@ fn xobject(
                     out.xobjects.push((n.clone(), nr));
                     out.replaced.push(name);
                     out.doomed.push(r);
+                    out.cleaned.push((r, nr));
                     scope.report.images_cleared += 1;
                     Some(Some(Op::new("Do", vec![Object::Name(n)])))
                 }
@@ -1480,6 +1486,7 @@ fn xobject(
             out.ambiguous |= inner.ambiguous;
             out.unparsed |= inner.unparsed;
             out.doomed.extend_from_slice(&inner.doomed);
+            out.cleaned.extend_from_slice(&inner.cleaned);
             out.retired_properties.extend(inner.retired_properties);
             // A Type 3 glyph without resources shown inside the form may paint with the page's
             // patterns (the renderer resolves its names there), whether or not the form has
@@ -1558,6 +1565,7 @@ fn xobject(
             out.xobjects.push((n.clone(), nr));
             out.replaced.push(name);
             out.doomed.push(r);
+            out.cleaned.push((r, nr));
             scope.report.forms_rewritten += 1;
             Some(Some(Op::new("Do", vec![Object::Name(n)])))
         }
