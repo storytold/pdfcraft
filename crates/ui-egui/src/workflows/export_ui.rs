@@ -4,6 +4,7 @@
 //! file service, which downloads them on the web.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,8 +12,11 @@ use craft::host::queue::Priority;
 use craft::host::{PickRequest, WriteIntent};
 use craft::pages::PageRange;
 use craft::pages::ui::range::{PageRangeChoices, PageRangeOptions};
-use craft::ui::contract::Bind;
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::display::{Picture, PictureSize};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::ThumbAspect;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
@@ -168,6 +172,7 @@ pub(crate) fn open_kind(app: &PdfCraftApp) -> Option<ExportKind> {
 
 /// Takes what the Export dialogs answered this pass: OK stores the values and starts the export.
 pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
+    scan_pass(app);
     for kind in ExportKind::ALL {
         let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(kind.key())) else { continue };
         let f = &result.fields;
@@ -192,6 +197,124 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
         }
         app.start_export(ctx, kind);
     }
+}
+
+const SCAN: &str = "export.scan";
+
+/// Render one small preview at open. The intensity changes the cached image, not the document.
+pub(crate) fn open_scan(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let Some((view, id)) = app.active_ids() else { return };
+    if !app.commit_typing_in(ctx, id) || !app.may_copy(id) {
+        return;
+    }
+    let Some(doc) = app.session.get(id) else { return };
+    let page = app.views[view].current();
+    let generation = doc.edit_generation();
+    let preview = match Exporter::new(doc).scan_preview(page) {
+        Ok(image) => Arc::new(image),
+        Err(e) => return app.notify_fmt("Couldn’t preview the scan: {e}", &[("e", &e)]),
+    };
+    let mut fields = DialogFields::new();
+    fields.set("doc", id.0.to_string());
+    fields.set("generation", generation.to_string());
+    fields.set("intensity", 60.0);
+    let dialog = HostedParamDialog::new(ctx, SCAN, fields, move |fields| {
+        let preview = Arc::clone(&preview);
+        let params = vec![
+            Param::new("intensity", tl!("Intensity"), ParamKind::range(0.0, 100.0, 60.0, SliderScale::Linear)).decimals(0),
+            Param::custom("preview", "", move |ui, fields, _| {
+                let strength = scan_intensity(fields);
+                let mut key = std::collections::hash_map::DefaultHasher::new();
+                (SCAN, id, generation, page, strength).hash(&mut key);
+                let render = || egui::ColorImage::from_rgba_unmultiplied(preview.size(), &preview.pixels(strength));
+                Stack::new()
+                    .fill_width()
+                    .show(ui, |ui, _| {
+                        Picture::new(tl!("Scan preview of the current page"), key.finish(), &render)
+                            .aspect(ThumbAspect::new(4, 3))
+                            .extent(PictureSize::Fill)
+                            .show(ui);
+                    })
+                    .output
+            })
+            .full_width(),
+        ];
+        ParamDialog::new(SCAN, tl!("Simulated scan"), params)
+            .values(Bind::bound(fields))
+            .shaped(|dialog| dialog.roomy(true))
+            .ok_label(tl!("Export").into())
+            .footer_note(
+                tl!("All pages become pictures at 150 dpi. Text, links, fields and signatures lose their function. At 0 the colours stay.")
+                    .to_string(),
+            )
+    });
+    crate::dialogs::host::open(app, dialog);
+}
+
+fn scan_intensity(fields: &DialogFields) -> u8 {
+    fields.number("intensity").unwrap_or(60.0).clamp(0.0, 100.0).round() as u8
+}
+
+fn scan_pass(app: &mut PdfCraftApp) {
+    let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(SCAN)) else { return };
+    let fields = &result.fields;
+    let Some((_, id)) = app.active_ids() else { return };
+    let Some(doc) = app.session.get(id) else { return };
+    if fields.text("doc").and_then(|v| v.parse().ok()) != Some(id.0)
+        || fields.text("generation").and_then(|v| v.parse().ok()) != Some(doc.edit_generation())
+    {
+        return app.notify_tr("The document changed. Open the scan preview again.");
+    }
+    let strength = scan_intensity(fields);
+    let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF");
+    let name = format!("{stem} - scan.pdf");
+    #[cfg(target_arch = "wasm32")]
+    submit_scan(app, id, strength, name.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let doc_path = doc.path.as_deref().map(PathBuf::from);
+        let fallback = app.host.files().last_folder("export.scan");
+        let mut request = PickRequest::save(SCAN).title(tl!("Export")).filter("PDF", &["pdf"]).file_name(name);
+        if let Some(dir) = export_start_folder(doc_path.as_deref(), &app.export_folders, fallback.as_deref()) {
+            request = request.directory(dir);
+        }
+        app.pick_first(request, app.pick_target(Some(id)), move |app, _, path| {
+            if app.tab_showing(&path.to_string_lossy()).is_some() {
+                return app.notify_tr("Choose a different file for the scan.");
+            }
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
+            }
+            submit_scan(app, id, strength, path);
+        });
+    }
+}
+
+fn submit_scan(app: &mut PdfCraftApp, id: crate::DocId, strength: u8, path: PathBuf) {
+    if app.export_status.is_some() {
+        return app.notify_tr("Wait for the current export to finish.");
+    }
+    if !app.may_copy(id) {
+        return;
+    }
+    let Some(doc) = app.session.get(id) else { return };
+    let source = doc.export_source();
+    let host = Arc::clone(&app.host);
+    let count = Arc::new(JobCount::default());
+    let status = Arc::clone(&count);
+    app.export_jobs.submit(id, Priority::VISIBLE, move |_| {
+        let result = pdfcraft_engine::guard(|| {
+            let bytes = Exporter::from_source(source).scanned_pdf(strength, |done, total| status.set(done, total))?;
+            host.files().write(&path, &bytes, WriteIntent::SaveAs).map_err(|e| e.to_string())?;
+            Ok::<_, String>(())
+        })
+        .and_then(|r| r);
+        match result {
+            Ok(()) => crate::i18n::fmt(tl!("Exported to {path}"), &[("path", &path.display().to_string())]),
+            Err(e) => crate::i18n::fmt(tl!("Couldn’t export the scan: {e}"), &[("e", &e)]),
+        }
+    });
+    app.export_status = Some(count);
 }
 
 /// Write the files (`name`, bytes) produced for `pages`, reporting progress.

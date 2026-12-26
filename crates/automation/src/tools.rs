@@ -1772,6 +1772,13 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "folder"],
             )),
+        t("doc_export_scan", "Export a simulated scan", "Write a new image-only PDF of all pages at 150 dpi. Intensity 1–100 gives a monochrome scan with grain, softening and edge shadows. Zero keeps the colours. Existing files are refused. Text, links, forms and signatures are flattened into pictures. At most 500 pages, 16 megapixels per page and 120 megapixels total.")
+            .cmd("export.scan")
+            .with(schema(json!({
+                "doc": doc(),
+                "path": { "type": "string" },
+                "intensity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 60 }
+            }), &["doc", "path"])),
         t("doc_export_text", "Export text", "Write the reading-order text of pages to a .txt file (pages separated by form feeds).")
             .cmd("export.text")
             .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "pages": pages("to export (default: all)") }), &["doc", "path"])),
