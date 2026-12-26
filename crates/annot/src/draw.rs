@@ -450,7 +450,14 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 continue;
             }
             let layer = if link { d.get(b"OC").cloned() } else { None };
-            let d = if link { appearance::border_entries(&d) } else { d };
+            let d = if link {
+                let mut entries = appearance::border_entries(&d);
+                // Followed above: stored, so that a spent allowance can't leave the reference.
+                entries.set(b"Subtype".to_vec(), Object::name("Link"));
+                entries
+            } else {
+                d
+            };
             let crop = is_drawn_from_points(doc, &d)
                 .then(|| crops.get_or_insert_with(|| pdfcraft_model::pages(doc).iter().map(|p| (p.obj, p.crop(doc))).collect()).get(&page).copied())
                 .flatten();
