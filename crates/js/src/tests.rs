@@ -3449,14 +3449,13 @@ mod menu_items {
         assert_eq!(ids, ["bookmarks", "pages", "attachments", "signatures", "layers"]);
     }
 
-    /// Each side panel item, Print and SaveAs make their request, in order; an unknown item
-    /// makes none and is not an error.
+    /// Each side panel item, Print and SaveAs make their request, in order.
     #[test]
     fn exec_menu_item_shows_side_panels_prints_and_saves() {
         let o = go(
             "app.execMenuItem('ShowHideFileAttachment'); app.execMenuItem('ShowHideBookmarks'); app.execMenuItem('ShowHideThumbnails'); \
              app.execMenuItem('ShowHideSignatures'); app.execMenuItem('ShowHideOptCont'); app.execMenuItem('Print'); \
-             app.execMenuItem('SaveAs'); app.execMenuItem('NoSuchItem');",
+             app.execMenuItem('SaveAs');",
             &Event::field("Mouse Up", "total", ""),
         );
         assert_eq!(o.error, None);
@@ -3472,6 +3471,35 @@ mod menu_items {
                 Request::SaveAs,
             ]
         );
+    }
+
+    #[test]
+    fn unsupported_menu_item_reports_the_member_and_name_in_both_realms() {
+        let event = Event::field("Mouse Up", "total", "");
+        let xfa_event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let run_xfa_script = |script| run_xfa(script, &xfa_event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+
+        let script = "app.execMenuItem('FitPage')";
+        let acro = go(script, &event);
+        let xfa = run_xfa_script(script);
+        for error in [&acro.error, &xfa.error] {
+            let error = error.as_deref().expect("unsupported request must produce a script error");
+            assert!(error.contains("app.execMenuItem") && error.contains("FitPage"), "{error}");
+        }
+        assert!(acro.requests.is_empty());
+        assert!(xfa.effects.is_empty());
+
+        let script = "try { app.execMenuItem('FitPage'); } catch (e) { \
+                      console.println(e.name + ': ' + e.message); app.execMenuItem('Print'); }";
+        let acro = go(script, &event);
+        let xfa = run_xfa_script(script);
+        assert_eq!(acro.error, None);
+        assert_eq!(xfa.error, None);
+        for console in [&acro.console, &xfa.console] {
+            assert!(console.iter().any(|line| line.starts_with("NotSupportedError:") && line.contains("FitPage")), "{console:?}");
+        }
+        assert_eq!(acro.requests, [Request::Print]);
+        assert_eq!(xfa.effects, [XfaEffect::Print]);
     }
 
     /// `app.execMenuItem` works in XFA scripts too: a click shows the attachments panel.

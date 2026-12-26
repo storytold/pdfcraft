@@ -8,6 +8,7 @@ use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
     printf, printx, s, scand, text,
 };
+use crate::host::{text_line, unsupported_menu_item};
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
 
@@ -116,14 +117,14 @@ fn set_focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
 }
 
 /// `app.execMenuItem(name)`: the effect for the request the shared menu table gives the name
-/// (Save opens Save As too); an unknown name does nothing.
+/// (Save opens Save As too); unsupported names throw NotSupportedError.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let item = text(&arg(args, 0), ctx)?;
+    let item = text_line(&arg(args, 0), ctx)?;
     match crate::menu_item(&item) {
         Some(crate::Request::SaveAs) => effect(ctx, XfaEffect::SaveAs)?,
         Some(crate::Request::Print) => effect(ctx, XfaEffect::Print)?,
         Some(crate::Request::ShowPanel(p)) => effect(ctx, XfaEffect::ShowPanel(p))?,
-        _ => {}
+        _ => return unsupported_menu_item(&item, ctx),
     }
     Ok(JsValue::undefined())
 }
