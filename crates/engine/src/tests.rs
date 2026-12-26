@@ -3368,6 +3368,68 @@ fn an_xfa_import_on_a_file_that_allows_only_filling_in_keeps_the_comment() {
     assert_eq!(qty(&s, comment), vec!["3".to_string()]);
 }
 
+/// The new layout carries comments over only from the part of the page tree it reads (64
+/// levels); the page tree (ISO 32000-2 §7.7.3.2) itself sets no depth limit, and the viewer reads
+/// pages below it. Here the form's pages sit under 80 levels of page-tree nodes, so their comment
+/// would not be carried over. On a file that allows filling in fields but not comments (Table 22,
+/// bit 9 without 4 or 6) the import is refused rather than drop it, and the comment and the
+/// values stay; with the permission to comment it goes ahead.
+#[test]
+fn an_xfa_import_that_would_drop_a_comment_past_the_carry_over_limits_is_refused() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template())), None).unwrap();
+    add_note(&mut s, id, 0, "keep me");
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        use pdfcraft_cos::Object;
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let catalog = doc.root().unwrap();
+        let mut node = doc.get(catalog).as_dict().and_then(|c| c.get(b"Pages")).and_then(Object::as_ref).unwrap();
+        let count = doc.get(node).as_dict().and_then(|d| d.get(b"Count").cloned()).unwrap();
+        for _ in 0..80 {
+            let mut d = pdfcraft_cos::Dict::new();
+            d.set(b"Type".to_vec(), Object::name("Pages"));
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(node)]));
+            d.set(b"Count".to_vec(), count.clone());
+            let parent = doc.add(Object::Dict(d));
+            doc.update_dict(node, |d| d.set(b"Parent".to_vec(), Object::Ref(parent))).unwrap();
+            node = parent;
+        }
+        doc.update_dict(catalog, |c| c.set(b"Pages".to_vec(), Object::Ref(node))).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let qty = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()).unwrap_or_default();
+    let data = "<form><page1><qty>3</qty><table><row><item>a</item><amount>10</amount></row></table></page1></form>";
+    let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: "rows.xml".into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+
+    let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+    let p = s.get(fill).unwrap().permissions().unwrap();
+    assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+    assert_eq!(notes(&s, fill), 1, "the comment is there to lose");
+    let before = qty(&s, fill);
+    assert_ne!(before, vec!["3".to_string()]);
+    match import(&mut s, fill) {
+        Err(EditError::NotPermitted(what)) => assert!(what.contains("removing its comments"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((notes(&s, fill), qty(&s, fill)), (1, before), "the refused import changed nothing");
+
+    let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+    import(&mut s, comment).expect("the permission to comment allows it");
+    assert_eq!(qty(&s, comment), vec!["3".to_string()]);
+}
+
 /// A form without scripts is laid out again after the edit has run, when a changed field grows
 /// with its text. That layout carries the comments over to the new pages, so an import of XFDF
 /// or XFA data into such a form on a file that allows filling in fields but not comments goes
