@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
 //! Reading order for auto-tagging: a page set in columns is read down each column, left to right.
 //!
 //! A gutter is a vertical band, at least [`GUTTER_EM`] wide, that at most a fifth of the page's
