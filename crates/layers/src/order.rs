@@ -9,7 +9,7 @@
 //! Entries that are neither (a number, a dangling reference, a stray string) show no row and are
 //! kept as they are.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef, Object};
@@ -149,8 +149,7 @@ pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<
     let shared = Shared::of_catalog(doc, &catalog, counts);
     let layers: HashSet<ObjRef> = listed.iter().copied().collect();
     let entry = default_config(doc).and_then(|c| c.get(b"Order").cloned());
-    let mut budget = MAX_ELEMENTS;
-    let mut seen = HashSet::new();
+    let mut walk = Walk { seen: HashSet::new(), budget: MAX_ELEMENTS, labels: HashMap::new() };
     let root = match &entry {
         None | Some(Object::Null) => None,
         Some(o) => {
@@ -164,9 +163,9 @@ pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<
             match &*v {
                 Object::Array(_) => {
                     if let Some(at) = at {
-                        seen.insert(at);
+                        walk.seen.insert(at);
                     }
-                    Some(load_array(doc, &v, (None, false), 0, &mut seen, &mut budget, &shared)?)
+                    Some(load_array(doc, &v, (None, false), 0, &mut walk, &shared)?)
                 }
                 Object::Null => None,
                 _ => return Err(OrderError::NotEditable("/Order is not an array")),
@@ -181,13 +180,50 @@ pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<
     Ok(Loaded { root, layers })
 }
 
+/// What loading `/Order` has met: the arrays visited, the entries still allowed, and the folder
+/// names decoded so far (by the string's object, so one many arrays name is decoded once).
+struct Walk {
+    seen: HashSet<ObjRef>,
+    budget: usize,
+    labels: HashMap<ObjRef, String>,
+}
+
+/// A folder's name from its first entry: cut at the limit while it is decoded.
+fn label_of(doc: &Document, first: &Object, labels: &mut HashMap<ObjRef, String>) -> Option<String> {
+    let decode = |s: &pdfcraft_cos::PdfString| {
+        #[cfg(test)]
+        DECODES.with(|n| n.set(n.get() + 1));
+        s.text_chars().take(MAX_LABEL_CHARS).collect::<String>()
+    };
+    if let Object::Ref(r) = first {
+        if let Some(known) = labels.get(r) {
+            return Some(known.clone());
+        }
+        let text = match &*doc.resolve(first) {
+            Object::String(s) => decode(s),
+            _ => return None,
+        };
+        labels.insert(*r, text.clone());
+        return Some(text);
+    }
+    match &*doc.resolve(first) {
+        Object::String(s) => Some(decode(s)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Folder names decoded on this thread, for tests of how often a load decodes.
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn load_array(
     doc: &Document,
     value: &Object,
     (link, detach): (Option<(ObjRef, ObjRef)>, bool),
     depth: usize,
-    seen: &mut HashSet<ObjRef>,
-    budget: &mut usize,
+    walk: &mut Walk,
     shared: &Shared,
 ) -> Result<Raw, OrderError> {
     let Object::Array(elements) = value else { return Ok(Raw::Item(value.clone())) };
@@ -196,27 +232,17 @@ fn load_array(
     }
     let mut items = Vec::with_capacity(elements.len().min(1024));
     for element in elements {
-        *budget = budget.checked_sub(1).ok_or(OrderError::NotEditable("it has more entries than readers read"))?;
-        items.push(load_element(doc, element, depth, seen, budget, shared)?);
+        walk.budget = walk.budget.checked_sub(1).ok_or(OrderError::NotEditable("it has more entries than readers read"))?;
+        items.push(load_element(doc, element, depth, walk, shared)?);
     }
     let label = match items.first() {
-        Some(Raw::Item(o)) => match &*doc.resolve(o) {
-            Object::String(s) => Some(s.text_chars().take(MAX_LABEL_CHARS).collect()),
-            _ => None,
-        },
+        Some(Raw::Item(o)) => label_of(doc, o, &mut walk.labels),
         _ => None,
     };
     Ok(Raw::Array { link, detach, items, label })
 }
 
-fn load_element(
-    doc: &Document,
-    element: &Object,
-    depth: usize,
-    seen: &mut HashSet<ObjRef>,
-    budget: &mut usize,
-    shared: &Shared,
-) -> Result<Raw, OrderError> {
+fn load_element(doc: &Document, element: &Object, depth: usize, walk: &mut Walk, shared: &Shared) -> Result<Raw, OrderError> {
     let (head, at, value) = match element {
         Object::Ref(r) => match chase(doc, *r) {
             Some((at, v)) => (Some(*r), Some(at), v),
@@ -229,7 +255,7 @@ fn load_element(
     }
     let link = head.zip(at);
     if let Some(at) = at {
-        if !seen.insert(at) {
+        if !walk.seen.insert(at) {
             return Err(OrderError::NotEditable("an array in it is shared or cyclic"));
         }
         if shared.holds(at) {
@@ -237,7 +263,7 @@ fn load_element(
         }
     }
     let detach = at.is_some_and(|at| shared.held_elsewhere(at));
-    load_array(doc, &value, (link, detach), depth.saturating_add(1), seen, budget, shared)
+    load_array(doc, &value, (link, detach), depth.saturating_add(1), walk, shared)
 }
 
 /// A row with where it sits in the raw arrays.
@@ -327,4 +353,39 @@ pub fn order_rows(doc: &Document) -> Result<Vec<OrderRow>, OrderError> {
 pub(crate) fn order_rows_counted(doc: &Document, counts: &RefCounts) -> Result<Vec<OrderRow>, OrderError> {
     let loaded = load(doc, false, counts)?;
     Ok(scan(&loaded.root, &loaded.layers)?.into_iter().map(|p| p.row).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{Dict, PdfString};
+
+    use super::*;
+
+    #[test]
+    fn a_name_many_folders_share_is_decoded_once() {
+        let mut doc = Document::new_empty();
+        let layer = {
+            let mut g = Dict::new();
+            g.set("Type", Object::name("OCG"));
+            g.set("Name", Object::String(PdfString::text("L")));
+            doc.add(Object::Dict(g))
+        };
+        let label = doc.add(Object::String(PdfString::text(&"x".repeat(100_000))));
+        let folders: Vec<Object> = (0..50).map(|_| Object::Array(vec![Object::Ref(label)])).collect();
+        let mut config = Dict::new();
+        config.set("Order", Object::Array(folders));
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
+        ocp.set("D", Object::Dict(config));
+        let mut catalog = Dict::new();
+        catalog.set("Type", Object::name("Catalog"));
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        DECODES.with(|n| n.set(0));
+        let rows = order_rows(&doc).unwrap();
+        assert_eq!(rows.len(), 50);
+        assert!(rows.iter().all(|r| r.item == OrderItem::Folder("x".repeat(MAX_LABEL_CHARS))));
+        assert_eq!(DECODES.with(std::cell::Cell::get), 1, "one decode for fifty folders naming the same string");
+    }
 }

@@ -119,6 +119,18 @@ fn layer_folders_and_moves_are_single_undoable_edits() {
     assert_eq!(s.get(id).unwrap().bytes, original, "one undo per edit takes it all back");
 }
 
+#[test]
+fn a_move_that_changes_nothing_is_no_undo_step_and_leaves_the_file_clean() {
+    let (mut s, id) = open(two_layers("", ""));
+    let original = s.get(id).unwrap().bytes.clone();
+    s.apply(id, Edit::MoveLayerEntry { row: 0, dest: crate::LayerDest::Before(1) }).unwrap();
+    assert!(!s.get(id).unwrap().dirty, "nothing changed, so the file is not dirty");
+    s.apply(id, Edit::AddLayerFolder { label: "Group".into(), dest: crate::LayerDest::End }).unwrap();
+    s.apply(id, Edit::MoveLayerEntry { row: 0, dest: crate::LayerDest::Before(0) }).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().bytes, original, "one undo takes back the folder: the no-op move added no step");
+}
+
 /// Undoing a batch that changed a layer's default and added another layer shows the restored
 /// default, as undoing the property edit alone does.
 #[test]

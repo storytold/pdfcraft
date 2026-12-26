@@ -449,6 +449,13 @@ fn a_move_that_would_hand_an_array_to_the_layer_before_it_is_refused_and_changes
     assert_eq!(names(&doc), ["A", "[F]", "-B", "-C", "-D"]);
     let before = write_bytes(&doc);
     assert_eq!(move_entry(&mut doc, 1, Dest::End), Err(OrderError::Inexpressible));
+    assert_eq!(write_bytes(&doc), before);
+}
+
+#[test]
+fn removing_a_folder_that_keeps_an_array_from_the_layer_before_it_is_refused() {
+    let (mut doc, _) = build(kept_apart, &[]);
+    let before = write_bytes(&doc);
     assert_eq!(remove_folder(&mut doc, 1), Err(OrderError::Inexpressible));
     assert_eq!(write_bytes(&doc), before);
 }

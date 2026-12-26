@@ -107,6 +107,17 @@ fn folders_and_moves_are_saved_and_the_reopened_rows_agree() {
 }
 
 #[test]
+fn a_move_that_changes_nothing_leaves_the_document_clean() {
+    let dir = workdir("noop");
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "layers.pdf");
+    ok(&mut a, "layer_move", json!({ "doc": doc, "row": 1, "before": 2 }));
+    let list = ok(&mut a, "doc_list", json!({}));
+    assert_eq!(list["documents"][0]["dirty"], json!(false), "{list}");
+    assert_eq!(rows(&mut a, doc), ["Walls", "Doors", "Roof"]);
+}
+
+#[test]
 fn layer_order_arguments_are_checked() {
     let dir = workdir("args");
     let mut a = auto(&dir);

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
-use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows, order_rows_counted, prune, scan};
+use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows_counted, prune, scan};
 use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
 
@@ -114,6 +114,8 @@ fn write_order(doc: &mut Document, root: &Raw, counts: &RefCounts) -> Result<(),
 
 /// Write `root` on a copy and keep it only if the panel then reads `expected`.
 fn commit(doc: &mut Document, root: &Raw, expected: &[OrderRow], counts: &RefCounts) -> Result<(), OrderError> {
+    // The counts are of `doc` before the change: they only decide whether an array is copied or
+    // written in place, and an object the change adds is not held by anything else.
     let mut staged = doc.clone();
     write_order(&mut staged, root, counts)?;
     if order_rows_counted(&staged, counts)? != expected {
@@ -276,7 +278,8 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
 /// Whether moving the entry at `row` to `dest` would leave the arrangement as the panel reads it
 /// now, so the edit is not worth keeping in the undo history.
 pub fn move_is_noop(doc: &Document, row: usize, dest: Dest) -> bool {
-    let Ok(before) = order_rows(doc) else { return false };
+    let counts = RefCounts::of(doc);
+    let Ok(before) = order_rows_counted(doc, &counts) else { return false };
     let mut copy = doc.clone();
-    move_entry(&mut copy, row, dest).is_ok() && order_rows(&copy).is_ok_and(|after| after == before)
+    move_entry(&mut copy, row, dest).is_ok() && order_rows_counted(&copy, &counts).is_ok_and(|after| after == before)
 }
