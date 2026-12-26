@@ -46,9 +46,10 @@ impl Session {
     }
 
     /// A full rewrite laid out for Fast Web View (a linearized file, ISO 32000-2 Annex F), as
-    /// [`Self::save_full_bytes`] refuses and checks it. The file has classic cross-reference
-    /// tables and no object streams. Call `mark_saved` after writing the bytes: a later Save
-    /// appends to them, and the update no longer reads as linearized.
+    /// [`Self::save_full_bytes`] refuses it (a signed document). The file has classic
+    /// cross-reference tables and no object streams. Check the bytes with [`Self::check_save`]
+    /// before writing them and call `mark_saved` after: a later Save appends to them, and the
+    /// update no longer reads as linearized.
     pub fn save_linearized_bytes(&self, id: DocId) -> Result<Arc<Vec<u8>>, EditError> {
         self.rewrite_bytes(id, write_linearized)
     }

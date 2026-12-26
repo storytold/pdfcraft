@@ -182,6 +182,23 @@ fn linearize_cannot_be_an_incremental_update() {
 }
 
 #[test]
+fn a_document_the_writer_refuses_leaves_the_file_and_the_edit() {
+    let dir = workdir("refused");
+    // The same page listed twice: the linearized writer refuses it.
+    let twice = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".into(),
+    ]);
+    std::fs::write(dir.join("twice.pdf"), &twice).unwrap();
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "twice.pdf");
+    assert!(call(&mut a, "doc_save", json!({ "doc": doc, "path": "fast.pdf", "linearize": true })).is_err());
+    assert!(!dir.join("fast.pdf").exists());
+    assert_eq!(std::fs::read(dir.join("twice.pdf")).unwrap(), twice);
+}
+
+#[test]
 fn a_signed_document_is_refused_and_nothing_is_written() {
     let dir = workdir("signed");
     std::fs::write(dir.join("signed.pdf"), signed()).unwrap();

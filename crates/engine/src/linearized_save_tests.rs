@@ -39,6 +39,8 @@ fn a_linearized_save_reopens_with_the_same_pages_and_text() {
     let before = page_text(&s, id, 3);
     let bytes = s.save_linearized_bytes(id).unwrap();
     assert!(is_linearized(&bytes), "declares its own length: {:?}", declared_length(&bytes));
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).into_owned();
+    assert!(head.contains("/N 3"), "names its page count: {head}");
     s.check_save(id, &bytes).unwrap();
     let (again, id2) = open(bytes);
     assert_eq!(again.get(id2).unwrap().info.pages.len(), 3);
