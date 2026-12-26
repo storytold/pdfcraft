@@ -315,6 +315,15 @@ impl Automation {
         self.text_find_with(a, &mut extract_parallel)
     }
 
+    pub(crate) fn text_find_history(&mut self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        if a.opt_bool("clear")?.unwrap_or(false) {
+            self.searches.remove(&id);
+        }
+        let queries = self.searches.get(&id).map(|h| h.queries()).unwrap_or_default();
+        Ok(json!({ "queries": queries }))
+    }
+
     pub(crate) fn text_find_with(
         &mut self,
         a: &Args,
@@ -322,6 +331,7 @@ impl Automation {
     ) -> Result<Value> {
         let doc = self.doc(a)?;
         let (id, n) = (doc.id, doc.info.pages.len());
+        let remember = a.opt_bool("remember")?.unwrap_or(false);
         let query = a.str("query")?;
         let limit = usize::try_from(a.opt_int("limit")?.unwrap_or(500).max(1)).unwrap_or(usize::MAX);
         let start = match a.opt_int("start_page")? {
@@ -388,6 +398,9 @@ impl Automation {
             }
             first = end;
             batch = batch.saturating_mul(2).min(FIND_MAX_BATCH);
+        }
+        if remember && !matches.is_empty() {
+            self.searches.entry(id).or_default().remember(query);
         }
         let mut out = json!({ "query": query, "count": matches.len(), "complete": next.is_none() && warning_count == 0, "matches": matches,
             "warnings_truncated": warning_count > warnings.len(), "warning_count": warning_count, "warnings": warnings });

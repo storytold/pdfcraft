@@ -1676,6 +1676,41 @@ fn an_earlier_revision_opens_from_document_properties() {
 }
 
 #[test]
+fn advanced_search_recalls_only_followed_results_and_can_forget_them() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = harness();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(3);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.get_by_role_and_label(Role::Button, "Recent searches").accesskit_node().is_disabled());
+    h.get_by_label_contains("Page 2 pages PAGE").click();
+    h.run_steps(3);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "other".into();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Recent searches").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "pages").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[i].find.as_ref().unwrap().query, "pages");
+    h.get_by_label("2 instances");
+    h.get_by_role_and_label(Role::Button, "Recent searches").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Clear search history").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Recent searches").accesskit_node().is_disabled());
+    h.get_by_label("2 instances");
+}
+
+#[test]
 fn advanced_search_lists_results_with_context() {
     let mut h = harness();
     let i = h.state().active.unwrap();

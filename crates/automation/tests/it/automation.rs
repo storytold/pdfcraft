@@ -1256,6 +1256,31 @@ fn file_writing_tools_are_not_read_only() {
 }
 
 #[test]
+fn search_history_is_opt_in_and_scoped_to_the_open_document() {
+    let dir = workdir("search-history");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].clone();
+    let other = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].clone();
+    let before = ok(&mut a, "doc_list", json!({}));
+    ok(&mut a, "text_find", json!({ "doc": doc, "query": "Page" }));
+    for query in ["Page 1", "Page 2", "Page 1", "absent"] {
+        ok(&mut a, "text_find", json!({ "doc": doc, "query": query, "remember": true }));
+    }
+    let history = |a: &mut Automation, doc: &Value| ok(a, "text_find_history", json!({ "doc": doc }))["queries"].clone();
+    assert_eq!(history(&mut a, &doc), json!(["Page 1", "Page 2"]));
+    assert_eq!(history(&mut a, &other), json!([]));
+    let query = history(&mut a, &doc)[1].clone();
+    assert_eq!(ok(&mut a, "text_find", json!({ "doc": doc, "query": query }))["matches"][0]["page"], 2);
+    ok(&mut a, "text_find_history", json!({ "doc": doc, "clear": true }));
+    assert_eq!(history(&mut a, &doc), json!([]));
+    assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    ok(&mut a, "text_find", json!({ "doc": doc, "query": "Page", "remember": true }));
+    ok(&mut a, "doc_close", json!({ "doc": doc }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].clone();
+    assert_eq!(history(&mut a, &reopened), json!([]));
+}
+
+#[test]
 fn open_inspect_render_and_find() {
     let dir = workdir("inspect");
     let mut a = auto(&dir);

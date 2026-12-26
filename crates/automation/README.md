@@ -72,6 +72,14 @@ renderers, document buffers and the requested output have separate lifetimes. Se
 growing batches (8 to 128 pages), with one lookahead match to determine continuation, unless
 `stop_at_limit` is set (below), which starts at one page and looks no further than its limit.
 
+To reuse a phrase, pass `remember: true` to `text_find`. When the search returns a match,
+`text_find_history` for that document lists the phrase in `queries`, newest first. Pass a
+phrase back as `query` to search again. Only the last ten distinct phrases of up to 200
+characters are kept. Pass `clear: true` to `text_find_history` or close the document to
+forget them. Searches are private to the session and stay out of the PDF and settings.
+In the window, **Advanced Search → Recent searches** lists phrases whose matches you
+visited in that view through Find or the results panel.
+
 `text_find` keeps matches from readable pages when another reached page fails extraction. It
 returns `warnings` with 1-based `page`, `error` and `error_truncated`, plus `warning_count` and
 `warnings_truncated`. At most 100 warnings and 1,024 UTF-8 bytes per error are returned. Failures
