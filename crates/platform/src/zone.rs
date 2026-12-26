@@ -21,6 +21,31 @@ const MAX_ZONE_STREAM: u64 = 64 * 1024;
 /// existing file: writing `target:Zone.Identifier` would otherwise create an empty `target`. The
 /// target is held open, without delete sharing, until the stream is written.
 pub fn mark_from(target: &Path, source: Option<&Path>) -> std::io::Result<()> {
+    match zone_from(source) {
+        Some(zone) => mark_with(target, &zone),
+        None => Ok(()),
+    }
+}
+
+/// The zone [`mark_from`] gives a file taken out of the document at `source`: `source`'s
+/// `Zone.Identifier` stream, or the Internet zone when `source` is `None` or has no zone. Kept for
+/// a document that has no file of its own to read it from later (#7888): a PDF attachment opened
+/// in a tab. `None` off Windows, where no zone is written.
+pub fn zone_from(source: Option<&Path>) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        Some(source.and_then(read_zone).unwrap_or_else(|| INTERNET_ZONE.as_bytes().to_vec()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = source;
+        None
+    }
+}
+
+/// Give `target` the zone `zone`, as [`zone_from`] returned it, with [`mark_from`]'s guarantees:
+/// Windows only, best effort, and `NotFound` rather than creating a missing `target`.
+pub fn mark_with(target: &Path, zone: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -31,14 +56,13 @@ pub fn mark_from(target: &Path, source: Option<&Path>) -> std::io::Result<()> {
         if !held.metadata()?.is_file() {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the zone's target is not a file"));
         }
-        let zone = source.and_then(read_zone).unwrap_or_else(|| INTERNET_ZONE.as_bytes().to_vec());
         let written = std::fs::write(zone_stream(target), zone);
         drop(held);
         written
     }
     #[cfg(not(windows))]
     {
-        let _ = (target, source);
+        let _ = (target, zone);
         Ok(())
     }
 }

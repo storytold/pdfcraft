@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, read_input, read_input_bytes, unused, write_atomic};
+use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -159,9 +159,82 @@ impl Automation {
             }
             (None, None) => BoxSpec::Remove,
         };
-        let mut out = self.apply(a, Edit::SetPageBox { pages, which, spec })?;
-        out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        let mut out = self.apply(a, Edit::SetPageBox { pages: pages.clone(), which, spec })?;
+        let doc = self.doc(a)?;
+        out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        if which == PageBox::Media {
+            // A new media box leaves the other boxes as stored; say which ones it no longer contains.
+            // The box is set and undoable by now, so a failed read-back is a field, not a failed call.
+            match doc.boxes_outside_media(&pages) {
+                Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
+                Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
+            }
+        }
         Ok(out)
+    }
+
+    /// The pages and size a `page_scale` or `page_scale_shared_measures` call names.
+    fn scale_args(&self, a: &Args) -> Result<(Vec<usize>, pdfcraft_engine::ScaleRequest)> {
+        use pdfcraft_engine::{ScaleMode, ScaleOrientation, ScaleRequest};
+        let n = self.doc(a)?.info.pages.len();
+        let pages = match a.opt_ints("pages")? {
+            Some(_) => self.pages(a, "pages")?,
+            None => (0..n).collect(),
+        };
+        let width = a.opt_num("width")?.ok_or_else(|| Args::missing("width"))?;
+        let height = a.opt_num("height")?.ok_or_else(|| Args::missing("height"))?;
+        // The largest size depends on the page's /UserUnit, which the engine checks per page.
+        if !(width >= 1.0 && height >= 1.0) {
+            return Err(ToolError::InvalidArgs("width and height must be at least 1 point".into()));
+        }
+        let mode = match a.opt_str("mode")? {
+            None | Some("fit") => ScaleMode::Fit,
+            Some("fill") => ScaleMode::Fill,
+            Some(m) => return Err(ToolError::InvalidArgs(format!("unknown mode {m:?}"))),
+        };
+        let orientation = match a.opt_str("orientation")? {
+            None | Some("match") => ScaleOrientation::Match,
+            Some("exact") => ScaleOrientation::Exact,
+            Some(o) => return Err(ToolError::InvalidArgs(format!("unknown orientation {o:?}"))),
+        };
+        Ok((pages, ScaleRequest { width, height, mode, orientation, shared: shared_choice(a)? }))
+    }
+
+    pub(crate) fn page_scale(&mut self, a: &Args) -> Result<Value> {
+        let (pages, request) = self.scale_args(a)?;
+        let repairs_before = self.doc(a)?.repair_log().len();
+        let mut out = self.apply(a, Edit::ScalePages { pages, request })?;
+        out["repairs"] = json!(self.doc(a)?.repair_log().into_iter().skip(repairs_before).collect::<Vec<_>>());
+        out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        out["notes"] = json!(["Content that pops more graphics states than it pushes can escape the scaling.", "Thumbnails are not rescaled."]);
+        Ok(out)
+    }
+
+    pub(crate) fn page_scale_shared_measures(&mut self, a: &Args) -> Result<Value> {
+        let (pages, request) = self.scale_args(a)?;
+        let shared = self.doc(a)?.shared_scales(&pages, &request).map_err(ToolError::InvalidArgs)?;
+        let one_based = |p: &[usize]| p.iter().map(|i| i + 1).collect::<Vec<_>>();
+        let measures: Vec<Value> = shared
+            .iter()
+            .map(|s| {
+                let matches: Vec<Value> = s
+                    .matches
+                    .iter()
+                    .map(|m| json!({ "measure": [m.measure.num, m.measure.generation], "ratio": m.ratio, "pages": one_based(&m.pages), "page_count": m.page_count }))
+                    .collect();
+                json!({
+                    "measure": [s.measure.num, s.measure.generation],
+                    "ratio": s.ratio,
+                    "scaled_pages": one_based(&s.scaled_pages),
+                    "kept_pages": one_based(&s.kept_pages),
+                    "kept_count": s.kept_count,
+                    "scale": s.scale,
+                    "matches": matches,
+                    "matches_complete": s.matches_complete,
+                })
+            })
+            .collect();
+        Ok(json!({ "count": measures.len(), "shared": measures }))
     }
 
     pub(crate) fn insert_blank(&mut self, a: &Args) -> Result<Value> {
@@ -252,11 +325,13 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                Ok((_, stem, pdf)) => {
-                    let target = unused(&dir, &stem);
-                    write_atomic(&target, &pdf)?;
-                    json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() })
-                }
+                // Written to the first name still free when it is written, so a name another writer
+                // takes after a check is never replaced (#9427); every numbered name taken is this
+                // file's failure, not the whole call's.
+                Ok((_, stem, pdf)) => match crate::batch::write_new_first(&dir, output_names(&dir, &stem), &pdf)? {
+                    Some(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
+                    None => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
+                },
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
@@ -269,8 +344,32 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, name) = (doc.id, format!("{} (extract)", doc.name));
         let stem = Path::new(&doc.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "page".into());
-        let pages = self.pages(a, "pages")?;
-        let mut out = if a.opt_bool("separate")?.unwrap_or(false) {
+        use pdfcraft_engine::print::{Subset, select_listed, select_pages};
+
+        let count = doc.info.pages.len();
+        let range = a.opt_str("range")?;
+        let explicit = a.get("pages").is_some();
+        let subset = a.opt_str("subset")?;
+        let filter = match subset {
+            None | Some("all") => Subset::All,
+            Some("odd") => Subset::Odd,
+            Some("even") => Subset::Even,
+            Some(_) => return Err(ToolError::InvalidArgs("subset must be all, odd or even".into())),
+        };
+        let pages = match (explicit, range, subset) {
+            (true, Some(_), _) => return Err(ToolError::InvalidArgs("choose either pages or range".into())),
+            (true, None, _) => select_listed(count, &self.pages(a, "pages")?, filter, false),
+            (false, Some(range), _) => pdfcraft_engine::extract_page_range(count, range, filter),
+            (false, None, Some(_)) => select_pages(count, None, &[], filter, false),
+            (false, None, None) => return Err(ToolError::InvalidArgs("choose pages, range or subset".into())),
+        }
+        .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
+        let separate = a.opt_bool("separate")?.unwrap_or(false);
+        let delete = a.opt_bool("delete")?.unwrap_or(false);
+        if delete && !separate && a.opt_bool("open")? == Some(false) && a.opt_str("out")?.is_none() {
+            return Err(ToolError::InvalidArgs("delete needs an output file or an open extracted document".into()));
+        }
+        let mut out = if separate {
             // Each page as its own file.
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
             json!({ "files": self.extract_separate(id, &pages, out_dir, &stem)? })
@@ -278,7 +377,7 @@ impl Automation {
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
             self.deliver(a, &name, bytes)?
         };
-        if a.opt_bool("delete")?.unwrap_or(false) {
+        if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
             out["original"] = deleted;
         }
@@ -478,5 +577,47 @@ impl Automation {
             files.push(json!({ "path": path.to_string_lossy(), "first_page": first, "last_page": last }));
         }
         Ok(json!({ "files": files }))
+    }
+}
+
+/// One `boxes_outside` entry of `page_set_box`: 1-based page, box name as `box` takes it, and the
+/// stored rectangle in PDF user space.
+fn box_outside(b: &pdfcraft_engine::BoxOutside) -> Value {
+    use pdfcraft_engine::PageBox;
+    let name = match b.which {
+        PageBox::Media => "media",
+        PageBox::Crop => "crop",
+        PageBox::Bleed => "bleed",
+        PageBox::Trim => "trim",
+        PageBox::Art => "art",
+    };
+    json!({ "page": b.page.saturating_add(1), "box": name, "rect_user_space": b.rect })
+}
+
+/// `shared_measures`: absent or "split" gives scaled pages their own copy of a shared scale; a
+/// list of `{ "measure": [num, gen], "use": [num, gen] }` points them at a matching one.
+fn shared_choice(a: &Args) -> Result<pdfcraft_engine::SharedMeasures> {
+    use pdfcraft_engine::SharedMeasures;
+    let bad = || {
+        ToolError::InvalidArgs("shared_measures must be \"split\" or a list of { measure: [number, generation], use: [number, generation] }".into())
+    };
+    let reference = |v: Option<&Value>| -> Result<pdfcraft_cos::ObjRef> {
+        let pair = v.and_then(Value::as_array).filter(|p| p.len() == 2).ok_or_else(bad)?;
+        let num = pair.first().and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).ok_or_else(bad)?;
+        let generation = pair.get(1).and_then(Value::as_u64).and_then(|g| u16::try_from(g).ok()).ok_or_else(bad)?;
+        Ok(pdfcraft_cos::ObjRef::new(num, generation))
+    };
+    match a.get("shared_measures") {
+        None => Ok(SharedMeasures::Split),
+        Some(Value::String(s)) if s == "split" => Ok(SharedMeasures::Split),
+        Some(Value::Array(items)) => {
+            let mut pairs = Vec::with_capacity(items.len());
+            for item in items {
+                let o = item.as_object().filter(|o| o.len() == 2).ok_or_else(bad)?;
+                pairs.push((reference(o.get("measure"))?, reference(o.get("use"))?));
+            }
+            Ok(SharedMeasures::Reuse(pairs))
+        }
+        Some(_) => Err(bad()),
     }
 }

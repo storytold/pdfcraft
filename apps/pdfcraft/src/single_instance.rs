@@ -16,7 +16,12 @@
 //! one line each way, a JSON request naming absolute paths and `ok`, and the running app opens the
 //! paths exactly as File ▸ Open would. A `--combine` launch (File Explorer's "Combine files in
 //! PdfCraft", #585, one launch per selected file) hands them over the same way with
-//! `"combine": true`, and the running app adds them to its Combine files tab instead.
+//! `"combine": true`, and the running app adds them to its Combine files tab instead. The list
+//! follows the order the launches reach the first instance. Only a single `--combine a b c` fixes
+//! that order (the order given); with File Explorer's `MultiSelectModel=Document` each selected file
+//! starts its own process and the order in which they arrive is not defined, so a selection from
+//! Explorer is not guaranteed to be listed in the order it was selected (the list can be reordered
+//! on the tab).
 //!
 //! Every failure falls back to the old behaviour: a launch that can't hand its files over within
 //! a few seconds opens its own window. `--new-window`, any other option, or no files at all also
@@ -63,8 +68,6 @@ pub enum Claim {
 /// [`Server::connect`]. The intake exists before the window does, so files that a launch hands
 /// over at once are kept until the UI takes them.
 pub struct Server {
-    /// Feeds `intake`; the socket thread keeps a clone.
-    sender: IntakeSender,
     /// The window's context, set by [`Server::connect`]; a batch that arrives earlier wakes nothing.
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
@@ -72,8 +75,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// The server and the sender that feeds its intake, for the socket thread.
     #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn new() -> Self {
+    fn new() -> (Self, IntakeSender) {
         let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
         let woken = Arc::clone(&ctx);
         let wake = Wake::new(move || {
@@ -82,7 +86,7 @@ impl Server {
             }
         });
         let (intake, sender) = FileIntake::new(wake);
-        Self { sender, ctx, intake: Mutex::new(Some(intake)) }
+        (Self { ctx, intake: Mutex::new(Some(intake)) }, sender)
     }
 
     /// The intake the UI drains every frame. Files that arrived before the window existed are in
@@ -105,7 +109,12 @@ fn deliver(sender: &IntakeSender, paths: Vec<String>, combine: bool) {
     // `open` and `open_for` make each path absolute and sort the batch.
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
     if combine {
-        sender.open_for(paths, "combine");
+        // The intake sorts each batch, but takes the batches in the order they came: a single
+        // `--combine a b c` keeps the order given when each file is a batch of its own; the UI joins
+        // the consecutive combine batches into one list update, one undo step.
+        for path in paths {
+            sender.open_for(vec![path], "combine");
+        }
     } else {
         sender.open(paths);
     }
@@ -250,8 +259,10 @@ fn socket_name(session: Option<u32>, session_name: Option<&str>) -> String {
 /// however it ends. Best effort: without the lock the launch goes on as before.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn election(socket: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = socket.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("could not create {}: {error}", dir.display());
     }
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(socket.with_extension("lock")).ok()?;
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -306,6 +317,7 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                 }
             },
         }
+        // A failure to create the folder was already logged by `election`; `bind` reports the rest.
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -330,6 +342,15 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
+    // This launch was started by the user (an Explorer double-click, Open With), so Windows lets
+    // it set the foreground window; it passes that on before the running app brings its window
+    // forward, which then needs no simulated Left Alt press (#10340). The reply is a bare `ok`,
+    // so this launch can't learn the running app's process: the right goes to any process, until
+    // the next input or foreground change, as when this launch would raise a window of its own.
+    #[cfg(windows)]
+    if let Err(e) = winsafe::AllowSetForegroundWindow(None) {
+        log::debug!("couldn't pass on the foreground to the running PdfCraft ({e})");
+    }
     let mut writer = stream;
     writer.write_all(request(files, combine).as_bytes())?;
     let mut reply = String::new();
@@ -340,8 +361,7 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 /// Accept launches on a background thread for as long as the process runs.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
-    let server = Server::new();
-    let sender = server.sender.clone();
+    let (server, sender) = Server::new();
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
             let result = stream.and_then(|s| receive(&s, &sender));
@@ -507,6 +527,10 @@ mod tests {
         // A --combine launch hands its file over for the Combine files tab (#585).
         assert!(matches!(claim_at(&path, &[text("c.pdf")], true, true), Claim::HandedOff));
         assert_eq!(intake.take(), vec![Intake::OpenFor { paths: vec![file("c.pdf")], action: "combine".to_string() }]);
+        // Several files keep the order they were given in, not the intake's sorted order.
+        assert!(matches!(claim_at(&path, &[text("d.pdf"), text("c.pdf")], true, true), Claim::HandedOff));
+        let combine = |name: &str| Intake::OpenFor { paths: vec![file(name)], action: "combine".to_string() };
+        assert_eq!(intake.take(), vec![combine("d.pdf"), combine("c.pdf")]);
         // A launch with options keeps its own window and doesn't take over the socket.
         assert!(matches!(claim_at(&path, &[text("b.pdf")], false, false), Claim::Alone));
         assert!(intake.take().is_empty());
@@ -545,6 +569,40 @@ mod tests {
         // `symlink_metadata`, not `exists`, which follows the socket's reparse point and can fail.
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
+    }
+
+    /// A folder that can't be created is logged once, by `election`; `claim_at`'s own attempt stays quiet.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_folder_that_cannot_be_created_is_logged_once() {
+        struct Capture(Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                if record.level() == log::Level::Warn {
+                    self.0.lock().unwrap_or_else(PoisonError::into_inner).push(record.args().to_string());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Warn);
+
+        // The folder is a dangling symlink: it can't be created, and a socket inside it is "not found",
+        // so `claim_at` goes on to its own attempt to create the folder.
+        let root = std::env::temp_dir().join(format!("pdfcraft-instance-{}-unwritable", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("folder");
+        std::os::unix::fs::symlink(root.join("missing"), &dir).unwrap();
+        let marker = format!("could not create {}", dir.display());
+        assert!(matches!(claim_at(&dir.join("instance.sock"), &[], true, false), Claim::Alone));
+        let logged = CAPTURE.0.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|m| m.starts_with(&marker)).count();
+        assert_eq!(logged, 1, "one warning for the folder");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
