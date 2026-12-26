@@ -280,7 +280,7 @@ impl Interp<'_> {
                 "host" => Val::Host,
                 "layout" => Val::Layout,
                 "event" => Val::Event,
-                _ => Val::Sink,
+                _ => return Err(format!("FormCalc property xfa.{name} is not supported")),
             }),
             Val::Im(parent, child) => Ok(match name.to_ascii_lowercase().as_str() {
                 "count" => Val::Num(instances(self.h, parent, &child).len() as f64),
@@ -289,7 +289,7 @@ impl Interp<'_> {
                     instances(self.h, parent, &child).first().and_then(|i| self.node(*i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64),
                 ),
                 "classname" => Val::Str("instanceManager".into()),
-                _ => Val::Sink,
+                _ => return Err(format!("FormCalc property instanceManager.{name} is not supported")),
             }),
             Val::Sink => Ok(Val::Sink),
             Val::Null => Err(format!("no object to take {name} from")),

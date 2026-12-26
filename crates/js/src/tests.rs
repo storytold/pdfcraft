@@ -1672,6 +1672,23 @@ mod formcalc {
         assert_eq!(o.effects.iter().filter(|e| matches!(e, XfaEffect::MessageBox(_))).count(), 2, "each argument once: {:?}", o.effects);
     }
 
+    #[test]
+    fn unsupported_root_and_manager_properties_stop_formcalc() {
+        for (expr, member) in [
+            ("xfa.missingRoot", "xfa.missingRoot"),
+            ("xfa.missingRoot = 1", "xfa.missingRoot"),
+            ("table._row.missingCount", "instanceManager.missingCount"),
+            ("table._row.max = 8", "instanceManager.max"),
+        ] {
+            let out = go(&format!("{expr}\n$host.beep()"), "form1[0].page1[0].total[0]", "calculate");
+            assert!(out.error.as_deref().is_some_and(|e| e.contains(member) && e.contains("not supported")), "{expr}: {out:?}");
+            assert!(out.effects.is_empty(), "{expr}: {out:?}");
+        }
+        assert_eq!(calc("Exists(xfa.missingRoot)"), "0");
+        assert_eq!(calc("Exists(table._row.missingCount)"), "0");
+        assert_eq!(calc("table._row.count = 1\ntable._row.count"), "1");
+    }
+
     /// The value of a script run as a calculate on `total`.
     fn calc(script: &str) -> String {
         let o = go(script, "form1[0].page1[0].total[0]", "calculate");
