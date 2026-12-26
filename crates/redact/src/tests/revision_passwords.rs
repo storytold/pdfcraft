@@ -494,6 +494,9 @@ fn the_default_value_a_form_author_wrote_is_not_a_stored_password() {
     assert!(same.stored.is_empty(), "{same:?}");
     let typed = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V (hunter2) /DV (changeme) >>")]));
     assert_eq!(typed.stored.len(), 1, "{typed:?}");
+    // A later element that differs from the default is a value.
+    let second = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [(changeme) (realsecret)] /DV (changeme) >>")]));
+    assert_eq!(second.stored.len(), 1, "{second:?}");
     // An unreadable element still marks the revision when the readable one is the default.
     let unread = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [(changeme) 5 0 R] /DV (changeme) >>"), BROKEN]));
     assert_eq!(unread.unreadable_revisions, 1, "{unread:?}");

@@ -140,7 +140,7 @@ fn field_stored(doc: &Document, field: &Field, budget: &mut DecodeBudget) -> (bo
         Stored::No => (typed, false),
         other => tally(&other),
     };
-    if typed && field.value.first() == field.default.first() {
+    if typed && field.value == field.default {
         text = false;
     }
     for (n, widget) in field.widgets.iter().filter(|w| w.obj != field.obj).enumerate() {
