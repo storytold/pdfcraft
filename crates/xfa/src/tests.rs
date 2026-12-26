@@ -8454,6 +8454,32 @@ fn a_container_is_as_wide_as_a_turned_draw_stands() {
     }
 }
 
+/// Saved state is matched to the template by name and position: the nth saved object of a name
+/// reaches the nth template object of that name, whatever other names lie between, and saved
+/// objects past the template's count of that name change nothing.
+#[test]
+fn saved_state_of_a_wide_form_is_matched_by_name_and_position() {
+    const N: usize = 200;
+    let fields = "<field name=\"f\"/><field name=\"g\"/>".repeat(N);
+    let hidden = "<field name=\"f\" presence=\"hidden\"/>";
+    // Only the `f` fields are saved, the middle one hidden, then three more than the template has.
+    let saved = format!(
+        "<field name=\"g\" presence=\"hidden\"/>{}{hidden}{}{}",
+        "<field name=\"f\"/>".repeat(N / 2),
+        "<field name=\"f\"/>".repeat(N - N / 2 - 1),
+        hidden.repeat(3)
+    );
+    let xml = format!(
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\">{fields}</subform></template><form xmlns=\"http://www.xfa.org/schema/xfa-form/2.8/\"><subform name=\"form1\">{saved}</subform></form></xdp:xdp>"
+    );
+    let (t, _) = parse(&xml).unwrap();
+    let presence: Vec<Presence> = t.root.children.iter().map(|n| n.common().presence).collect();
+    assert_eq!(presence.len(), 2 * N, "saved objects past the template's add no fields");
+    // `f` fields stand at even positions, `g` fields at odd ones.
+    let hidden_at: Vec<usize> = presence.iter().enumerate().filter(|(_, p)| **p == Presence::Hidden).map(|(i, _)| i).collect();
+    assert_eq!(hidden_at, [1, 2 * (N / 2)], "the first g and the middle f are hidden, nothing else");
+}
+
 /// The static fixture with its text field (`form1[0].page1[0].name[0]`) flagged Password and
 /// `levels` unnamed fields between `form1[0]` and `page1[0]`, which add no SOM segment.
 fn static_password_doc(levels: usize, data: &str) -> Document {
