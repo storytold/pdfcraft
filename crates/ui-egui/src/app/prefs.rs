@@ -241,7 +241,11 @@ impl PdfCraftApp {
             .collect();
         let font_sizes: Vec<serde_json::Value> =
             self.comment_prefs.font_sizes().map(|(t, size)| serde_json::json!({ "tool": t.command(), "font_size": size })).collect();
-        let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
+        let comment = settings::Comment {
+            comment_styles: json_text(&styles),
+            comment_font_sizes: json_text(&font_sizes),
+            recent_colours: json_text(&self.recent_colours.snapshot()),
+        };
         let signature = settings::Signature {
             pad_coordinates: Some(true),
             signatures: Some({
@@ -608,8 +612,13 @@ impl PdfCraftApp {
         }
     }
 
-    /// The per-tool comment styles and font sizes.
+    /// The per-tool comment styles, font sizes and shared recent colours.
     fn apply_comment(&mut self, c: &settings::Comment) {
+        // Allow for malformed entries while bounding the number of saved triples we inspect.
+        const MAX_SAVED_RECENT_COLOURS: usize = 64;
+        if let Some(list) = parsed(&c.recent_colours).as_ref().and_then(serde_json::Value::as_array) {
+            self.recent_colours.restore(list.iter().take(MAX_SAVED_RECENT_COLOURS).filter_map(settings::rgb_triple));
+        }
         // Per-tool comment styles (#340): each field goes through its clamping setter, so a
         // malformed or hostile entry is clamped or ignored rather than trusted.
         if let Some(styles) = parsed(&c.comment_styles).as_ref().and_then(serde_json::Value::as_array) {

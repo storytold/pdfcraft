@@ -1,3 +1,6 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod recent_colours;
+
 use super::bridge::{self, PageMap};
 use super::*;
 use craft::behavior::kurbo::{Point, Vec2};

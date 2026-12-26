@@ -1,4 +1,4 @@
-//! The comment colour rows: the named swatches as the framework palette takes them, the session's
+//! The comment colour rows: the named swatches as the framework palette takes them, the
 //! recent custom colours, and the "no fill" / "same as text" / form fields' "no color" choices above a palette.
 
 use std::sync::{Arc, PoisonError, RwLock};
@@ -40,28 +40,50 @@ pub(crate) fn same_colour(a: &Rgb, b: &Rgb) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < SAME_WITHIN)
 }
 
-/// Custom colours picked with "Other colour…" this session, newest first. A handle: clones share the
+/// Custom colours picked with "Other colour…" across sessions, newest first. A handle: clones share the
 /// list, so a dialog's colour rows, which cannot borrow the app, show what the app remembers.
 #[derive(Clone, Default)]
 pub(crate) struct RecentColours(Arc<RwLock<Vec<Rgb>>>);
 
 impl RecentColours {
-    /// Puts `c` first (once, at most five). A colour that is a swatch, or not a finite colour, is not kept.
+    /// Puts a pick first, keeping the same list for every open dialog.
     pub(crate) fn remember(&self, c: Rgb) {
-        if !c.iter().all(|v| v.is_finite()) || SWATCHES.iter().any(|(_, s)| same_colour(s, &c)) {
-            return;
-        }
-        let c = c.map(|v| v.clamp(0.0, 1.0));
         let mut recent = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        recent.retain(|r| !same_colour(r, &c));
-        recent.insert(0, c);
-        recent.truncate(RECENT_CUSTOM);
+        push_recent(&mut recent, c);
+    }
+
+    /// Save the original RGB values without rounding them to the palette's display precision.
+    pub(crate) fn snapshot(&self) -> Vec<Rgb> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The saved row is newest first. Replay it oldest first so the newest pick wins (#6577).
+    pub(crate) fn restore(&self, colours: impl DoubleEndedIterator<Item = Rgb>) {
+        let mut recent = Vec::new();
+        for c in colours.rev() {
+            push_recent(&mut recent, c);
+        }
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = recent;
     }
 
     /// The remembered colours, newest first, as the palette takes them.
     pub(crate) fn as_srgba(&self) -> Vec<Srgba> {
         self.0.read().unwrap_or_else(PoisonError::into_inner).iter().copied().map(to_srgba).collect()
     }
+}
+
+/// Saved colours and new picks follow the same rules, including colours that clamp to a swatch.
+fn push_recent(recent: &mut Vec<Rgb>, c: Rgb) {
+    if !c.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let c = c.map(|v| v.clamp(0.0, 1.0));
+    if SWATCHES.iter().any(|(_, s)| same_colour(s, &c)) {
+        return;
+    }
+    recent.retain(|r| !same_colour(r, &c));
+    recent.insert(0, c);
+    recent.truncate(RECENT_CUSTOM);
 }
 
 /// What a palette reported this pass.
