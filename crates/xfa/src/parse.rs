@@ -856,7 +856,9 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let validate_el = child(n, "validate");
     let calculation = child(n, "calculate");
     let calculate = calculation.and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate"));
-    let calculation_locked = calculate.as_ref().is_some_and(|s| !s.text.is_empty())
+    // Designer templates can leave instructions in a calculation stub.
+    // Keep literal expressions (including strings) but ignore comments.
+    let calculation_locked = calculate.as_ref().is_some_and(|s| !code_of(&s.text, s.formcalc).trim().is_empty())
         && matches!(calculation.and_then(|c| c.attribute("override")), None | Some("error" | "ignore"));
     let validate_message = validate_el
         .and_then(|v| child(v, "message"))
@@ -1273,7 +1275,7 @@ fn code_of(script: &str, formcalc: bool) -> String {
         let line_comment = (c == '/' && chars.peek() == Some(&'/')) || (formcalc && c == ';');
         if line_comment {
             for n in chars.by_ref() {
-                if n == '\n' {
+                if matches!(n, '\n' | '\r') || (!formcalc && matches!(n, '\u{2028}' | '\u{2029}')) {
                     out.push('\n');
                     break;
                 }

@@ -33,13 +33,22 @@ fn calculation_locks_follow_the_template_override_mode() {
 #[test]
 fn empty_calculations_leave_inputs_editable() {
     let template = scripted_template().replacen(r#" access="readOnly""#, "", 1);
-    for calculation in ["<calculate/>", "<calculate><script>  </script></calculate>"] {
+    for calculation in [
+        "<calculate/>",
+        "<calculate><script>  </script></calculate>",
+        r#"<calculate><script contentType="application/x-javascript">// entered by hand</script></calculate>"#,
+        r#"<calculate override="ignore"><script contentType="application/x-javascript">/* manual */ // input</script></calculate>"#,
+        "<calculate><script>; no calculation</script></calculate>",
+    ] {
         let xml = template
             .replace("<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>", calculation);
         let form = layout_xml(&xml).unwrap();
         let total = form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap();
         assert!(!total.read_only, "{calculation}");
     }
+    let xml = template.replace("qty.rawValue * price.rawValue", r#"// note&#x2028;"// literal value""#);
+    let form = layout_xml(&xml).unwrap();
+    assert!(form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap().read_only);
 }
 
 /// The widgets laid out on `page`, in order.
