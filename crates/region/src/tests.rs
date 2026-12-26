@@ -487,6 +487,21 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
 }
 
 #[test]
+fn a_hidden_form_field_is_dropped_not_counted_as_flattened() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /DA (0 g /Helv 12 Tf) >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R 7 0 R] >>")
+        .stream("", "0 0 1 rg 30 100 40 40 re f")
+        .obj("<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (H) /V (HIDDENWORD) /Rect [30 70 150 90] /F 2 /DA (0 g /Helv 12 Tf) >>")
+        .build();
+    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    assert_eq!((report.flattened, report.annotations_dropped), (1, 2), "{report:?}");
+}
+
+#[test]
 fn a_picture_that_stays_keeps_the_colour_space_it_names() {
     let image = ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /CS1 /BitsPerComponent 8", "AB");
     let resources = "/XObject << /Im 7 0 R >> /ColorSpace << /CS1 /DeviceGray /CS2 /DeviceRGB >>";

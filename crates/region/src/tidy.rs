@@ -38,12 +38,17 @@ pub(crate) fn annotation_count(doc: &Document) -> usize {
     page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().map(Vec::len)).unwrap_or(0)
 }
 
-/// How many entries the new page's `/Annots` lists that are form field widgets.
+/// How many entries the new page's `/Annots` lists that are form field widgets a viewer shows:
+/// flattening draws no hidden or no-view one (`/F` bits 2 and 32).
 pub(crate) fn widget_count(doc: &Document) -> usize {
     let Some(page) = pdfcraft_model::page_at(doc, 0) else { return 0 };
     let entries = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
-    let widget =
-        |e: &Object| doc.resolve(e).as_dict().is_some_and(|d| d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")));
+    let widget = |e: &Object| {
+        doc.resolve(e).as_dict().is_some_and(|d| {
+            let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+            d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")) && flags & (2 | 32) == 0
+        })
+    };
     entries.iter().filter(|e| widget(e)).count()
 }
 
