@@ -173,6 +173,25 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
                 }
             }
         }
+        // The alphabet has one Thai letter. Ask the dictionary about each uninterrupted run
+        // of that letter, independently of the search's glyph and character mapping.
+        let mut inside = std::collections::BTreeSet::new();
+        if whole && needle.contains(&'ก') {
+            let segmenter = icu_segmenter::LineSegmenter::new_dictionary(Default::default());
+            for (at, &(c, _, space)) in chars.iter().enumerate() {
+                if c != 'ก' || (!space && at > 0 && chars[at - 1].0 == 'ก') {
+                    continue;
+                }
+                let count = 1 + chars[at + 1..].iter().take_while(|&&(c, _, space)| c == 'ก' && !space).count();
+                let text = "ก".repeat(count);
+                let breaks: Vec<_> = segmenter.segment_str(&text).collect();
+                for i in 1..count {
+                    if !breaks.contains(&(i * 'ก'.len_utf8())) {
+                        inside.insert(at + i);
+                    }
+                }
+            }
+        }
         // A neighbour bounds a word only in a script written with spaces between words, or when it
         // is a digit.
         let word = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|&(c, ..)| c.is_alphanumeric() && (c.is_numeric() || !unspaced(c)));
@@ -182,7 +201,8 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
         let mut start = 0;
         while start + needle.len() <= chars.len() {
             let end = start + needle.len();
-            let bounded = (edge(start) || !word(start.checked_sub(1))) && (edge(end) || !word(Some(end)));
+            let bounded =
+                !inside.contains(&start) && !inside.contains(&end) && (edge(start) || !word(start.checked_sub(1))) && (edge(end) || !word(Some(end)));
             if (!whole || bounded) && chars[start..end].iter().map(|&(c, ..)| c).eq(needle.iter().copied()) {
                 hits.push(chars[start].1..chars[end - 1].1 + 1);
                 if hits.len() == limit {
@@ -533,6 +553,20 @@ fn a_word_divided_between_vertical_columns_is_found_in_both() {
     let back = columns(&[(40.0, 10.0, "装置の検知"), (55.0, 10.0, "機構です")], 10.0);
     assert!(back.find("検知機構").is_empty());
     assert_eq!(back.find("検知 機構"), vec![3..7]);
+}
+
+#[test]
+fn whole_words_use_dictionary_boundaries_inside_southeast_asian_text() {
+    let thai = page(&["พ", "นัก", "งาน", " ", "นัก"]);
+    assert_eq!(thai.find_opts("นัก", false, false), vec![1..2, 4..5]);
+    assert_eq!(thai.find_opts("นัก", false, true), vec![4..5]);
+    assert_eq!(thai.find_opts("พนักงาน", false, true), vec![0..3]);
+    let words = page(&["น้ำ", "ประปา", "สะอาด"]);
+    assert_eq!(words.find_opts("ประปา", false, true), vec![1..2]);
+    assert!(words.find_opts("ประ", false, true).is_empty());
+    let text = "พนักงาน นัก";
+    let hits = pdfcraft_render::text::find_in_text(text, "นัก", false, true, 1);
+    assert_eq!(hits, vec![text.rfind("นัก").unwrap()..text.len()]);
 }
 
 /// A zero width space draws nothing and is skipped, but UAX #29 breaks words on both sides of it:

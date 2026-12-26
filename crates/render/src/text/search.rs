@@ -13,7 +13,10 @@
 //! and a line that ends in one always runs on.
 use super::device::ligature_letters;
 use super::{PageText, fold_case};
+use icu_segmenter::options::LineBreakOptions;
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use std::ops::Range;
+use std::sync::LazyLock;
 
 /// How a line ending in a hyphen between two letters is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +237,52 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
     (chars, zero_width_space)
 }
 
+/// Thai, Lao, Burmese and Khmer letters and marks. Digits keep the ordinary number rule.
+fn dictionary_char(c: char) -> bool {
+    !c.is_numeric() && matches!(c as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F)
+}
+
+/// Mark positions inside dictionary runs that aren't word boundaries. Work in the normalized
+/// characters, before mapping matches back to glyphs. A zero width space splits a run even though
+/// it isn't in the search text. Bound work on long runs without inventing a break at a chunk edge.
+fn inside_words(chars: &[(char, usize)], spaces: &[bool]) -> Vec<bool> {
+    static DICTIONARY: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| LineSegmenter::new_dictionary(LineBreakOptions::default()));
+    let mut inside = vec![false; chars.len()];
+    let mut start = 0;
+    let mut run = String::new();
+    while start < chars.len() {
+        if !dictionary_char(chars[start].0) {
+            start += 1;
+            continue;
+        }
+        run.clear();
+        let mut end = start;
+        while let Some(&(c, _)) = chars.get(end) {
+            if !dictionary_char(c) || (end > start && spaces.get(end) == Some(&true)) {
+                break;
+            }
+            if run.len() + c.len_utf8() > 4096 {
+                inside[end] = true;
+                break;
+            }
+            run.push(c);
+            end += 1;
+        }
+        if end - start > 1 {
+            let mut breaks = DICTIONARY.segment_str(&run).peekable();
+            for (index, (byte, _)) in run.char_indices().enumerate() {
+                if breaks.peek() == Some(&byte) {
+                    breaks.next();
+                } else {
+                    inside[start + index] = true;
+                }
+            }
+        }
+        start = end;
+    }
+    inside
+}
+
 /// Non-overlapping hits of `needle` (with its KMP `prefix` table) in `chars`, as glyph ranges.
 /// `zero_width_space` says which characters come right after a skipped zero width space.
 fn search(
@@ -248,8 +297,9 @@ fn search(
         return Vec::new();
     }
     let mut matched = 0;
-    // A neighbour bounds a word only in a script that puts spaces between words. Han, kana, Thai
-    // and the like run their words together, so a character of theirs next to the match is no
+    // For dictionary scripts, both ends of a whole word must be boundaries in their runs.
+    let inside = if whole_words && needle.iter().copied().any(dictionary_char) { inside_words(chars, zero_width_space) } else { Vec::new() };
+    // Han, kana and the like run their words together, so a character of theirs next to the match is no
     // reason to reject it: Acrobat finds 台北 inside 台北市 with Whole words only on. Digits still
     // bound, in any script: ๑ is not a whole word inside the number ๑๒.
     let word = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|c| c.0.is_alphanumeric() && (c.0.is_numeric() || !unspaced_script(c.0)));
@@ -263,7 +313,11 @@ fn search(
         }
         let end = i.saturating_add(1);
         let start = end.saturating_sub(needle.len());
-        let bounded = !whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
+        let bounded = !whole_words
+            || (inside.get(start) != Some(&true)
+                && inside.get(end) != Some(&true)
+                && (after_break(start) || !word(start.checked_sub(1)))
+                && (after_break(end) || !word(Some(end))));
         if bounded {
             if let Some((_, first)) = chars.get(start)
                 && let Some(last) = owner.checked_add(1)
