@@ -9245,6 +9245,48 @@ fn dynamic_xfa_forms_open_with_the_values_and_rows_of_their_data() {
     assert!(!doc.dirty);
 }
 
+#[test]
+fn xfa_merged_repeating_rows_run_index_change_after_initialize() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="row" layout="tb"><occur min="1" max="-1"/>
+  <field name="line" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="checked" w="2in" h="0.3in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">this.parent.line.rawValue</script></calculate></field>
+  <event activity="initialize"><script contentType="application/x-javascript">this.line.rawValue = this.line.rawValue + "-init";</script></event>
+  <event activity="indexChange"><script contentType="application/x-javascript">this.line.rawValue = this.line.rawValue + "-" + (this.index + 1);</script></event>
+ </subform>
+ <subform name="fixed" layout="tb"><field name="marker" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>keep</text></value></field>
+  <event activity="indexChange"><script contentType="application/x-javascript">this.marker.rawValue = "wrong";</script></event>
+ </subform>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><row><line>A</line></row><row><line>B</line></row><row><line>C</line></row></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("index-change.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let value = |n: &str| doc.form.iter().find(|f| f.name == n).unwrap().value.clone();
+    for (suffix, expected) in [("", "A-init-1"), ("_2", "B-init-2"), ("_3", "C-init-3")] {
+        assert_eq!(value(&format!("line{suffix}")), [expected]);
+        assert_eq!(value(&format!("checked{suffix}")), [expected]);
+    }
+    assert_eq!(value("marker"), ["keep"]);
+    assert!(!doc.dirty);
+
+    // If initialization removes a row, do not deliver its indexChange to the successor.
+    let xdp = xdp.replace(
+        r#"<subform name="form" layout="tb">"#,
+        r#"<subform name="form" layout="tb"><event activity="initialize"><script contentType="application/x-javascript">this._row.removeInstance(0);</script></event>"#,
+    );
+    let id = s.open("removed-before-index-change.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let value = |n: &str| doc.form.iter().find(|f| f.name == n).unwrap().value.clone();
+    assert_eq!(value("line"), ["B-init-1"]);
+    assert_eq!(value("line_2"), ["C-init-2"]);
+    assert!(!doc.form.iter().any(|f| f.name == "line_3"));
+}
+
 /// A dynamic form a viewer saved with its pages drawn holds only its signature box, so it opened as
 /// a picture with nothing to fill in. When its configuration says it must be rendered dynamically
 /// it is laid out from its template on opening, and its text field can be filled; once signed, it
