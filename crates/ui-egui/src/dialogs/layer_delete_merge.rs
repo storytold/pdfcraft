@@ -64,14 +64,14 @@ fn picks(rows: usize, fields: &DialogFields) -> (Option<usize>, Vec<usize>) {
 }
 
 fn merge_dialog<'a>(fields: &'a mut DialogFields, rows: &[MergeRow]) -> ParamDialog<'a> {
-    let choices = rows.iter().enumerate().map(|(at, r)| (keep_id(at), r.label.clone().into())).collect();
+    let choices = rows.iter().enumerate().map(|(at, r)| (keep_id(at), shown_label(r).into())).collect();
     let mut params = vec![
         Param::section(tl!("Keep")),
         Param::new("keep", tl!("Layer to keep"), ParamKind::choice(choices, Some(keep_id(0)))),
         Param::section(tl!("Merge these layers into it")),
     ];
     for (at, row) in rows.iter().enumerate() {
-        params.push(Param::new(box_key(at), row.label.clone(), ParamKind::bool(false)));
+        params.push(Param::new(box_key(at), shown_label(row), ParamKind::bool(false)));
     }
     let (keep, merged) = picks(rows.len(), fields);
     let locked: Vec<&str> = merged.iter().chain(keep.iter()).filter_map(|at| rows.get(*at)).filter(|r| r.locked).map(|r| r.label.as_str()).collect();
@@ -97,6 +97,11 @@ fn merge_dialog<'a>(fields: &'a mut DialogFields, rows: &[MergeRow]) -> ParamDia
         dialog = dialog.ok_reason(reason.into());
     }
     dialog
+}
+
+/// The row's label as the lists show it: a locked layer says so before it is picked.
+fn shown_label(row: &MergeRow) -> String {
+    if row.locked { crate::i18n::fmt(tl!("{label} (locked)"), &[("label", &row.label)]) } else { row.label.clone() }
 }
 
 /// The labels of `names`, with a repeated name told apart by its object number.
@@ -240,5 +245,18 @@ impl PdfCraftApp {
         if self.apply_edit(ctx, Edit::MergeLayers { target, merged }) {
             self.layers_ui.lead = Some((open.doc, target));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_layer_says_so_in_the_merge_lists_before_it_is_picked() {
+        let open = MergeRow { id: (1, 0), label: "Walls".into(), locked: false };
+        let locked = MergeRow { id: (2, 0), label: "Doors".into(), locked: true };
+        assert_eq!(shown_label(&open), "Walls");
+        assert_eq!(shown_label(&locked), "Doors (locked)");
     }
 }

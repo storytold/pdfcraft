@@ -2,9 +2,9 @@
 //! menu's rows.
 // PLAN: assumed `super::right::PanelResult` (pdf-chrome-w13).
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::keymap::CommandRef;
-use craft::ui::contract::{BodyCx, CollectionEvent, ColumnSpec, Entry, SelectMode, ShowCollection as _};
+use craft::ui::contract::{Bind, BodyCx, CollectionEvent, ColumnSpec, Entry, SelectMode, ShowCollection as _};
 use craft::ui::list::{List, ListRow, RowInk, ToggleCell};
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::runtime::env::Label;
@@ -84,6 +84,7 @@ impl ItemSource<usize> for Order<'_> {
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((_, id)) = app.active_ids() else { return result };
+    let lead = app.layers_ui.lead.filter(|(lead_doc, _)| *lead_doc == id).map(|(_, layer)| layer);
     let Some(doc) = app.session.get(id) else { return result };
     let info = &doc.info;
     if info.layers.is_empty() {
@@ -101,8 +102,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
         ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
         ColumnSpec::toggle(LOCK, Label::Empty, craft::ui::contract::ToggleColumn::default()).icon(IconId::new("lock")),
     ];
+    // The highlight is the lead the panel menu acts on: a merge or delete that moves or clears the lead moves or
+    // clears the highlight with it.
+    let row = lead.and_then(|lead| lead_row(info, lead));
+    let mut held = Selection::<usize> { items: row.into_iter().collect(), lead: row, anchor: row };
     let out = List::<usize>::new(tl!("Layers").to_string())
         .header(false)
+        .selection(Bind::bound(&mut held))
         .tree(true)
         .natural_height(true)
         .select(SelectMode::Single)
@@ -205,6 +211,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     result
 }
 
+/// The row that shows the layer with object `id`.
+fn lead_row(info: &DocInfo, id: (u32, u16)) -> Option<usize> {
+    info.layer_order.iter().position(|r| matches!(r.item, LayerItem::Layer(li) if info.layers.get(li).is_some_and(|l| l.id == id)))
+}
+
 /// Why deleting or merging layers (`merge`) can't run on `doc` now, if it can't. The engine needs both the change and
 /// the comment permission for either.
 pub(crate) fn delete_merge_refusal(doc: &pdfcraft_engine::Document, merge: bool) -> Option<&'static str> {
@@ -289,6 +300,16 @@ mod tests {
         info.layers.push(Layer { id: (1, 0), name: "A".into(), visible: true, initial: true, locked: false });
         info.layer_order.push(LayerRow { depth: 0, item: LayerItem::Layer(0) });
         info
+    }
+
+    #[test]
+    fn the_highlighted_row_is_the_layer_the_lead_names_by_object_id() {
+        let mut info = info();
+        info.layers.push(Layer { id: (7, 0), name: "B".into(), visible: true, initial: true, locked: false });
+        info.layer_order.insert(0, LayerRow { depth: 0, item: LayerItem::Layer(1) });
+        assert_eq!(lead_row(&info, (1, 0)), Some(1));
+        assert_eq!(lead_row(&info, (7, 0)), Some(0));
+        assert_eq!(lead_row(&info, (9, 0)), None, "a layer that is gone highlights nothing");
     }
 
     fn selection() -> CollectionEvent<usize, ()> {
