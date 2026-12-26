@@ -12,6 +12,27 @@ choices stay app-owned. No new cleanup operation or model/settings migration is 
 Packaged resources remain package-owned; separately downloaded shared models are not caches
 and are outside this installer's ownership.
 
+## Deploying as LocalSystem
+
+When a management agent runs Windows Installer as LocalSystem, the current account
+is SYSTEM. For a machine-wide install or update, use the MSI for the target architecture
+and pass `ALLUSERS=1` explicitly. For example, with the x64 MSI in the working folder:
+
+```powershell
+msiexec.exe /i "pdfcraft-0.23.2-windows-x64.msi" /qn /norestart ALLUSERS=1
+```
+
+Check the machine registration under `HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\pdfcraft.exe`
+in the matching registry view. Verify that the path points to the installed executable
+and that a signed-in user can launch it from the Start menu. An exit code of zero alone
+can also mean a successful installation into the SYSTEM profile.
+
+If you find a per-user copy under the SYSTEM profile, repeating the same install with
+`ALLUSERS=1` can just reconfigure that copy. Confirm the installed version and scope
+in your deployment inventory. Remove that per-user installation in the same SYSTEM
+context using its own uninstall command before deploying the machine-wide copy.
+Do not reuse a product code from a different release.
+
 ## Repeatable metadata tests
 
 On Windows with WiX 5.0.2 and its matching UI/Util extensions:

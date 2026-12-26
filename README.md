@@ -505,8 +505,12 @@ or menu entry that is there stays, and one that is missing (left out at install,
 shortcut someone deleted) stays missing, so you don't need to pass them again. A value on the
 command line always wins: `=1` puts one back and `=0` removes it. Upgrading from a release that
 didn't have a menu yet (0.6.0 and earlier for the PDF menu, 0.2.1 and earlier for the image menu)
-adds it, as a first install would. Use the MSI for your architecture. Per-user installation
-overrides are not supported.
+adds it, as a first install would. Use the MSI for your architecture.
+
+**Deploying as LocalSystem:** pass `ALLUSERS=1` on the first install and on updates.
+Otherwise a silent install can succeed for the SYSTEM account alone, leaving signed-in
+users without PdfCraft. See [deployment and recovery](packaging/windows/INSTALLATION.md#deploying-as-localsystem)
+if the deployment already reported success.
 
 To install somewhere other than the default `ArtCraft\PdfCraft` folder, change the folder on the
 welcome screen (type it, or Browse…) or pass it on the command line:
