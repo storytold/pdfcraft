@@ -21,6 +21,9 @@ pub use place::place_svg;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
+/// Most bytes of SVG or SVGZ file read, and of SVG text after unpacking.
+pub const MAX_INPUT_BYTES: usize = 32 << 20;
+
 /// Most PDF content (content streams, functions) one import may produce, in bytes.
 pub const MAX_CONTENT_BYTES: usize = 64 * 1024 * 1024;
 

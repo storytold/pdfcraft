@@ -510,6 +510,27 @@ fn closing_a_recovered_or_new_document_after_undo_is_refused() {
 }
 
 #[test]
+fn svg_tools_refuse_a_file_over_the_importers_limit_without_reading_it() {
+    let dir = staging_dir("svg-capped-read");
+    let big = dir.join("big.svg");
+    let file = std::fs::File::create(&big).unwrap();
+    let limit = pdfcraft_engine::SVG_MAX_INPUT_BYTES as u64;
+    file.set_len(limit + 1).unwrap();
+    drop(file);
+    let big_str = big.to_string_lossy().into_owned();
+
+    let mut a = Automation::new();
+    let id = a.session.open("a.pdf", None, Arc::new(numbered_pages(2)), None).unwrap().0;
+    for (tool, args) in
+        [("page_add_svg", json!({ "doc": id, "page": 1, "path": big_str })), ("page_insert_svg", json!({ "doc": id, "at": 1, "path": big_str }))]
+    {
+        let err = a.call(tool, &args).unwrap_err().to_string();
+        assert!(err.contains("input exceeds 32 MiB"), "{tool}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
     let dir = staging_dir("capped-read");
     let huge = dir.join("huge.bin");
@@ -525,8 +546,6 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
         ("page_insert_file", json!({ "doc": id, "at": 1, "path": huge_str })),
         ("page_replace", json!({ "doc": id, "pages": [1], "path": huge_str })),
         ("page_add_image", json!({ "doc": id, "page": 1, "path": huge_str })),
-        ("page_add_svg", json!({ "doc": id, "page": 1, "path": huge_str })),
-        ("page_insert_svg", json!({ "doc": id, "at": 1, "path": huge_str })),
         ("doc_import_data", json!({ "doc": id, "path": huge_str })),
         ("doc_create", json!({ "from": "text", "path": huge_str })),
         ("doc_create", json!({ "from": "images", "paths": [huge_str] })),
