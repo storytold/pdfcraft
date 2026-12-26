@@ -24,8 +24,12 @@ fn to_view(r: [f64; 4], ph: f64) -> [f64; 4] {
 pub(crate) fn rect_arg(a: &Args, key: &str) -> Result<Option<[f64; 4]>> {
     a.get(key)
         .map(|v| {
-            let r: Vec<f64> = v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            <[f64; 4]>::try_from(r).map_err(|_| bad(format!("{key} must be 4 numbers")))
+            let all = v.as_array().map(Vec::as_slice).unwrap_or_default();
+            let nums: Vec<f64> = all.iter().filter_map(Value::as_f64).collect();
+            match <[f64; 4]>::try_from(nums) {
+                Ok(r) if all.len() == 4 => Ok(r),
+                _ => Err(bad(format!("{key} must be 4 numbers"))),
+            }
         })
         .transpose()
 }
@@ -201,6 +205,20 @@ impl Automation {
         out["index"] = json!(mine.len());
         out["rect"] = json!(mine.last().map(|x| to_view(x.content.rect(), ph)));
         Ok(out)
+    }
+
+    /// An SVG drawing as vector page content, in `rect` (points from the top-left of the page) or
+    /// centred at its natural size.
+    pub(crate) fn page_add_svg(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let ph = self.doc(a)?.info.pages[page].height as f64;
+        let path = self.resolve(a.str("path")?, false)?;
+        let bytes = crate::read_input(&path)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let rect = rect_arg(a, "rect")?.map(|r| to_display(r, ph));
+        let id = self.doc(a)?.id;
+        let placed = self.session.place_svg(id, page, rect, name, std::sync::Arc::new(bytes)).map_err(failed)?;
+        self.svg_applied(a, placed, ph)
     }
 
     fn item(&self, a: &Args) -> Result<(usize, usize, AddedContent, f64)> {

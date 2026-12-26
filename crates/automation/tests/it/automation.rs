@@ -591,6 +591,65 @@ fn autotag_preview_proposes_text_without_changing_the_pdf() {
     assert!(preview["candidates"].as_array().unwrap().iter().any(|c| c["text"] == "First paragraph" && c["type"] == "P"));
 }
 
+fn rgb_at(a: &mut Automation, doc: u64, page: usize, x: usize, y: usize) -> [u8; 3] {
+    let (width, _, pixels) = a.render_pixels(doc, page, 1.0).unwrap();
+    let at = (y * width as usize + x) * 4;
+    let p = &pixels.as_ref()[at..at + 3];
+    [p[0], p[1], p[2]]
+}
+
+/// An SVG drawing is placed on a page, and inserted as a page of its own, as vector content that
+/// draws where it was put.
+#[test]
+fn an_svg_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
+    let dir = workdir("svg-add");
+    std::fs::write(
+        dir.join("mark.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><rect width="200" height="100" fill="#ff0000"/><circle cx="100" cy="50" r="20" fill="#0000ff"/></svg>"##,
+    )
+    .unwrap();
+    std::fs::write(dir.join("bad.svg"), b"not a drawing").unwrap();
+    std::fs::write(
+        dir.join("label.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="5" y="20">hi</text><rect width="200" height="100"/></svg>"##,
+    )
+    .unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 300, "height": 400 }))["doc"].as_u64().unwrap();
+    assert_eq!(rgb_at(&mut a, doc, 1, 100, 60), [255, 255, 255]);
+
+    let added = ok(&mut a, "page_add_svg", json!({ "doc": doc, "page": 1, "path": "mark.svg", "rect": [50, 50, 250, 150] }));
+    assert_eq!(added["rect"], json!([50.0, 50.0, 250.0, 150.0]), "the box used, from the top-left of the page");
+    assert_eq!(added["svg_notes"]["skipped"], json!({}));
+    assert_eq!(added["svg_notes"]["summary"], json!(""));
+    let labelled = ok(&mut a, "page_add_svg", json!({ "doc": doc, "page": 1, "path": "label.svg", "rect": [0, 300, 100, 350] }));
+    assert_eq!(labelled["svg_notes"]["skipped"], json!({ "text": 1 }), "text is not carried, and the result says so");
+    assert!(labelled["svg_notes"]["summary"].as_str().unwrap().contains("text"));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(rgb_at(&mut a, doc, 1, 60, 60), [255, 0, 0], "the drawing's red fills its box");
+    assert_eq!(rgb_at(&mut a, doc, 1, 150, 100), [0, 0, 255], "its circle is at the middle");
+    assert_eq!(rgb_at(&mut a, doc, 1, 20, 20), [255, 255, 255], "nothing outside the box");
+    assert_eq!(rgb_at(&mut a, doc, 1, 100, 200), [255, 255, 255], "nothing below the box");
+
+    let inserted = ok(&mut a, "page_insert_svg", json!({ "doc": doc, "at": 2, "path": "label.svg" }));
+    assert_eq!(inserted["svg_notes"]["skipped"], json!({ "text": 1 }));
+    assert_eq!(inserted["rect"], json!([0.0, 0.0, 150.0, 75.0]));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    ok(&mut a, "page_insert_svg", json!({ "doc": doc, "at": 2, "path": "mark.svg" }));
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    assert_eq!((info["pages"][1]["width"].as_f64(), info["pages"][1]["height"].as_f64()), (Some(150.0), Some(75.0)));
+    assert_eq!(rgb_at(&mut a, doc, 2, 5, 5), [255, 0, 0]);
+    assert_eq!(rgb_at(&mut a, doc, 2, 75, 37), [0, 0, 255]);
+
+    // A file that is not a drawing is refused and the document keeps its two pages.
+    assert!(a.call("page_add_svg", &json!({ "doc": doc, "page": 1, "path": "bad.svg" })).is_err());
+    assert!(a.call("page_insert_svg", &json!({ "doc": doc, "at": 1, "path": "bad.svg" })).is_err());
+    for rect in [json!([10, 20, "x", 50, 60]), json!([10, 20, 50]), json!([10, 20, 50, "x"])] {
+        assert!(a.call("page_add_svg", &json!({ "doc": doc, "page": 1, "path": "mark.svg", "rect": rect })).is_err(), "{rect}");
+    }
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn render_pixels_agrees_with_page_render_and_skips_the_png() {
     let dir = workdir("render-pixels");
