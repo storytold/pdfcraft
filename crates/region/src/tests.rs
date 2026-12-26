@@ -306,6 +306,27 @@ fn a_property_list_named_by_kept_content_stays_whatever_it_is() {
 }
 
 #[test]
+fn a_comment_flattening_cannot_draw_is_reported_as_left_out() {
+    let with = |extra: &str| {
+        let annot = format!(
+            "<< /Type /Annot /Subtype /Square /Rect [100 200 200 250] /C [1 0 0] /Contents (CLOUDSECRET) /BE << /S /C /I 2 >> /RD [60 30 60 30] {extra} >>"
+        );
+        let src = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R] >>")
+            .stream("", "0 0 1 rg 30 100 40 40 re f")
+            .obj(annot)
+            .build();
+        extract_region(&open(src), 0, AREA).unwrap()
+    };
+    let (out, report) = with("/F 4");
+    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("comment")), "{report:?}");
+    assert!(!contains(&saved_text(&out), "CLOUDSECRET"), "the comment is not in the new page");
+    assert_eq!(with("/F 2").1.flatten_error, None, "a hidden comment is not a comment left out");
+}
+
+#[test]
 fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
     let src = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) >> >>")
@@ -467,6 +488,17 @@ fn replacement_text_around_a_paint_with_no_path_does_not_stay() {
     }
     let kept = cut(page_with(&format!("{span} 30 280 20 20 re f EMC"), "", &[]));
     assert!(contains(&kept, "EMPTYSECRET"), "a path that is painted keeps its words");
+}
+
+#[test]
+fn replacement_text_around_a_text_operator_with_surplus_operands_does_not_stay() {
+    let span = "/Span << /ActualText (SURPLUSSECRET) >> BDC";
+    for (what, shown) in [("Tj", "(unused) () Tj"), ("TJ", "[(unused)] [] TJ"), ("'", "(unused) () '")] {
+        let content = format!("{span} BT /F1 14 Tf 30 300 Td {shown} ET EMC");
+        assert!(!contains(&cut(page_with(&content, "", &[])), "SURPLUSSECRET"), "{what} shows its last operand, which is empty");
+    }
+    let kept = format!("{span} BT /F1 14 Tf 30 300 Td () (shown) Tj ET EMC");
+    assert!(contains(&cut(page_with(&kept, "", &[])), "SURPLUSSECRET"), "a last operand that shows keeps its words");
 }
 
 #[test]

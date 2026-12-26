@@ -51,7 +51,7 @@ pub(super) fn strips_under(keep: [f64; 4], strips: &[[f64; 4]], b: [f64; 4]) -> 
     if under.is_empty() { vec![0] } else { under }
 }
 
-/// Whether an operand of a text operator has a character to show.
+/// Whether the operand a text operator reads (its last) has a character to show.
 fn holds_text(operand: &Object) -> bool {
     let shows = |o: &Object| o.as_string().is_some_and(|s| !s.bytes.is_empty());
     shows(operand) || operand.as_array().is_some_and(|items| items.iter().any(shows))
@@ -78,7 +78,7 @@ pub(super) fn undrawn_blocks(ops: &[Op]) -> HashSet<usize> {
             b"EMC" => {
                 open.pop();
             }
-            b"Tj" | b"TJ" | b"'" | b"\"" if !op.operands.iter().any(holds_text) => {}
+            b"Tj" | b"TJ" | b"'" | b"\"" if !op.operands.last().is_some_and(holds_text) => {}
             b"Tj" | b"TJ" | b"'" | b"\"" | b"Do" | b"sh" | b"BI" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
                 // Around a block already painted in, so are the rest: deep nesting stays linear.
                 for start in open.iter().rev() {
