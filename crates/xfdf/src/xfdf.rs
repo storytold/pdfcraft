@@ -69,9 +69,16 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
+/// Whether an annotation's entry `k` travels in `pdfcraft:keys`: PdfCraft's own (`/PC…`), and the
+/// fill's opacity (`/ca`, PDF 2.0), which this writer has no attribute for (`opacity`
+/// is `/CA`). Without it, a copy with a faint fill has an opaque one as soon as it is drawn again.
+fn is_own_key(k: &[u8]) -> bool {
+    k.starts_with(b"PC") || k == b"ca"
+}
+
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
-/// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
+/// angle, …) and its fill's opacity ([`is_own_key`]) as one PDF dictionary, for a copy that is what
+/// the original was. Values that point into this document stay behind.
 fn own_keys(d: &Dict) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
@@ -80,7 +87,7 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
+    for (k, v) in d.iter().filter(|(k, v)| is_own_key(k) && portable(v, 0) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
     }
     if keys.is_empty() {
@@ -91,8 +98,8 @@ fn own_keys(d: &Dict) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys only, with
-/// values that mean the same here. Anything malformed is skipped.
+/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: the keys [`is_own_key`]
+/// names only, with values that mean the same here. Anything malformed is skipped.
 fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     let mut keys_text = None;
     for (k, v) in &node.attrs {
@@ -110,7 +117,7 @@ fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     }
     let Some(text) = keys_text.filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
     let Ok(Object::Dict(keys)) = pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object() else { return };
-    for (k, v) in keys.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0)) {
+    for (k, v) in keys.iter().filter(|(k, v)| is_own_key(k) && portable(v, 0)) {
         if !d.contains(k) {
             d.set(k.clone(), v.clone());
         }

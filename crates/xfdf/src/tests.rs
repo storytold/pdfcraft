@@ -3162,6 +3162,26 @@ fn copies_keep_their_intent_cloud_and_pdfcraft_keys() {
     assert!(got[0].get(b"PCRef").is_none() && got[1].get(b"PCAngle").is_none(), "{got:?}");
 }
 
+/// A copied rectangle with a faint fill under an opaque line keeps that fill once the copy is drawn
+/// again, as resizing or restyling it does: it must not hide the page under it.
+#[test]
+fn a_copy_keeps_its_faint_fill_when_it_is_drawn_again() {
+    let mut src = blank();
+    let meta = Meta { date: None, id: "r".into() };
+    let shape = Shape::Rectangle { rect: [100.0, 100.0, 300.0, 200.0] };
+    let mut style = Style::default_for(&shape);
+    (style.fill, style.fill_opacity) = (Some([1.0, 1.0, 0.0]), Some(0.3));
+    let new = NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Ada".into() };
+    let index = add_annotation(&mut src, &new, &meta).unwrap();
+    let xfdf = export_xfdf_comments(&src, &[(0, index)], "plan.pdf");
+    let mut dst = blank();
+    import_comments(&mut dst, &xfdf, Some(1), Some("p"), None).unwrap();
+    let copy = summaries(&dst).iter().find(|s| s.subtype == "Square").map(|s| s.index).unwrap();
+    pdfcraft_annot::set_rect(&mut dst, 1, copy, [100.0, 100.0, 400.0, 300.0], &meta).unwrap();
+    let props = pdfcraft_annot::props(&dst, 1, copy).unwrap();
+    assert_eq!((props.opacity, props.fill_opacity), (1.0, Some(0.3)), "{xfdf}");
+}
+
 #[test]
 fn xfdf_charges_non_emitted_parent_names_before_recursing() {
     let fields = common::parse_form_xml("<fields><field name='parent'><value-richtext/></field></fields>").unwrap();
