@@ -25,12 +25,18 @@
 //! # What happens at the edge
 //!
 //! A glyph whose box crosses the edge at all is removed whole, its advance kept so the rest of the
-//! line does not move. A filled or stroked path that crosses the edge is removed whole too: cut
-//! back, its outline would still be in the file. Image samples outside are destroyed; a picture whose
+//! line does not move. A filled or stroked path that crosses the edge is cut there: the part
+//! inside stays, with no coordinate from outside. A stroke is cut at its centreline, so the ink of
+//! a line whose centre lies just outside the edge, the shape of a join or cap at the cut, and the
+//! phase of a dash pattern (it starts afresh at each cut) are not kept exactly. A stroke whose
+//! centreline is inside keeps its path as it is, and the width it draws past the edge falls outside
+//! the page box, so it is not shown. A path that can't
+//! be cut safely (a number too large, a matrix with no inverse, too many segments) is removed
+//! whole. Image samples outside are destroyed; a picture whose
 //! samples cannot be cleared (a mask, a colour space or filter that is not read, an inline picture)
 //! is removed whole and counted in [`RegionReport::images_removed_whole`]. A shading is
-//! clipped to the area. A clip that crosses the edge is kept with its outline (it only limits what
-//! is drawn, and what it limited is cut). Content wholly inside keeps its exact position.
+//! clipped to the area. A clip that crosses the edge is cut to the area as well. Content wholly
+//! inside keeps its exact position.
 //! Invisible text (render mode 3, an OCR layer) inside the area stays, outside it goes. Shapes in
 //! the cell of a pattern or in a soft mask have no single place on the page and stay; text or a
 //! picture in one that may lie outside refuses the export.
