@@ -709,6 +709,7 @@ impl PdfCraftApp {
                     return Some(v.view_history(id == "view.next_view"));
                 }
             }
+            "view.home" => self.show_home_tab(),
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
             "view.theme" => self.toggle_theme(ctx),
@@ -1152,6 +1153,13 @@ impl PdfCraftApp {
             _ => return None,
         }
         Some(true)
+    }
+
+    pub(crate) fn show_home_tab(&mut self) {
+        self.active = None;
+        self.combine_tab.focused = false;
+        // The expanded tools screen can cover Home even when no other tab is open.
+        self.all_tools_full = false;
     }
 
     /// Shows the next tab (or the previous one) in the strip's order, wrapping around at either

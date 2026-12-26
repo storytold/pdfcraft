@@ -165,12 +165,7 @@ impl PdfCraftApp {
                 self.select_tool(ctx, g.id);
             }
             ("left", _) => self.set_left_open(value != "closed"),
-            ("home", _) => {
-                self.active = None;
-                // With no document open the expanded All tools view covers Home itself, so no
-                // other tab comes forward to put it away.
-                self.all_tools_full = false;
-            }
+            ("home", _) => self.show_home_tab(),
             // Discarded first: `sign` and `certify` start a draft that the discard would wipe.
             ("dialog", _) => {
                 dialogs::discard_inactive_password_drafts(self);

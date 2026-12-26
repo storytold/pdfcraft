@@ -226,7 +226,7 @@ const SIGN: &[&str] = &[
     "sign.validate",
     "sign.panel",
 ];
-const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
+const WINDOW: &[&str] = &["view.home", "view.next_tab", "view.previous_tab"];
 const HELP: &[&str] =
     &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
 
@@ -268,6 +268,15 @@ pub(crate) fn menu_path(id: &str) -> Option<&'static [&'static str]> {
 pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
     let key = Key::parse(s.key)?;
     Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: false, shift: s.shift }, key))
+}
+
+/// Alt is a framework modifier outside the engine's Command/Control shortcuts.
+/// Keep the Window menu and the runtime binding in sync.
+pub(crate) fn command_chord(id: &str, shortcut: Option<Shortcut>) -> Option<Chord> {
+    match id {
+        "view.home" => Some(Chord::new(Mods { alt: true, ..Mods::default() }, Key::Home)),
+        _ => shortcut.and_then(chord),
+    }
 }
 
 /// The shortcut a menu-only item shows and binds. Quit has ⌘Q on macOS and Ctrl+Q on Linux; Exit on Windows
@@ -456,7 +465,7 @@ impl PdfCraftApp {
             },
         };
         let mut item = Item::new(id, label.map_or(english, str::to_owned));
-        if let Some(c) = shortcut.and_then(chord) {
+        if let Some(c) = command_chord(id, shortcut) {
             item = item.shortcut(c);
         }
         if matches!(id, "view.layout.single" | "view.layout.two_up") || THEMES.contains(&id) {
@@ -650,7 +659,9 @@ mod tests {
             }
             let it = item(&bar, &CommandRef::new(spec.id));
             let shortcut = spec.shortcut_for(crate::commands::mac_shortcuts(&ctx)).or((spec.id == "edit.copy").then_some(crate::commands::COPY));
-            assert_eq!(it.shortcut, shortcut.and_then(chord), "{} has its registry shortcut", spec.id);
+            let expected =
+                if spec.id == "view.home" { Some(Chord::new(Mods { alt: true, ..Mods::default() }, Key::Home)) } else { shortcut.and_then(chord) };
+            assert_eq!(it.shortcut, expected, "{} has its registry shortcut", spec.id);
         }
         // Every item runs a registry command or one of the menu's own.
         for it in items {
