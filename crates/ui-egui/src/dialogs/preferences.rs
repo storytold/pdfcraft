@@ -1011,7 +1011,7 @@ mod workspace_tests {
         prefs.apply().unwrap();
         assert_eq!(prefs.app.preferred_workspace(), Mode::Read);
         assert_eq!(prefs.app.read_mode_override, None);
-        let _ = ctx.end_pass();
+        ctx.end_pass().textures_delta.clear();
     }
 }
 
