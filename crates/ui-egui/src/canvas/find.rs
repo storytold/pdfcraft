@@ -25,6 +25,9 @@ pub struct Find {
     pub case_query: String,
     /// Shown in the Search panel (Advanced Search) instead of the find bar.
     pub in_panel: bool,
+    /// What the Search panel's list was last scrolled to (the search and its current match), so it scrolls to the
+    /// current match when either changes and not on every pass, which would fight the reader's own scrolling.
+    pub revealed: Option<Revealed>,
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
@@ -37,6 +40,15 @@ pub struct Find {
     /// The pass [`Find::bar_rect`] was drawn in: a tab in the background keeps the rect from when it was last shown,
     /// so only the bars drawn in the latest pass take a click.
     pub bar_pass: u64,
+}
+
+/// The search and the current match the Search panel's list was last scrolled to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revealed {
+    pub query: String,
+    pub whole_word: bool,
+    pub match_case: bool,
+    pub current: Option<usize>,
 }
 
 impl Find {

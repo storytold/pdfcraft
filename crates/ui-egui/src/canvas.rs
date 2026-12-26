@@ -60,8 +60,8 @@ use area::{run_button, set_layers};
 use bars::{Notice, notices, page_size_hint};
 pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
-pub use find::Find;
 use find::find_bar;
+pub use find::{Find, Revealed};
 use organize::organize_grid;
 use page_menu::{FieldMenu, PageMenuAction};
 use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts};
@@ -1997,11 +1997,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // and `PageViewOutput` cannot be built outside its crate.
     // The Search panel closed: its search moves to the find bar.
     let search_open = app.right() == Some(crate::RightPanel::Search);
-    if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut())
-        && f.in_panel
-        && !search_open
-    {
-        f.in_panel = false;
+    let listed = search_open && app.active == Some(index);
+    if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut()) {
+        if f.in_panel && !search_open {
+            f.in_panel = false;
+        }
+        // The panel's list starts at its top again when it next shows (closed, or another tab's list shown): the
+        // result the list was last scrolled to is forgotten.
+        if !listed {
+            f.revealed = None;
+        }
     }
     if close_requested_tab(ui.ctx(), app, index) {
         return None;
