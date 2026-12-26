@@ -1,0 +1,21 @@
+<!-- PdfCraft original drawing for "tool-form": the Prepare a form tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M14 2.75H6.5A2.75 2.75 0 0 0 3.75 5.5v13A2.75 2.75 0 0 0 6.5 21.25h11A2.75 2.75 0 0 0 20.25 18.5V8.5z" />
+  <path d="M14 2.75v4.25a1.5 1.5 0 0 0 1.5 1.5h4.75" />
+  <rect x="7" y="11.5" width="10" height="2.75" rx="0.75" />
+  <rect x="7" y="16.75" width="2.75" height="2.75" rx="0.75" />
+  <circle cx="14.25" cy="18.125" r="1.375" />
+</svg>

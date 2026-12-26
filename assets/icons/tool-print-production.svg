@@ -1,0 +1,19 @@
+<!-- PdfCraft original drawing for "tool-print-production": the Use print production tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M7 8.25V3.75h10v4.5" />
+  <path d="M7 16.5H5a2 2 0 0 1-2-2v-4.25a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4.25a2 2 0 0 1-2 2h-2" />
+  <rect x="7" y="13.75" width="10" height="6.5" rx="0.75" />
+</svg>

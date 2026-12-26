@@ -1,0 +1,19 @@
+<!-- PdfCraft original drawing for "tool-comment": the Add comments tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M5.5 3.75h13A2.25 2.25 0 0 1 20.75 6v6.5A2.25 2.25 0 0 1 18.5 14.75H10l-4.25 3.75v-3.75H5.5A2.25 2.25 0 0 1 3.25 12.5V6A2.25 2.25 0 0 1 5.5 3.75z" />
+  <path d="M7.5 7.75h9" />
+  <path d="M7.5 10.75h5.5" />
+</svg>

@@ -1,0 +1,20 @@
+<!-- PdfCraft original drawing for "tool-compare": the Compare files tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M8.5 2.75H5.5A2.25 2.25 0 0 0 3.25 5v14A2.25 2.25 0 0 0 5.5 21.25h3A2.25 2.25 0 0 0 10.75 19V5A2.25 2.25 0 0 0 8.5 2.75z" />
+  <path d="M18.5 2.75h-3A2.25 2.25 0 0 0 13.25 5v14a2.25 2.25 0 0 0 2.25 2.25h3A2.25 2.25 0 0 0 20.75 19V5a2.25 2.25 0 0 0-2.25-2.25z" />
+  <path d="M6 8h2.5" />
+  <path d="M15.5 8H18" />
+</svg>

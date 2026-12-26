@@ -1,0 +1,22 @@
+<!-- PdfCraft original drawing for "tool-actions": the Use guided actions tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3.5 6h11" />
+  <path d="M3.5 12h11" />
+  <path d="M3.5 18h7" />
+  <path d="M16.5 5.25l1.75 1.75 3-3.25" />
+  <path d="M16.5 11.25l1.75 1.75 3-3.25" />
+  <path d="M16.5 17.25l1.75 1.75 3-3.25" />
+</svg>

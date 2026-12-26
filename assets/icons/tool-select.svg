@@ -1,0 +1,15 @@
+<!-- PdfCraft original drawing for "tool-select": the Select tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+    stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path fill="currentColor" stroke="none" d="M5.5 2.5v16.6l4.2-4 2.5 5.8 2.9-1.25-2.5-5.75h5.9z" />
+</svg>
