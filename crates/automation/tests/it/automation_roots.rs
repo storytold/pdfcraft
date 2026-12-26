@@ -158,6 +158,8 @@ fn tools_that_read_a_path_are_held_to_the_read_root() {
         ("model_add", json!({"doc": 1, "page": 1, "path": secret, "rect": [10, 10, 100, 100]})),
         ("model_add", json!({"doc": 1, "page": 1, "path": model, "rect": [10, 10, 100, 100], "poster": pic})),
         ("page_add_image", json!({"doc": 1, "page": 1, "path": pic})),
+        ("page_add_emf", json!({"doc": 1, "page": 1, "path": secret})),
+        ("page_insert_emf", json!({"doc": 1, "at": 1, "path": secret})),
         ("image_edit", json!({"doc": 1, "page": 1, "image": 1, "action": "replace", "path": pic})),
         ("comment_add", json!({"doc": 1, "page": 1, "type": "attachment", "at": [10, 10], "path": secret})),
         ("fill_sign_add", json!({"doc": 1, "page": 1, "type": "signature", "at": [10, 10], "path": pic})),

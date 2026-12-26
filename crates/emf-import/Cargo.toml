@@ -1,0 +1,22 @@
+[package]
+name = "pdfcraft-emf-import"
+description = "Import a Windows Enhanced Metafile (EMF) drawing as vector PDF content: paths, strokes, clips, bitmaps, pattern brushes and text in a standard-14 face"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-cos = { workspace = true }
+pdfcraft-edit = { workspace = true }
+pdfcraft-model = { workspace = true }
+pdfcraft-fonts = { workspace = true }
+# The bounded metafile reader every Craft app shares; this crate only writes PDF from its picture.
+craft-metafile = { workspace = true }
+kurbo = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pdfcraft-organize = { workspace = true }

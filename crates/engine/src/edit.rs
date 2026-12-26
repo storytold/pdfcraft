@@ -15,6 +15,8 @@ mod run;
 mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
+#[cfg(test)]
+pub(crate) use run::insert_emf_page;
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
@@ -40,6 +42,12 @@ pub enum Edit {
         at: usize,
         width: f64,
         height: f64,
+    },
+    /// A new page at `at` holding an EMF drawing, the page the size of the drawing.
+    InsertEmfPage {
+        at: usize,
+        name: String,
+        bytes: Arc<Vec<u8>>,
     },
     /// Copies of `pages` inserted at `at` (an index in the page order as it is now), or after
     /// the last of them when `at` is `None`.
@@ -639,6 +647,14 @@ pub enum Edit {
     /// Edit a PDF ▸ Add content ▸ Image: an image file placed at `rect` (display space), or at
     /// its natural size centred on the page (shrunk to fit).
     AddImage {
+        page: usize,
+        rect: Option<[f64; 4]>,
+        name: String,
+        bytes: Arc<Vec<u8>>,
+    },
+    /// Edit a PDF > Add content > EMF drawing: placed as vector content in `rect` (display
+    /// space) on top of the page, or at its natural size centred on the page (shrunk to fit).
+    PlaceEmf {
         page: usize,
         rect: Option<[f64; 4]>,
         name: String,
