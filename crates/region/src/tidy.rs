@@ -5,7 +5,7 @@
 
 //! The page and catalog entries that name anything but the kept area.
 
-use pdfcraft_cos::{DecodeBudget, Document};
+use pdfcraft_cos::{Document, Object};
 
 /// Page keys that point at other pages, other content or a picture of the whole page.
 const PAGE_KEYS: &[&[u8]] =
@@ -38,6 +38,31 @@ pub(crate) fn annotation_count(doc: &Document) -> usize {
     page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().map(Vec::len)).unwrap_or(0)
 }
 
+/// Mark every form field widget on the page hidden (ISO 32000-2 §12.5.3).
+pub(crate) fn hide_widgets(doc: &mut Document) -> Result<(), String> {
+    let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
+    let entries = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let mut kept = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut widget = match doc.resolve(&entry).as_dict() {
+            Some(d) if d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")) => d.clone(),
+            _ => {
+                kept.push(entry);
+                continue;
+            }
+        };
+        widget.set(b"F".to_vec(), Object::Int(2));
+        match entry.as_ref() {
+            Some(r) => {
+                doc.update_dict(r, |d| *d = widget).map_err(|e| e.to_string())?;
+                kept.push(entry);
+            }
+            None => kept.push(Object::Dict(widget)),
+        }
+    }
+    doc.update_dict(page.obj, |d| d.set(b"Annots".to_vec(), Object::Array(kept))).map_err(|e| e.to_string())
+}
+
 /// Set the page's boxes to `area`, and drop what else it lists that is not content.
 pub(crate) fn frame_page(doc: &mut Document, area: [f64; 4]) -> Result<(), String> {
     let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
@@ -62,33 +87,4 @@ pub(crate) fn strip_catalog(doc: &mut Document) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     doc.trailer_mut().remove(b"Info");
     Ok(())
-}
-
-/// Decoded bytes the scan for [`LIMIT`] may spend on the whole file.
-const MAX_SCANNED: usize = 256 << 20;
-
-/// Numbers in content at or past this size sit where the cut strips do not reach.
-pub(crate) const LIMIT: f64 = 8.5e6;
-
-/// Whether any page or form content stream has a number of [`LIMIT`] or more. Content the
-/// decoding allowance ([`MAX_SCANNED`] bytes for the whole file) did not reach counts as having
-/// one, so it is refused, not kept uncut.
-pub(crate) fn has_huge_coordinates(doc: &Document) -> bool {
-    has_huge_within(doc, &mut DecodeBudget::new(MAX_SCANNED, 0))
-}
-
-fn has_huge_within(doc: &Document, budget: &mut DecodeBudget) -> bool {
-    use pdfcraft_cos::Object;
-    doc.scan_objects().any(|(_, obj)| {
-        let Object::Stream(s) = &*obj else { return false };
-        let is_image = s.dict.name(b"Subtype") == Some(b"Image".as_slice());
-        let is_other = s.dict.contains(b"Type") && s.dict.name(b"Subtype") != Some(b"Form".as_slice());
-        if is_image || is_other {
-            return false;
-        }
-        let Ok(data) = budget.decode(s) else { return budget.remaining() == 0 };
-        data.split(|b| b.is_ascii_whitespace() || matches!(b, b'[' | b']' | b'(' | b')' | b'<' | b'>'))
-            .filter_map(|t| std::str::from_utf8(t).ok()?.parse::<f64>().ok())
-            .any(|v| !v.is_finite() || v.abs() >= LIMIT)
-    })
 }

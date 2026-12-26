@@ -16,6 +16,15 @@ impl Automation {
         let page = self.page(a)?;
         let rect = rect_arg(a)?;
         let path = self.resolve(a.str("path")?, true)?;
+        // Another spelling (letter case, a link) can name the same file; one not there yet cannot.
+        let is_path = |own: &str| {
+            std::path::Path::new(own) == path || matches!((std::fs::canonicalize(own), std::fs::canonicalize(&path)), (Ok(x), Ok(y)) if x == y)
+        };
+        if self.doc(a)?.path.as_deref().is_some_and(is_path) {
+            return Err(ToolError::InvalidArgs(
+                "path is the open document's own file, and the area would replace the whole of it: give another path".into(),
+            ));
+        }
         let (bytes, report) = self.session.region_pdf(id, page, rect).map_err(failed)?;
         write_atomic(&path, &bytes)?;
         let hidden: Vec<Value> = report.hidden_removed.iter().map(|(k, n)| json!({ "kind": k, "count": n })).collect();
@@ -32,7 +41,6 @@ impl Automation {
             "annotations_dropped": report.annotations_dropped,
             "layers_dropped": report.layers_dropped,
             "removed": hidden,
-            "unverifiable": report.unverifiable,
         }))
     }
 }

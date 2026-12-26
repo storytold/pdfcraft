@@ -619,7 +619,12 @@ impl Session {
         // A rectangle too large or not finite for f32 becomes infinite and is refused as an invalid area.
         let [x0, y0, x1, y1] = view_rect.map(|v| v as f32);
         let u = info.view_rect_to_user([x0, y0, x1, y1]);
-        let (out, report) = pdfcraft_region::extract_region(src, page, u.map(f64::from))?;
+        // The layers as they are shown, as the print copy has them: one just turned off is not saved.
+        let mut shown = std::borrow::Cow::Borrowed(src);
+        if let Some(doc) = self.get(id).filter(|d| !d.config.layers.is_empty()) {
+            set_default_layer_state(shown.to_mut(), &doc.info.layers);
+        }
+        let (out, report) = pdfcraft_region::extract_region(&shown, page, u.map(f64::from))?;
         Ok((self.write_new(&out)?, report))
     }
 

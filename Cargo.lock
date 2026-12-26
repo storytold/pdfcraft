@@ -6859,7 +6859,7 @@ dependencies = [
 name = "pdfcraft-region"
 version = "0.23.1"
 dependencies = [
- "pdfcraft-annot",
+ "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-edit",
  "pdfcraft-model",

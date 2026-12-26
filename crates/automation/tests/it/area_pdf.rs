@@ -139,11 +139,29 @@ fn the_area_draws_as_it_did_on_the_page_and_the_source_is_unchanged() {
 }
 
 #[test]
+fn an_area_does_not_replace_the_open_document_under_any_name() {
+    let dir = workdir("own");
+    // Unconfined, a path is used as it was given: where letter case does not matter, or a folder
+    // is named and left again, another name is the same file.
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let mut free = Automation::new();
+    let opened = dir.join("in.pdf");
+    let doc = ok(&mut free, "doc_open", json!({ "path": opened }))["doc"].as_u64().unwrap();
+    for name in [opened.clone(), dir.join("IN.PDF"), dir.join("sub").join("..").join("in.pdf")].into_iter().filter(|n| n.exists()) {
+        let own = free.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": name }));
+        assert!(own.is_err(), "{} is the open document's file", name.display());
+        assert!(std::fs::read(&opened).unwrap() == source(), "an area does not replace the open document's file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused() {
     let dir = workdir("refused");
     let mut a = Automation::new().with_root(&dir).unwrap();
     let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
-    for rect in [json!([10, 10, 10, 90]), json!([500, 500, 600, 600]), json!([0, 0, 1])] {
+    for rect in [json!([10, 10, 10, 90]), json!([500, 500, 600, 600]), json!([0, 0, 1]), json!([20, "x", 20, 200, 380]), json!([20, 20, 200, 380, 5])]
+    {
         let e = a.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": rect, "path": "bad.pdf" }));
         assert!(e.is_err(), "{rect}");
     }
@@ -232,5 +250,18 @@ fn the_export_is_reached_as_the_command_and_published_as_destructive() {
     let tools = pdfcraft_automation::tools();
     let t = tools.iter().find(|t| t.name == "doc_export_area_pdf").unwrap();
     assert!(t.destructive, "it replaces an existing file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_client_is_told_that_saving_an_area_can_replace_a_file() {
+    let dir = workdir("replaces");
+    std::fs::write(dir.join("area.pdf"), "an earlier file").unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
+    assert!(std::fs::read(dir.join("area.pdf")).unwrap().starts_with(b"%PDF"), "the earlier file was replaced");
+    let tool = pdfcraft_automation::tools().into_iter().find(|t| t.name == "doc_export_area_pdf").unwrap();
+    assert!(tool.destructive, "so the tool says it can");
     let _ = std::fs::remove_dir_all(&dir);
 }

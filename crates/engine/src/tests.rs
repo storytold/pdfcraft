@@ -18577,3 +18577,29 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn an_area_is_saved_with_the_layers_as_shown() {
+    let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (ONATFIRST) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (OFFATFIRST) Tj ET EMC";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> /Properties << /A 5 0 R /B 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /OCG /Name (A) >>".to_vec(),
+        b"<< /Type /OCG /Name (B) >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("layers.pdf", None, Arc::new(bytes), None).unwrap();
+    let texts = |s: &mut Session| {
+        let saved = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap().0;
+        let copy = s.open("area.pdf", None, saved, None).unwrap();
+        page_texts(s, copy).concat()
+    };
+    let before = texts(&mut s);
+    assert!(before.contains("ONATFIRST") && !before.contains("OFFATFIRST"), "{before}");
+    assert!(s.set_layer_visible(id, 0, false) && s.set_layer_visible(id, 1, true));
+    let after = texts(&mut s);
+    assert!(after.contains("OFFATFIRST") && !after.contains("ONATFIRST"), "{after}");
+}

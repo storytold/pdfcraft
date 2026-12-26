@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-annot = { workspace = true }
+pdfcraft-content = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-edit = { workspace = true }
 pdfcraft-model = { workspace = true }
