@@ -31,6 +31,7 @@ mod redact_text_after_q;
 mod render_warnings;
 mod separation_info;
 mod sign_certify_first;
+mod simulation_profile;
 mod suggest_outline;
 mod text_copy;
 mod text_rise;

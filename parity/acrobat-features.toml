@@ -8794,6 +8794,18 @@ evidence = ["crates/print/src/colour.rs::black_point_compensation_keeps_dark_sha
 notes = "doc_print color_management app (#6269): the pages print as images (dpi, grayscale apply), converted from sRGB into an RGB or grey ICC printer profile (a file, or a name from print_color_profiles: the system's colour folders on Windows, macOS and Linux) with a rendering intent and black point compensation (default on), through craft-cms; the default leaves colour to the printer as before. The driver's own colour management should be off for such a job. Still missing against Acrobat: the Print dialog's Color Handling choice, CMYK printer profiles, vector pages converted without rendering them, and the document's output intent as the source of DeviceCMYK colours."
 
 [[feature]]
+id = "print.simulation-profile"
+title = "Simulation profile: pages shown through an ICC profile (soft proof)"
+area = "L"
+tier = "P1"
+milestone = "M11"
+status = "partial"
+commands = ["view.simulation.none", "view.simulation.output_intent", "view.simulation.file"]
+tools = ["view_simulation_profile"]
+evidence = ["crates/render/src/simulation.rs::a_grey_profile_takes_the_colour_out_and_keeps_white", "crates/render/src/simulation.rs::a_cmyk_profile_pulls_in_colours_no_press_can_print", "crates/render/src/simulation.rs::only_looked_at_rasters_are_simulated", "crates/automation/tests/it/simulation_profile.rs::a_profile_changes_only_the_view_and_none_restores_it", "crates/automation/tests/it/simulation_profile.rs::the_output_intent_is_simulated_when_the_document_has_one", "crates/ui-egui/tests/it/simulation_profile.rs::the_menu_commands_set_and_clear_the_documents_simulation_profile"]
+notes = "View ▸ Simulation profile and view_simulation_profile: the page view, thumbnails and page_render show pages through a grey, RGB or CMYK ICC profile (a file, or the document's output intent), relative colorimetric, off by default; the file, exports and printing are unaffected. Partial: the finished sRGB raster is taken into the profile and back, not each object, so colours are limited to sRGB before the profile sees them and a CMYK page's own ink values are not kept. Missing: paper white and black ink simulation, a choice of rendering intent, installed profiles by name in the app, and remembering the choice."
+
+[[feature]]
 id = "print.advanced-print-separations"
 title = "Print separations and in-RIP separations"
 area = "L"

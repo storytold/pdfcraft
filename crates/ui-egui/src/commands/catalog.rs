@@ -13,6 +13,7 @@ use craft::ui::runtime::commands::{
 use pdfcraft_engine::commands::{self as engine, CommandSpec};
 
 use crate::menus::{self, CUT, DELETE, DOCUMENT, EXTRA, NO_RECENT, PANEL, PANELS, PASTE, QUIT, SELECT_ALL};
+use crate::simulation_ui::SimulationSource;
 use crate::{Mode, PdfCraftApp, QuickTool};
 use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
@@ -55,6 +56,7 @@ fn kind_of(id: &str) -> CommandKind {
     match id {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
+        "view.simulation.none" | "view.simulation.output_intent" | "view.simulation.file" => CommandKind::Radio { group: Some("simulation".into()) },
         id if menus::is_panel_command(id) => CommandKind::Radio { group: Some("panel".into()) },
         "view.continuous"
         | "view.page_gaps"
@@ -284,6 +286,9 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,
         "view.theme.dark" => app.theme_preference == ModeChoice::Dark,
+        "view.simulation.none" => app.simulation_source() == Some(SimulationSource::None),
+        "view.simulation.output_intent" => app.simulation_source() == Some(SimulationSource::OutputIntent),
+        "view.simulation.file" => app.simulation_source() == Some(SimulationSource::File),
         id if menus::is_panel_command(id) => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
         _ => return None,
     })

@@ -96,6 +96,8 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlE
 # Exercise preference round-trips in the persisted config.toml format.
 toml = "1"
 pdfcraft-testkit = { workspace = true }
+# Synthetic ICC profiles for the simulation profile test.
+craft-cms = { workspace = true }
 # The fixture and suite runner the component trials drive the app's components with.
 craft = { workspace = true, features = ["ui-testing", "zip"] }
 pdfcraft-xfa = { workspace = true }

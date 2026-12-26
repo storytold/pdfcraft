@@ -121,7 +121,10 @@ impl SignatureDrag {
                     let shown = doc.info.pages.get(page).map_or(0, |p| i64::from(p.rotation)) - preview.turn;
                     self.aspect_ratio = Some(if shown.rem_euclid(180) == 0 { ratio } else { ratio.recip() });
                     let image_key = (generation, page, index, Layer::Image);
-                    let image = ColorImage::from_rgba_unmultiplied(preview.image.size(), preview.image.rgba());
+                    let image = ColorImage::from_rgba_unmultiplied(
+                        preview.image.size(),
+                        &preview.display_rgba().unwrap_or_else(|_| preview.image.rgba().to_vec()),
+                    );
                     let texture = drag_store(ctx).put(ctx, image_key, Revision::new(generation), image);
                     let front = Front::Image { texture, opacity: preview.opacity, turn: preview.turn };
                     self.layers = Some(Layers::new(front, preview.renderer(), vec![image_key]));

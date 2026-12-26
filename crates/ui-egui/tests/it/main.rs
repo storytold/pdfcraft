@@ -102,6 +102,7 @@ mod search_position;
 mod show_boxes;
 mod side_panels;
 mod signing;
+mod simulation_profile;
 mod snapshot_tabs;
 mod split_view;
 mod split_view_edits;

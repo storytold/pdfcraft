@@ -6858,6 +6858,7 @@ name = "pdfcraft-render"
 version = "0.23.1"
 dependencies = [
  "bytemuck",
+ "craft-cms",
  "craft-pdf",
  "flate2",
  "getrandom 0.4.3",
@@ -6933,6 +6934,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "craft",
+ "craft-cms",
  "craft-i18n",
  "craft-image-codecs",
  "craft-keymap",

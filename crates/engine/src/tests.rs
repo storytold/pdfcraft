@@ -779,7 +779,7 @@ trailer << /Root 1 0 R >>
     // the display-only fallback too; otherwise Chinese disappears after a file refresh.
     let bytes = doc.bytes.clone();
     assert!(s.set_hide_comments(id, true));
-    s.reload(id, bytes).unwrap();
+    assert!(s.reload(id, bytes).unwrap().is_none());
     let doc = s.get(id).unwrap();
     assert!(doc.comments_hidden());
     doc.renderer.set_queue(vec![pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
@@ -5913,7 +5913,7 @@ fn reload_reads_the_new_file_into_the_same_document() {
     let other = s.open("other.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let before = s.get(id).unwrap().edit_generation();
-    s.reload(id, Arc::new(fixture(3))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(3))).unwrap().is_none());
     let d = s.get(id).unwrap();
     assert_eq!((d.id, d.name.as_str()), (id, "fixture.pdf"), "same document, same name");
     assert_eq!(page_texts(&s, id), ["Page 1", "Page 2", "Page 3"], "the new version");
@@ -5954,17 +5954,23 @@ fn reload_keeps_reading_colours_and_hidden_comments() {
     assert!(dark_share(&s, id) < 0.1, "a white page as the file draws it");
     assert!(s.set_reading_colors(id, ReadingColors::WHITE_ON_BLACK));
     assert!(dark_share(&s, id) > 0.9, "white on black");
-    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
     assert_eq!(s.reading_colors(id), Some(ReadingColors::WHITE_ON_BLACK));
     assert!(dark_share(&s, id) > 0.9, "the reloaded page is drawn white on black too");
     assert!(!s.get(id).unwrap().comments_hidden());
 
     let (mut s, id) = session_with(1);
     assert!(s.set_hide_comments(id, true));
-    s.reload(id, Arc::new(fixture(2))).unwrap();
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
     assert!(s.get(id).unwrap().comments_hidden(), "hidden comments stay hidden");
     assert_eq!(s.reading_colors(id), Some(ReadingColors::default()));
     assert!(dark_share(&s, id) < 0.1);
+
+    let (mut s, id) = session_with(1);
+    let grey = SimulationProfile::from_bytes(&craft_cms::Builtin::SGray.profile().to_bytes()).unwrap();
+    assert!(s.set_simulation_profile(id, Some(grey.clone())));
+    assert!(s.reload(id, Arc::new(fixture(2))).unwrap().is_none());
+    assert_eq!(s.simulation_profile(id), Some(&grey), "the simulation profile stays on");
 }
 
 #[test]
@@ -18567,4 +18573,49 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     let planned = s.get(id).unwrap().untagged_artifacts(&[]);
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
+}
+
+/// A one-page PDF whose output intents carry `profiles`, in order.
+fn pdf_with_output_intents(profiles: &[Vec<u8>]) -> Arc<Vec<u8>> {
+    let intents: String = (0..profiles.len()).map(|i| format!("<</S/GTS_PDFX/DestOutputProfile {} 0 R>>", i + 4)).collect();
+    let mut objs = vec![
+        format!("<</Type/Catalog/Pages 2 0 R/OutputIntents[{intents}]>>").into_bytes(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>".to_vec(),
+    ];
+    for profile in profiles {
+        let mut o = format!("<</Length {}>>stream\n", profile.len()).into_bytes();
+        o.extend_from_slice(profile);
+        o.extend_from_slice(b"\nendstream");
+        objs.push(o);
+    }
+    Arc::new(pdf_of_objects(&objs))
+}
+
+#[test]
+fn reload_reads_a_simulated_output_intent_from_the_new_file() {
+    let grey = craft_cms::Builtin::SGray.profile().to_bytes().to_vec();
+    let cmyk = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    let mut s = Session::new();
+    let id = s.open_new("intent.pdf", pdf_with_output_intents(std::slice::from_ref(&grey))).unwrap();
+    let intent = s.get(id).unwrap().output_intent_profile().unwrap();
+    assert!(s.set_simulation_profile(id, Some(intent)));
+
+    assert!(s.reload(id, pdf_with_output_intents(std::slice::from_ref(&cmyk))).unwrap().is_none());
+    let now = s.get(id).unwrap().output_intent_profile().unwrap();
+    assert_eq!(s.simulation_profile(id), Some(&now), "the new file's profile");
+
+    let reason = s.reload(id, pdf_with_output_intents(&[])).unwrap();
+    assert_eq!(reason, s.get(id).unwrap().output_intent_profile().err());
+    assert_eq!(s.simulation_profile(id), None, "the new file asks for no proof");
+}
+
+#[test]
+fn output_intent_profiles_share_one_size_allowance() {
+    let large = vec![0u8; pdfcraft_render::MAX_SIMULATION_PROFILE_BYTES / 2 + 1];
+    let grey = craft_cms::Builtin::SGray.profile().to_bytes().to_vec();
+    let mut s = Session::new();
+    let id = s.open_new("intents.pdf", pdf_with_output_intents(&[large.clone(), large, grey])).unwrap();
+    let error = s.get(id).unwrap().output_intent_profile().unwrap_err();
+    assert!(error.contains("can't be read"), "{error}");
 }

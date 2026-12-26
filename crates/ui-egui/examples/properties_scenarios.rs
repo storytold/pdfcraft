@@ -214,7 +214,9 @@ impl Adapter {
             }
             Event::Reload { title } => {
                 let id = self.active()?;
-                self.h.state_mut().session.reload(id, fixture(&title)?).map_err(|e| e.to_string())?;
+                if let Some(reason) = self.h.state_mut().session.reload(id, fixture(&title)?).map_err(|e| e.to_string())? {
+                    self.h.state_mut().notify_error(reason);
+                }
             }
             Event::CloseDocument => {
                 let id = self.active()?;

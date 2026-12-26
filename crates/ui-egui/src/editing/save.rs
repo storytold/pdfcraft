@@ -971,7 +971,7 @@ mod delivery_tests {
         apply_redaction(&mut app, &ctx);
         let base = app.session.get(id).unwrap().saved_bytes();
         let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
-        app.session.reload(id, base).unwrap();
+        assert!(app.session.reload(id, base).unwrap().is_none());
         app.views[0].saved_redactions_cut_off = false;
         let generation = app.session.get(id).unwrap().edit_generation();
         assert!(!app.finish_delivery(&ctx, snapshot, None));

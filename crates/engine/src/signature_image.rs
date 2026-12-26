@@ -21,6 +21,16 @@ pub struct ImageSignaturePreview {
 }
 
 impl ImageSignaturePreview {
+    /// The picture's straight-alpha pixels as the page view shows them: through the simulation
+    /// profile, if one is set. `image` itself keeps the signature's own colours.
+    pub fn display_rgba(&self) -> Result<Vec<u8>, String> {
+        let mut rgba = self.image.rgba().to_vec();
+        if let Some(profile) = &self.config.simulation {
+            guard(|| profile.apply_unpremultiplied(&mut rgba))??;
+        }
+        Ok(rgba)
+    }
+
     /// One background worker; the UI reuses its page texture throughout a gesture.
     pub fn renderer(&self) -> pdfcraft_render::RenderPool {
         pdfcraft_render::RenderPool::new(self.bytes.clone(), 1, self.config.clone())
@@ -66,7 +76,7 @@ impl Document {
             let mut cos = editor.cos.clone();
             pdfcraft_annot::lift_annotation(&mut cos, page, index).map_err(|e| e.to_string())?;
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
-            Ok(Some(ImageSignaturePreview { image, opacity, turn, page, bytes, config: self.config.clone() }))
+            Ok(Some(ImageSignaturePreview { image, opacity, turn, page, bytes, config: self.preview_config() }))
         })?
     }
 }
@@ -364,6 +374,25 @@ mod tests {
         assert_eq!(doc.can_undo(), Some("Add signature"));
         assert!(doc.image_signature_preview(0, 1).is_err());
         assert!(preview.render_background(0.0).is_err());
+    }
+
+    #[test]
+    fn a_simulated_view_also_simulates_the_dragged_signature() {
+        let image = SignatureImage::from_bytes(&png(120, 40)).unwrap();
+        let mut session = crate::Session::new();
+        let blank = session.create_blank(300.0, 400.0, 1).unwrap();
+        let id = session.open_new("form.pdf", blank).unwrap();
+        session.apply(id, image.edit(0, &page(0), [20.0, 100.0], false, "Ada").unwrap()).unwrap();
+        let shown = |s: &crate::Session| s.get(id).unwrap().image_signature_preview(0, 0).unwrap().unwrap().display_rgba().unwrap();
+        assert_eq!(shown(&session), image.rgba());
+        let gray = pdfcraft_render::SimulationProfile::from_bytes(&craft_cms::Builtin::SGray.profile().to_bytes()).unwrap();
+        session.set_simulation_profile(id, Some(gray));
+        let simulated = shown(&session);
+        assert_ne!(simulated, image.rgba());
+        for (got, own) in simulated.as_chunks::<4>().0.iter().zip(image.rgba().as_chunks::<4>().0) {
+            assert!(got[0].abs_diff(got[1]) <= 1 && got[1].abs_diff(got[2]) <= 1, "{got:?}");
+            assert_eq!(got[3], own[3]);
+        }
     }
 
     #[test]

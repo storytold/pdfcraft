@@ -1170,6 +1170,12 @@ pub fn tools() -> Vec<ToolDef> {
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
+        t("view_simulation_profile", "Set the simulation profile", "Show the pages in page_render through an ICC profile (soft proof, relative colorimetric): profile is none, output-intent (the document's own output intent) or the path of a grey, RGB or CMYK ICC file. A view setting: the file doesn't change, and exports and printing are unaffected. Simulated on the rendered sRGB page, not object by object: a CMYK page's ink values are not kept, and paper white and black ink are not simulated. Returns the setting.")
+            .cmd("view.simulation.file")
+            .with(schema(
+                json!({ "doc": doc(), "profile": { "type": "string", "description": "none, output-intent, or the path of an ICC file." } }),
+                &["doc", "profile"],
+            )),
         t("view_reading_colors", "Set reading colours", "Set the document's reading colours (Acrobat's Replace Document Colors, in the Reading Options): solid text and line-art paints are remapped for readability and the page clears to the background colour in page_render. A view setting: the file doesn't change. mode is one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, or custom (which takes text and background as #RRGGBB). only_black maps only near-black paints (default false) and line_art also maps line-art paints (default true); both override the mode's preset. A flag that differs from the mode's preset default makes the returned mode read custom, because the resulting params no longer match any preset. Returns the resulting setting.")
             .cmd("a11y.reading_options")
             .with(schema(
@@ -2009,18 +2015,22 @@ pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
 }
 
 /// Commands a tool runs besides its own [`ToolDef::command`], each with the argument that makes
-/// the tool do what the command does: Update header & footer is `doc_header_footer`'s `update`.
-const MORE_COMMANDS: &[(&str, &str, &str)] =
-    &[("edit.header_footer.update", "doc_header_footer", "update"), ("page.duplicate_before", "page_duplicate", "at")];
+/// the tool do what the command does and, when needed, the argument's required value.
+const MORE_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("edit.header_footer.update", "doc_header_footer", "update", None),
+    ("page.duplicate_before", "page_duplicate", "at", None),
+    ("view.simulation.none", "view_simulation_profile", "profile", Some("none")),
+    ("view.simulation.output_intent", "view_simulation_profile", "profile", Some("output-intent")),
+];
 
 pub(crate) fn tool_for_command(id: &str) -> Option<&'static str> {
-    let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, _)| *tool);
+    let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, ..)| *tool);
     TOOLS.iter().find(|t| t.command == Some(id)).map(|t| t.name).or_else(more)
 }
 
-/// The argument command `id` needs, when its tool does something else without it.
-pub(crate) fn command_needs(id: &str) -> Option<&'static str> {
-    MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(.., arg)| *arg)
+/// The argument and optional fixed value command `id` needs.
+pub(crate) fn command_needs(id: &str) -> Option<(&'static str, Option<&'static str>)> {
+    MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(.., arg, value)| (*arg, *value))
 }
 
 /// Reject unknown and missing arguments (types are checked when each value is read).
@@ -2044,7 +2054,7 @@ mod tests {
     /// Each extra command is a registered one, run by a tool that takes the argument it needs.
     #[test]
     fn more_commands_name_real_commands_tools_and_arguments() {
-        for (command, tool, arg) in super::MORE_COMMANDS {
+        for (command, tool, arg, _) in super::MORE_COMMANDS {
             assert!(pdfcraft_engine::commands::command(command).is_some(), "{command} is not registered");
             assert!(super::TOOLS.iter().all(|t| t.command != Some(*command)), "{command} already has a tool");
             let def = super::find(tool).unwrap_or_else(|| panic!("{tool} is not a tool"));
