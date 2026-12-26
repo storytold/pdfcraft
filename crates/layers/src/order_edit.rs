@@ -69,12 +69,16 @@ fn follows_layer(root: &mut Raw, layers: &HashSet<ObjRef>, container: &[usize], 
 fn store(doc: &mut Document, raw: &Raw) -> Result<Object, OrderError> {
     match raw {
         Raw::Item(o) => Ok(o.clone()),
-        Raw::Array { link, items, .. } => {
+        Raw::Array { link, detach, items, .. } => {
             let array = Object::Array(items.iter().map(|i| store(doc, i)).collect::<Result<_, _>>()?);
             let Some((head, at)) = link else { return Ok(array) };
-            if *doc.get(*at) != array {
-                doc.set_existing(*at, array).map_err(|e| OrderError::Damaged(e.to_string()))?;
+            if *doc.get(*at) == array {
+                return Ok(Object::Ref(*head));
             }
+            if *detach {
+                return Ok(Object::Ref(doc.add(array)));
+            }
+            doc.set_existing(*at, array).map_err(|e| OrderError::Damaged(e.to_string()))?;
             Ok(Object::Ref(*head))
         }
     }

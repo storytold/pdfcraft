@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::auto;
+use crate::order::order_rows;
 use crate::outputs::set_applied;
 use crate::slot::{DictSlot, Shared, Slot};
 use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, require_layer};
@@ -24,7 +25,7 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit)?;
         within_reach(&trial, layer, edit)?;
-        keeps_others(doc, &trial, layer, edit.visible.is_none())?;
+        keeps_others(doc, &trial, layer, edit)?;
     }
     apply(doc, layer, edit)
 }
@@ -45,15 +46,19 @@ fn within_reach(doc: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), L
 
 /// Whether every other layer keeps the recommendations readers read for it: listing or unlisting
 /// `layer` can push another's usage application past the budget, or free budget for one that was
-/// out of reach. Print reads the Print, View and Export categories of a Print application.
-fn keeps_others(before: &Document, after: &Document, layer: ObjRef, keep_visibility: bool) -> Result<(), LayerError> {
+/// out of reach. Print reads the Print, View and Export categories of a Print application. The
+/// edited layer is held to the same except for the state `edit` asks to change.
+fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
+    let keep_visibility = edit.visible.is_none();
     let (Some(old), Some(new)) = (default_config(before), default_config(after)) else { return Ok(()) };
     let reads: [(&'static str, &[&[u8]]); 2] = [("Print", &[b"Print", b"View", b"Export"]), ("Export", &[b"Export"])];
     for (event, categories) in reads {
         for category in categories {
             let was = auto::applied_groups(before, &old, event.as_bytes(), category, &auto::OUTPUT);
             let now = auto::applied_groups(after, &new, event.as_bytes(), category, &auto::OUTPUT);
-            if was.iter().any(|g| *g != layer && !now.contains(g)) || now.iter().any(|g| *g != layer && !was.contains(g)) {
+            let asked = (event == "Print" && edit.print.is_some()) || (event == "Export" && edit.export.is_some());
+            let others = |g: &&ObjRef| !(asked && **g == layer);
+            if was.iter().filter(others).any(|g| !now.contains(g)) || now.iter().filter(others).any(|g| !was.contains(g)) {
                 return Err(LayerError::OutputBeyondReaders(event));
             }
         }
@@ -118,6 +123,10 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let mut staged = doc.clone();
     let layer = staged.add(Object::Dict(group));
     register(&mut staged, root, layer)?;
+    // A layer past the rows the panel lists would have none, and the arrangement could no longer be read.
+    if order_rows(doc).is_ok() && order_rows(&staged).is_err() {
+        return Err(LayerError::TooManyRows(crate::order::MAX_ROWS));
+    }
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
     set_properties(&mut staged, layer, &rest)?;
     *doc = staged;

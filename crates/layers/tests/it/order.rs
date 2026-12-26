@@ -267,3 +267,97 @@ fn a_folder_another_configuration_also_names_is_refused() {
     assert!(matches!(rename_folder(&mut doc, 1, "G"), Err(OrderError::NotEditable(_))));
     assert_eq!(config(&doc, b"Order"), before);
 }
+
+/// A page's optional content membership dictionary holding `array` as its `/OCGs`.
+fn membership_over(doc: &mut Document, array: ObjRef) {
+    let mut ocmd = Dict::new();
+    ocmd.set("Type", Object::name("OCMD"));
+    ocmd.set("OCGs", Object::Ref(array));
+    ocmd.set("P", Object::name("AllOn"));
+    doc.add(Object::Dict(ocmd));
+}
+
+#[test]
+fn a_folder_a_membership_dictionary_also_names_is_copied_before_it_changes() {
+    let (mut doc, layers) = build(
+        |l, doc| {
+            let folder = doc.add(Object::Array(vec![text("F"), Object::Ref(l[1]), Object::Ref(l[2])]));
+            let other = doc.add(Object::Array(vec![text("G"), Object::Ref(l[3])]));
+            Object::Array(vec![Object::Ref(l[0]), Object::Ref(folder), Object::Ref(other)])
+        },
+        &[],
+    );
+    let entries = config(&doc, b"Order").as_array().unwrap().to_vec();
+    let (Object::Ref(shared), Object::Ref(alone)) = (entries[1].clone(), entries[2].clone()) else { panic!("folders are objects") };
+    let shared_before = Object::clone(&doc.get(shared));
+    membership_over(&mut doc, shared);
+    rename_folder(&mut doc, 1, "Renamed").unwrap();
+    move_entry(&mut doc, 0, Dest::EndOf(4)).unwrap();
+    assert_eq!(*doc.get(shared), shared_before, "the array the membership dictionary names is untouched");
+    assert_eq!(names(&doc), ["[Renamed]", "-B", "-C", "[G]", "-D", "-A"]);
+    let entries = config(&doc, b"Order").as_array().unwrap().to_vec();
+    let Object::Ref(copy) = entries[0].clone() else { panic!("the copied folder stays an object of its own") };
+    assert_ne!(copy, shared);
+    // Held by the arrangement alone, a folder is written where it is.
+    assert_eq!(entries[1], Object::Ref(alone));
+    assert!(doc.get(alone).as_array().unwrap().len() == 3);
+    assert!(layers.len() == 4);
+}
+
+#[test]
+fn a_folder_the_edit_leaves_as_it_was_stays_the_shared_object() {
+    let (mut doc, _) = build(
+        |l, doc| {
+            let folder = doc.add(Object::Array(vec![text("F"), Object::Ref(l[1])]));
+            Object::Array(vec![Object::Ref(l[0]), Object::Ref(folder), Object::Ref(l[2]), Object::Ref(l[3])])
+        },
+        &[],
+    );
+    let Object::Ref(shared) = config(&doc, b"Order").as_array().unwrap()[1].clone() else { panic!("a folder object") };
+    membership_over(&mut doc, shared);
+    let objects = doc.object_numbers().len();
+    move_entry(&mut doc, 0, Dest::End).unwrap();
+    assert_eq!(names(&doc), ["[F]", "-B", "C", "D", "A"]);
+    assert_eq!(config(&doc, b"Order").as_array().unwrap()[0], Object::Ref(shared));
+    assert_eq!(doc.object_numbers().len(), objects, "no copy is made of what did not change");
+}
+
+/// A document whose `/Order` lists `n` layers, one row each.
+fn with_rows(n: usize) -> Document {
+    let mut doc = Document::new_empty();
+    let layers: Vec<Object> = (0..n)
+        .map(|i| {
+            let mut g = Dict::new();
+            g.set("Type", Object::name("OCG"));
+            g.set("Name", Object::String(PdfString::text(&format!("L{i}"))));
+            Object::Ref(doc.add(Object::Dict(g)))
+        })
+        .collect();
+    let mut config = Dict::new();
+    config.set("Order", Object::Array(layers.clone()));
+    let mut ocp = Dict::new();
+    ocp.set("OCGs", Object::Array(layers));
+    ocp.set("D", Object::Dict(config));
+    let mut catalog = Dict::new();
+    catalog.set("Type", Object::name("Catalog"));
+    catalog.set("OCProperties", Object::Dict(ocp));
+    let root = doc.add(Object::Dict(catalog));
+    doc.trailer_mut().set("Root", Object::Ref(root));
+    doc
+}
+
+#[test]
+fn a_layer_past_the_rows_the_panel_lists_is_refused_and_changes_nothing() {
+    let mut doc = with_rows(4095);
+    pdfcraft_layers::add_layer(&mut doc, "last", &pdfcraft_layers::LayerEdit::default()).unwrap();
+    assert_eq!(order_rows(&doc).unwrap().len(), 4096);
+    let before = write_bytes(&doc);
+    let err = pdfcraft_layers::add_layer(&mut doc, "one too many", &pdfcraft_layers::LayerEdit::default()).unwrap_err();
+    assert!(matches!(err, pdfcraft_layers::LayerError::TooManyRows(4096)), "{err:?}");
+    assert_eq!(write_bytes(&doc), before);
+    assert_eq!(order_rows(&doc).unwrap().len(), 4096, "the arrangement still reads");
+}
+
+fn write_bytes(doc: &Document) -> Vec<u8> {
+    pdfcraft_cos::write_full(doc, &pdfcraft_cos::SaveOptions::default()).unwrap()
+}

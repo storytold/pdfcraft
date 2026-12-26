@@ -84,6 +84,9 @@ pub(crate) enum Raw {
     Array {
         /// The reference the parent holds and the object its chain ends at, when indirect.
         link: Option<(ObjRef, ObjRef)>,
+        /// Something outside the arrangement may hold the object too, so a change goes to a new
+        /// object and the one it came from stays as it is.
+        detach: bool,
         items: Vec<Raw>,
         /// The text a leading string element gives.
         label: Option<String>,
@@ -92,13 +95,13 @@ pub(crate) enum Raw {
 
 impl Raw {
     pub(crate) fn plain(items: Vec<Raw>) -> Self {
-        Raw::Array { link: None, items, label: None }
+        Raw::Array { link: None, detach: false, items, label: None }
     }
 
     /// A folder holding `items` after its label.
     pub(crate) fn folder(label: &str, mut items: Vec<Raw>) -> Self {
         items.insert(0, Raw::Item(Object::String(pdfcraft_cos::PdfString::text(label))));
-        Raw::Array { link: None, items, label: Some(label.to_string()) }
+        Raw::Array { link: None, detach: false, items, label: Some(label.to_string()) }
     }
 
     /// The elements of the array at `path` (indices from the root).
@@ -159,7 +162,7 @@ pub(crate) fn load(doc: &Document, make_up: bool) -> Result<Loaded, OrderError> 
                     if let Some(at) = at {
                         seen.insert(at);
                     }
-                    Some(load_array(doc, &v, None, 0, &mut seen, &mut budget, &shared)?)
+                    Some(load_array(doc, &v, (None, false), 0, &mut seen, &mut budget, &shared)?)
                 }
                 Object::Null => None,
                 _ => return Err(OrderError::NotEditable("/Order is not an array")),
@@ -177,7 +180,7 @@ pub(crate) fn load(doc: &Document, make_up: bool) -> Result<Loaded, OrderError> 
 fn load_array(
     doc: &Document,
     value: &Object,
-    link: Option<(ObjRef, ObjRef)>,
+    (link, detach): (Option<(ObjRef, ObjRef)>, bool),
     depth: usize,
     seen: &mut HashSet<ObjRef>,
     budget: &mut usize,
@@ -199,7 +202,7 @@ fn load_array(
         },
         _ => None,
     };
-    Ok(Raw::Array { link, items, label })
+    Ok(Raw::Array { link, detach, items, label })
 }
 
 fn load_element(
@@ -229,7 +232,8 @@ fn load_element(
             return Err(OrderError::NotEditable("an array in it is shared with another entry of the configuration"));
         }
     }
-    load_array(doc, &value, link, depth.saturating_add(1), seen, budget, shared)
+    let detach = at.is_some_and(|at| shared.held_elsewhere(at));
+    load_array(doc, &value, (link, detach), depth.saturating_add(1), seen, budget, shared)
 }
 
 /// A row with where it sits in the raw arrays.

@@ -17,6 +17,7 @@ mod auto;
 mod order;
 mod order_edit;
 mod outputs;
+mod owners;
 mod slot;
 mod write;
 
@@ -93,6 +94,8 @@ pub enum LayerError {
     OutputBeyondReaders(&'static str),
     #[error("the edit would move another layer's view state past the usage applications readers read, which may change whether it shows")]
     ViewBeyondReaders,
+    #[error("the Layers panel lists at most {0} rows, so another layer would have no row")]
+    TooManyRows(usize),
     #[error("the document's objects are damaged: {0}")]
     Damaged(String),
 }
