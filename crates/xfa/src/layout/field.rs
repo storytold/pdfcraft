@@ -1,5 +1,5 @@
 use super::common::{button_action, date_pattern};
-use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
+use super::items::{Action, BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
     Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
     XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
@@ -297,7 +297,16 @@ impl Layouter<'_> {
         if rect.w < 1.0 || rect.h < 1.0 {
             return Ok(());
         }
-        let action = if f.ui == Ui::Button { button_action(&f.scripts) } else { None };
+        let mut action = if f.ui == Ui::Button { button_action(&f.scripts) } else { None };
+        if action.is_none()
+            && let Some(target) = &f.submit_target
+        {
+            // Repeating/master buttons also duplicate their destinations; count those bytes in
+            // the layout's text budget before keeping a copy.
+            self.drawn_chars.set(self.drawn_chars.get().saturating_add(target.len()));
+            self.check_drawn_chars()?;
+            action = Some(Action::Submit(target.clone()));
+        }
         // A date field's default, like its value, in the field's own pattern.
         let default = match &kind {
             WidgetKind::Date(pattern) => template_default.map(|v| canonical_date_in(&v, pattern)),

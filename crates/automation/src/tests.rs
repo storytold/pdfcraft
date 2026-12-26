@@ -39,6 +39,59 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn xfa_declarative_submit_buttons_report_the_destination_without_sending() {
+    let xdp = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+  <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+  <field name="send" w="120pt" h="20pt"><ui><button/></ui><event activity="click"><submit format="xml" target="https://example.invalid/submit"/></event></field>
+  <field name="mail" w="120pt" h="20pt"><ui><button/></ui><event activity="mouseUp"><submit format="pdf" target="mailto:forms@example.invalid"/></event></field>
+  <field name="scripted" w="120pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">xfa.host.messageBox("Keep me");</script></event><event activity="mouseUp"><submit target="https://example.invalid/other"/></event></field>
+  <field name="automatic" w="120pt" h="20pt"><ui><button/></ui><event activity="initialize"><submit target="https://example.invalid/automatic"/></event></field>
+</subform></template>"#;
+    let mut a = Automation::new();
+    let doc = a.session.open("submit.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let verify = |a: &mut Automation, doc: DocId, has_script| {
+        for (field, target) in [("send", "https://example.invalid/submit"), ("mail", "mailto:forms@example.invalid")] {
+            let actions = json(a, "form_actions", json!({"doc": doc.0, "field": field}));
+            assert_eq!(actions["actions"], json!([{"trigger": "mouse_up", "submit": target}]));
+            let document = a.session.get(doc).unwrap();
+            let button = document.form.iter().find(|f| f.name == field).unwrap();
+            assert_eq!(button.button, Some(pdfcraft_engine::form_scripts::ButtonAction::Submit(target.into())));
+            let cos = pdfcraft_cos::Document::open(document.bytes.clone()).unwrap();
+            assert!(!cos.get(button.obj).as_dict().unwrap().contains(b"A"), "an XFA notice is not a PDF submission action");
+        }
+        let document = a.session.get(doc).unwrap();
+        if has_script {
+            assert!(matches!(
+                document.form.iter().find(|f| f.name == "scripted").unwrap().button,
+                Some(pdfcraft_engine::form_scripts::ButtonAction::Script(_))
+            ));
+        }
+        assert!(document.form.iter().find(|f| f.name == "automatic").unwrap().button.is_none());
+        assert!(a.session.take_js_output(doc).requests.is_empty());
+    };
+    verify(&mut a, doc, true);
+    let saved = a.session.get(doc).unwrap().bytes.clone();
+    let reopened = a.session.open("saved-submit.pdf", None, saved, None).unwrap();
+    verify(&mut a, reopened, true);
+    // PdfCraft's older saved dynamic forms have the SOM key but no submit marker. Even a
+    // form without any JavaScript or FormCalc must keep the template long enough to read it.
+    let pure = xdp.lines().filter(|line| !line.contains("name=\"scripted\"")).collect::<Vec<_>>().join("\n");
+    let pure = a.session.open("submit-only.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&pure)), None).unwrap();
+    let mut legacy = pdfcraft_cos::Document::open(a.session.get(pure).unwrap().bytes.clone()).unwrap();
+    for field in &*a.session.get(pure).unwrap().form {
+        legacy
+            .update_dict(field.obj, |d| {
+                d.remove(b"PCXfaSubmit");
+            })
+            .unwrap();
+    }
+    let legacy_bytes = pdfcraft_cos::write_full(&legacy, &Default::default()).unwrap();
+    let old = a.session.open("legacy-submit.pdf", None, Arc::new(legacy_bytes), None).unwrap();
+    verify(&mut a, old, false);
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

@@ -663,6 +663,8 @@ pub struct Field {
     pub data_picture: Option<String>,
     /// `<event activity="…"><script>`: click, change, exit, initialize, …
     pub scripts: Vec<Script>,
+    /// Destination of a declarative submit on a button's click or mouse-up event.
+    pub submit_target: Option<String>,
     /// `<calculate><script>`: the value is the script's result.
     pub calculate: Option<Script>,
     /// `<validate><script>`: false (or an exception) shows `validate_message`; the value stays,
@@ -913,6 +915,8 @@ pub struct PageArea {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    /// Names of buttons with a declarative submit, for older generated layouts without a marker.
+    pub submit_names: std::collections::BTreeSet<String>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,

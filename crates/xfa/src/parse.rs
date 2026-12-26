@@ -881,6 +881,22 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(text_of)
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
+    let submit_target = (kind == Ui::Button)
+        .then(|| {
+            children(n, "event")
+                .take(64)
+                .filter(|ev| ev.tag_name().namespace() == n.tag_name().namespace())
+                .filter(|ev| matches!(ev.attribute("activity").unwrap_or("click"), "click" | "mouseUp"))
+                .find_map(|ev| {
+                    child(ev, "submit")
+                        .filter(|submit| submit.tag_name().namespace() == n.tag_name().namespace())
+                        .and_then(|submit| submit.attribute("target"))
+                        .map(str::trim)
+                        .filter(|target| !target.is_empty() && target.len() <= 8192 && !target.chars().any(char::is_control))
+                        .map(str::to_string)
+                })
+        })
+        .flatten();
     Field {
         common: parse_common(n, warnings),
         ui: kind,
@@ -909,6 +925,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
+        submit_target,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
@@ -1427,6 +1444,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        submit_names: Default::default(),
         page_roles,
         embedded,
         embedded_paths: Default::default(),
@@ -1435,8 +1453,14 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
+    let mut submit_names = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
+        if f.submit_target.is_some()
+            && let Some(name) = &f.common.name
+        {
+            submit_names.insert(name.clone());
+        }
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
         if !embedded && !f.draws_data_as_text() {
             continue;
@@ -1449,6 +1473,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             drawn.insert(path);
         }
     }
+    tpl.submit_names = submit_names;
     tpl.embedded_paths = paths;
     tpl.drawn_paths = drawn;
     Ok((tpl, warnings))
