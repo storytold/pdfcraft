@@ -598,7 +598,8 @@ pub fn set_marked(doc: &mut Document, page: usize, index: usize, marked: bool, a
 fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, model: &str) -> Option<ObjRef> {
     use std::collections::{HashMap, HashSet};
     // As the readers see it: a reply with a readable `/State` (not null, empty or another type),
-    // or a known `/StateModel` whose default state applies.
+    // or a known `/StateModel` whose default state applies, or a hidden note with a readable
+    // `/State` that lost its `/IRT`.
     let is_state = |r: ObjRef| doc.get(r).as_dict().is_some_and(|d| reply_state(doc, d).is_some());
     let irt = |r: ObjRef| doc.get(r).as_dict().and_then(|d| d.get(b"IRT").and_then(Object::as_ref));
     let mut reaches: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();

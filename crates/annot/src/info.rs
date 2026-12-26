@@ -1,9 +1,9 @@
 use super::create::finite;
 use super::draw::set_appearance;
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_flags, drawn_upright, is_fill_sign, page_ref, page_refs};
 use super::modify::{callout_line, callout_text_box, fillable, resolve_present, touch, unlocked};
 use super::text_style;
-use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
+use super::types::{BorderShape, FLAG_HIDDEN, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -117,15 +117,20 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
 /// The state the reply `d` sets: a readable `/State`, or for a reply that gives only
 /// `/StateModel` the model's default (ISO 32000-2 Table 175). Only a reply sets a state
 /// (§12.5.6.3: a state change's `/IRT` refers to the annotation it sets), so a note of its own
-/// with `/StateModel` (which some editors write on every note) or `/State` has none and is a
-/// comment. A null `/IRT`, direct or through a live reference, is none (§7.3.9), but a broken
-/// reference still counts, so a state reply whose comment is gone stays one (keep in step with
+/// with `/StateModel` (which some editors write on every note) has none and is a comment, hidden
+/// or not. A visible note of its own with a `/State` is a comment too, or it would leave an icon
+/// that opens nothing; a hidden one (the Hidden flag, Table 167, as the renderer reads `/F`),
+/// such as "Accepted set by …", is a state reply that lost its `/IRT` and keeps its state. A
+/// null `/IRT`, direct or through a live reference, is none (§7.3.9), but a broken reference
+/// still counts, so a state reply whose comment is gone stays one (keep in step with
 /// `pdfcraft_render::inspect`).
 pub(crate) fn reply_state(doc: &Document, d: &Dict) -> Option<String> {
-    if d.get(b"IRT").is_none_or(|o| matches!(resolve_present(doc, o, "/IRT"), Ok(None))) {
+    let state = text_value(doc, d, b"State");
+    let replies = d.get(b"IRT").is_some_and(|o| !matches!(resolve_present(doc, o, "/IRT"), Ok(None)));
+    if !replies && (state.is_none() || drawn_flags(doc, d) & FLAG_HIDDEN == 0) {
         return None;
     }
-    text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
+    state.or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
         Some("Marked") => Some("Unmarked".into()),
         Some("Review") => Some("None".into()),
         _ => None,

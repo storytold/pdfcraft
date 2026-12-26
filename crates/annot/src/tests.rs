@@ -311,15 +311,21 @@ fn a_state_model_without_a_state_is_the_default_state() {
 }
 
 /// #11203: only a reply sets a state (ISO 32000-2 §12.5.6.3). A note of its own with
-/// `/StateModel` or `/State`, as some editors write on every note, or with a null `/IRT` (direct or
-/// through a reference), has none, for the reader as for the writer: Bob's second status on it
-/// replies to his first. A state reply whose comment is gone keeps its state.
+/// `/StateModel`, as some editors write on every note, hidden or not, or with a null `/IRT` (direct
+/// or through a reference), has none, for the reader as for the writer: Bob's second status on it
+/// replies to his first. So has a visible note of its own with a `/State`, but a hidden one
+/// ("Accepted set by Ann", its `/F` through a reference) is a status that lost its `/IRT` and,
+/// like a state reply whose comment is gone, keeps its state.
 #[test]
-fn a_note_without_irt_has_no_state() {
+fn a_note_without_irt_has_no_state_unless_a_hidden_status() {
     let mut doc = fixture();
     let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
     let accepted = add_annotation(&mut doc, &new(0, Shape::Note { at: [200.0, 100.0], icon: NoteIcon::Comment }), &meta("a")).unwrap();
     let indirect = add_annotation(&mut doc, &new(0, Shape::Note { at: [300.0, 100.0], icon: NoteIcon::Comment }), &meta("i")).unwrap();
+    let hidden = add_annotation(&mut doc, &new(0, Shape::Note { at: [400.0, 100.0], icon: NoteIcon::Comment }), &meta("h")).unwrap();
+    // Printable (`/F 4`), as PdfCraft writes a note.
+    let shown = add_annotation(&mut doc, &new(0, Shape::Note { at: [500.0, 100.0], icon: NoteIcon::Comment }), &meta("v")).unwrap();
+    let record = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 200.0], icon: NoteIcon::Comment }), &meta("r")).unwrap();
     let orphan = add_reply(&mut doc, 0, 0, "", "Bob", &meta("o")).unwrap();
     let p = page_refs(&doc).unwrap()[0];
     let at = |doc: &Document, i: usize| annots(doc, p)[i].as_ref().unwrap();
@@ -336,6 +342,24 @@ fn a_note_without_irt_has_no_state() {
         d.set(b"IRT".to_vec(), Object::Ref(null));
     })
     .unwrap();
+    doc.update_dict(at(&doc, hidden), |d| {
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"F".to_vec(), Object::Int(30));
+    })
+    .unwrap();
+    doc.update_dict(at(&doc, shown), |d| {
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"State".to_vec(), PdfString::text("Accepted"));
+    })
+    .unwrap();
+    let flags = doc.add(Object::Int(30));
+    doc.update_dict(at(&doc, record), |d| {
+        d.set(b"Contents".to_vec(), PdfString::text("Accepted set by Ann"));
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"State".to_vec(), PdfString::text("Accepted"));
+        d.set(b"F".to_vec(), Object::Ref(flags));
+    })
+    .unwrap();
     doc.update_dict(at(&doc, orphan), |d| {
         d.set(b"StateModel".to_vec(), PdfString::text("Review"));
         d.set(b"IRT".to_vec(), Object::Ref(ObjRef::new(999, 0)));
@@ -343,6 +367,8 @@ fn a_note_without_irt_has_no_state() {
     .unwrap();
     let state = |doc: &Document, i: usize| summaries(doc).into_iter().find(|s| s.index == i).unwrap().state;
     assert_eq!((state(&doc, note), state(&doc, accepted), state(&doc, indirect)), (None, None, None));
+    assert_eq!((state(&doc, hidden), state(&doc, shown)), (None, None));
+    assert!(state(&doc, record).is_some(), "a hidden status that lost its /IRT");
     assert!(state(&doc, orphan).is_some(), "a state reply whose comment is gone");
     let first = set_review_state(&mut doc, 0, note, ReviewState::Accepted, "Bob", &meta("s1")).unwrap();
     let second = set_review_state(&mut doc, 0, note, ReviewState::Rejected, "Bob", &meta("s2")).unwrap();
