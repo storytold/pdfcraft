@@ -15,6 +15,7 @@
     <string>ja</string>
     <string>zh-Hans</string>
     <string>zh-Hant</string>
+    <string>sk</string>
     <string>cs</string>
     <!-- Include the base language so pt-PT can use the Brazilian catalog in AppKit. -->
     <string>pt</string>
