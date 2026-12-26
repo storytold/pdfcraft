@@ -198,10 +198,10 @@ fn drop_empty(doc: &Document, value: &mut Object) -> Result<(), LayerError> {
 /// and drop the applications left with none.
 fn forget_in_applications(doc: &mut Document, value: &mut Object, gone: &BTreeSet<ObjRef>) -> Result<bool, LayerError> {
     let Object::Array(entries) = value else { return Ok(true) };
-    let mut kept = Vec::with_capacity(entries.len());
     if entries.len() > MAX_ENTRIES {
         return Err(too_big());
     }
+    let mut kept = Vec::with_capacity(entries.len());
     for entry in entries.iter() {
         let mut budget = MAX_ENTRIES;
         let mut slot = DictSlot::open(doc, Some(entry), &Shared::nothing());

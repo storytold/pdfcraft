@@ -3,6 +3,7 @@
 
 mod delete_merge;
 mod delete_safety;
+mod review_fixes;
 
 use std::sync::Arc;
 

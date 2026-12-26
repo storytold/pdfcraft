@@ -41,6 +41,7 @@ pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdi
 /// as edits copy shared arrays' references into their parents.
 fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
     require_layer(doc, layer)?;
+    refuse_if_listed_twice(doc, layer)?;
     if edit.sets_outputs() {
         let mut trial = doc.clone();
         apply(&mut trial, layer, edit, &mut counts.clone())?;
@@ -48,6 +49,21 @@ fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut Ref
         keeps_others(doc, &trial, layer, edit)?;
     }
     apply(doc, layer, edit, counts)
+}
+
+/// A repaired file can list one object under two generations; the group dictionary is written to
+/// both, so an edit meant for one row would show in the other.
+fn refuse_if_listed_twice(doc: &Document, layer: ObjRef) -> Result<(), LayerError> {
+    let listed = crate::oc_properties(doc).and_then(|ocp| ocp.get(b"OCGs").map(|g| doc.resolve(g)));
+    let live = |r: ObjRef| !matches!(&*doc.get(r), Object::Null);
+    let twice = listed
+        .as_deref()
+        .and_then(Object::as_array)
+        .is_some_and(|a| a.iter().filter_map(Object::as_ref).any(|r| r.num == layer.num && r != layer && live(r) && live(layer)));
+    if twice {
+        return Err(LayerError::Damaged(format!("layer {} is listed under two generations, so an edit would change both", layer.num)));
+    }
+    Ok(())
 }
 
 /// Whether the print and export states `edit` lists are applied to `layer` in `doc`, as the
@@ -101,7 +117,7 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
 
 fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
     let mut group = DictSlot::indirect(doc, layer);
-    edit_group(doc, &mut group.dict, edit)?;
+    edit_group(doc, &mut group.dict, edit, counts)?;
     group.close(doc)?;
     if !edit.touches_config() {
         return Ok(());
@@ -201,13 +217,13 @@ fn push(list: &mut Object, item: Object) {
     }
 }
 
-fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit) -> Result<(), LayerError> {
+fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
     if let Some(name) = &edit.name {
         group.set("Name", Object::String(PdfString::text(name)));
     }
     for (state, category, key) in [(edit.print, "Print", "PrintState"), (edit.export, "Export", "ExportState")] {
         if let Some(state) = state {
-            set_usage(doc, group, category, key, state)?;
+            set_usage(doc, group, category, key, state, counts)?;
         }
     }
     // A view auto state would override the default configuration as the file opens, so a
@@ -215,7 +231,7 @@ fn edit_group(doc: &mut Document, group: &mut Dict, edit: &LayerEdit) -> Result<
     if let Some(visible) = edit.visible
         && has_view_state(doc, group)
     {
-        set_usage(doc, group, "View", "ViewState", if visible { OutputState::Always } else { OutputState::Never })?;
+        set_usage(doc, group, "View", "ViewState", if visible { OutputState::Always } else { OutputState::Never }, counts)?;
     }
     Ok(())
 }
@@ -228,7 +244,7 @@ fn has_view_state(doc: &Document, group: &Dict) -> bool {
 
 /// Write or remove `/Usage /<category> /<key>`. Removing keeps the category's other entries
 /// (such as a print `/Subtype`) and drops only what ends up empty.
-fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, state: OutputState) -> Result<(), LayerError> {
+fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, state: OutputState, counts: &mut RefCounts) -> Result<(), LayerError> {
     let state_name = state.state_name();
     if state_name.is_none() && group.get(b"Usage").is_none() {
         return Ok(());
@@ -252,6 +268,7 @@ fn set_usage(doc: &mut Document, group: &mut Dict, category: &str, key: &str, st
     }
     let drop_usage = usage.empty_direct();
     let usage = usage.close(doc)?;
+    counts.add_holders(own.take_copied());
     if drop_usage {
         group.remove(b"Usage");
     } else {
