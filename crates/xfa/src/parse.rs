@@ -1472,7 +1472,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, restore_t
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1, restore_text);
+                // One template draw is shared by all instances. A saved value for one row
+                // must not replace the text of the others.
+                apply_saved_state(&mut s.children, c, depth + 1, restore_text && s.occur.max == Some(1));
             }
             Node::Area(a) => {
                 if let Some(p) = presence {

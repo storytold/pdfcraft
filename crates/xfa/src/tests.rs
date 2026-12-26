@@ -9165,4 +9165,9 @@ fn saved_draw_text_reaches_layout_and_scripts_only_with_automatic_restore() {
     assert_eq!(draws[0].value, "Approved");
     assert!(draws[1].value.is_empty());
     assert_eq!(shown(&xml.replace("auto", "manual")), ["Draft", "Pending"]);
+    let rows = xml.replace(
+        r#"<subform name="section" layout="tb">"#,
+        r#"<subform name="section" layout="tb"><occur min="2" max="2" initial="2"/>"#,
+    );
+    assert_eq!(shown(&rows), ["Draft", "Pending", "Draft", "Pending"]);
 }
