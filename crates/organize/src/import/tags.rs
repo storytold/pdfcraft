@@ -51,7 +51,9 @@
 //! [`MAX_DEPTH`] and marked-content IDs above [`MAX_MCID`] are not carried, at most [`MAX_NODES`]
 //! tree entries (the ID tree's too) and copied values are read per source, at most [`MAX_COMPARED`] values are read to
 //! compare its class map with the earlier ones', and the parent tree's arrays hold at most
-//! [`MAX_PARENT_SLOTS`] entries across all the sources.
+//! [`MAX_PARENT_SLOTS`] entries across all the sources. Splitting elements for interleaved files
+//! has a budget of [`MAX_NODES`] repeated entries (the dictionary entries each extra fragment
+//! copies); a combine that would spend more fails rather than leave the tags out of reading order.
 
 mod runs;
 

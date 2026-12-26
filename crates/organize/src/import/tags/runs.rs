@@ -19,8 +19,29 @@ pub(super) fn ordered(
             parts.extend(split.element(r, None, 0)?);
         }
     }
+    // A top-level element with no page stays next to its preceding sibling, or the first paged
+    // one if it comes first, as inside an element; the sort is stable.
+    let mut near = parts.iter().find_map(|(run, _)| (*run != 0).then_some(*run)).unwrap_or_default();
+    for (run, _) in &mut parts {
+        if *run == 0 {
+            *run = near;
+        } else {
+            near = *run;
+        }
+    }
     parts.sort_by_key(|(run, _)| *run);
     Ok(parts.into_iter().map(|(_, r)| Object::Ref(r)).collect())
+}
+
+/// What a direct content item names in the parent tree: an object reference's object, or a
+/// marked-content reference's form stream and ID. Other items belong to one page, which is
+/// one run.
+fn shared_content(item: &Dict) -> Option<(ObjRef, Option<i64>)> {
+    if let Some(object) = item.reference(b"Obj") {
+        return Some((object, None));
+    }
+    let stream = item.reference(b"Stm")?;
+    Some((stream, item.get(b"MCID").and_then(Object::as_int)))
 }
 
 struct Split<'a> {
@@ -42,13 +63,24 @@ impl Split<'_> {
         let default = page.and_then(|p| self.runs.get(&p).copied()).unwrap_or_default();
         let Some(Object::Array(kids)) = element.remove(b"K") else { return Ok(vec![(default, r)]) };
         let mut items = Vec::new();
+        // The run of the first reference to each shared object or form's marked content.
+        let mut shared: HashMap<(ObjRef, Option<i64>), usize> = HashMap::new();
         for kid in kids {
             if let Object::Ref(child) = kid {
                 for (run, part) in self.element(child, page, depth.saturating_add(1))? {
                     items.push((run, Object::Ref(part)));
                 }
             } else {
-                let run = kid.as_dict().and_then(|d| d.reference(b"Pg")).and_then(|p| self.runs.get(&p)).copied().unwrap_or(default);
+                let mut run = kid.as_dict().and_then(|d| d.reference(b"Pg")).and_then(|p| self.runs.get(&p)).copied().unwrap_or(default);
+                // The parent tree names one owner for such content, so the references to it
+                // stay together in one fragment, with the owner the tree names.
+                if let Some(key) = kid.as_dict().and_then(shared_content) {
+                    let first = shared.entry(key).or_insert(run);
+                    if *first == 0 {
+                        *first = run;
+                    }
+                    run = *first;
+                }
                 items.push((run, kid));
             }
         }

@@ -364,6 +364,25 @@ fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
 }
 
 #[test]
+fn grouped_runs_keep_an_object_shared_across_pages_with_one_owner() {
+    // One element names the same annotation on both of A's pages: the parent tree has one owner
+    // for it, so both references stay in that element.
+    let mut objs = tagged_objects("A", "fr-FR", "H1", None);
+    objs[3] = objs[3].replace("/StructParents 1", "/StructParents 1 /Annots [8 0 R]");
+    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K 11 0 R >>".into();
+    objs[10] = "<< /Type /StructElem /S /Link /P 10 0 R /Pg 3 0 R /K [0 \
+        << /Type /OBJR /Pg 3 0 R /Obj 8 0 R >> << /Type /OBJR /Pg 4 0 R /Obj 8 0 R >>] >>"
+        .into();
+    let a = build_tagged(&objs);
+    let b = doc_tagged("B", "en-US", "H1", false);
+    let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
+    let out = full_roundtrip(&combine_grouped(&runs).unwrap());
+    let owner = owner_of_annot(&out, 0, 0);
+    assert_eq!(kids(&out, &owner).iter().filter(|k| k.name(b"Type") == Some(&b"OBJR"[..])).count(), 2);
+    assert_eq!(owner, owner_of_annot(&out, 3, 0));
+}
+
+#[test]
 fn combine_keeps_the_pdfua_2_revision() {
     let build_ua = |p: &str, ua: &str| open(build(&tagged_objects(p, "en-US", "H1", Some(ua)), "/Root 1 0 R /Info 17 0 R"));
     let ua2 = "pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"";
