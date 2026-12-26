@@ -21,10 +21,10 @@ Comments (annotations), ISO 32000-2 §12.5. Layer L3, depends on `pdfcraft-cos`,
   (`AnnotError::Undrawable`) instead of drawing `?`. A dynamic or custom stamp's text line draws Thai
   the same way, and Latin, Greek and Cyrillic that Helvetica lacks from the bundled Inter face; the
   line shrinks to fit the stamp, and one still too long at about 2 pt is cut in the middle. Other text it can't
-  draw (in a text box, callout, Fill & Sign text, line caption, measurement label or dynamic
-  stamp's by-line; `appearance::undrawable_text`) is kept as typed and drawn as `?`, and the comment is marked with
-  the first such character (`pdfcraft_fonts::UNDRAWN_MARK`) so the engine reports the edit and
-  flattening refuses to make it permanent. Two refusals (`AnnotError::Undrawable`): a redaction
+  draw (in a text box, callout, Fill & Sign text, line caption, measurement label or, where neither
+  face has it either, a stamp's text line; `appearance::undrawable_text`) is kept as typed and drawn
+  as `?`, and the comment is marked with the first such character (`pdfcraft_fonts::UNDRAWN_MARK`)
+  so the engine reports the edit and flattening refuses to make it permanent. Two refusals (`AnnotError::Undrawable`): a redaction
   mark's overlay text, which becomes page content when applied; and a restyle or resize of a
   comment another program drew with a font that has those characters, whose appearance is kept
   rather than redrawn with `?` (new text for it is taken).
