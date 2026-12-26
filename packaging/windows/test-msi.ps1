@@ -217,6 +217,12 @@ if (([int] $imageComponent[1] -band 4) -eq 0) { throw "Image context menu key pa
 Assert-KeptOnUpdate 'INSTALLIMAGECONTEXTMENU' 'IMAGECONTEXTMENURELEASE' 'EXISTINGIMAGECONTEXTMENU' 'Create PDF with PdfCraft…' 'PdfcraftImageContextMenu' 'Image context menu'
 Assert-MenuSearch 'EXISTINGIMAGECONTEXTMENU' $imageKey 'IMAGECONTEXTMENURELEASE' '0.4.0' 'Image context menu'
 if (($secure[0] -split ';') -notcontains 'INSTALLIMAGECONTEXTMENU') { throw "INSTALLIMAGECONTEXTMENU is not secure: '$($secure[0])'" }
+$imageCheckbox = Read-Row 'SELECT `Type`, `Property`, `Text` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''ImageContextMenu''' 3
+Assert-Equal $imageCheckbox[0] 'CheckBox' 'Welcome image context-menu control'
+Assert-Equal $imageCheckbox[1] 'INSTALLIMAGECONTEXTMENU' 'Welcome image context-menu property'
+if ($imageCheckbox[2] -notmatch 'Create PDF' -or $imageCheckbox[2] -notmatch 'Combine files') { throw "Welcome image context-menu label: '$($imageCheckbox[2])'" }
+$imageChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLIMAGECONTEXTMENU''' 1
+Assert-Equal $imageChecked[0] '1' 'Welcome image context-menu value'
 
 # PDF context menu (#682): "Edit with PdfCraft" opens the file in PdfCraft. Its own component, gated
 # by INSTALLPDFCONTEXTMENU (on for a first install, kept on update only while present, secure, welcome
