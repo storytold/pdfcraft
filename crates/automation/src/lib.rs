@@ -86,6 +86,51 @@ struct OcrReview {
     pages: Vec<pdfcraft_engine::ocr::OcrPage>,
 }
 
+/// One page's remembered `text_paragraphs` listing.
+/// One listed number an edit moved: slot `slot` of the listing of `(doc, page)` went from
+/// `before` to `after`.
+#[derive(Clone, Debug)]
+pub(crate) struct ListingEffect {
+    pub(crate) doc: DocId,
+    pub(crate) page: usize,
+    /// The listing it moved a number of ([`Listing::id`]): a later listing of the page has
+    /// numbers of its own, which this never moves.
+    pub(crate) listing: u64,
+    pub(crate) slot: usize,
+    pub(crate) before: BlockKey,
+    pub(crate) after: BlockKey,
+}
+
+pub(crate) struct Listing {
+    /// Which `text_paragraphs` listing this is: none shares one.
+    pub(crate) id: u64,
+    /// The (page object, save epoch) identities the listing is valid under: the one it was taken
+    /// with, plus the ones a full save re-stamped it onto, so an undo back past that save finds
+    /// the original pair again. A listing never moves to another page object within one epoch.
+    pub(crate) stamps: Vec<(Option<pdfcraft_cos::ObjRef>, u64)>,
+    /// The listed paragraphs, by number.
+    pub(crate) keys: Vec<BlockKey>,
+}
+
+impl Listing {
+    /// Most identities a listing keeps, so repeated saves do not grow it without bound.
+    const MAX_STAMPS: usize = 8;
+
+    /// Whether the listing is valid for the page object `page` in save epoch `epoch`. A stamp
+    /// without a page object matches any page when `lenient`.
+    pub(crate) fn names(&self, page: Option<pdfcraft_cos::ObjRef>, epoch: u64, lenient: bool) -> bool {
+        self.stamps.iter().any(|&(o, e)| e == epoch && if lenient { o.is_none() || o == page } else { o.is_some() && o == page })
+    }
+
+    /// Also make the listing valid for `page` in `epoch`, dropping the oldest identities past the cap.
+    pub(crate) fn add_stamp(&mut self, page: Option<pdfcraft_cos::ObjRef>, epoch: u64) {
+        self.stamps.push((page, epoch));
+        if self.stamps.len() > Self::MAX_STAMPS {
+            self.stamps.remove(0);
+        }
+    }
+}
+
 /// A headless PdfCraft session driven by tool calls.
 pub struct Automation {
     session: Session,
@@ -97,11 +142,18 @@ pub struct Automation {
     /// Extracted page text, under one memory budget across all open documents.
     texts: TextCache,
     /// The paragraphs of the last `text_paragraphs` listing of each page, so a paragraph number
-    /// keeps naming that paragraph after edits regroup the page (#2516).
-    listed: HashMap<(DocId, usize), Vec<BlockKey>>,
+    /// keeps naming that paragraph after edits regroup the page (#2516), with the page object
+    /// each listing was taken from, so a restore that puts a different physical page at the same
+    /// position keeps the old keys and refuses the number instead of rebinding it.
+    listed: HashMap<(DocId, usize), Listing>,
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,
+    /// What each undoable step did to the listed paragraph numbers: the keys a `text_edit` by
+    /// number moved from the paragraph it replaced to the one it wrote, by the step it made. Undo
+    /// and redo replay exactly these, so a number follows its own paragraph back and forth and
+    /// no other step (a page replaced in place, a line edit) can rebind one.
+    listing_effects: HashMap<pdfcraft_engine::HistoryStep, Vec<ListingEffect>>,
     /// Review sessions held for `ocr_words` (a guard and the pages read), by document.
     ocr_reviews: HashMap<DocId, OcrReview>,
     next_ocr_review: u64,
@@ -111,6 +163,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// The last id a listing was given ([`Listing::id`]).
+    last_listing: u64,
 }
 
 impl Default for Automation {
@@ -129,11 +183,13 @@ impl Automation {
             texts: TextCache::default(),
             listed: HashMap::new(),
             evicted: HashSet::new(),
+            listing_effects: HashMap::new(),
             ocr_reviews: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            last_listing: 0,
         }
     }
 

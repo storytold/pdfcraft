@@ -234,8 +234,10 @@ the PNG alone.
 `text_font_import` registers a full document face, and `text_fonts` lists source/full resources.
 Use `text_edit.font_resource` to choose a resource, or keep source faces and let matching full
 faces complete absent subset glyphs. `text_edit.ranges` accepts disjoint UTF-8 byte ranges;
-`text_edit_layout` measures the same resource/range draft without committing. All changes are
-undoable and survive saving/reopening. `image_hit` shares the UI's curve and hole hit testing.
+`text_edit_layout` measures the same resource/range draft without committing; an explicit `text` is
+used verbatim, including with `width`. Without `width`, a mixed-style paragraph's own joined text
+keeps its `editor_text` rows; `draft_text` reports the measured draft, and passing `editor_text`
+keeps row coordinates. All changes are undoable and survive saving/reopening. `image_hit` shares the UI's curve and hole hit testing.
 The bounds, limits and font requirements are in [existing-text editing](../../docs/editing-existing-text.md)
 and [image editing](../../docs/editing-images.md).
 

@@ -11,7 +11,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    group_blocks, is_centred, parse, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -437,7 +437,7 @@ fn paragraph_gaps(
     text: &str,
     starts: &[Option<usize>],
     style: &BlockStyle,
-    (k, size): (f64, f64),
+    (k, size, old_size): (f64, f64, f64),
 ) -> Result<Vec<f64>, EditError> {
     match style.paragraph_spacing {
         Some(p) if p.is_finite() => {
@@ -457,16 +457,36 @@ fn paragraph_gaps(
         })
         .collect();
     let explicit: Vec<bool> = (0..ranges.len()).map(|i| i > 0).collect();
-    let sources = row_sources(b, text, &ranges, &explicit);
-    let row_step = source_row_step(b, lines, size * k * 1.5);
+    let sources = row_sources(b, lines, text, &ranges, &explicit);
+    // A line spacing that is set replaces the source's line step, so the signed correction to that
+    // step means nothing: only the space a row had beyond the ordinary step is kept, never less.
+    let gap = |row: usize| match style.line_spacing {
+        Some(_) => existing_gap(b, lines, source_row_step(b, lines, size * k * 1.5), row),
+        // Scaled with the size, as `line_lead` scales the step it corrects: a smaller size keeps
+        // every row's step in proportion and never stacks rows on one baseline.
+        None => kept_gap(b, lines, row) * size / old_size,
+    };
     Ok(starts
         .iter()
         .map(|s| match s.and_then(|paragraph| sources.get(paragraph)) {
-            Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k,
+            Some(Some(source)) => gap(*source) / k,
             Some(None) => size / 2.0,
             None => 0.0,
         })
         .collect())
+}
+
+/// What the writer adds to its line step before source row `row` so the row keeps its source
+/// step from the row above, in user space: that step less the step between the first two rows
+/// (the line step [`line_lead`] adds). Measured in the same frame as that step, and signed: a row
+/// set closer than the first two takes a negative gap rather than moving down. 0 when either row
+/// has no run.
+fn kept_gap(block: &TextBlock, lines: &[TextLine], row: usize) -> f64 {
+    let baseline = |r: usize| block.rows.get(r).and_then(|runs| runs.first()).and_then(|i| lines.get(*i)).map(|l| l.frame_origin().1);
+    match (row.checked_sub(1).and_then(baseline), baseline(row), source_lead(block, lines)) {
+        (Some(above), Some(here), Some(lead)) => above - here - lead,
+        _ => 0.0,
+    }
 }
 
 /// Whether a one-row left-to-right paragraph is right-aligned, and so should keep its right edge
@@ -739,12 +759,18 @@ fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &
     if let Some(m) = style.line_spacing {
         return scale.size * m.clamp(0.5, 5.0);
     }
-    // From the first two rows (a row may hold several runs).
-    let rows = block.rows.first().zip(block.rows.get(1)).and_then(|(upper, lower)| upper.first().zip(lower.first()));
-    if let Some((upper, lower)) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower))) {
-        return (upper.frame_origin().1 - lower.frame_origin().1) / scale.k * scale.size / scale.old_size;
+    if let Some(step) = source_lead(block, lines) {
+        return step / scale.k * scale.size / scale.old_size;
     }
     if scale.leading > 0.0 { scale.leading } else { scale.size * 1.2 }
+}
+
+/// The step between the block's first two rows (a row may hold several runs), in user space: the
+/// line step the writer adds when the size and the line spacing are left alone.
+fn source_lead(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
+    let rows = block.rows.first().zip(block.rows.get(1)).and_then(|(upper, lower)| upper.first().zip(lower.first()));
+    let (upper, lower) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower)))?;
+    Some(upper.frame_origin().1 - lower.frame_origin().1)
 }
 
 /// The stroking twin of a fill colour operator.
@@ -1130,7 +1156,7 @@ pub(crate) fn rewrite_block_from(
     text: Option<&str>,
     style: &BlockStyle,
     max_glyphs: usize,
-) -> Result<LineEdit, EditError> {
+) -> Result<(LineEdit, String), EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
@@ -1141,7 +1167,9 @@ pub(crate) fn rewrite_block_from(
         ));
     }
     // An alignment for a one-row paragraph is laid out across the column it sits in, as a
-    // paragraph of that width moved to its left edge.
+    // paragraph of that width moved to its left edge. The width it adds is for layout only: the
+    // caller did not ask for a width, so it must not change which draft is selected.
+    let caller_width = style.width.is_some();
     let framed;
     let style = match alignment_frame(&lines, &blocks, &b, style, text.unwrap_or(&b.editor_text)) {
         Some([left, right]) => {
@@ -1164,7 +1192,9 @@ pub(crate) fn rewrite_block_from(
         crate::check_on_top(doc, &p)?;
     }
     if let Some(edit) = text.and_then(|draft| rewrite_changed_words(doc, page, &b, &lines, draft, style, max_glyphs)) {
-        return Ok(edit);
+        // Spaces before the first word or after the last (Backspace over an edge word leaves
+        // one) are nothing this rewrite draws: the text it wrote is the draft without them.
+        return Ok((edit, text.unwrap_or(&b.text).trim().to_owned()));
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
@@ -1173,13 +1203,15 @@ pub(crate) fn rewrite_block_from(
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
     if dispatch.use_styled_path {
-        return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs);
+        let draft = replacement_text(&b, text, style, caller_width)?.to_owned();
+        return rewrite_styled_block(doc, page, &b, &lines, Some(&draft), style, max_glyphs).map(|edit| (edit, draft));
     }
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let text = paragraph_text(text.unwrap_or(&b.text));
+    let text =
+        paragraph_text(text.unwrap_or(if caller_width && style.ranges.is_empty() && style.sources.is_empty() { &b.reflow_text } else { &b.text }));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;
@@ -1293,7 +1325,7 @@ pub(crate) fn rewrite_block_from(
         &mut fonts_res,
     )?;
     let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
-    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
+    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size, old_size))?;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is
@@ -1371,7 +1403,7 @@ pub(crate) fn rewrite_block_from(
         }
     })?;
     crate::draw_on_top(doc, &p, emit.ctm, &on_top)?;
-    Ok(LineEdit { substituted: font.substituted })
+    Ok((LineEdit { substituted: font.substituted }, text))
 }
 
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a

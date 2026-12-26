@@ -32,6 +32,11 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Bumped when a save or reload renumbers the object graph, and restored by undo/redo:
+    /// identifies states whose object references an earlier listing must not reuse.
+    pub(crate) save_generation: u64,
+    /// The next epoch for a renumbering save, revert or reload; undo and redo never restore it.
+    pub(crate) next_save_generation: u64,
     pub(crate) xfa_removal_epoch: u64,
     pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
@@ -464,6 +469,19 @@ impl Document {
         self.generation
     }
 
+    /// Identifies the object-numbering epoch: a full save that renumbers objects, or a reload,
+    /// bumps it. Undo restores the value of the state it brings back.
+    pub fn save_generation(&self) -> u64 {
+        self.save_generation
+    }
+
+    /// Give the document a fresh object-numbering epoch that no earlier state ever held.
+    pub(crate) fn allocate_save_generation(&mut self) -> u64 {
+        self.next_save_generation = self.next_save_generation.wrapping_add(1).max(1);
+        self.save_generation = self.next_save_generation;
+        self.save_generation
+    }
+
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
     /// revert, reload or signing. Unlike [`Self::edit_generation`], saving and display settings (hidden
     /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
@@ -504,6 +522,15 @@ impl Document {
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
     pub fn text_lines(&self, page: usize) -> Vec<pdfcraft_edit::TextLine> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// The pre-existing reflow draft for a paragraph, used when a width change also carries
+    /// range offsets so those offsets keep the meaning they had before the draft changed.
+    pub fn legacy_reflow_text(&self, page: usize, block: usize) -> Option<String> {
+        let blocks = self.text_blocks(page);
+        let block = blocks.get(block)?;
+        let lines = self.text_lines(page);
+        Some(pdfcraft_edit::legacy_reflow_text(block, &lines))
     }
 
     /// Advances when an XFA script removes an instance and may reassign SOM paths.

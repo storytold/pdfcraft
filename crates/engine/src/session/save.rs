@@ -115,6 +115,9 @@ impl Session {
         }
         doc.dirty = false;
         doc.generation += 1;
+        if renumbered {
+            doc.allocate_save_generation();
+        }
         let refreshed = if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh(doc) };
         refreshed.inspect_err(|_| Self::show_released(doc))
     }
@@ -178,6 +181,7 @@ impl Session {
         // The changes whose exits ran are gone with the rest: skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.allocate_save_generation();
         doc.content_generation += 1;
         Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
         // Reverting reopens the saved file, in a fresh realm: its opening scripts run again,
@@ -200,8 +204,8 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation, content_generation, reload_generation) =
-            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation);
+        let (name, path, generation, content_generation, reload_generation, next_save_generation) =
+            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation, doc.next_save_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -218,6 +222,15 @@ impl Session {
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
+        doc.next_save_generation = next_save_generation;
+        let epoch = doc.allocate_save_generation();
+        // Opening actions may already have recorded undo snapshots; they belong to the
+        // replacement document's numbering, not to epoch 0 of a fresh open.
+        if let Some(editor) = doc.editor.as_mut() {
+            for snapshot in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+                snapshot.6 = epoch;
+            }
+        }
         doc.content_generation = content_generation + 1;
         doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.

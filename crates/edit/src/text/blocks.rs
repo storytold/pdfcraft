@@ -327,11 +327,23 @@ impl BlockKey {
     /// The paragraph in `blocks` with this text and box. `hint` is tried first, so two
     /// paragraphs drawn on top of one another are told apart by their order.
     pub fn find(&self, blocks: &[TextBlock], hint: usize) -> Option<usize> {
-        let matches = |b: &TextBlock| b.text == self.text && b.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE);
         match blocks.get(hint) {
-            Some(b) if matches(b) => Some(hint),
-            _ => blocks.iter().position(matches),
+            Some(b) if self.matches(b) => Some(hint),
+            _ => blocks.iter().position(|b| self.matches(b)),
         }
+    }
+
+    /// Whether `block` has this text and box.
+    pub fn matches(&self, block: &TextBlock) -> bool {
+        block.text == self.text && block.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE)
+    }
+
+    /// The paragraph in `blocks` with this text and box, only when exactly one does: an
+    /// ambiguous match could be an identical twin rather than the listed paragraph.
+    pub fn find_unique(&self, blocks: &[TextBlock]) -> Option<usize> {
+        let mut found = blocks.iter().enumerate().filter(|(_, b)| self.matches(b)).map(|(i, _)| i);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
     }
 }
 

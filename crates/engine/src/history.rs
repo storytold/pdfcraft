@@ -126,9 +126,9 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
 }
 
 /// One undo/redo step: its label, the document state, its passwords, what it changed, the
-/// redaction lineage (the identities of the Apply redactions steps in that state), and which
-/// step it is.
-pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>, HistoryStep);
+/// redaction lineage (the identities of the Apply redactions steps in that state), which step it
+/// is, and the save generation of that state.
+pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>, HistoryStep, u64);
 
 /// Which step of a document's history an undo/redo entry is. It stays the same while the step
 /// moves between Undo and Redo, and when older steps are dropped past [`MAX_UNDO`] or a save

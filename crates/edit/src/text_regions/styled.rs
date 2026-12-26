@@ -1,10 +1,10 @@
-use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::super::interp::{Paint, TextState};
+use super::grouping::{across, break_gap, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family,
-    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, paragraph_separator, reveal_ops, rewritten_contents, row_break,
+    source_encodes, source_family, source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -129,6 +129,13 @@ struct LegacyFace {
 /// the page's fonts aren't charged to it.
 const MAX_THAI_PROGRAMS: usize = 64 << 20;
 
+/// Largest source row the Thai shaping paths accept at once. Coalesced contextual spans stay
+/// within it so shaping never refuses a paragraph whose rows each fit.
+const MAX_THAI_ROW: usize = 262_144;
+
+/// Largest glyph count one shaped run accepts; coalesced spans stay below it too.
+const MAX_SHAPING_GLYPHS: usize = 65_534;
+
 struct PreparedCharacters {
     values: Vec<StyledChar>,
     substituted: Option<String>,
@@ -178,6 +185,10 @@ impl CharacterPreparation<'_> {
         let mut substituted = None;
         let mut fallback = FallbackBuilder::new(max_glyphs);
         let mut resolver = FontResolver { doc, fonts, metrics, full_faces: HashMap::new(), programs: HashMap::new() };
+        // Draft-only aliases are shared by every span that selects the same face for one source
+        // line, so calibration gives all of that face's spans the same shaped factor.
+        let mut outline_aliases: HashMap<usize, String> = HashMap::new();
+        let mut program_aliases: HashMap<(usize, String), String> = HashMap::new();
         for (range, index) in spans {
             let source = lines.get(index).unwrap_or(first);
             let span = draft.get(range.clone()).unwrap_or_default();
@@ -221,19 +232,25 @@ impl CharacterPreparation<'_> {
             let outline_name = if use_thai_outlines {
                 // A draft-only name prevents this choice from affecting another style span that
                 // explicitly selects the original resource. It is never saved into the PDF.
-                let mut name = format!("PCOutlineThai{index}");
-                while resolver.metrics.contains_key(&name) {
-                    name.push('_');
-                }
-                if let Some(m) = resolver
-                    .metrics
-                    .get(&source.font)
-                    .or_else(|| source.origin.state.font.as_ref().and_then(|(name, _)| resolver.metrics.get(name)))
-                    .cloned()
-                {
-                    resolver.metrics.insert(name.clone(), m);
-                }
-                thai.outlined.insert(name.clone());
+                let name = if let Some(name) = outline_aliases.get(&index) {
+                    name.clone()
+                } else {
+                    let mut name = format!("PCOutlineThai{index}");
+                    while resolver.metrics.contains_key(&name) {
+                        name.push('_');
+                    }
+                    if let Some(m) = resolver
+                        .metrics
+                        .get(&source.font)
+                        .or_else(|| source.origin.state.font.as_ref().and_then(|(name, _)| resolver.metrics.get(name)))
+                        .cloned()
+                    {
+                        resolver.metrics.insert(name.clone(), m);
+                    }
+                    thai.outlined.insert(name.clone());
+                    outline_aliases.insert(index, name.clone());
+                    name
+                };
                 Some(name)
             } else {
                 None
@@ -242,14 +259,21 @@ impl CharacterPreparation<'_> {
                 Some(ThaiSpan::InPlace(name)) => (Some(name), None),
                 Some(ThaiSpan::Program(resource)) => {
                     // Draft-only too: another span may still show this resource's existing codes.
-                    let mut name = format!("PCProgramThai{index}");
-                    while resolver.metrics.contains_key(&name) {
-                        name.push('_');
-                    }
-                    if let Some(m) = resolver.metrics.get(&source.font).cloned() {
-                        resolver.metrics.insert(name.clone(), m);
-                    }
-                    thai.program.insert(name.clone(), resource);
+                    let key = (index, resource.clone());
+                    let name = if let Some(name) = program_aliases.get(&key) {
+                        name.clone()
+                    } else {
+                        let mut name = format!("PCProgramThai{index}");
+                        while resolver.metrics.contains_key(&name) {
+                            name.push('_');
+                        }
+                        if let Some(m) = resolver.metrics.get(&source.font).cloned() {
+                            resolver.metrics.insert(name.clone(), m);
+                        }
+                        thai.program.insert(name.clone(), resource);
+                        program_aliases.insert(key, name.clone());
+                        name
+                    };
                     (None, Some(name))
                 }
                 None => (None, None),
@@ -408,6 +432,8 @@ struct StyledLines<'a> {
     spans: Vec<(std::ops::Range<usize>, usize)>,
     underlines: HashMap<usize, bool>,
     overrides: HashMap<usize, &'a RangeStyle>,
+    /// The original source line each styled line came from (`of(index)` for unmodified lines).
+    source_of: HashMap<usize, usize>,
     changed_faces: std::collections::HashSet<usize>,
     /// The standard faces the ranges set, by the resource name each is drawn with.
     synthesized: std::collections::BTreeMap<String, String>,
@@ -696,17 +722,30 @@ fn line_nominal_width(
 /// in its own resource (see `line_nominal_width`). A line moved to a document font, or given a
 /// family, a resource or another weight or slant by its own range (`changed_faces`), keeps factor 1. No factor is worked out for a line
 /// whose measured width is not positive, or one with a run in a font that has no metrics.
+#[allow(clippy::too_many_arguments)]
 fn calibration_factors(
     lines: &[TextLine],
+    original_lines: &[TextLine],
+    source_of: &HashMap<usize, usize>,
     chars: &[(char, usize, String)],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     style: &BlockStyle,
     overrides: &HashMap<usize, &RangeStyle>,
+    indexes: &[usize],
     changed_faces: &std::collections::HashSet<usize>,
     space_of: impl Fn(&str, &Metrics) -> f64,
 ) -> HashMap<usize, f64> {
     let mut calibration = HashMap::new();
-    for (index, source) in lines.iter().enumerate() {
+    for &index in indexes {
+        let Some(styled_source) = lines.get(index) else { continue };
+        // Calibration measures the original source state, before range styles changed its scale or
+        // character spacing; synthetic styled lines map back to the line they came from.
+        let mut source = styled_source.clone();
+        if let Some(original) = source_of.get(&index).and_then(|original| original_lines.get(*original)) {
+            source.origin.state.scale = original.origin.state.scale;
+            source.origin.state.char_spacing = original.origin.state.char_spacing;
+        }
+        let source = &source;
         if let Some(nominal) = line_nominal_width(index, source, chars, metrics, &space_of) {
             let nominal = nominal * source.origin.state.scale * across(source);
             let changed_face = style.resource.is_some()
@@ -719,19 +758,167 @@ fn calibration_factors(
     calibration
 }
 
+/// The font each source index's prepared characters draw with, preferring a draft-only Thai
+/// outline/program alias over the first character's fallback font.
+fn source_font_choices(chars: &[StyledChar], thai: &ThaiShaping) -> HashMap<usize, String> {
+    let mut choices = HashMap::new();
+    let mut aliases = HashMap::new();
+    for (_, line, name) in chars {
+        choices.entry(*line).or_insert_with(|| name.clone());
+        if thai.outlined.contains(name) || thai.program.contains_key(name) {
+            aliases.entry(*line).or_insert_with(|| name.clone());
+        }
+    }
+    choices.extend(aliases);
+    choices
+}
+
+/// Calibration factors: a nominal factor for each source line, and, for a line whose draft uses a
+/// different font for one of its spans, a shaped factor for that font only. A Latin span that shares
+/// its source index with a bundled-outline Thai span keeps the nominal factor of its original font.
+#[derive(Clone, Default)]
+struct Calibration {
+    nominal: HashMap<usize, f64>,
+    by_font: HashMap<usize, HashMap<String, f64>>,
+}
+
+impl Calibration {
+    fn get(&self, index: usize, font: &str) -> f64 {
+        self.by_font.get(&index).and_then(|fonts| fonts.get(font)).or_else(|| self.nominal.get(&index)).copied().unwrap_or(1.0)
+    }
+
+    fn set_font(&mut self, index: usize, font: &str, factor: f64) {
+        self.by_font.entry(index).or_default().insert(font.to_owned(), factor);
+    }
+}
+
+/// The calibration factor of each source line: the nominal ratio from `calibration_factors`,
+/// with a shaped source calibrated against its shaped advance rather than the nominal widths, then
+/// fitted to the phrase size (`fit_to_phrase`).
+#[allow(clippy::too_many_arguments)]
+fn calibration_map(
+    doc: &Document,
+    fonts: &Dict,
+    thai: &ThaiShaping,
+    lines: &[TextLine],
+    original_lines: &[TextLine],
+    source_of: &HashMap<usize, usize>,
+    chars: &[StyledChar],
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    font_choices: &HashMap<usize, String>,
+    style: &BlockStyle,
+    overrides: &HashMap<usize, &RangeStyle>,
+    changed_faces: &std::collections::HashSet<usize>,
+    indexes: &[usize],
+    space_of: &impl Fn(&str, &Metrics) -> f64,
+    phrase_size: Option<f64>,
+) -> Calibration {
+    let mut calibration = Calibration {
+        nominal: calibration_factors(lines, original_lines, source_of, chars, metrics, style, overrides, indexes, changed_faces, space_of),
+        ..Default::default()
+    };
+    let calibration_source = |index: usize| {
+        let styled = lines.get(index)?;
+        let mut source = styled.clone();
+        if let Some(original) = source_of.get(&index).and_then(|original| original_lines.get(*original)) {
+            source.origin.state.scale = original.origin.state.scale;
+            source.origin.state.char_spacing = original.origin.state.char_spacing;
+        }
+        Some(source)
+    };
+    let calibrated_shaped_source = |index: usize| {
+        calibration_source(index).is_some_and(|source| source.text.chars().any(|c| c.is_alphabetic() && !matches!(u32::from(c), 0x0e00..=0x0e7f)))
+    };
+    // For a shaped source, calibrate against its shaped advance rather than the nominal
+    // widths: drawing and measuring apply the factor to that advance, so using the nominal
+    // width would change the glyph scale again on every width-only edit.
+    let mut aliases_by_source: HashMap<usize, Vec<String>> = HashMap::new();
+    for (_, index, name) in chars {
+        if thai.outlined.contains(name) || thai.program.contains_key(name) {
+            let aliases = aliases_by_source.entry(*index).or_default();
+            if !aliases.contains(name) {
+                aliases.push(name.clone());
+            }
+        }
+    }
+    let shaping_required: std::collections::HashSet<usize> =
+        chars.iter().filter(|c| pdfcraft_fonts::source_shaping::required(&c.0.to_string())).map(|c| c.1).collect();
+    for &index in indexes {
+        let Some(source) = calibration_source(index) else { continue };
+        if !calibrated_shaped_source(index) || !calibration.nominal.contains_key(&index) {
+            continue;
+        }
+        let changed_face = style.resource.is_some()
+            || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some())
+            || changed_faces.contains(&index);
+        if changed_face {
+            continue;
+        }
+        // Shape with every font the prepared characters actually draw with: a bundled Thai
+        // outline span uses its PCOutlineThai alias, not the original subset, and every prepared
+        // alias gets its own factor so spans sharing a source line draw at the same scale.
+        let mut font_names: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+        if let Some(name) = font_choices.get(&index) {
+            font_names.push(std::borrow::Cow::Borrowed(name.as_str()));
+        } else {
+            font_names.push(std::borrow::Cow::Borrowed(source.font.as_str()));
+        }
+        for alias in aliases_by_source.get(&index).into_iter().flatten() {
+            if !font_names.iter().any(|name| name.as_ref() == alias.as_str()) {
+                font_names.push(std::borrow::Cow::Borrowed(alias.as_str()));
+            }
+        }
+        for font_name in font_names {
+            let font_name = font_name.as_ref();
+            let shaped = match shape_source(doc, fonts, thai, font_name, &source.text) {
+                Ok(Some(shaped)) => shaped,
+                Ok(None) => continue,
+                Err(_) => {
+                    // Drop the shaped font's factor only when a draft run of this index is shaped; a
+                    // Latin-only run keeps the nominal factor of its original font.
+                    if shaping_required.contains(&index) {
+                        calibration.set_font(index, font_name, 1.0);
+                    }
+                    continue;
+                }
+            };
+            let font_size = source.origin.state.font.as_ref().map_or(source.size / source.origin.k.max(1e-6), |(_, size)| *size);
+            let width = (shaped.run.advance * font_size
+                + source.origin.state.char_spacing * source.text.chars().count() as f64
+                + source.origin.state.word_spacing * source.text.matches(' ').count() as f64)
+                * source.origin.state.scale
+                * across(&source);
+            if width.is_finite() && width > 0.0 {
+                let factor = ((source.rect[2] - source.rect[0]) / width).clamp(0.5, 2.0);
+                if factor.is_finite() {
+                    calibration.set_font(index, font_name, factor);
+                }
+            }
+        }
+    }
+    fit_to_phrase(&mut calibration, lines, phrase_size);
+    calibration
+}
+
 /// The calibration factors fit each word to its box at its own size (its `Tf` in its text space,
 /// which a range's size doesn't change). An OCR phrase drawn at one size needs the inverse ratio
 /// too, so every word still spans the box the scan shows it in. The ratio is not clamped again:
 /// a word OCR sized at three times the phrase's needs three times the calibration.
-fn fit_to_phrase(calibration: &mut HashMap<usize, f64>, lines: &[TextLine], phrase: Option<f64>) {
+fn fit_to_phrase(calibration: &mut Calibration, lines: &[TextLine], phrase: Option<f64>) {
     let Some(phrase) = phrase else { return };
-    for (index, factor) in calibration.iter_mut() {
-        let own = lines.get(*index).and_then(|source| Some(source.origin.state.font.as_ref()?.1 * source.origin.k));
-        if let Some(own) = own.filter(|own| own.is_finite() && *own > 0.0) {
-            let fitted = *factor * own / phrase;
-            if fitted.is_finite() {
-                *factor = fitted;
-            }
+    let fitted = |index: usize, factor: f64| -> f64 {
+        let own = lines.get(index).and_then(|source| Some(source.origin.state.font.as_ref()?.1 * source.origin.k));
+        own.filter(|own| own.is_finite() && *own > 0.0).map_or(factor, |own| {
+            let value = factor * own / phrase;
+            if value.is_finite() { value } else { factor }
+        })
+    };
+    for (index, factor) in calibration.nominal.iter_mut() {
+        *factor = fitted(*index, *factor);
+    }
+    for (index, factors) in calibration.by_font.iter_mut() {
+        for factor in factors.values_mut() {
+            *factor = fitted(*index, *factor);
         }
     }
 }
@@ -753,9 +940,15 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
     Ok(ranges)
 }
 
-fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>) -> Result<&'a str, EditError> {
+pub(crate) fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle, width: bool) -> Result<&'a str, EditError> {
     let draft = match text {
-        Some(text) if text != block.text => text,
+        // An explicit text is the caller's draft, including a width handle's `reflow_text` and the
+        // editor's typed text: width never replaces what the caller supplied, whatever ranges it
+        // has. The paragraph's own joined text with no width is a style-only change and keeps the
+        // rows; with style ranges and no new text, the old rows keep the range offsets the caller
+        // addressed. With no text at all, width reflows the paragraph's own joined text.
+        Some(text) if width || text != block.text => text,
+        None if width && style.ranges.is_empty() && style.sources.is_empty() => &block.reflow_text,
         _ => &block.editor_text,
     };
     if draft.len() > 4_000_000 {
@@ -1021,6 +1214,7 @@ fn apply_range_styles<'a>(
     let mut styled_spans = Vec::new();
     let mut underlines = HashMap::new();
     let mut overrides = HashMap::new();
+    let mut source_of = HashMap::new();
     let mut changed_faces = std::collections::HashSet::new();
     let mut synthesized = std::collections::BTreeMap::new();
     for (span, source) in sources {
@@ -1196,6 +1390,7 @@ fn apply_range_styles<'a>(
                 }
                 index = styled_lines.len();
                 styled_lines.push(line);
+                source_of.insert(index, source);
                 if face_changed {
                     changed_faces.insert(index);
                 }
@@ -1209,7 +1404,7 @@ fn apply_range_styles<'a>(
             styled_spans.push((start..end, index));
         }
     }
-    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, changed_faces, synthesized })
+    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, source_of, changed_faces, synthesized })
 }
 
 /// The `Ts` operand that raises `line` by `rise` points, drawn at `size` points, the size the run ends up with. An error when the
@@ -1324,7 +1519,7 @@ fn has_thai_source_face(cache: &HashMap<String, LegacyFace>, family: &str) -> bo
 /// A visual row may use several subsets of the same exact face (often a separate subset for
 /// punctuation). Shape Thai clusters intact, and retain each glyph's original PDF font/code.
 fn shape_existing_thai(cache: &HashMap<String, LegacyFace>, primary: &str, text: &str) -> Result<ShapedText, EditError> {
-    if text.len() > 262_144 {
+    if text.len() > MAX_THAI_ROW {
         return Err(EditError::Invalid("the Thai source row exceeds its shaping budget".into()));
     }
     let first = cache.get(primary).ok_or_else(|| EditError::Invalid("the Thai source face is missing".into()))?;
@@ -1499,7 +1694,7 @@ fn covers_rows(bytes: &[u8], span: &str) -> bool {
 /// Use the same Thai script selection and mark/cluster positioning as Add Text, including
 /// rows beginning with Latin or digits (guessing from their first character would select Latin).
 fn shape_thai_row(text: &str) -> Result<pdfcraft_fonts::source_shaping::ShapedRun, EditError> {
-    if text.len() > 262_144 || text.contains(row_break) {
+    if text.len() > MAX_THAI_ROW || text.contains(row_break) {
         return Err(EditError::Invalid("shape one bounded text row at a time".into()));
     }
     let clusters =
@@ -1745,7 +1940,7 @@ impl<'a> RowSpacing<'a> {
             None => (style.size.unwrap_or(first.size) / 2.0, false),
         };
         let row_step = source_row_step(block, lines, first.size * 1.5);
-        let sources = row_sources(block, draft, row_ranges, &explicit);
+        let sources = row_sources(block, lines, draft, row_ranges, &explicit);
         Ok(Self {
             block,
             lines,
@@ -2146,7 +2341,15 @@ pub(crate) fn existing_gap(block: &TextBlock, lines: &[TextLine], row_step: f64,
 /// after that break when the break is one of the source's, left alone by the edit. A wrapped
 /// row, or one after a break the edit inserted, starts none. When the source rows can't be told
 /// apart by their line breaks, each row is paired with the source row at its own position.
-pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>], explicit: &[bool]) -> Vec<Option<usize>> {
+/// A width-only reflow (the draft is the block's `reflow_text`) rejoined only soft wraps, so its
+/// line breaks are the source's typed ones, in order, wherever the wraps around them moved.
+pub(crate) fn row_sources(
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    rows: &[std::ops::Range<usize>],
+    explicit: &[bool],
+) -> Vec<Option<usize>> {
     let old: Vec<char> = block.editor_text.chars().collect();
     let breaks: Vec<usize> = old.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect();
     if breaks.len().saturating_add(1) != block.rows.len() {
@@ -2154,6 +2357,21 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
     }
     let new: Vec<char> = draft.chars().collect();
     let origins = Origins::new(&old, &new);
+    // The plain rewrite normalizes control whitespace before calling here; recognize the same
+    // reflow draft in that form while keeping the raw draft comparison for styled callers.
+    let plain_reflow = || {
+        block
+            .reflow_text
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                c if row_break(c) => '\n',
+                c if paragraph_separator(c) => ' ',
+                c => c,
+            })
+            .collect::<String>()
+    };
+    let typed = if draft == block.reflow_text || draft == plain_reflow() { typed_breaks(block, lines, &new) } else { None };
     rows.iter()
         .enumerate()
         .map(|(r, range)| {
@@ -2164,10 +2382,23 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
                 return None;
             }
             // The draft's line break is the character just before the row.
-            let source = origins.of(range.start.checked_sub(1)?)?;
+            let at = range.start.checked_sub(1)?;
+            if let Some(typed) = &typed {
+                return typed.binary_search_by_key(&at, |(i, _)| *i).ok().and_then(|k| typed.get(k)).map(|t| t.1);
+            }
+            let source = origins.of(at)?;
             breaks.binary_search(&source).ok().map(|k| k + 1)
         })
         .collect()
+}
+
+/// The line breaks of a `reflow_text` draft (`new`), each as (draft char index, the source row it
+/// starts): the k-th break is the k-th row [`break_gap`] kept a typed break before. `None` when
+/// the counts differ, so the caller aligns by characters instead.
+fn typed_breaks(block: &TextBlock, lines: &[TextLine], new: &[char]) -> Option<Vec<(usize, usize)>> {
+    let at: Vec<usize> = new.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect();
+    let typed: Vec<usize> = (1..block.rows.len()).filter(|r| break_gap(block, lines, *r).is_none()).collect();
+    (at.len() == typed.len()).then(|| at.into_iter().zip(typed).collect())
 }
 
 /// Open (`op` is `"BMC"`) or close (`"EMC"`) the `/P` marker that wraps the whole rewrite when
@@ -2246,10 +2477,399 @@ fn splice_with_marker(
     data
 }
 
+/// Source runs for a reflow with no text edit: join soft wraps without treating the changed
+/// separators as insertions (the diff limit in [`TextBlock::edited_spans`] otherwise falls back to
+/// one run for a paragraph of many wrapped rows and loses interior styles).
+/// `block.text` trims each row's surrounding whitespace (including trailing NBSP) and joins rows
+/// with ASCII spaces (or drops a row-ending hyphen). Map that normalized draft back to the source
+/// characters directly when it equals `draft`.
+fn normalized_reflow_sources(block: &TextBlock, draft: &str, at: &[usize]) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+    let rows: Vec<Vec<(usize, char)>> = block.editor_text.char_indices().fold(vec![Vec::new()], |mut rows, (b, ch)| {
+        if ch == '\n' {
+            rows.push(Vec::new());
+        } else if let Some(row) = rows.last_mut() {
+            row.push((b, ch));
+        }
+        rows
+    });
+    let mut normalized = String::new();
+    let mut origin: Vec<usize> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            if normalized.ends_with('-') {
+                normalized.pop();
+                origin.pop();
+            } else {
+                normalized.push(' ');
+                origin.push(usize::MAX);
+            }
+        }
+        let start = row.iter().position(|(_, c)| !paragraph_separator(*c)).unwrap_or(row.len());
+        let end = row.iter().rposition(|(_, c)| !paragraph_separator(*c)).map_or(start, |i| i + 1);
+        for &(b, ch) in &row[start..end] {
+            normalized.push(ch);
+            origin.push(b);
+        }
+    }
+    if normalized != draft {
+        return None;
+    }
+    let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for ((db, ch), eb) in draft.char_indices().zip(origin) {
+        let source = if eb == usize::MAX {
+            out.last().map(|(_, source)| *source)?
+        } else {
+            match *at.get(eb)? {
+                usize::MAX => out.last().map(|(_, source)| *source)?,
+                source => source,
+            }
+        };
+        let end = db + ch.len_utf8();
+        match out.last_mut() {
+            Some((range, last)) if *last == source && range.end == db => range.end = end,
+            _ => out.push((db..end, source)),
+        }
+    }
+    Some(out)
+}
+
+/// A soft wrap: the editor's row break is the draft's joining space, styled as the text before it.
+/// Returns `true` when the space started a wrap, or was the next row's own leading space after the
+/// newline was skipped.
+fn soft_wrap_space(
+    draft: &str,
+    editor: &[(usize, char)],
+    out: &mut [(std::ops::Range<usize>, usize)],
+    e: &mut usize,
+    (db, ch): (usize, char),
+    deleted_hyphens: &[usize],
+    gap_left: &mut usize,
+) -> bool {
+    if ch != ' ' || !editor.get(*e).is_some_and(|(_, c)| *c == '\n') || !out.last().is_some_and(|(range, _)| range.end == db) {
+        return false;
+    }
+    let draft_run = draft[db..].chars().take_while(|c| *c == ' ').count();
+    // Count the next row's own leading spaces past any soft-wrapped rows whose deleted
+    // hyphen and newline the mapping skips before matching.
+    let mut at = *e + 1;
+    let mut literal = 0usize;
+    loop {
+        if at < editor.len() && deleted_hyphens.binary_search(&editor[at].0).is_ok() {
+            at += 1;
+            if editor.get(at).is_some_and(|(_, c)| *c == '\n') {
+                at += 1;
+            }
+            continue;
+        }
+        if editor.get(at).is_some_and(|(_, c)| *c == ' ') {
+            literal += 1;
+            at += 1;
+            continue;
+        }
+        break;
+    }
+    if draft_run > literal {
+        if let Some((range, _)) = out.last_mut() {
+            range.end = db + 1;
+        }
+        *gap_left = draft_run - 1 - literal;
+        *e += 1;
+        true
+    } else {
+        // The space is the next row's own leading space: skip only the newline and let the
+        // caller map this draft character to it.
+        *e += 1;
+        false
+    }
+}
+
+/// Advance through the editor text to the character matching `ch`, skipping the separators a soft
+/// wrap may remove. Returns `None` when only characters the wrap could not remove stand between.
+fn match_editor_char(editor: &[(usize, char)], deleted_hyphens: &[usize], mut e: usize, ch: char) -> Option<usize> {
+    loop {
+        // A soft wrap removes the row's trailing hyphen: skip it and the wrap's newline before
+        // matching the next row's surviving characters. A hyphen before a typed break keeps
+        // its own row and is matched below.
+        if e < editor.len() && deleted_hyphens.binary_search(&editor[e].0).is_ok() {
+            e += 1;
+            if editor.get(e).is_some_and(|(_, c)| *c == '\n') {
+                e += 1;
+            }
+            continue;
+        }
+        if e >= editor.len() || editor[e].1 == ch {
+            return Some(e);
+        }
+        // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
+        if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
+            return None;
+        }
+        e += 1;
+    }
+}
+
+fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+    // Match the direct mapping limit so oversized sources use the bounded fallback first.
+    if block.editor_text.len() > 4_000_000 || draft.len() > 4_000_000 {
+        return None;
+    }
+    let mut at = vec![usize::MAX; block.editor_text.len()];
+    for (range, source) in &block.spans {
+        for b in range.clone() {
+            if let Some(slot) = at.get_mut(b) {
+                *slot = *source;
+            }
+        }
+    }
+    // Literal whitespace in `reflow_text` keeps the path below.
+    if draft == block.text
+        && draft != block.reflow_text
+        && let Some(out) = normalized_reflow_sources(block, draft, &at)
+    {
+        return Some(out);
+    }
+    let editor: Vec<(usize, char)> = block.editor_text.char_indices().collect();
+    let mut e = 0usize;
+    let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    // Spaces the current wrap added beyond its first, not yet placed: `/PCSoft`'s `/N` minus one.
+    // Counted at the wrap, so the next row's own leading spaces are not mistaken for them.
+    let mut gap_left = 0usize;
+    for (db, ch) in draft.char_indices() {
+        if soft_wrap_space(draft, &editor, &mut out, &mut e, (db, ch), deleted_hyphens, &mut gap_left) {
+            continue;
+        }
+        // The wrap's further spaces (a `/PCSoft` gap of two or more) come first: the editor has no
+        // character for them, so they join the run before the wrap without moving through the
+        // editor text. The row's own leading spaces follow and match below like any character.
+        if ch == ' '
+            && gap_left > 0
+            && let Some((range, _)) = out.last_mut()
+            && range.end == db
+        {
+            range.end = db + 1;
+            gap_left -= 1;
+            continue;
+        }
+        gap_left = 0;
+        e = match_editor_char(&editor, deleted_hyphens, e, ch)?;
+        let (eb, _) = *editor.get(e)?;
+        // A character no span covers (a typed line break, a space put between two runs) takes the
+        // run before it; nothing precedes the very first character, so that one can't be placed.
+        let source = match *at.get(eb)? {
+            usize::MAX => out.last().map(|(_, s)| *s)?,
+            source => source,
+        };
+        let end = db + ch.len_utf8();
+        match out.last_mut() {
+            Some((range, last)) if *last == source && range.end == db => range.end = end,
+            _ => out.push((db..end, source)),
+        }
+        e += 1;
+    }
+    Some(out)
+}
+
+/// Whether two text states are equal where the runs were shown, not where their operators sit in
+/// the stream. The leading is ignored too: it only sets where `T*`, `'` and `"` and `TD` move the
+/// next row, and the rewritten rows are placed with explicit `Tm` positions, so rows that differ
+/// only in it (`Td` against `0 -19.2 TD`) draw alike.
+fn same_state(a: &TextState, b: &TextState) -> bool {
+    let placed = |state: &TextState| {
+        let mut state = state.clone();
+        // The raw `Tf` name and size are compared through the effective font identity and size.
+        state.font = None;
+        state.leading = 0.0;
+        for op in state.fill.iter_mut().chain(state.stroke.iter_mut()) {
+            op.span = Default::default();
+        }
+        state
+    };
+    placed(a) == placed(b)
+}
+
+/// Whether two font resource names draw with the same underlying font object.
+fn same_font_resource(fonts: &Dict, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fonts.get(a.as_bytes()).and_then(|font| font.as_ref()), fonts.get(b.as_bytes()).and_then(|font| font.as_ref())) {
+        (Some(ra), Some(rb)) => ra == rb,
+        _ => false,
+    }
+}
+
+/// The drawing properties of one source run after the paragraph's whole-run overrides. The text
+/// payload and boxes stay on the original line, which remains untouched for calibration.
+struct Drawing {
+    font: String,
+    base_font: String,
+    size: f64,
+    bold: bool,
+    italic: bool,
+    color: [f64; 3],
+    k: f64,
+    state: TextState,
+    paint: Paint,
+    linear: [f64; 4],
+}
+
+fn effective_drawing(line: &TextLine, style: &BlockStyle) -> Drawing {
+    let mut font = line.font.clone();
+    let mut base_font = line.base_font.clone();
+    let mut bold = line.bold;
+    let mut italic = line.italic;
+    let mut size = line.size;
+    let mut color = line.color;
+    let mut state = line.origin.state.clone();
+    if let Some(override_color) = style.color {
+        color = override_color;
+        state.fill = vec![Op::new("rg", override_color.map(Object::Real).to_vec())];
+    }
+    if let Some(override_size) = style.size {
+        size = override_size;
+    }
+    if let Some(spacing) = style.char_spacing {
+        state.char_spacing = spacing / line.origin.k.max(1e-6);
+    }
+    if let Some(scale) = style.scale {
+        state.scale = (scale / 100.0).clamp(0.1, 10.0);
+    }
+    if let Some((family, override_bold, override_italic)) =
+        style.family.or_else(|| style.bold.map(|b| (source_family(&line.base_font), b, line.italic)))
+    {
+        let base = family.base_font(override_bold, override_italic);
+        font = format!("PCRange{}", base.replace('-', ""));
+        base_font = base.to_owned();
+        bold = override_bold;
+        italic = override_italic;
+    }
+    if let Some(resource) = &style.resource {
+        font = resource.clone();
+    }
+    let linear = Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
+    Drawing {
+        font,
+        base_font,
+        size,
+        bold,
+        italic,
+        color,
+        k: line.origin.k,
+        state,
+        paint: line.paint.clone(),
+        linear: [linear[0], linear[1], linear[2], linear[3]],
+    }
+}
+
+/// Two source runs drawn alike: one resource at one size, in one text and graphics state, colour and
+/// orientation. Only their position differs, which the layout replaces.
+fn same_drawing(fonts: &Dict, a: &Drawing, b: &Drawing, style: &BlockStyle) -> bool {
+    same_font_resource(fonts, &a.font, &b.font)
+        && (style.resource.is_some() || (a.base_font == b.base_font && a.bold == b.bold && a.italic == b.italic))
+        && a.size == b.size
+        && a.color == b.color
+        && a.k == b.k
+        && same_state(&a.state, &b.state)
+        && a.paint == b.paint
+        && a.linear.iter().zip(&b.linear).all(|(x, y)| (x - y).abs() <= 1e-9)
+}
+
+/// Contextual text split only by a soft wrap or by joining source rows is one run: Thai and other
+/// shaped scripts can't be shaped in pieces, and the run takes one font choice. Never across a row
+/// break (it always starts a new output row). Runs that differ in any drawing property stay apart,
+/// and `validate_contextual_rows` still refuses a row mixing them.
+fn coalesce_contextual_sources(
+    fonts: &Dict,
+    lines: &[TextLine],
+    draft: &str,
+    style: &BlockStyle,
+    sources: Vec<(std::ops::Range<usize>, usize)>,
+    compatible: impl Fn(usize, usize) -> bool,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    let required = pdfcraft_fonts::source_shaping::required;
+    let mut drawings: HashMap<usize, Drawing> = HashMap::new();
+    for &(_, index) in &sources {
+        if let Some(line) = lines.get(index) {
+            drawings.entry(index).or_insert_with(|| effective_drawing(line, style));
+        }
+    }
+    let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::with_capacity(sources.len());
+    // Collect the complete drawing-equivalent group before deciding whether it needs shaping: a
+    // group whose only contextual span comes last must still salvage the earlier spans.
+    let mut start = 0;
+    while start < sources.len() {
+        let mut end = start + 1;
+        while end < sources.len() {
+            let (prev, next) = (&sources[end - 1].0, &sources[end].0);
+            let next_source = sources[end].1;
+            let joinable = prev.end == next.start
+                && !draft.get(prev.clone()).is_some_and(|text| text.ends_with(row_break))
+                && !draft.get(next.clone()).is_some_and(|text| text.starts_with(row_break))
+                && (sources[start].1 == next_source
+                    || drawings.get(&sources[start].1).zip(drawings.get(&next_source)).is_some_and(|(a, b)| same_drawing(fonts, a, b, style)));
+            if !joinable {
+                break;
+            }
+            end += 1;
+        }
+        // Coalesce maximally while the drawing choices stay compatible, so an incompatible later
+        // run does not prevent an earlier compatible prefix from joining.
+        let mut at = start;
+        while at < end {
+            let mut last = at;
+            let glyphs_in = |range: &std::ops::Range<usize>| {
+                draft.get(range.clone()).map_or(usize::MAX, |text| text.chars().filter(|c| !matches!(c, '\n' | '\r')).count())
+            };
+            let mut glyphs = glyphs_in(&sources[at].0);
+            while last + 1 < end && compatible(sources[last].1, sources[last + 1].1) {
+                let next = &sources[last + 1].0;
+                if next.end.saturating_sub(sources[at].0.start) > MAX_THAI_ROW {
+                    break;
+                }
+                let next_glyphs = glyphs_in(next);
+                if glyphs.saturating_add(next_glyphs) > MAX_SHAPING_GLYPHS {
+                    break;
+                }
+                glyphs = glyphs.saturating_add(next_glyphs);
+                last += 1;
+            }
+            let range = sources[at].0.start..sources[last].0.end;
+            if last > at && draft.get(range.clone()).is_some_and(required) {
+                out.push((range, sources[at].1));
+            } else {
+                out.extend(sources[at..=last].iter().cloned());
+            }
+            at = last + 1;
+        }
+        start = end;
+    }
+    out
+}
+
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
 /// in order, on character boundaries, from the block's runs, or else the edit's own.
 fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
+        // A width change with no text edit is a wrap normalization, not an edit: carry the source
+        // runs character by character instead of diffing every joined boundary.
+        if style.width.is_some() && (draft == block.reflow_text || draft == block.text) {
+            let newlines: Vec<usize> = block.editor_text.char_indices().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
+            let mut deleted_hyphens = Vec::new();
+            // `reflow_text` keeps row-ending hyphens; only the normalized text drops them.
+            if draft != block.reflow_text && newlines.len() + 1 == block.rows.len() {
+                for newline in newlines {
+                    if newline > 0 && block.editor_text.as_bytes().get(newline - 1) == Some(&b'-') {
+                        deleted_hyphens.push(newline - 1);
+                    }
+                }
+            }
+            if let Some(sources) = reflow_sources(block, draft, &deleted_hyphens) {
+                return Ok(sources);
+            }
+        }
+        if block.editor_text.len() > 4_000_000 {
+            return Err(EditError::Invalid("the replacement text is too large".into()));
+        }
         return Ok(block.edited_spans(draft));
     }
     let mut at = 0;
@@ -2272,6 +2892,167 @@ fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
     [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
+/// The source runs the first calibration uses, with the same Thai shaping choices the final
+/// calibration sees, so the factors the join test compares are the effective factors drawing
+/// will use.
+fn base_styled_sources(
+    doc: &mut Document,
+    res: &Dict,
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    style: &BlockStyle,
+) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
+    let base = draft_sources(block, draft, style)?;
+    let page_fonts = res.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned()).unwrap_or_default();
+    let (fonts, metrics) = page_font_metrics(doc, page_fonts, HashMap::new(), block, lines, &std::collections::BTreeMap::new());
+    let base_spaces: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
+    let base_space_of = |name: &str, m: &Metrics| {
+        if let Some(w) = base_spaces.borrow().get(name) {
+            return *w;
+        }
+        let w = source_space(doc, &fonts, m);
+        base_spaces.borrow_mut().insert(name.to_owned(), w);
+        w
+    };
+    let mut base_thai = ThaiShaping::default();
+    let mut base_thai_programs = pdfcraft_cos::DecodeBudget::new(MAX_THAI_PROGRAMS, 0);
+    let thai_choice = builtin_thai_choice(&fonts);
+    let selected_resource = style.resource.as_deref();
+    let mut base_fonts: HashMap<usize, String> = HashMap::new();
+    let mut spans_by_line: HashMap<usize, Vec<&str>> = HashMap::new();
+    for (range, index) in &base {
+        if let Some(span) = draft.get(range.clone()) {
+            spans_by_line.entry(*index).or_default().push(span);
+        }
+    }
+    for &index in &block.lines {
+        let Some(source) = lines.get(index) else { continue };
+        let mut spans = spans_by_line.remove(&index).unwrap_or_default();
+        if spans.is_empty() {
+            spans.push(source.text.as_str());
+        }
+        // Match CharacterPreparation: an explicit resource selects that face (or the bundled
+        // outline font), and automatic source matching only runs when no resource is chosen.
+        let use_thai_outline = if selected_resource == Some(thai_choice.as_str()) {
+            pdfcraft_fonts::document_thai_font().is_some()
+        } else {
+            selected_resource.is_none() && spans.iter().any(|span| matching_thai_outline(doc, &fonts, source, span))
+        };
+        if use_thai_outline {
+            let name = format!("PCOutlineThai{index}");
+            base_thai.outlined.insert(name.clone());
+            base_fonts.insert(index, name);
+            continue;
+        }
+        let chosen_source = selected_resource.filter(|resource| *resource != thai_choice.as_str()).and_then(|resource| {
+            metrics.get(resource).map(|m| {
+                let mut line = source.clone();
+                line.font = resource.to_owned();
+                line.base_font = m.base_font.clone();
+                line
+            })
+        });
+        let thai_source = chosen_source.as_ref().unwrap_or(source);
+        let mut program = None;
+        for span in spans {
+            match legacy_thai_font(doc, &fonts, thai_source, span, &mut base_thai.legacy, &mut base_thai_programs) {
+                Ok(Some(ThaiSpan::Program(resource))) => {
+                    program = Some(resource);
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        if let Some(resource) = program {
+            let name = format!("PCProgramThai{index}");
+            base_thai.program.insert(name.clone(), resource);
+            base_fonts.insert(index, name);
+        } else if let Some(resource) = selected_resource {
+            base_fonts.insert(index, resource.to_owned());
+        }
+    }
+    let base_chars: Vec<StyledChar> = block
+        .lines
+        .iter()
+        .filter_map(|&index| {
+            let line = lines.get(index)?;
+            line.text.chars().find(|c| *c != '\n').map(|c| (c, index, line.font.clone()))
+        })
+        .collect();
+    let mut base_font_choices = source_font_choices(&base_chars, &base_thai);
+    base_font_choices.extend(base_fonts);
+    let calibration = calibration_map(
+        doc,
+        &fonts,
+        &base_thai,
+        lines,
+        lines,
+        &HashMap::new(),
+        &base_chars,
+        &metrics,
+        &base_font_choices,
+        style,
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        &block.lines,
+        &base_space_of,
+        block.phrase_size(),
+    );
+    let calibrated_shaped_sources: Vec<bool> =
+        lines.iter().map(|source| source.text.chars().any(|c| c.is_alphabetic() && !matches!(u32::from(c), 0x0e00..=0x0e7f))).collect();
+    let effective_factor = |index: usize| {
+        let shaped = lines.get(index).is_some_and(|source| pdfcraft_fonts::source_shaping::required(&source.text));
+        let eligible = calibrated_shaped_sources.get(index).copied().unwrap_or(false);
+        if shaped && !eligible {
+            1.0
+        } else {
+            let font = base_font_choices.get(&index).map_or_else(|| lines.get(index).map_or("", |line| line.font.as_str()), String::as_str);
+            calibration.get(index, font)
+        }
+    };
+    enum BaseFace<'a> {
+        BundledOutline,
+        Program(&'a str),
+        Resource(&'a str, Option<pdfcraft_cos::ObjRef>),
+    }
+    impl PartialEq for BaseFace<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            match (self, other) {
+                (Self::BundledOutline, Self::BundledOutline) => true,
+                (Self::Program(a), Self::Program(b)) => a == b,
+                (Self::Resource(a, ao), Self::Resource(b, bo)) => a == b || (ao.is_some() && ao == bo),
+                _ => false,
+            }
+        }
+    }
+    impl Eq for BaseFace<'_> {}
+    // Aliases are draft-only per-source names: compare the face or resource each source
+    // actually draws with, not the alias names themselves.
+    let base_faces: HashMap<usize, BaseFace<'_>> = base_font_choices
+        .iter()
+        .map(|(&index, name)| {
+            let face = if base_thai.outlined.contains(name) {
+                BaseFace::BundledOutline
+            } else if let Some(program) = base_thai.program.get(name) {
+                BaseFace::Program(program.as_str())
+            } else {
+                BaseFace::Resource(name.as_str(), fonts.get(name.as_bytes()).and_then(|font| font.as_ref()))
+            };
+            (index, face)
+        })
+        .collect();
+    let mut chosen: Vec<usize> = base.iter().map(|(_, index)| *index).collect();
+    chosen.sort_unstable();
+    chosen.dedup();
+    let factors: HashMap<usize, f64> = chosen.into_iter().map(|index| (index, effective_factor(index))).collect();
+    Ok(coalesce_contextual_sources(&fonts, lines, draft, style, base, |previous, next| {
+        (factors.get(&previous).copied().unwrap_or(1.0) - factors.get(&next).copied().unwrap_or(1.0)).abs() <= 1e-9
+            && base_faces.get(&previous) == base_faces.get(&next)
+    }))
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 pub(crate) fn rewrite_styled_block(
@@ -2285,13 +3066,15 @@ pub(crate) fn rewrite_styled_block(
 ) -> Result<LineEdit, EditError> {
     let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
-    let draft = replacement_text(block, text)?;
+    let draft = replacement_text(block, text, style, style.width.is_some())?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
-    let sources = draft_sources(block, draft, style)?;
+    let p = page_dict(doc, page)?;
+    let res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
+    let sources = base_styled_sources(doc, &res, block, lines, draft, style)?;
     let source_lines = lines;
     let source_block = block;
     let p = page_dict(doc, page)?;
@@ -2329,9 +3112,14 @@ pub(crate) fn rewrite_styled_block(
     let lines = styled.lines.as_slice();
     // apply_range_styles starts with the original lines in their source order.
     let first = &lines[first_index];
+    let mut calibration_indexes = block.lines.clone();
+    calibration_indexes.extend(styled.spans.iter().map(|(_, index)| *index));
+    calibration_indexes.sort_unstable();
+    calibration_indexes.dedup();
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
+    let source_of = styled.source_of;
     let changed_faces = styled.changed_faces;
     let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines, &styled.synthesized);
     let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
@@ -2371,8 +3159,27 @@ pub(crate) fn rewrite_styled_block(
         spaces.borrow_mut().insert(name.to_owned(), w);
         w
     };
-    let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, &changed_faces, space_of);
-    fit_to_phrase(&mut calibration, lines, phrase_size);
+    let calibrated_shaped_sources: Vec<bool> =
+        lines.iter().map(|source| source.text.chars().any(|c| c.is_alphabetic() && !matches!(u32::from(c), 0x0e00..=0x0e7f))).collect();
+    let calibrated_shaped_source = |index: usize| calibrated_shaped_sources.get(index).copied().unwrap_or(false);
+    let font_choices = source_font_choices(&chars, &thai);
+    let calibration = calibration_map(
+        doc,
+        &fonts,
+        &thai,
+        lines,
+        source_lines,
+        &source_of,
+        &chars,
+        &metrics,
+        &font_choices,
+        style,
+        &overrides,
+        &changed_faces,
+        &calibration_indexes,
+        &space_of,
+        phrase_size,
+    );
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
@@ -2389,7 +3196,7 @@ pub(crate) fn rewrite_styled_block(
             source.origin.state.word_spacing,
         ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
-            * calibration.get(&item.1).copied().unwrap_or(1.0)
+            * calibration.get(item.1, &item.2)
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
@@ -2408,11 +3215,13 @@ pub(crate) fn rewrite_styled_block(
                     .and_then(|r| r.char_spacing)
                     .or(style.char_spacing)
                     .map_or(source.origin.state.char_spacing, |s| s / source.origin.k.max(1e-6));
+                let calibration = if calibrated_shaped_source(item.1) { calibration.get(item.1, &item.2) } else { 1.0 };
                 width += (shaped.advance * size_of(source, item.1)
                     + spacing * string.chars().count() as f64
                     + source.origin.state.word_spacing * string.matches(' ').count() as f64)
                     * scale
-                    * source.origin.k;
+                    * calibration
+                    * across(source);
             } else {
                 width += segment.iter().map(&advance).sum::<f64>();
             }
@@ -2542,8 +3351,8 @@ pub(crate) fn rewrite_styled_block(
             if let Some(s) = overrides.get(&item.1).and_then(|r| r.scale).or(style.scale) {
                 state.scale = (s / 100.0).clamp(0.1, 10.0);
             }
-            if !shaped_runs.contains_key(&(row_index, pos)) {
-                state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
+            if !shaped_runs.contains_key(&(row_index, pos)) || calibrated_shaped_source(item.1) {
+                state.scale *= calibration.get(item.1, &item.2);
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
@@ -2571,7 +3380,7 @@ pub(crate) fn rewrite_styled_block(
                     size: size_of(source, item.1),
                     thai: string.chars().any(|c| matches!(u32::from(c), 0x0e00..=0x0e7f)),
                 };
-                segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * source.origin.k;
+                segment_width = drawing.draw(&mut block_ops, &mut state)? * state.scale * across(source);
             } else {
                 block_ops.push(Op::new("BT", vec![]));
                 block_ops.extend(state.ops());
@@ -2647,7 +3456,110 @@ pub(crate) fn rewrite_styled_block(
 
 #[cfg(test)]
 mod tests {
-    use super::styled_run_end;
+    use super::{draft_sources, reflow_sources, styled_run_end};
+
+    /// A paragraph whose `spans` are given; every other field as in a plain Helvetica block.
+    fn block(editor_text: &str, reflow_text: &str, spans: Vec<(std::ops::Range<usize>, usize)>, rows: usize) -> crate::text::TextBlock {
+        crate::text::TextBlock {
+            text: reflow_text.replace('\n', " "),
+            rect: [0.0; 4],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: (0..spans.len()).collect(),
+            rows: (0..rows).map(|r| vec![r]).collect(),
+            editor_text: editor_text.into(),
+            reflow_text: reflow_text.into(),
+            spans,
+            invisible: false,
+            clips: false,
+        }
+    }
+
+    #[test]
+    fn a_joined_soft_wrap_keeps_the_source_run_before_it() {
+        let block = crate::text::TextBlock {
+            text: "aa bb cc".into(),
+            rect: [0.0; 4],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: vec![0, 1, 2],
+            rows: vec![vec![0], vec![1], vec![2]],
+            editor_text: "aa\nbb\ncc".into(),
+            reflow_text: "aa bb cc".into(),
+            spans: vec![(0..2, 0), (3..5, 1), (6..8, 2)],
+            invisible: false,
+            clips: false,
+        };
+        let sources = reflow_sources(&block, &block.reflow_text, &[]).expect("soft wraps reflow without a diff");
+        assert_eq!(sources, vec![(0..3, 0), (3..6, 1), (6..8, 2)]);
+    }
+
+    /// A hyphen deleted by a soft wrap is skipped, so a surviving hyphen from the next row keeps
+    /// that row's run instead of matching the deleted one.
+    #[test]
+    fn a_hyphen_kept_after_a_wrapped_hyphen_keeps_its_own_run() {
+        let wrapped = block("a-\n-b", "a-b", vec![(0..2, 0), (3..5, 1)], 2);
+        let sources = reflow_sources(&wrapped, &wrapped.reflow_text, &[1]).expect("a wrapped hyphen reflows");
+        assert_eq!(sources, vec![(0..1, 0), (1..3, 1)]);
+        let typed = block("a-\nb", "a-\nb", vec![(0..2, 0), (3..4, 1)], 2);
+        let sources = reflow_sources(&typed, &typed.reflow_text, &[]).expect("a typed break with a hyphen reflows");
+        assert_eq!(sources, vec![(0..3, 0), (3..4, 1)]);
+    }
+
+    /// A long paragraph with a typed break widens without a diff: every word keeps its own run,
+    /// past the changed-word limit of `edited_spans`.
+    #[test]
+    fn a_long_paragraph_with_a_typed_break_keeps_every_run_when_reflowed() {
+        let words: Vec<String> = (0..40).map(|i| format!("w{i:02}")).collect();
+        let editor = words.join("\n");
+        // Row 10 was ended by a typed break; every other row is a soft wrap.
+        let reflow: String = words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| match i {
+                0 => w.clone(),
+                11 => format!("\n{w}"),
+                _ => format!(" {w}"),
+            })
+            .collect();
+        let spans = words.iter().enumerate().map(|(i, _)| (i * 4..i * 4 + 3, i)).collect();
+        let block = block(&editor, &reflow, spans, 40);
+        let style = crate::text::BlockStyle { width: Some(500.0), ..Default::default() };
+        let sources = draft_sources(&block, &block.reflow_text, &style).unwrap();
+        for (i, w) in words.iter().enumerate() {
+            let at = block.reflow_text.find(w.as_str()).unwrap();
+            let run = sources.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s);
+            assert_eq!(run, Some(i), "{w} lost its run: {sources:?}");
+        }
+    }
+
+    /// A wrap rejoined with two spaces, and a space put between two runs of a row, map without a diff,
+    /// even before a row that starts with its own space.
+    #[test]
+    fn a_wide_wrap_gap_and_a_space_between_runs_keep_their_runs() {
+        let wide = block("aa\nbb", "aa  bb", vec![(0..2, 0), (3..5, 1)], 2);
+        assert_eq!(reflow_sources(&wide, &wide.reflow_text, &[]).expect("a two-space wrap reflows"), vec![(0..4, 0), (4..6, 1)]);
+        let between = block("aa bb", "aa bb", vec![(0..2, 0), (3..5, 1)], 1);
+        assert_eq!(reflow_sources(&between, &between.reflow_text, &[]).expect("an inter-run space reflows"), vec![(0..3, 0), (3..5, 1)]);
+        // Two gap spaces, then the next row's own leading space (its run covers that space).
+        let leading = block("aa\n bb", "aa   bb", vec![(0..2, 0), (3..6, 1)], 2);
+        assert_eq!(
+            reflow_sources(&leading, &leading.reflow_text, &[]).expect("a wide wrap before a leading space reflows"),
+            vec![(0..4, 0), (4..7, 1)]
+        );
+        // A row ending in a space needs no wrap separator: the second row's leading space stays
+        // in its own run.
+        let trailing = block("aa \n bb", "aa  bb", vec![(0..3, 0), (4..7, 1)], 2);
+        assert_eq!(reflow_sources(&trailing, &trailing.reflow_text, &[]).expect("a wrap after a trailing space reflows"), vec![(0..3, 0), (3..6, 1)]);
+    }
 
     #[test]
     fn styled_runs_stop_at_style_or_font_changes() {

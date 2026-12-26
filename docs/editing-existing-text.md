@@ -159,12 +159,53 @@ ligatures (`fi`, `fl`) Word and Chrome wrap in ActualText mid-word, join their l
 A justified paragraph stretches each row but its last to the paragraph's width by widening its
 spaces. Word spacing (`Tw`) widens only single-byte code 32, so where the font shows a space with
 another code (a composite font, the generated Type 3 fallback) each space is followed by a `TJ`
-adjustment instead. Justifying a paragraph with several formats in it is not supported yet: it is
-left-aligned.
+adjustment instead. The styled rewrite (a paragraph with several formats, or an edit that takes
+that path, below) does not justify: asking it to (`align` `justify`) is refused, and it does not
+keep a paragraph's justification either.
 
 For headless editing, use `text_font_files` → `text_font_import` → `text_fonts` and pass a
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
-`text_edit_layout` accepts resource/ranges too and measures a draft without applying it.
+`text_edit_layout` accepts resource/ranges too and measures a draft without applying it;
+its `draft_text` says which draft the ranges were measured against (when copying is allowed).
+An explicit `text` is used verbatim, including with `width`. Without `width`, a mixed-style
+paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
+`draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
+visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
+same contract applies to `text_edit`, except for a whole-paragraph `bold` or `font` change
+without `width`, `ranges` or `font_resource`, and for Hebrew or legacy visual-order Indic text
+and turned text without `font_resource`: those also select the single-style rewrite path, which does not restore `editor_text` row
+breaks; pass the paragraph's `editor_text` as `text` to preserve its visual rows (including for
+a no-width colour edit of turned, Hebrew or visual-order Indic text). Some formatting of that
+text is refused rather than rewritten: Hebrew text with `ranges` or `font_resource`, turned text
+with `ranges`, and turned visual-order Indic text with `font_resource`; passing `editor_text` as
+`text` does not avoid these refusals. Other turned text with `font_resource` takes the styled
+rewrite in the displayed page's axes, which refuses it unless the text is upright on the
+displayed page. For a single-style
+paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `editor_text` unless
+`align` is given without `aligns` (then it selects the joined text; with `aligns`, which takes
+precedence, it selects `editor_text`), while `text_edit` selects the joined text
+unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
+a valid `font_resource` and no `width`, `align` or `aligns` instead takes the styled rewrite,
+which replaces the selected joined text with `editor_text` rather than rewrapping it, unless the
+paragraph is visual-order Indic text: that keeps the single-style rewrite, whose joined text can
+rewrap its rows, so pass its `editor_text` as `text` to keep them. The same
+styled rewrite is taken whenever any `/Font` resource of the page is a `PCFull*` font (a full face
+loaded with `text_font_import`), even one the paragraph does not use and even when the request
+omits `font_resource`: an upright single-style paragraph that is not Hebrew or visual-order Indic,
+edited without `font` or `bold`, then takes the styled rewrite, whose no-text, no-width draft is
+`editor_text` (the rows are kept, not rejoined); callers who need the original rows should pass
+`editor_text` as `text`. The joined
+text can rewrap the rows, so callers who need the original rows with `align` can pass
+`editor_text` explicitly as `text`, and can pass the measured `draft_text` as `text` to
+`text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
+`text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
+that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
+alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
+`editor_text` rows instead of the legacy range draft. Send the measured `draft_text` as `text` to measure or apply ranges
+against the draft you chose, and keep `width` when that draft was measured with it: without
+`width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ. When
+adding `ranges` to an alignment preview or edit, measure the draft with those ranges and
+recalculate the range offsets if the returned `draft_text` differs.
 All file inputs respect CLI root confinement; importing a font and applying text are undoable.
 
 On a scanned page, recognised text (Scan & OCR) is an invisible layer over the picture. Edit

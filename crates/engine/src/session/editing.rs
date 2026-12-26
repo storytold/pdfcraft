@@ -323,6 +323,7 @@ impl Session {
             return Err(EditError::Invalid("the document changed while the form's script ran; what it did was not kept".into()));
         }
         let reason = doc.read_only_reason.clone().unwrap_or_default();
+        let save_generation = doc.save_generation;
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
@@ -506,7 +507,7 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next(), save_generation));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -522,7 +523,7 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, ..)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
@@ -571,21 +572,23 @@ impl Session {
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step, saved_generation) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let current_saved_generation = doc.save_generation;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_saved_generation));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, current_saved_generation)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.undo.push((label, prev, keys, scope, lineage, step));
+                ed.undo.push((label, prev, keys, scope, lineage, step, saved_generation));
+                doc.save_generation = current_saved_generation;
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -594,6 +597,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.save_generation = saved_generation;
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, ..)) = editor.redo.last()
@@ -611,21 +615,23 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step, saved_generation) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let current_saved_generation = doc.save_generation;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step, current_saved_generation));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step, current_saved_generation)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.redo.push((label, next, keys, scope, lineage, step));
+                ed.redo.push((label, next, keys, scope, lineage, step, saved_generation));
+                doc.save_generation = current_saved_generation;
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -634,6 +640,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.save_generation = saved_generation;
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, ..)) = editor.undo.last()

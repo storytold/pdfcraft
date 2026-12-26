@@ -1,7 +1,7 @@
 use super::error::{Result, ToolError, failed, unnamed_character};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
-use super::{Arc, Automation, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
+use super::{Arc, Automation, BlockKey, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
 
 /// One piece of a tool's result.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +10,36 @@ pub enum Content {
     Json(Value),
     /// A PNG image.
     Png { data: Vec<u8>, width: u32, height: u32 },
+}
+
+/// Paragraph text as `TextBlock::text` joins rows: whitespace runs vanish and a hyphen at the end
+/// of a row is dropped at the row break. A same-row hyphen, including a separate `-` token, stays.
+fn comparable_paragraph_text(text: &str) -> String {
+    comparable_text(text, true)
+}
+
+/// Like [`comparable_paragraph_text`] but keeps a hyphen that ends a row: an inline hyphen that
+/// wraps at a layout row break is dropped from `TextBlock::text`, while the draft still has it.
+fn comparable_paragraph_text_preserving_hyphens(text: &str) -> String {
+    comparable_text(text, false)
+}
+
+fn comparable_text(text: &str, drop_row_end_hyphen: bool) -> String {
+    let row_break = |c: char| matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{001C}'..='\u{001E}' | '\u{2028}' | '\u{2029}');
+    let mut out = String::new();
+    for (index, row) in text.split(row_break).enumerate() {
+        let mut wrote = false;
+        for word in row.split_whitespace() {
+            if !wrote {
+                if drop_row_end_hyphen && index > 0 && out.ends_with('-') {
+                    out.pop();
+                }
+                wrote = true;
+            }
+            out.push_str(word);
+        }
+    }
+    out
 }
 
 /// `image_edit` `transform`: a matrix `[a b c d e f]` acting on top-left-origin points (a point
@@ -179,12 +209,17 @@ impl Automation {
             "doc_split" => self.doc_split(&a)?,
             "edit_undo" => {
                 let id = self.doc(&a)?.id;
+                let step = self.doc(&a)?.undo_step();
                 let label = self.session.undo(id).map_err(failed)?.to_string();
+                self.replay_listing_effects(id, step, false);
                 json!({ "undone": label, "document": summary(self.doc(&a)?) })
             }
             "edit_redo" => {
                 let id = self.doc(&a)?.id;
                 let label = self.session.redo(id).map_err(failed)?.to_string();
+                // The redone step is Undo's last step again.
+                let step = self.doc(&a)?.undo_step();
+                self.replay_listing_effects(id, step, true);
                 json!({ "redone": label, "document": summary(self.doc(&a)?) })
             }
             "command_list" => self.command_list(&a)?,
@@ -634,16 +669,37 @@ impl Automation {
                 let blocks = doc.text_blocks(page);
                 let index = self.paragraph_index(doc.id, page, k, &blocks)?;
                 let source = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs("paragraph is out of range".into()))?;
-                let text = a.opt_str("text")?.unwrap_or(&source.editor_text);
+                let width = a.opt_num("width")?;
+                // A width-only layout measures the reflow draft Apply writes; other cases keep the
+                // listed editor draft unless the caller passes its own text.
+                let explicit = a.opt_str("text")?;
+                let ranges = parse_style_ranges(a.get("ranges"))?;
+                let aligns = content::opt_aligns(&a)?;
+                let align = a.opt_str("align")?.map(content::parse_align).transpose()?;
+                // Keep the exact draft Apply selects for these options so range offsets refer
+                // to the same characters in both Preview and Apply.
+                let text = match explicit {
+                    Some(text) => text.to_owned(),
+                    None if aligns.is_some() => source.editor_text.clone(),
+                    None if width.is_some() && !ranges.is_empty() => doc
+                        .legacy_reflow_text(page, index)
+                        .map(|draft| if draft == source.text { source.editor_text.clone() } else { draft })
+                        .unwrap_or_else(|| source.editor_text.clone()),
+                    None if width.is_some() => source.reflow_text.clone(),
+                    None if align.is_some() => source.text.clone(),
+                    None => source.editor_text.clone(),
+                };
                 let style = pdfcraft_engine::BlockStyle {
                     size: a.opt_num("size")?,
-                    width: a.opt_num("width")?,
+                    width,
                     resource: a.opt_str("font_resource")?.map(str::to_owned),
-                    ranges: parse_style_ranges(a.get("ranges"))?,
+                    ranges,
+                    align,
+                    aligns: aligns.unwrap_or_default(),
                     ..Default::default()
                 };
                 let own_text = a.get("text").is_none() && !doc.allows_copying();
-                let layout = doc.text_edit_layout(page, index, text, &style).map_err(|e| unnamed_character(failed(e), own_text))?;
+                let layout = doc.text_edit_layout(page, index, &text, &style).map_err(|e| unnamed_character(failed(e), own_text))?;
                 let info = &doc.info.pages[page];
                 let view_rect = |r: [f64; 4]| {
                     let a = info.user_to_view(r[0] as f32, r[1] as f32);
@@ -651,92 +707,16 @@ impl Automation {
                     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
                 };
                 let fonts: Vec<_> = doc.text_editor_fonts(page).into_iter().map(|f| json!({"resource": f.resource, "face": f.face})).collect();
-                json!({ "page": page + 1, "paragraph": k, "source_rect": view_rect(layout.source_rect),
-                    "draft_rect": layout.draft_rect.map(view_rect), "overflow": layout.overflow, "embedded_fonts": fonts })
-            }
-            "text_edit" if a.get("paragraph").is_some() => {
-                let page = self.page(&a)?;
-                let k = a.int("paragraph")?;
-                let (id, blocks) = {
-                    let doc = self.doc(&a)?;
-                    (doc.id, doc.text_blocks(page))
-                };
-                let index = self.paragraph_index(id, page, k, &blocks)?;
-                let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
-                let width = a.opt_num("width")?;
-                // Explicit row alignments keep the editor's row boundaries; a width-only
-                // reflow rejoins soft wraps while retaining typed newlines and spaces.
-                let text = match a.opt_str("text")? {
-                    Some(text) => text.to_owned(),
-                    None if a.get("aligns").is_some() => block.editor_text,
-                    None if width.is_some() => block.reflow_text.clone(),
-                    None => block.text,
-                };
-                let mut style = pdfcraft_engine::BlockStyle {
-                    ranges: parse_style_ranges(a.get("ranges"))?,
-                    resource: a.opt_str("font_resource")?.map(str::to_owned),
-                    bold: a.opt_bool("bold")?,
-                    size: a.opt_num("size")?,
-                    underline: a.opt_bool("underline")?,
-                    line_spacing: a.opt_num("line_spacing")?,
-                    paragraph_spacing: a.opt_num("paragraph_spacing")?,
-                    char_spacing: a.opt_num("char_spacing")?,
-                    scale: a.opt_num("scale")?,
-                    width,
-                    ..Default::default()
-                };
-                let (dx, dy) = (a.opt_num("dx")?, a.opt_num("dy")?);
-                if dx.is_some() || dy.is_some() {
-                    style.offset = Some([dx.unwrap_or(0.0), dy.unwrap_or(0.0)]);
-                }
-                if let Some(f) = a.opt_str("font")? {
-                    let family = match f {
-                        "helvetica" => pdfcraft_engine::FontFamily::Helvetica,
-                        "times" => pdfcraft_engine::FontFamily::Times,
-                        "courier" => pdfcraft_engine::FontFamily::Courier,
-                        other => return Err(ToolError::InvalidArgs(format!("unknown font {other:?} (helvetica, times, courier)"))),
-                    };
-                    style.family = Some((family, a.opt_bool("bold")?.unwrap_or(false), a.opt_bool("italic")?.unwrap_or(false)));
-                }
-                if let Some(c) = a.opt_str("color")? {
-                    style.color = Some(comments::parse_color(c)?);
-                }
-                if let Some(al) = a.opt_str("align")? {
-                    style.align = Some(content::parse_align(al)?);
-                }
-                if let Some(aligns) = content::opt_aligns(&a)? {
-                    style.aligns = aligns;
-                }
-                // Where the paragraph is drawn after the edit: moved by dx, dy (up is +dy).
-                let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
-                let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
-                let wanted: String = text.split_whitespace().collect();
-                let own_text = a.get("text").is_none() && !self.doc(&a)?.allows_copying();
-                let edit = Edit::EditTextBlock { page, block: index, text, style };
-                let mut out = self.apply(&a, edit).map_err(|e| unnamed_character(e, own_text))?;
-                let doc = self.doc(&a)?;
-                let after = doc.text_blocks(page);
-                // Without `text` the paragraph keeps the document's own words: not echoed when
-                // the document doesn't allow copying them.
-                let copy = doc.allows_copying();
-                // Only a paragraph that now shows exactly the requested text is the edited one. A
-                // neighbour that overlaps the old box (overlaid text, a text layer) must not take
-                // its number, and neither must a paragraph the edit merged it into: rewriting that
-                // one by this number would drop the neighbour's text.
-                let edited = block_overlapping(&after, moved)
-                    .filter(|&i| !wanted.is_empty() && after.get(i).is_some_and(|b| b.text.split_whitespace().collect::<String>() == wanted));
-                if let Some(b) = edited.and_then(|i| after.get(i)) {
-                    out["paragraph"] = json!({ "lines": b.lines.len(), "font": b.base_font });
-                    if copy {
-                        out["paragraph"]["text"] = json!(b.text);
-                    }
-                }
-                let stale = self.follow_edit(id, page, k, edited.and_then(|i| after.get(i)), &after);
-                if !stale.is_empty() {
-                    out["stale_paragraphs"] = json!(stale);
+                let mut out = json!({ "page": page + 1, "paragraph": k, "source_rect": view_rect(layout.source_rect),
+                    "draft_rect": layout.draft_rect.map(view_rect), "overflow": layout.overflow, "embedded_fonts": fonts });
+                // The draft the ranges were measured against; not echoed when the document
+                // doesn't allow copying its text.
+                if doc.allows_copying() {
+                    out["draft_text"] = json!(layout.draft);
                 }
                 out
             }
+            "text_edit" if a.get("paragraph").is_some() => self.text_edit_paragraph(&a)?,
             "text_edit" => self.text_edit_line(&a)?,
             "text_script" => self.text_script(&a)?,
             "doc_audit_space" => {
@@ -1002,6 +982,111 @@ impl Automation {
             other => return Err(ToolError::UnknownTool(other.into())),
         };
         Ok(vec![Content::Json(out)])
+    }
+
+    /// `text_edit` by paragraph number: replace the paragraph's text and style.
+    fn text_edit_paragraph(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let k = a.int("paragraph")?;
+        let (id, blocks) = {
+            let doc = self.doc(a)?;
+            (doc.id, doc.text_blocks(page))
+        };
+        let index = self.paragraph_index(id, page, k, &blocks)?;
+        let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+        let width = a.opt_num("width")?;
+        let ranges = parse_style_ranges(a.get("ranges"))?;
+        let aligns = content::opt_aligns(a)?;
+        let requested_text = a.opt_str("text")?.map(str::to_owned);
+        let legacy_ranges_draft = if requested_text.is_none() && aligns.is_none() && width.is_some() && !ranges.is_empty() {
+            self.doc(a)?.legacy_reflow_text(page, index).map(|draft| if draft == block.text { block.editor_text.clone() } else { draft })
+        } else {
+            None
+        };
+        // Explicit alignments keep the editor's row boundaries; a width-only reflow
+        // rejoins soft wraps while retaining typed newlines and spaces. Ranges with no
+        // explicit text keep the pre-existing draft so their offsets stay valid.
+        let text = match requested_text {
+            Some(text) => text,
+            None if aligns.is_some() => block.editor_text,
+            None if width.is_some() && !ranges.is_empty() => legacy_ranges_draft.unwrap_or_else(|| block.editor_text.clone()),
+            None if width.is_some() => block.reflow_text.clone(),
+            None => block.text,
+        };
+        let mut style = pdfcraft_engine::BlockStyle {
+            ranges,
+            resource: a.opt_str("font_resource")?.map(str::to_owned),
+            bold: a.opt_bool("bold")?,
+            size: a.opt_num("size")?,
+            underline: a.opt_bool("underline")?,
+            line_spacing: a.opt_num("line_spacing")?,
+            paragraph_spacing: a.opt_num("paragraph_spacing")?,
+            char_spacing: a.opt_num("char_spacing")?,
+            scale: a.opt_num("scale")?,
+            width,
+            ..Default::default()
+        };
+        let (dx, dy) = (a.opt_num("dx")?, a.opt_num("dy")?);
+        if dx.is_some() || dy.is_some() {
+            style.offset = Some([dx.unwrap_or(0.0), dy.unwrap_or(0.0)]);
+        }
+        if let Some(f) = a.opt_str("font")? {
+            let family = match f {
+                "helvetica" => pdfcraft_engine::FontFamily::Helvetica,
+                "times" => pdfcraft_engine::FontFamily::Times,
+                "courier" => pdfcraft_engine::FontFamily::Courier,
+                other => return Err(ToolError::InvalidArgs(format!("unknown font {other:?} (helvetica, times, courier)"))),
+            };
+            style.family = Some((family, a.opt_bool("bold")?.unwrap_or(false), a.opt_bool("italic")?.unwrap_or(false)));
+        }
+        if let Some(c) = a.opt_str("color")? {
+            style.color = Some(comments::parse_color(c)?);
+        }
+        if let Some(al) = a.opt_str("align")? {
+            style.align = Some(content::parse_align(al)?);
+        }
+        if let Some(aligns) = aligns {
+            style.aligns = aligns;
+        }
+        // Where the paragraph is drawn after the edit: moved by dx, dy (up is +dy).
+        let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
+        let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
+        let wanted = comparable_paragraph_text(&text);
+        let own_text = a.get("text").is_none() && !self.doc(a)?.allows_copying();
+        let edit = Edit::EditTextBlock { page, block: index, text, style };
+        let mut out = self.apply(a, edit).map_err(|e| unnamed_character(e, own_text))?;
+        let doc = self.doc(a)?;
+        let after = doc.text_blocks(page);
+        // Without `text` the paragraph keeps the document's own words: not echoed when
+        // the document doesn't allow copying them.
+        let copy = doc.allows_copying();
+        // Only a paragraph that now shows exactly the requested text is the edited one. A
+        // neighbour that overlaps the old box (overlaid text, a text layer) must not take
+        // its number, and neither must a paragraph the edit merged it into: rewriting that
+        // one by this number would drop the neighbour's text.
+        let edited = block_overlapping(&after, moved).filter(|&i| {
+            let Some(candidate) = after.get(i) else { return false };
+            let matches_text = comparable_paragraph_text(&candidate.text) == wanted
+                || comparable_paragraph_text_preserving_hyphens(&candidate.editor_text) == wanted;
+            if wanted.is_empty() || !matches_text {
+                return false;
+            }
+            let key = BlockKey::of(candidate);
+            // A candidate whose key matches an unchanged paragraph is that neighbour (or an
+            // indistinguishable twin) taking over the edited number, not the edited block.
+            !blocks.iter().enumerate().any(|(j, old)| j != index && BlockKey::of(old) == key)
+        });
+        if let Some(b) = edited.and_then(|i| after.get(i)) {
+            out["paragraph"] = json!({ "lines": b.lines.len(), "font": b.base_font });
+            if copy {
+                out["paragraph"]["text"] = json!(b.text);
+            }
+        }
+        let stale = self.follow_edit(id, page, k, edited.and_then(|i| after.get(i)), &after);
+        if !stale.is_empty() {
+            out["stale_paragraphs"] = json!(stale);
+        }
+        Ok(out)
     }
 
     /// `text_edit` by line number: replace the line's text.

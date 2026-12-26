@@ -15,6 +15,7 @@ mod ocr_words;
 #[path = "text_regions/styled.rs"]
 mod styled;
 
+pub use grouping::legacy_reflow_text;
 pub(super) use grouping::{alignment_frame, group_blocks, group_reading_blocks, is_centred};
 pub(super) use ocr_words::rewrite_changed_words;
-pub(super) use styled::{existing_gap, rewrite_styled_block, row_sources, source_row_step};
+pub(super) use styled::{existing_gap, replacement_text, rewrite_styled_block, row_sources, source_row_step};

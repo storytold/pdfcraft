@@ -38,6 +38,132 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
     a.session.open("synthetic.pdf", None, Arc::new(numbered_pages(pages)), None).unwrap()
 }
 
+/// One page with two single-row paragraphs, "Alpha." above "Bravo.".
+fn two_paragraphs_pdf() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    let content = "BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Alpha.) Tj ET \
+                   BT /F1 12 Tf 14.4 TL 1 0 0 1 10 200 Tm (Bravo.) Tj ET";
+    let mut doc = Document::open(Arc::new(numbered_pages(1))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// One page with two single-row paragraphs, `first` above `second`.
+fn paragraphs_pdf(first: &str, second: &str) -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    let content = format!("BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm ({first}) Tj ET BT /F1 12 Tf 14.4 TL 1 0 0 1 10 200 Tm ({second}) Tj ET");
+    let mut doc = Document::open(Arc::new(numbered_pages(1))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+fn page_texts(a: &Automation, doc: DocId) -> Vec<String> {
+    a.session.get(doc).unwrap().text_blocks(0).into_iter().map(|b| b.text).collect()
+}
+
+/// A restore of a step that edited no listed paragraph leaves every number as it was, even on a
+/// listing whose numbers run in another order than the page: nothing is rebound by position.
+#[test]
+fn undoing_a_step_that_edited_no_paragraph_rebinds_no_number() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    a.listed.get_mut(&(doc, 0)).unwrap().keys.reverse();
+    json(&mut a, "page_rotate", json!({ "doc": doc.0, "pages": [1], "degrees": 90 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    let blocks = a.session.get(doc).unwrap().text_blocks(0);
+    let first = a.paragraph_index(doc, 0, 1, &blocks).unwrap();
+    assert_eq!(blocks[first].text, "Bravo.", "number 1 still names the listed paragraph");
+}
+
+/// A listing whose numbers run in another order than the page's paragraphs, then an edit through
+/// each number and two undos: each number follows its own paragraph back, never its listing
+/// position, and neither edits the other paragraph.
+#[test]
+fn after_edits_and_undos_on_a_reordered_listing_no_number_edits_the_other_paragraph() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    // Number 1 names "Bravo.", the page's second paragraph; number 2 names "Alpha.".
+    a.listed.get_mut(&(doc, 0)).unwrap().keys.reverse();
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Bravo edited." }));
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 2, "text": "Alpha edited." }));
+    assert_eq!(page_texts(&a, doc), ["Alpha edited.", "Bravo edited."]);
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Bravo again." }));
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo again."], "number 1 edited the paragraph it named");
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 2, "text": "Alpha again." }));
+    assert_eq!(page_texts(&a, doc), ["Alpha again.", "Bravo again."], "number 2 edited the paragraph it named");
+}
+
+/// A page replaced in place keeps its page object, so the page identity can't tell its new
+/// paragraphs from the old ones: undoing the replacement must not rebind a number listed on the
+/// new page to the old page's paragraph at the same position.
+#[test]
+fn undoing_a_page_replaced_in_place_does_not_rebind_its_numbers() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    let bytes = Arc::new(paragraphs_pdf("Charlie.", "Delta."));
+    a.session.apply(doc, Edit::ReplacePages { pages: vec![0], name: "r.pdf".into(), bytes, src_pages: vec![0] }).unwrap();
+    assert_eq!(page_texts(&a, doc), ["Charlie.", "Delta."]);
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+    let stale = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Wrong." }));
+    assert!(matches!(stale, Err(ToolError::InvalidArgs(_))), "number 1 named Charlie, which is gone: {stale:?}");
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+}
+
+/// A page listed again after an edit has numbers of its own: undoing the edit doesn't move them
+/// with the earlier listing's record, so the number that named the edited text is refused.
+#[test]
+fn undoing_an_edit_from_before_a_relisting_does_not_move_the_new_numbers() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Alpha edited." }));
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+    let stale = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Wrong." }));
+    assert!(matches!(stale, Err(ToolError::InvalidArgs(_))), "number 1 named \"Alpha edited.\", which is gone: {stale:?}");
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+}
+
+/// Closing a document drops what its edits recorded about its listed numbers.
+#[test]
+fn closing_a_document_drops_its_listing_effects() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    let other = a.session.open("q.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    for d in [doc, other] {
+        json(&mut a, "text_paragraphs", json!({ "doc": d.0, "page": 1 }));
+        json(&mut a, "text_edit", json!({ "doc": d.0, "page": 1, "paragraph": 1, "text": "Alpha edited." }));
+    }
+    json(&mut a, "doc_close", json!({ "doc": doc.0, "discard_changes": true }));
+    assert!(a.listing_effects.values().flatten().all(|e| e.doc == other), "the closed document's effects are gone");
+    assert!(a.listing_effects.values().flatten().any(|e| e.doc == other), "the open document keeps its effects");
+}
+
+/// A line edit that makes a listed number stale doesn't advance it, and neither does redoing
+/// that edit after an undo.
+#[test]
+fn redoing_a_line_edit_does_not_revive_a_number_it_made_stale() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "line": 1, "text": "Alpha changed." }));
+    let stale = |a: &mut Automation| a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Wrong." }));
+    assert!(matches!(stale(&mut a), Err(ToolError::InvalidArgs(_))), "the line edit made number 1 stale");
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    json(&mut a, "edit_redo", json!({ "doc": doc.0 }));
+    assert_eq!(page_texts(&a, doc), ["Alpha changed.", "Bravo."]);
+    assert!(matches!(stale(&mut a), Err(ToolError::InvalidArgs(_))), "redo must not make number 1 name the changed paragraph");
+    assert_eq!(page_texts(&a, doc), ["Alpha changed.", "Bravo."]);
+}
+
 #[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();

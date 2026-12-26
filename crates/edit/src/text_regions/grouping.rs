@@ -336,8 +336,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
         let joins = blocks.last().is_some_and(|block| {
             // A bullet of its own opens a list item (#2564): such a row is a new paragraph, and
             // letting it join is what made an edit of the row above delete this item and the ones
-            // after it.
-            if starts_list_item(row, lines) {
+            // after it. A soft-wrapped row of the same marked rewrite region continues that
+            // paragraph even when the wrap begins with a hyphen.
+            let same_region = block
+                .rows
+                .last()
+                .and_then(|r| r.first())
+                .and_then(|i| lines.get(*i))
+                .is_some_and(|prev| prev.scope.is_some() && prev.scope == first.scope);
+            if starts_list_item(row, lines) && !(same_region && first.soft_break) {
                 return false;
             }
             let Some(prev_row) = block.rows.last() else { return false };
@@ -425,17 +432,32 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // the larger row is not (a heading's space after it). Joining them let an edit of the
             // heading rewrite every body line under it. Rows that keep one step, such as a
             // centred title over its subtitle, still form one region.
-            let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
-            !heading_above
+            // Rows in one marked paragraph region (`/P`) stay one paragraph even when a
+            // reflowed row holds only a small run of another family, which the geometry check
+            // would otherwise take for a new paragraph.
+            // Only PdfCraft's own rewrite markers relax the row-style and horizontal-scale checks;
+            // a PDF-supplied marked-content region must not merge rows that were separate targets
+            // before. Any file can carry the markers, so they do not prove the rows are a rewrite's:
+            // the vertical gap keeps both its bounds, with a lower floor for such a region.
+            let rewritten_region = same_region && (prev.soft_break || first.soft_break || prev.hard_break || first.hard_break);
+            let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
+            // A marked rewrite region keeps its rows even when reflow isolates a larger run
+            // before a typed break; unmarked source headings still split as before.
+            !(heading_above && !rewritten_region)
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
-                // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                // The rewrite sets every row in the first one's horizontal scale; a marked
+                // rewrite region stays together even when a row carries a different scale.
+                && (rewritten_region || (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6)
                 && aligned
-                && super::super::row_style::compatible(prev_row, row, lines)
-                && gap > first.size.min(prev.size) * 0.8
+                && (rewritten_region || super::super::row_style::compatible(prev_row, row, lines))
+                // Rows must be a real step apart, or an edit of one deletes the other. A rewritten
+                // row can start with a smaller run after a reflow, and the writer's tightest line
+                // spacing is half the size, so a marked region's floor is lower. The step is the
+                // drawn one: a file's `Ts` must not stand in for it.
+                && gap > first.size.min(prev.size) * if rewritten_region { 0.4 } else { 0.8 }
                 && gap < max_gap
         });
         if !joins {
@@ -517,7 +539,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
 /// line, or a short line that is not marked, keeps its newline. An unmarked line that reaches
 /// the paragraph's right edge and is wide enough to be a measure rejoins too: that is how a
 /// file written elsewhere wraps a body line.
-fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
+/// The text a width change reflowed to before this branch: a trailing ASCII hyphen at a soft
+/// wrap was treated as discretionary and removed. Callers with pre-existing range offsets use
+/// this draft so their offsets keep their meaning.
+pub fn legacy_reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
     if parts.len() != block.rows.len() {
         return block.editor_text.clone();
@@ -528,6 +553,36 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
             match break_gap(block, lines, index) {
                 Some(_) if out.ends_with('-') => {
                     out.pop();
+                }
+                Some(gap) if !out.ends_with(char::is_whitespace) => out.push_str(&" ".repeat(gap)),
+                Some(_) => {}
+                None => out.push('\n'),
+            }
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
+    let parts: Vec<&str> = block.editor_text.split('\n').collect();
+    if parts.len() != block.rows.len() {
+        return block.editor_text.clone();
+    }
+    let mut out = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            // Only a marked wrap (`/PCSoft`) records the separator it consumed. A geometric
+            // wrap does not, so after a hyphen it adds no separator.
+            let marked = block.rows.get(index).and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.soft_break);
+            match break_gap(block, lines, index) {
+                // A wrap classification says nothing about whether a trailing ASCII hyphen was
+                // discretionary. Keep it so a width-only reflow never deletes a literal hyphen,
+                // but restore the separator a marked wrap consumed after it.
+                Some(gap) if out.ends_with('-') => {
+                    if marked {
+                        out.push_str(&" ".repeat(gap));
+                    }
                 }
                 // `gap` is the exact number of separator characters the wrap consumed (0 for a
                 // Chinese/Japanese word split, which has no space of its own) when the marker or
@@ -547,7 +602,7 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
 /// spaces — the count a `/PCSoft` marker recorded ([`TextLine::soft_gap`]), or, for a line this
 /// app did not mark (a file written elsewhere, or an older save), a single space when the
 /// geometry looks like an ordinary wrapped body line (`#2529`).
-fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
+pub(super) fn break_gap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> Option<usize> {
     let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i))?;
     if line.hard_break {
         return None;
