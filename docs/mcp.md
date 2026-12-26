@@ -85,6 +85,10 @@ a session without a window, confined only by the `--root` or the folders the com
 
 ### Without a window
 
+**Version 0.23.2** rejects `--headless`. If you need to keep the agent separate
+from an open window, use a CLI version that supports this flag before following
+the example below.
+
 For servers, CI and agents that should never touch an open window, add `--headless` and the
 folders the agent may read from and write to. Both must be existing folders, given as absolute
 paths (give the same folder twice for both):

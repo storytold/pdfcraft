@@ -267,8 +267,10 @@ Send these three lines to standard input, then close it.
 
 Check that reply 1 reports the release in `result.serverInfo.version`, reply 2 has a
 nonempty `result.tools` array and the process exits on EOF. Repeat after an upgrade
-using the updated installation. After uninstalling, verify the package's CLI is gone
-and any independently installed CLI still works.
+using the updated installation. For installer-managed packages, uninstall the
+package and verify that its bundled CLI is gone. Removing an AppImage leaves
+the extracted CLI in place. Remove the test extraction directory (`squashfs-root`)
+separately. In either case, check that any independently installed CLI still works.
 
 ## Secrets
 
