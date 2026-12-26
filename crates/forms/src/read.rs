@@ -591,8 +591,9 @@ fn adopt_page_fields(
 
 /// The topmost field above `r` (itself without a `/Parent`), or `None` when `r` or an ancestor is
 /// already reachable from the `/Fields` tree, or a `/Parent` loop hides the top.
-/// `unreadable` is set when a `/Parent` on the way up is an object that would not load: the
-/// widget is then read as a root without what that ancestor holds.
+/// `unreadable` is set when a `/Parent` on the way up is an object that would not load, or the
+/// climb stops at its depth limit: the widget is then read as a root without what that ancestor
+/// holds, or not read at all.
 fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<ObjRef>, unreadable: &mut bool) -> Option<ObjRef> {
     let mut top = r;
     let mut visited = std::collections::HashSet::from([r]);
@@ -605,10 +606,14 @@ fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<Obj
         let Some(p) = parent else {
             return if seen.contains(&top) { None } else { Some(top) };
         };
-        if !visited.insert(p) || visited.len() > 64 {
+        if seen.contains(&p) {
             return None;
         }
-        if seen.contains(&p) {
+        if !visited.insert(p) {
+            return None;
+        }
+        if visited.len() > 64 {
+            *unreadable = true;
             return None;
         }
         top = p;
@@ -648,6 +653,23 @@ fn unloadable(doc: &Document, r: ObjRef) -> bool {
 pub fn try_get_ref(doc: &Document, r: ObjRef) -> Result<std::sync::Arc<Object>, pdfcraft_cos::CosError> {
     if doc.accepted_generations(r.num).contains(&r.generation) { doc.try_get(r.num) } else { Ok(std::sync::Arc::new(Object::Null)) }
 }
+
+/// Whether a reference in the chain `o` starts, followed as `Document::resolve` follows it (the
+/// same hop limit), names an object that would not load.
+fn chain_unloadable(doc: &Document, o: &Object) -> bool {
+    let mut next = o.as_ref();
+    for _ in 0..=CHAIN_HOPS {
+        let Some(r) = next else { return false };
+        match try_get_ref(doc, r) {
+            Err(_) => return true,
+            Ok(held) => next = Object::as_ref(&held),
+        }
+    }
+    false
+}
+
+/// Mirrors the references `Document::resolve` follows after the first (craft-pdf).
+const CHAIN_HOPS: usize = 32;
 
 /// Whether the `/AcroForm` or its `/Fields` is an indirect object that would not load.
 fn form_object_unloadable(doc: &Document) -> bool {
@@ -737,6 +759,7 @@ fn walk(
     }
     let kids: Vec<ObjRef> =
         d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|k| k.as_ref()).collect();
+    seen.truncated |= d.get(b"Kids").is_some_and(|k| chain_unloadable(doc, k));
     seen.truncated |= kids.iter().any(|k| unloadable(doc, *k));
     // Kids with /T are fields; kids without are this field's widgets.
     let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) =

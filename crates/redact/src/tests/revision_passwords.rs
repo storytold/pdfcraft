@@ -349,3 +349,65 @@ fn a_reference_with_the_wrong_generation_names_nothing_not_the_object_of_that_nu
     let fields = form_with("4 1 R", &[BROKEN]);
     assert_eq!(scan(&fields).unreadable_revisions, 0);
 }
+
+/// A page whose `/Annots` lists widget 4 and the form's `/Fields` `fields`; widget 4 is a password
+/// field storing a value, `nameless` or named, and `above` ancestors (objects 5..) lead up from it.
+fn parent_chain(fields: &str, nameless: bool, above: usize) -> Vec<u8> {
+    let name = if nameless { "" } else { "/T (pin) " };
+    let mut objs: Vec<String> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {fields} >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+        format!("<< /Subtype /Widget /FT /Tx /Ff {PASSWORD} {name}/V (hunter2) /Rect [0 0 9 9] /Parent 5 0 R >>"),
+    ];
+    for i in 0..above {
+        let me = 5 + i;
+        let up = if i + 1 == above { String::new() } else { format!(" /Parent {} 0 R", me + 1) };
+        objs.push(format!("<< /T (a{i}) /Kids [{} 0 R]{up} >>", me - 1));
+    }
+    assemble(&objs)
+}
+
+#[test]
+fn a_parent_walk_that_stops_at_its_depth_limit_counts_its_revision_as_unreadable() {
+    // Adopted from the page, and reached as a nameless kid `/Fields` lists: the two callers.
+    for (case, bytes) in [parent_chain("[]", false, 70), parent_chain("[4 0 R]", true, 70)].into_iter().enumerate() {
+        let found = scan(&bytes);
+        assert_eq!(found.unreadable_revisions, 1, "case {case}: {found:?}");
+        // The adopted widget is not read without its top; a listed one is read on its own.
+        assert_eq!(found.stored.len(), case, "case {case}: {found:?}");
+    }
+    // A short chain reaches its top and is read.
+    let found = scan(&parent_chain("[]", false, 3));
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 1), "{found:?}");
+}
+
+#[test]
+fn an_ancestor_the_field_walk_covered_at_the_depth_limit_ends_the_climb_cleanly() {
+    // Object 68 is the 64th ancestor of widget 4; `/Fields` lists it, so its subtree was read.
+    // Listing 69 instead would trip the field walk's own depth limit, a different signal.
+    let found = scan(&parent_chain("[68 0 R]", false, 70));
+    assert_eq!(found.unreadable_revisions, 0, "{found:?}");
+}
+
+#[test]
+fn a_kids_array_that_will_not_load_at_any_hop_counts_its_revision_as_unreadable() {
+    let form = "<< /T (form) /Kids 5 0 R >>";
+    for (case, bytes) in [
+        // The array itself would not load.
+        form_with("[4 0 R]", &[form, BROKEN]),
+        // The array is one reference on from `/Kids`, and that second object would not load.
+        form_with("[4 0 R]", &[form, "6 0 R", BROKEN]),
+        form_with("[4 0 R]", &[form, "6 0 R", "7 0 R", BROKEN]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let found = scan(&bytes);
+        assert_eq!(found.unreadable_revisions, 1, "case {case}: {found:?}");
+        assert!(found.stored.is_empty(), "case {case}: {found:?}");
+    }
+    // The same chain, every object loading, is read.
+    let found = scan(&form_with("[4 0 R]", &[form, "6 0 R", "[7 0 R]", &format!("<< {PIN} /V (hunter2) >>")]));
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 1), "{found:?}");
+}

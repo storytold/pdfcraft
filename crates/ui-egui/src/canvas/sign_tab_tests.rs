@@ -48,6 +48,7 @@ fn field(name: &str, page: usize, rect: [f64; 4]) -> FormField {
         obj: pdfcraft_cos::ObjRef::new(4, 0),
         kind: FormFieldKind::Signature,
         value: Vec::new(),
+        raw_value: None,
         default: Vec::new(),
         flags: 0,
         max_len: None,
