@@ -2085,9 +2085,21 @@ trailer << /Root 1 0 R >>
     let mut renderer = PageRenderer::new(Arc::new(pdf.to_vec()), config);
     let whole = renderer.render(RenderRequest { page: 0, scale: 4.0, ..Default::default() });
     assert!(whole.error.as_deref().is_some_and(|error| error.contains("exceeds renderer limits")));
+    // The limit is also named in dpi (72 * the maximum scale, rounded down), which is what the CLI's --dpi takes.
+    let max_dpi = (effective_scale(14_400.0, 14_400.0, 4.0) * 72.0).floor();
+    assert!(whole.error.as_deref().is_some_and(|error| error.contains(&format!("about {max_dpi} dpi"))), "{:?}", whole.error);
     let tile = renderer.render(RenderRequest { page: 0, tile: Some(Tile { x: 0, y: 0, w: 32, h: 32 }), scale: 4.0, ..Default::default() });
     assert!(tile.error.is_none(), "tiled rendering must remain available: {:?}", tile.error);
     assert_eq!((tile.width, tile.height), (32, 32));
+}
+
+/// A page too large for even 1 dpi gets a fractional limit, not "about 0 dpi".
+#[test]
+fn dpi_hint_keeps_fractions_below_one_dpi() {
+    assert_eq!(dpi_hint(0.91022223), "65");
+    assert_eq!(dpi_hint(1.0), "72");
+    assert_eq!(dpi_hint(0.5 / 72.0), "0.50");
+    assert_eq!(dpi_hint(0.0123 / 72.0), "0.012");
 }
 
 fn allocation_budget_page(width: f32, height: f32, content: &str) -> Arc<Vec<u8>> {
@@ -5366,8 +5378,9 @@ fn jbig2_new_symbols_count_towards_a_pages_bound() {
 }
 
 /// New symbols are held to what the page has left, headers included, not to the whole bound. These
-/// two regions leave it 512 words, and the dictionary after them exports nothing, so only that
-/// check can refuse it.
+/// two regions leave it 512 words of the two square bitmaps, plus the row padding the bound allows
+/// for (craft-libs' hayro-jbig2 counts up to 31 bits a row for each bitmap's 65,535 rows, 126,976
+/// words in all), and the dictionary after them exports nothing, so only that check can refuse it.
 #[test]
 fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
     let stream = |dictionary: &[u8]| {
@@ -5378,9 +5391,10 @@ fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
         stream
     };
     assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 100))), "100 rows fit");
-    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows don't");
+    assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows fit in the row padding's room");
+    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(3, 50_000))), "150,000 rows don't, far within the whole bound");
     assert!(jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(10, false))), "10 headers fit");
-    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(100, false))), "100 headers don't");
+    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(65_535, false))), "65,535 headers don't");
 }
 
 /// Pattern dictionaries count towards the bound, with no shifted copies to do it for them: at 44

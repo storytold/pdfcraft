@@ -38,7 +38,10 @@ impl EmbedSource {
         match (data, &self.date) {
             (Some(v), Some((pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
-            (None, _) => self.default.clone(),
+            // Template defaults are canonical dates (extended or basic ISO form), regardless
+            // of how the field binds dates to its data node.
+            (None, Some((pattern, _))) => super::field::canonical_date_in(&self.default, pattern),
+            (None, None) => self.default.clone(),
         }
     }
 }

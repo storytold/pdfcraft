@@ -260,14 +260,17 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
     let (dialog, preview, ok) = preview_rects(&h);
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
     assert!(dialog.contains_rect(ok), "OK shows: {ok:?} in {dialog:?}");
-    assert!(preview.height() >= 120.0, "the preview keeps its least height: {preview:?}");
+    // The preview keeps its least height beneath the body's end, and the platform reports a node as shown: the part
+    // the body's view cuts off has no bounds, so the preview is read at the view's edge until it scrolls in.
     let end = ok.top() - FOOTER_GAP;
-    assert!(preview.bottom() > end, "the preview runs past the body's end: {preview:?}, OK {ok:?}");
+    assert!(preview.height() > 0.0 && preview.height() < 120.0, "the body's end cuts the preview short: {preview:?}, OK {ok:?}");
+    assert!((preview.bottom() - end).abs() <= 1.0, "the preview is cut at the body's end: {preview:?}, OK {ok:?}");
     // The scroll bar runs down the body's right side; its thumb starts at the body's top.
     drag_edge(&mut h, egui::pos2(dialog.right() - 14.0, dialog.top() + 220.0), egui::vec2(0.0, 150.0));
     h.run_steps(4);
     let (_, scrolled, _) = preview_rects(&h);
     assert!(scrolled.top() < preview.top() - 20.0, "the body scrolls the preview into view: {preview:?} -> {scrolled:?}");
+    assert!(scrolled.height() >= 120.0, "the preview shows whole at its least height: {scrolled:?}");
     assert!((scrolled.bottom() - end).abs() <= 1.0, "scrolled to its end, the preview's foot shows above the footer: {scrolled:?}, OK {ok:?}");
 }
 
@@ -490,4 +493,58 @@ fn a_crop_rectangle_draft_closes_when_another_document_comes_forward() {
     assert_eq!(size_in(&h, "second.pdf"), (300.0, 400.0), "the other document's page is not cropped");
     assert_eq!(size_in(&h, "first.pdf"), (300.0, 400.0), "nothing was applied to the first either");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A one-page document of 300 x 400 points whose crop box is `crop` and trim box `trim`.
+fn boxed_fixture(crop: &str, trim: &str) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /CropBox {crop} /TrimBox {trim} >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    )
+    .into_bytes()
+}
+
+/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
+fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
+    let bytes = boxed_fixture(crop, trim);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = crate::control::new_app();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "doc.pdf", None, bytes).unwrap();
+        app.set_option(&ctx, "left", "closed").unwrap();
+        app.boxes_draft.which = PageBox::Media;
+        app
+    });
+    h.run_steps(6);
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    for side in ["Top", "Bottom", "Left", "Right"] {
+        type_margin(&mut h, side, "1");
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().page_boxes()[0][0], [72.0, 72.0, 228.0, 328.0], "the media box was set");
+    crate::support::shown_notice(&h)
+}
+
+#[test]
+fn a_media_box_that_leaves_boxes_outside_says_which() {
+    let notice = shrink_media_box("[0 0 300 400]", "[10 10 290 390]").unwrap_or_default();
+    assert!(
+        notice.contains("CropBox") && notice.contains("TrimBox") && notice.contains("1 page"),
+        "the notice names the crop and trim boxes the new media box does not contain, and the one page: {notice}"
+    );
+}
+
+#[test]
+fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
+    let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");
+    assert_eq!(notice, None, "no box is outside, so there is nothing to say");
 }
