@@ -18582,3 +18582,23 @@ fn xfa_blocked_pointer_events_report_unchanged_unless_calculations_change_the_fo
     assert!(!doc.dirty && doc.can_undo().is_none(), "a blocked mouse event with no calculation change leaves no edit");
     assert_eq!(field_text(&s, id, "enters"), "0");
 }
+
+#[test]
+fn xfa_a_click_on_an_inactive_target_skips_its_script_but_still_calculates() {
+    let template = pdfcraft_xfa::fixtures::focus_template().replace(
+        "</subform>",
+        r#"
+        <field name="off" presence="inactive" w="2in" h="0.3in"><ui><button/></ui>
+          <event activity="click"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field>
+        <field name="passes" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <calculate><script contentType="application/x-javascript">Number(this.rawValue) + 1</script></calculate>
+        </field></subform>"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("inactive.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let before = field_text(&s, id, "passes");
+    s.apply(id, Edit::XfaEvent { som: "form[0].off[0]".into(), activity: "click".into() }).unwrap();
+    assert_ne!(field_text(&s, id, "passes"), before, "the calculations still run");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+}

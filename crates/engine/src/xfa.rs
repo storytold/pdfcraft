@@ -1695,14 +1695,17 @@ pub(crate) fn typed_date(
 /// A button's click script (or any event, by SOM path and activity), then calculations.
 /// Returns false when access blocked the dispatch and nothing changed, so it leaves no undo
 /// entry: a blocked click skips the calculations too, while another blocked pointer event still
-/// gets them, and returns true when they changed something.
+/// gets them, and returns true when they changed something. An inactive target is not blocked by
+/// access: its handler is skipped, and the calculations and the undo entry follow as usual.
 pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<bool, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
-    let blocked = !accepts_event(&r.live().root, som, activity, 0);
+    // No access rule covers an empty activity, so that one asks about presence alone.
+    let root = &r.live().root;
+    let blocked = !accepts_event(root, som, activity, 0) && accepts_event(root, som, "", 0);
     // A blocked click must not trigger a calculation pass either.
     if blocked && activity == "click" {
         return Ok(false);
