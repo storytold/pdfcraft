@@ -12,20 +12,21 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
-/// Top-left view rect [x0 y0 x1 y1] ↔ display space [x0 y0 x1 y1] (y up).
 /// `out` with what the drawing in `bytes` was not carried exactly added to its `warnings`.
 pub(crate) fn with_emf_warning(mut out: Value, bytes: &[u8]) -> Value {
     let summary = pdfcraft_engine::emf_import_summary(bytes);
     if !summary.is_empty() {
         let line = format!("EMF drawing, {summary}");
-        match out.get_mut("warnings").and_then(Value::as_array_mut) {
-            Some(list) => list.push(json!(line)),
-            None => out["warnings"] = json!([line]),
+        if let Some(list) = out.get_mut("warnings").and_then(Value::as_array_mut) {
+            list.push(json!(line));
+        } else if let Some(map) = out.as_object_mut() {
+            map.insert("warnings".into(), json!([line]));
         }
     }
     out
 }
 
+/// Top-left view rect [x0 y0 x1 y1] ↔ display space [x0 y0 x1 y1] (y up).
 fn to_display(r: [f64; 4], ph: f64) -> [f64; 4] {
     [r[0].min(r[2]), ph - r[1].max(r[3]), r[0].max(r[2]), ph - r[1].min(r[3])]
 }
