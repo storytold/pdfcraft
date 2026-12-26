@@ -3181,6 +3181,29 @@ fn a_secured_form_shows_its_form_notice_and_its_security() {
 }
 
 #[test]
+fn disabled_field_commands_identify_the_missing_fields() {
+    let mut h = harness(1, |_| {});
+    for id in ["form.tab_order.row", "form.tab_order.column", "form.tab_order.structure", "form.field.properties"] {
+        assert!(!h.execute(id));
+        h.run_steps(3);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields."), "{id}");
+    }
+    assert!(!h.execute("form.flatten"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields to flatten"));
+}
+
+#[test]
+fn disabled_field_commands_explain_a_change_restriction() {
+    let mut h = harness(1, |app| {
+        app.open_bytes(&egui::Context::default(), "locked.pdf", None, protected("", "owner", -1 ^ 8)).unwrap();
+    });
+    assert!(!h.execute("form.tab_order.row"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow this change"));
+}
+
+#[test]
 fn restricted_documents_show_a_notice_and_block_page_changes() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
