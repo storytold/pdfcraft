@@ -598,6 +598,7 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
     let r = a.text_replace_with(&Args(&json!({ "doc": id.0, "find": "Page", "replace": "Sheet" })), &mut extract).unwrap();
     assert_eq!(r["replaced"], 3, "{r}");
     assert_eq!((r["skipped"].clone(), r["skipped_by"]["refused"].clone()), (json!(1), json!(1)), "{r}");
+    assert_eq!(r["skipped_pages"], json!([2]));
     let why = r["refusals"][0].as_str().unwrap();
     assert!(why.starts_with("page 2:") && why.contains("synthetic page 2 failure"), "{why}");
     // Replacing the first match stops at an unreadable page before it: nothing is replaced.

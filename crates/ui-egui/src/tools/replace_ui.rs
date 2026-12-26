@@ -86,5 +86,14 @@ fn outcome(plan: &Replacement, all: bool) -> Option<String> {
         message.push_str(". ");
         message.push_str(&crate::i18n::fmt(tl!("{k} skipped: {why}"), &[("k", &skipped.to_string()), ("why", &why)]));
     }
+    if !plan.skipped_pages.is_empty() {
+        let mut pages = plan.skipped_pages.iter().map(|p| p.saturating_add(1).to_string()).collect::<Vec<_>>().join(", ");
+        if plan.skipped_pages_truncated {
+            pages.push_str(", …");
+        }
+        let review = if plan.skipped_pages.len() == 1 { tl!("Review page {pages}") } else { tl!("Review pages {pages}") };
+        message.push_str(". ");
+        message.push_str(&crate::i18n::fmt(review, &[("pages", &pages)]));
+    }
     Some(message)
 }

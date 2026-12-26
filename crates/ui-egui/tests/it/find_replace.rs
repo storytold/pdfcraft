@@ -60,8 +60,7 @@ fn has_replace_field(h: &Harness<'static, PdfCraftApp>) -> bool {
     h.query_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).is_some()
 }
 
-#[test]
-fn replace_all_from_the_find_bar_is_one_undo_step() {
+fn find_cats_to_replace() -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -96,6 +95,24 @@ fn replace_all_from_the_find_bar_is_one_undo_step() {
     assert_eq!(h.state().views[0].find.as_ref().map(|f| f.matches.len()), Some(3));
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).click();
     h.run_steps(2);
+    h
+}
+
+#[test]
+fn replace_all_names_the_pages_with_skipped_matches_once_each() {
+    let mut h = find_cats_to_replace();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).type_text("Ж");
+    h.run_steps(8);
+    h.get_by_label(&replace_all()).click();
+    h.run_steps(4);
+    let notice = support::shown_notice(&h).unwrap();
+    assert!(notice.contains("3 skipped") && notice.ends_with("Review pages 1, 2"), "{notice}");
+    assert_eq!(texts(&h), ["cat and cat", "a cat"]);
+}
+
+#[test]
+fn replace_all_from_the_find_bar_is_one_undo_step() {
+    let mut h = find_cats_to_replace();
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).type_text("dog");
     h.run_steps(1);
     assert_eq!(h.state().views[0].find.as_ref().map(|f| (f.query.as_str(), f.replacement.as_str())), Some(("cat", "dog")));

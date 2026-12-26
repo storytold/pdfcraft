@@ -20,7 +20,7 @@
 //! copy first, so the edit returned is exactly what will apply: [`Edit::Batch`] for Replace all,
 //! one undo step.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::edit::check_permission;
@@ -126,6 +126,10 @@ pub struct Replacement {
     pub pages: Vec<usize>,
     /// Matches left alone, by reason.
     pub skipped: BTreeMap<Skip, usize>,
+    /// First ten distinct pages (0-based) with skips. A page may also have successful edits.
+    pub skipped_pages: BTreeSet<usize>,
+    /// More pages had skips than fit in the report.
+    pub skipped_pages_truncated: bool,
     /// What the engine said about the paragraphs it refused (at most [`MAX_REFUSALS`]).
     pub refusals: Vec<String>,
 }
@@ -144,8 +148,15 @@ impl Replacement {
         refused(self, 1, page, format!("its text could not be read: {why}"));
     }
 
-    fn skip(&mut self, why: Skip, n: usize) {
+    fn skip(&mut self, page: usize, why: Skip, n: usize) {
         if n > 0 {
+            // Unreadable pages may be reported after the edits. Keep the earliest pages
+            // in document order without collecting one entry per page of a large file.
+            self.skipped_pages.insert(page);
+            if self.skipped_pages.len() > 10 {
+                self.skipped_pages.pop_last();
+                self.skipped_pages_truncated = true;
+            }
             let count = self.skipped.entry(why).or_insert(0);
             *count = count.saturating_add(n);
         }
@@ -197,7 +208,7 @@ impl Document {
                 Which::All => {
                     let held = matches.iter().fold(0usize, |a, m| a.saturating_add(m.len()));
                     let spanning = spanning(&blocks, query);
-                    out.skip(Skip::SpansParagraphs, spanning);
+                    out.skip(page, Skip::SpansParagraphs, spanning);
                     if let Some(f) = found.and_then(|f| f.get(&page)) {
                         // The matches no paragraph holds, and of those, the ones that run from one paragraph into
                         // another on the page although the paragraphs' order doesn't join them (`spanning` has the
@@ -206,8 +217,8 @@ impl Document {
                         let holds = paragraph_box(self, page);
                         let crossing = f.iter().flatten().filter(|[start, end]| crosses(&blocks, &holds, *start, *end)).count();
                         let across = crossing.saturating_sub(spanning).min(left);
-                        out.skip(Skip::SpansParagraphs, across);
-                        out.skip(Skip::NotEditable, left - across);
+                        out.skip(page, Skip::SpansParagraphs, across);
+                        out.skip(page, Skip::NotEditable, left - across);
                     }
                     chosen.extend(matches.into_iter().enumerate().filter(|(_, m)| !m.is_empty()));
                 }
@@ -215,7 +226,7 @@ impl Document {
                     Ok((k, m)) => {
                         chosen.insert(k, vec![m]);
                     }
-                    Err(why) => out.skip(why, 1),
+                    Err(why) => out.skip(page, why, 1),
                 },
             }
             // Last paragraph first, which usually leaves those before it where they were. That is
@@ -235,11 +246,11 @@ impl Document {
                     }
                 }
                 if block.invisible {
-                    out.skip(Skip::ScannedText, count);
+                    out.skip(page, Skip::ScannedText, count);
                     continue;
                 }
                 let Some((text, sources)) = block.replaced(&ranges, &query.with) else {
-                    out.skip(Skip::Refused, count);
+                    out.skip(page, Skip::Refused, count);
                     continue;
                 };
                 if text == block.editor_text {
@@ -259,7 +270,7 @@ impl Document {
                             out.pages.push(page);
                         }
                     }
-                    Ok(Ok(pdfcraft_edit::LineEdit { substituted: Some(_) })) => out.skip(Skip::MissingGlyphs, count),
+                    Ok(Ok(pdfcraft_edit::LineEdit { substituted: Some(_) })) => out.skip(page, Skip::MissingGlyphs, count),
                     Ok(Err(e)) => refused(&mut out, count, page, e.to_string()),
                     Err(panic) => refused(&mut out, count, page, panic),
                 }
@@ -280,7 +291,7 @@ fn find(text: &str, query: &Replace, limit: usize) -> Vec<Range<usize>> {
 }
 
 fn refused(out: &mut Replacement, count: usize, page: usize, why: String) {
-    out.skip(Skip::Refused, count);
+    out.skip(page, Skip::Refused, count);
     if out.refusals.len() < MAX_REFUSALS {
         out.refusals.push(format!("page {}: {why}", page.saturating_add(1)));
     }

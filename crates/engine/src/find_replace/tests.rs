@@ -154,6 +154,22 @@ fn a_match_spanning_two_paragraphs_is_skipped_and_counted() {
     assert_eq!(texts(&s, id, 0), ["The first ends here", "second starts there"]);
 }
 
+#[test]
+fn skipped_pages_stay_bounded_and_in_order_when_read_errors_arrive_last() {
+    let mut plan = Replacement::default();
+    for page in 1..=10 {
+        plan.skip(page, Skip::ScannedText, 2);
+    }
+    plan.skip(2, Skip::NotEditable, 1);
+    plan.skip(0, Skip::SpansParagraphs, 0);
+    assert_eq!(plan.skipped_pages, (1..=10).collect());
+    assert!(!plan.skipped_pages_truncated);
+    plan.unreadable_page(0, "unreadable");
+    assert_eq!(plan.skipped_pages, (0..10).collect());
+    assert!(plan.skipped_pages_truncated);
+    assert_eq!(plan.skipped_total(), 22);
+}
+
 /// The subset in `F3` has glyphs for `a` and `b` only, from a face no computer has: a `c` would
 /// be drawn in Helvetica instead. That paragraph is left alone and counted, the other replaced.
 #[test]
@@ -165,6 +181,7 @@ fn a_character_the_font_cannot_draw_is_skipped_and_counted() {
     let plan = replace_all(&mut s, id, &query("ab", "cb"));
     assert_eq!(plan.replaced, 1);
     assert_eq!(plan.skipped, BTreeMap::from([(Skip::MissingGlyphs, 1)]));
+    assert_eq!(plan.skipped_pages, BTreeSet::from([0]));
     assert_eq!(texts(&s, id, 0), ["ab ba", "cb in Helvetica"]);
     let lines = s.get(id).unwrap().text_lines(0);
     assert!(lines.iter().filter(|l| l.text.contains("ab ba")).all(|l| l.font == "F3"), "the subset paragraph keeps its font: {lines:?}");
