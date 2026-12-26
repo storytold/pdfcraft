@@ -5376,6 +5376,70 @@ fn bare_namespaced_data_imports_by_its_local_root_name() {
 }
 
 #[test]
+fn new_nodes_in_namespaced_data_keep_the_enclosing_elements_namespace() {
+    use crate::data::{DataOp, write_data_ops};
+    const NS: &str = "urn:example:invoice";
+    for (markup, prefix, default_wrapper) in [
+        (
+            r#"<inv:form xmlns:inv="urn:example:invoice" xmlns="urn:other"><inv:page1><foreign>leave me</foreign><inv:choices><inv:value>old</inv:value></inv:choices></inv:page1></inv:form>"#,
+            "inv:",
+            false,
+        ),
+        (
+            r#"<form xmlns="urn:example:invoice"><page1><foreign xmlns="urn:other">leave me</foreign><choices><value>old</value></choices></page1></form>"#,
+            "",
+            false,
+        ),
+        (
+            r#"<form xmlns="urn:example:invoice"><page1><foreign xmlns="urn:other">leave me</foreign><choices><value>old</value></choices></page1></form>"#,
+            "",
+            true,
+        ),
+    ] {
+        let mut xdp = fields_template(markup);
+        if default_wrapper {
+            xdp = xdp
+                .replace("<xfa:datasets xmlns:xfa=", "<datasets xmlns=")
+                .replace("<xfa:data>", "<data>")
+                .replace("</xfa:data>", "</data>")
+                .replace("</xfa:datasets>", "</datasets>");
+        }
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        let changes = [
+            DataOp::Value { path: som_to_path("form[0].page1[0].notes[0]"), text: "new".into() },
+            DataOp::Value { path: som_to_path("form[0].page1[0].row[1].amount[0]"), text: "42".into() },
+            DataOp::Value { path: som_to_path("form[0].page1[0].choices[0]"), text: "A\nB".into() },
+            DataOp::Value { path: som_to_path("other[0].field[0]"), text: "plain".into() },
+        ];
+        let result = write_data_ops(&mut doc, &changes, None).unwrap();
+        assert!(result.written && result.warnings.is_empty(), "{result:?}");
+        let packet = read_packets(&doc).unwrap().unwrap().xdp;
+        let xml = crate::xml::Document::parse_with_options(&packet, crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: 10000 }).unwrap();
+        let root = xml.descendants().find(|n| n.is_element() && n.tag_name().name() == "form" && n.tag_name().namespace() == Some(NS)).unwrap();
+        let page = root.children().find(|n| n.is_element() && n.tag_name().name() == "page1" && n.tag_name().namespace() == Some(NS)).unwrap();
+        let named = |name| page.children().filter(|n| n.is_element() && n.tag_name().name() == name).collect::<Vec<_>>();
+        let notes = named("notes")[0];
+        assert_eq!(notes.tag_name().namespace(), Some(NS));
+        assert_eq!(notes.text(), Some("new"));
+        let rows = named("row");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|n| n.tag_name().namespace() == Some(NS)));
+        let amount = rows[1].children().find(|n| n.is_element() && n.tag_name().name() == "amount" && n.tag_name().namespace() == Some(NS)).unwrap();
+        assert_eq!(amount.text(), Some("42"));
+        let picks: Vec<_> = named("choices")[0].children().filter(|n| n.is_element()).collect();
+        assert!(picks.iter().all(|n| n.tag_name().name() == "value" && n.tag_name().namespace() == Some(NS)));
+        assert_eq!(picks.iter().filter_map(|n| n.text()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!(named("foreign")[0].tag_name().namespace(), Some("urn:other"));
+        assert_eq!(named("foreign")[0].text(), Some("leave me"));
+        let other = xml.descendants().find(|n| n.is_element() && n.tag_name().name() == "other").unwrap();
+        assert!(other.tag_name().namespace().is_none());
+        assert!(other.children().any(|n| n.is_element() && n.tag_name().name() == "field" && n.tag_name().namespace().is_none()));
+        assert!(packet.contains(&format!("<{prefix}notes>new</{prefix}notes>")));
+        assert!(packet.contains(&format!("<{prefix}value>A</{prefix}value>")));
+    }
+}
+
+#[test]
 fn a_foreign_xdp_local_name_is_bare_data_only_when_it_matches_the_form() {
     let input = r#"<d:xdp xmlns:d="urn:example:data"><datasets><data><wrong/></data></datasets></d:xdp>"#;
     let nodes = crate::parse_data_file(input, Some("xdp")).unwrap();
