@@ -672,3 +672,53 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+/// Replace Pages keeps the page object and rewrites its content, so a paragraph editor left open
+/// on it, unchanged, is closed: a restack would otherwise move whatever paragraph now has its
+/// number on the new content.
+#[test]
+fn replacing_a_page_closes_an_unchanged_paragraph_editor_on_it() {
+    let mut h = harness();
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph is open for typing");
+    let ctx_h = h.ctx.clone();
+    let replace = Edit::ReplacePages { pages: vec![0], name: "other.pdf".into(), bytes: std::sync::Arc::new(fixture(true)), src_pages: vec![0] };
+    assert!(h.state_mut().apply_edit(&ctx_h, replace));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the editor named a paragraph of the old content");
+}
+
+/// Scrolling with the button held keeps the area selection's start on its page point, so what was
+/// swept before the scroll stays swept.
+#[test]
+fn a_marquee_keeps_its_start_on_the_page_while_the_wheel_scrolls() {
+    let _gpu = crate::gpu();
+    let mut h = levels_harness("BT /F1 18 Tf 40 440 Td (Top) Tj ET BT /F1 18 Tf 40 60 Td (Bottom) Tj ET");
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(4);
+    let start = at(&h, 20.0, 30.0);
+    let top = h.state().views[0].page_screen_rect(0).unwrap().top();
+    h.hover_at(start);
+    h.run_steps(2);
+    h.drag_at(start);
+    h.run_steps(2);
+    let end = Pos2::new(at(&h, 200.0, 0.0).x, 530.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    for _ in 0..12 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -25.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    assert!(h.state().views[0].page_screen_rect(0).unwrap().top() < top - 150.0, "the wheel scrolls during the drag");
+    h.drop_at(end);
+    h.run_steps(4);
+    h.get_by_label("2 objects selected");
+}
