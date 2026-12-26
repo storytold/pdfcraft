@@ -12881,6 +12881,20 @@ fn page_font_programs(doc: &Document) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 #[test]
+fn selected_program_shapes_a_combining_mark_outside_the_pdf_encoding() {
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "Inter-Regular");
+    let style = BlockStyle { resource: Some("F1".into()), ..Default::default() };
+    let typed = "Cafe\u{301}";
+    text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, typed);
+
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "ABCDEF+Inter-Regular");
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
 fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
     for (content, from, to) in [
