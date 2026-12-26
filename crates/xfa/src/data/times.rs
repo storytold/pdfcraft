@@ -10,14 +10,37 @@ pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 
+/// A standalone time clause and its optional explicit locale (XFA 3.3, pp. 1153–1155).
+/// Recognize the time category even when its symbols need a fallback in the editor.
+fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
+    let first = crate::picture::alternatives(picture).into_iter().next()?;
+    let (qualifier, body) = first.trim().strip_prefix("time")?.split_once('{')?;
+    let locale = match qualifier.trim() {
+        "" => None,
+        q => {
+            let code = q.strip_prefix('(')?.strip_suffix(')')?;
+            if code.split('_').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                return None;
+            }
+            Some(code)
+        }
+    };
+    let (body, rest) = body.split_once('}')?;
+    rest.trim().is_empty().then_some((locale, body))
+}
+
 /// The Acrobat time pattern (`AFTime_FormatEx` letters: `h`/`hh` and `H`/`HH` hours, `M`/`MM`
 /// minutes, `s`/`ss` seconds, `tt` AM or PM) of an XFA time picture clause such as
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
-    let first = crate::picture::alternatives(picture).into_iter().next()?;
-    let inner = first.trim().strip_prefix("time")?.trim_start().strip_prefix('{')?.strip_suffix('}')?;
+    let (locale, inner) = time_clause(picture)?;
+    // Numeric components use the separators written in the picture. The widget only
+    // knows English AM/PM, so never substitute those for another locale's markers.
+    if inner.contains('A') && locale.is_some_and(|code| !matches!(code, "en" | "en_US")) {
+        return None;
+    }
     let chars: Vec<char> = inner.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -51,9 +74,7 @@ pub(crate) fn is_time_field(f: &Field) -> bool {
 /// Whether the first alternative of `picture` is a time clause alone (`time{…}`), not a date and
 /// time picture such as `time{HH:MM} date{YYYY-MM-DD}`, which stays a date field.
 fn is_time_picture(picture: &str) -> bool {
-    let Some(first) = crate::picture::alternatives(picture).into_iter().next() else { return false };
-    let Some(body) = first.trim().strip_prefix("time").map(str::trim_start).and_then(|b| b.strip_prefix('{')) else { return false };
-    body.split_once('}').is_some_and(|(_, after)| after.trim().is_empty())
+    time_clause(picture).is_some()
 }
 
 /// The pattern a time field is typed in: its edit picture's, else its display picture's, else
@@ -62,23 +83,52 @@ pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
 }
 
-/// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`, with
-/// optional `.FFF` milliseconds and a zone, which are dropped) as hours, minutes and seconds.
-fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
-    let t = text.trim();
-    let t = t.strip_suffix('Z').unwrap_or(t);
-    // A zone offset after the time: `+01:00`, `-0500`, `+01`.
-    let t = match t.find(['+', '-']) {
-        Some(at) => {
-            let zone = t[at + 1..].replace(':', "");
-            if !matches!(zone.len(), 2 | 4) || !zone.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            &t[..at]
-        }
-        None => t,
+/// The picture clause a time field shows its value in, as scripts read it: its display picture
+/// when that is one this reads, else the picture it is typed in, else the canonical form. It is
+/// the pattern the page draws (see `time_pattern`), as a clause `formatted_value` takes.
+pub(crate) fn time_display_picture(f: &Field) -> String {
+    [&f.display_picture, &f.picture]
+        .into_iter()
+        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
+}
+
+/// Zone following a canonical clock (XFA 3.3 p. 1046). Only one designator is allowed.
+fn valid_zone(zone: &str) -> bool {
+    if zone == "Z" {
+        return true;
+    }
+    let Some(offset) = zone.strip_prefix(['+', '-']) else { return false };
+    // Digits only, with at most one colon between hours and minutes.
+    let digits = match offset.split_once(':') {
+        Some((h, m)) if h.len() == 2 && m.len() == 2 => format!("{h}{m}"),
+        Some(_) => return false,
+        None => offset.to_string(),
     };
-    let t = t.split_once('.').map_or(t, |(time, ms)| if ms.len() == 3 && ms.chars().all(|c| c.is_ascii_digit()) { time } else { "" });
+    if !matches!(digits.len(), 2 | 4) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let (hours, minutes) = digits.split_at(2);
+    hours <= "23" && (minutes.is_empty() || minutes <= "59")
+}
+
+/// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`) as
+/// hours, minutes and seconds. Only a complete clock may carry milliseconds or a zone.
+fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
+    let text = text.trim();
+    if text.len() > "HH:MM:SS.FFF+HH:MM".len() {
+        return None;
+    }
+    let clock = match text.find(['Z', '+', '-']) {
+        Some(at) if valid_zone(&text[at..]) => &text[..at],
+        Some(_) => return None,
+        None => text,
+    };
+    let t = match clock.split_once('.') {
+        Some((time, ms)) if ms.len() == 3 && ms.bytes().all(|b| b.is_ascii_digit()) => time,
+        Some(_) => return None,
+        None => clock,
+    };
     let parts: Vec<&str> = if t.contains(':') {
         t.split(':').collect()
     } else if matches!(t.len(), 2 | 4 | 6) && t.is_ascii() {
@@ -87,6 +137,9 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
         return None;
     };
     if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.len() != 2 || !p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if t.len() != text.len() && parts.len() != 3 {
         return None;
     }
     let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse::<u32>().ok());
@@ -141,6 +194,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_time_suffixes_stay_visible_and_do_not_match_a_formatted_time() {
+        let pattern = "h:MM tt";
+        for value in [
+            "14:30:00+24:00",
+            "14:30:00-0160",
+            "14:30:00+0:100",
+            "14:30:00+01:",
+            "14:30:00-01Z",
+            "14:30:00+01:00Z",
+            "14:30:00+１２",
+            "14:30.123",
+            "14:30Z",
+            "1430+01",
+        ] {
+            assert_eq!(canonical_to_pattern(value, pattern), value);
+            assert!(!shows_data_time(value, "2:30 PM", pattern), "{value}");
+        }
+        for value in ["14:30", "143000.123Z", "143000-0130", "14:30:00.250+01:30", "14:30:00-01"] {
+            assert!(shows_data_time(value, "2:30 PM", pattern), "{value}");
+        }
+    }
+
+    #[test]
     fn time_pictures_become_acrobat_time_patterns() {
         assert_eq!(time_letters("time{h:MM A}").as_deref(), Some("h:MM tt"));
         assert_eq!(time_letters("time{HH:MM:SS}").as_deref(), Some("HH:MM:ss"));
@@ -155,6 +231,26 @@ mod tests {
         // Symbols this doesn't read, and pictures that aren't time pictures.
         for p in ["time{HH:MM:SS.FFF}", "time{k:MM}", "time{HH:MM Z}", "date{YYYY-MM-DD}", "time{MM:SS}", "HH:MM", "date{YYYYMMDD}|time{HH:MM}"] {
             assert_eq!(time_letters(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn qualified_time_pictures_keep_their_edit_and_display_patterns() {
+        let field = Field {
+            ui: Ui::DateTimeEdit,
+            picture: Some("time(fr_FR){HH.MM.SS}|time{HHMM}".into()),
+            display_picture: Some("time(en_US){h:MM A}".into()),
+            ..Default::default()
+        };
+        assert!(is_time_field(&field));
+        let edit = time_pattern(&field);
+        let canonical = pattern_to_canonical("14.03.05", &edit).unwrap();
+        let display = time_letters(field.display_picture.as_deref().unwrap()).unwrap();
+        assert_eq!(canonical_to_pattern(&canonical, &display), "2:03 PM");
+        assert_eq!(time_letters("time(ja_JP){h:MM A}"), None, "no localized meridiem available");
+        for bad in ["time(){HH:MM}", "time(fr_FR{HH:MM}", "time(fr_FR){HH:MM} date{YYYY}"] {
+            assert!(!is_time_picture(bad), "{bad}");
+            assert_eq!(time_letters(bad), None);
         }
     }
 

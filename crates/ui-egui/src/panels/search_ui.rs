@@ -14,9 +14,11 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::Span;
 use craft::ui::text::TextField;
+use pdfcraft_render::PageInfo;
 
 use super::right::PanelResult;
 use crate::PdfCraftApp;
+use crate::canvas::Revealed;
 
 /// Glyphs of context shown on each side of a match.
 const CONTEXT: usize = 36;
@@ -56,7 +58,8 @@ impl ItemSource<Hit> for Results {}
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
-    let pages = app.session.get(id).map_or(0, |d| d.info.pages.len());
+    let page_info: &[PageInfo] = app.session.get(id).map_or(&[], |d| &d.info.pages);
+    let pages = page_info.len();
     let Some(view) = app.views.get_mut(index) else { return result };
     let searched = view.session.texts.len() + view.session.text_failed.len();
     let Some(find) = view.find.as_mut() else { return result };
@@ -113,36 +116,64 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let at = rows.iter().cloned().enumerate().map(|(i, h)| (h, i)).collect();
     let results = Results { rows, at };
     let current = find.matches.current().map(|i| Selection::single(Hit::Match(i))).unwrap_or_default();
+    // The list keeps its scroll between passes, so a new search (or a new current match) asks it once to show the
+    // current match; the reader's own scrolling is left alone otherwise. A new search with no listed current match
+    // shows the first row.
+    let shown = Revealed {
+        query: find.case_query.clone(),
+        whole_word: find.options.whole_word,
+        match_case: find.options.match_case,
+        current: find.matches.current_match().cloned(),
+    };
+    let new_search = find
+        .revealed
+        .as_ref()
+        .is_none_or(|last| (&last.query, last.whole_word, last.match_case) != (&shown.query, shown.whole_word, shown.match_case));
+    let reveal = (find.revealed.as_ref() != Some(&shown))
+        .then(|| {
+            let listed = find.matches.current().map(Hit::Match).filter(|key| results.index_of(key).is_some());
+            listed.or_else(|| results.rows.first().filter(|_| new_search).cloned())
+        })
+        .flatten();
     let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let out = List::<Hit>::new(tl!("Search results").to_string())
+    let mut list = List::<Hit>::new(tl!("Search results").to_string())
+        // Each view's list keeps its own scroll: one tab's results never open where another's were left.
+        .id_salt(view.pane.key)
         .select(SelectMode::Single)
         .selection(Bind::given(current))
-        .natural_height(true)
-        .show_items(ui, &results, &mut |key, _| match key {
-            Hit::Page(p) => ListRow::new(crate::i18n::fmt(tl!("Page {label}"), &[("label", &(p + 1).to_string())])).section_heading(),
-            Hit::Match(i) => {
-                let Some(m) = matches.get(*i) else { return ListRow::new(Label::Empty) };
-                let Some(text) = view.session.texts.get(&m.page) else { return ListRow::new(Label::Empty) };
-                let n = text.glyphs.len();
-                let range = &m.range;
-                let before = flat(text.text_of(range.start.saturating_sub(CONTEXT)..range.start.min(n)));
-                let hit = flat(text.text_of(range.start.min(n)..range.end.min(n)));
-                let after = flat(text.text_of(range.end.min(n)..range.end.saturating_add(CONTEXT).min(n)));
-                let name = format!("…{before} {hit} {after}…");
-                ListRow::new(Label::Empty)
-                    .lines(vec![
-                        Span::new(format!("…{before} ")).muted(),
-                        Span::new(hit).highlight().strong(),
-                        Span::new(format!(" {after}…")).muted(),
-                    ])
-                    .accessible_name(name)
-                    .tooltip(tl!("Go to this result").to_string())
-            }
-        });
+        // The dock clips the panel. Let the list scroll below the fixed query and options.
+        .natural_height(false);
+    if let Some(key) = reveal {
+        list = list.reveal(key);
+    }
+    let out = list.show_items(ui, &results, &mut |key, _| match key {
+        Hit::Page(p) => {
+            // The page's label (iv, A-1), as the page box and the other panels show it.
+            let label = page_info.get(*p).map_or_else(|| (p + 1).to_string(), |info| info.label.clone());
+            ListRow::new(crate::i18n::fmt(tl!("Page {label}"), &[("label", &label)])).section_heading()
+        }
+        Hit::Match(i) => {
+            let Some(m) = matches.get(*i) else { return ListRow::new(Label::Empty) };
+            let Some(text) = view.session.texts.get(&m.page) else { return ListRow::new(Label::Empty) };
+            let n = text.glyphs.len();
+            let range = &m.range;
+            let before = flat(text.text_of(range.start.saturating_sub(CONTEXT)..range.start.min(n)));
+            let hit = flat(text.text_of(range.start.min(n)..range.end.min(n)));
+            let after = flat(text.text_of(range.end.min(n)..range.end.saturating_add(CONTEXT).min(n)));
+            let name = format!("…{before} {hit} {after}…");
+            ListRow::new(Label::Empty)
+                .lines(vec![Span::new(format!("…{before} ")).muted(), Span::new(hit).highlight().strong(), Span::new(format!(" {after}…")).muted()])
+                .accessible_name(name)
+                .tooltip(tl!("Go to this result").to_string())
+        }
+    });
+    if let Some(find) = view.find.as_mut() {
+        find.revealed = Some(shown);
+    }
     let mut go = None;
     for event in &out.events {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(Hit::Match(i)) = keys.last() {
                     go = Some(*i);
                 }

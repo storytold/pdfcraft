@@ -2,7 +2,7 @@
 //! events a template declares, the presence overrides scripts make (kept in the PDF so they
 //! survive undo and reopening), and laying the form out again after scripts changed it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
@@ -19,9 +19,9 @@ const MAX_EVENTS: usize = 20_000;
 /// Most `/Fields` and `/Kids` entries [`fields_by_som`] looks at in all: fields already read, and
 /// entries that are not references, included.
 const MAX_FIELD_STEPS: usize = 1 << 20;
-/// Most bytes of script the events hold together: each instance of a repeated subform holds its
-/// own copy, so a long script repeated many times stops here (as much as the XFA packets hold).
-pub(crate) const MAX_EVENT_SCRIPT_BYTES: usize = 64 << 20;
+/// Most bytes of raw and formatted values, pictures and event text retained. Each instance
+/// of a repeated subform holds its own copy. The allowance is as large as the XFA packets can hold.
+pub(crate) const MAX_LIVE_FORM_BYTES: usize = 64 << 20;
 /// Most objects of the live form built (the scripting engine's snapshot holds as many):
 /// nested repeating subforms multiply, so the walk stops here and says so.
 pub const MAX_FORM_NODES: usize = 200_000;
@@ -51,7 +51,10 @@ pub struct FormNode {
     pub occur_max: Option<usize>,
     pub index: usize,
     pub children: Vec<FormNode>,
-    /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`.
+    /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`. A
+    /// time picture is kept only for a date-time field, the one kind that shows a time through it,
+    /// and a time field without a usable display picture has the picture it is typed in, else the
+    /// canonical one, as its page shows it.
     pub display_picture: Option<String>,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
@@ -77,9 +80,13 @@ pub struct LiveForm {
     pub root: FormNode,
     /// Every scripted event, in document order.
     pub events: Vec<ScriptEvent>,
-    /// The form was larger than [`MAX_FORM_NODES`] objects (or [`MAX_EVENTS`] events, or
-    /// [`MAX_EVENT_SCRIPT_BYTES`] of their scripts): what is past that was left out.
+    /// A limit on nodes, events, or retained value, picture and event bytes was reached.
+    /// Excess values and events are omitted. Pictures that do not fit fall back to raw values.
     pub truncated: bool,
+    /// The allowance for retained bytes that is left once the form is built.
+    pub bytes_left: usize,
+    /// A display picture of a field was left out of the tree for want of room.
+    pub pictures_left_out: bool,
 }
 
 /// What scripts changed about the template's objects, by SOM path.
@@ -182,14 +189,20 @@ struct Walker<'a> {
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
     events: Vec<ScriptEvent>,
-    /// Bytes of script the events hold.
-    script_bytes: usize,
+    /// An unnamed inactive template container cannot be reactivated through a SOM override:
+    /// it shares its parent's path. Its scripts must not be recorded against that parent.
+    suppress_events: bool,
+    /// Remaining allowance for values, pictures and event text.
+    bytes_left: usize,
+    /// Template fields in tree order. Defer optional formatting until all raw values and
+    /// scripts have had their share of the allowance.
+    pending_fields: VecDeque<&'a Field>,
     /// Objects built so far.
     nodes: usize,
     truncated: bool,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
     /// Count one more object; false once the budget is spent.
     fn take(&mut self) -> bool {
         if self.nodes >= MAX_FORM_NODES {
@@ -200,11 +213,25 @@ impl Walker<'_> {
         true
     }
 
-    /// Record the scripts of the object at `som` as events: each non-empty event script, then its
-    /// calculate and validate scripts (the validate one with `message`). Once [`MAX_EVENTS`] events
-    /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
-    /// marked truncated.
+    fn charge_bytes(&mut self, bytes: usize) -> bool {
+        if let Some(remaining) = self.bytes_left.checked_sub(bytes) {
+            self.bytes_left = remaining;
+            true
+        } else {
+            self.truncated = true;
+            false
+        }
+    }
+
+    fn keep_value(&mut self, value: String) -> String {
+        if self.charge_bytes(value.len()) { value } else { String::new() }
+    }
+
+    /// Record the scripts of the object at `som` as events, within the event count and shared byte allowance.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+        if self.suppress_events {
+            return;
+        }
         if self.events.len() >= MAX_EVENTS {
             self.truncated = true;
             return;
@@ -218,12 +245,13 @@ impl Walker<'_> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            match self.script_bytes.checked_add(s.text.len()).filter(|n| *n <= MAX_EVENT_SCRIPT_BYTES) {
-                Some(n) => self.script_bytes = n,
-                None => {
-                    self.truncated = true;
-                    return;
-                }
+            let owned = s.text.len().saturating_add(som.len()).saturating_add(activity.len()).saturating_add(message.map_or(0, str::len));
+            if self.events.len() >= MAX_EVENTS {
+                self.truncated = true;
+                return;
+            }
+            if !self.charge_bytes(owned) {
+                return;
             }
             self.events.push(ScriptEvent {
                 som: som.to_string(),
@@ -249,7 +277,8 @@ impl Walker<'_> {
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
-    fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
+    fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
+        self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
@@ -261,6 +290,7 @@ impl Walker<'_> {
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
+        let value = self.keep_value(value);
         self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
@@ -275,8 +305,42 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
-            display_picture: f.display_picture.clone(),
+            display_picture: None,
             props: Arc::clone(&f.common.props),
+        }
+    }
+
+    /// Reserve the live node's picture and the formatted string the engine's snapshot will
+    /// hold. Stop at the first pair that does not fit, so repeating the field cannot keep
+    /// formatting a large picture just to discard it.
+    fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
+        if node.kind == Some(NodeKind::Field)
+            && let Some(f) = self.pending_fields.pop_front()
+            && let Some(p) = script_display_picture(f)
+        {
+            if !self.charge_bytes(p.len()) {
+                return false;
+            }
+            if let Some(shown) = crate::formatted_value(&p, &node.value)
+                && !self.charge_bytes(shown.len())
+            {
+                return false;
+            }
+            node.display_picture = Some(p);
+        }
+        node.children.iter_mut().all(|child| self.reserve_pictures(child))
+    }
+
+    /// Drop a node that is not part of the form returned: take its fields off the queue, so
+    /// the queue stays aligned with the tree and they get no picture, and give back the bytes
+    /// its values were charged. Its events stay in the list, and so stay charged.
+    fn discard_instance(&mut self, node: &FormNode) {
+        if node.kind == Some(NodeKind::Field) {
+            self.pending_fields.pop_front();
+        }
+        self.bytes_left = self.bytes_left.saturating_add(node.value.len());
+        for child in &node.children {
+            self.discard_instance(child);
         }
     }
 
@@ -300,7 +364,7 @@ impl Walker<'_> {
     /// The live nodes of `nodes`, the children of `parent_som`, with their scripts recorded: one per
     /// instance of a repeating subform (what the data holds, else its initial count). Nothing past
     /// [`MAX_DEPTH`] is built, and building stops once the object budget is spent.
-    fn children(&mut self, nodes: &[Node], parent_som: &str, depth: usize) -> Vec<FormNode> {
+    fn children(&mut self, nodes: &'a [Node], parent_som: &str, depth: usize) -> Vec<FormNode> {
         let mut out = Vec::new();
         if depth > MAX_DEPTH {
             return out;
@@ -325,8 +389,11 @@ impl Walker<'_> {
                         }
                         let index = sib + k;
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
+                        let suppress = self.suppress_events;
+                        self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
                         self.push_events(&som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
+                        self.suppress_events = suppress;
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
@@ -347,7 +414,10 @@ impl Walker<'_> {
                 }
                 Node::Area(a) => {
                     let som = child_som(parent_som, a.common.name.as_deref(), sib);
+                    let suppress = self.suppress_events;
+                    self.suppress_events |= a.common.name.is_none() && a.common.presence == Presence::Inactive;
                     let children = self.children(&a.children, &som, depth + 1);
+                    self.suppress_events = suppress;
                     out.push(FormNode {
                         name: a.common.name.clone().unwrap_or_else(|| "#area".into()),
                         som: som.clone(),
@@ -369,7 +439,7 @@ impl Walker<'_> {
                         name: d.common.name.clone().unwrap_or_else(|| "draw".into()),
                         som: som.clone(),
                         kind: Some(NodeKind::Draw),
-                        value: d.value.plain().unwrap_or_default(),
+                        value: self.keep_value(d.value.plain().unwrap_or_default()),
                         props: Arc::clone(&d.common.props),
                         presence: self.presence(d.common.name.as_deref(), &som, d.common.presence),
                         access: "open".into(),
@@ -397,7 +467,7 @@ impl Walker<'_> {
                         name: g.common.name.clone().unwrap_or_else(|| "group".into()),
                         som: som.clone(),
                         kind: Some(NodeKind::ExclGroup),
-                        value: selected.unwrap_or_default(),
+                        value: self.keep_value(selected.unwrap_or_default()),
                         presence: self.presence(Some("group"), &som, g.common.presence),
                         access: "open".into(),
                         occur_min: 1,
@@ -426,7 +496,32 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
+    form_tree_with_byte_limit(tpl, data, ov, uses, MAX_LIVE_FORM_BYTES)
+}
+
+/// [`form_tree_paged`] for a caller that reads only the events and which nodes are active: the
+/// display pictures are not reserved or formatted, so a lookup does not pay for output it
+/// discards. Its events and `truncated` flag are those of [`form_tree_paged`] when no picture
+/// is left out; its nodes keep no picture and its remaining allowance is not meant for
+/// [`refresh_value`].
+pub fn form_events_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
+    build_form(tpl, data, ov, uses, MAX_LIVE_FORM_BYTES, false)
+}
+
+pub(crate) fn form_tree_with_byte_limit(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    ov: &Overrides,
+    uses: &HashMap<String, usize>,
+    bytes_left: usize,
+) -> LiveForm {
+    build_form(tpl, data, ov, uses, bytes_left, true)
+}
+
+/// The live form within `bytes_left`; `pictures`: reserve the fields' display pictures too.
+fn build_form(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>, bytes_left: usize, pictures: bool) -> LiveForm {
+    let mut w =
+        Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, pending_fields: VecDeque::new(), nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
@@ -462,7 +557,13 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
             }
         }
     }
-    LiveForm { root: root_node, events: w.events, truncated: w.truncated }
+    // Earlier instances of a repeating root are dropped: their queued fields come first in
+    // creation order, so leave them out and reserve only for the instance returned.
+    for node in &nodes {
+        w.discard_instance(node);
+    }
+    let pictures_left_out = pictures && !w.reserve_pictures(&mut root_node);
+    LiveForm { root: root_node, events: w.events, truncated: w.truncated, bytes_left: w.bytes_left, pictures_left_out }
 }
 
 /// Does the template declare any script (an event, calculation or validation)? Forms without
@@ -830,30 +931,54 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
+/// in any instance of a repeating subform? A new value there needs the form laid out again.
+pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
+    !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+}
+
+/// The display picture a script's snapshot formats the field's value through, if it has one.
+/// Only a date-time field shows a time through its picture; the same fallback as its page
+/// applies when the display picture is missing or unsupported.
+fn script_display_picture(f: &Field) -> Option<String> {
+    if crate::data::is_time_field(f) {
+        Some(crate::data::time_display_picture(f))
+    } else {
+        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+    }
+}
+
 /// Give the field at `som` in `live`, and every other field bound to the same data node (a
 /// field inside an area shares its node with one outside, since areas are left out of data
 /// paths), the value [`form_tree`] would give it from `data` now, so a value change needs no
 /// rebuild of the tree. The walk follows the data path only (through areas and unnamed
-/// containers, which have no data segment), so it costs the depth, not the form. `None`: a
-/// node bound there is not a plain field the tree can refresh alone (a radio button, an
-/// exclusion group, an object the template doesn't have): rebuild the tree.
-pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
+/// containers, which have no data segment), so it costs the depth, not the form. A picture's
+/// formatted output is charged to the allowance `live` has left (and given back when it
+/// shrinks), so the limit holds after a refresh as after a build. `None`: a node bound there
+/// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
+/// object the template doesn't have), or the new output of a picture does not fit in what is
+/// left, or some picture was left out for want of room and the value, or its output under the
+/// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
+pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
     if path.is_empty() {
         return None;
     }
-    /// Down the one branch of `n` that `path` leads to from segment `pos`, giving each field
-    /// bound there its value from `data`; `None` when something there needs a rebuild.
-    fn walk(
-        n: &mut FormNode,
-        tpl: &Template,
-        data: Option<&DataNode>,
-        path: &[(String, usize)],
-        pos: usize,
-        changed: &mut bool,
-        depth: usize,
-    ) -> Option<()> {
+    /// What a refresh walk needs besides the node it is at.
+    struct Refresh<'a> {
+        tpl: &'a Template,
+        data: Option<&'a DataNode>,
+        path: &'a [(String, usize)],
+        changed: bool,
+        /// The live form's remaining allowance.
+        bytes_left: &'a mut usize,
+        /// Some picture was left out of the live form for want of room.
+        left_out: bool,
+    }
+    /// Down the one branch of `n` that `cx.path` leads to from segment `pos`, giving each field
+    /// bound there its value from `cx.data`; `None` when something there needs a rebuild.
+    fn walk(n: &mut FormNode, cx: &mut Refresh, pos: usize, depth: usize) -> Option<()> {
         if depth > MAX_DEPTH {
             return Some(());
         }
@@ -861,41 +986,61 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
             // No data segment of their own: looked through.
             let transparent = matches!(c.kind, Some(NodeKind::Area)) || (matches!(c.kind, Some(NodeKind::Subform)) && c.name.starts_with('#'));
             if transparent {
-                walk(c, tpl, data, path, pos, changed, depth + 1)?;
+                walk(c, cx, pos, depth + 1)?;
                 continue;
             }
-            let Some((name, index)) = path.get(pos) else { continue };
+            let Some((name, index)) = cx.path.get(pos) else { continue };
             if c.name != *name || c.index != *index {
                 continue;
             }
-            if pos + 1 < path.len() {
-                walk(c, tpl, data, path, pos + 1, changed, depth + 1)?;
+            if pos + 1 < cx.path.len() {
+                walk(c, cx, pos + 1, depth + 1)?;
                 continue;
             }
             // Bound to the node.
             if c.kind != Some(NodeKind::Field) {
                 return None;
             }
-            let f = crate::data::template_field(tpl, &c.som)?;
-            let value = Walker::plain_field_value(tpl, data, f, &c.som);
+            let f = crate::data::template_field(cx.tpl, &c.som)?;
+            let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
             if c.value != value {
+                // The output of the picture the build reserved for the old value, and of the
+                // new one (none for a field without a kept picture).
+                let shown_len = |p: Option<&str>, v: &str| p.and_then(|p| crate::formatted_value(p, v)).map_or(0, |s| s.len());
+                let kept = c.display_picture.as_deref();
+                let (old, new) = (shown_len(kept, &c.value), shown_len(kept, &value));
+                // A value that shrinks, or whose output under the picture the field would
+                // have (its own, if it was left out) shrinks, frees room a left-out picture
+                // may now use.
+                if cx.left_out {
+                    let own = script_display_picture(f);
+                    let own = kept.or(own.as_deref());
+                    if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
+                        return None;
+                    }
+                }
+                if new > old {
+                    *cx.bytes_left = cx.bytes_left.checked_sub(new - old)?;
+                } else {
+                    *cx.bytes_left = cx.bytes_left.saturating_add(old - new);
+                }
                 c.value = value;
-                *changed = true;
+                cx.changed = true;
             }
         }
         Some(())
     }
-    let mut changed = false;
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
-    if live.name != first.0 || live.index != first.1 {
+    if live.root.name != first.0 || live.root.index != first.1 {
         return Some(false);
     }
     if rest.is_empty() {
         return None;
     }
-    walk(live, tpl, data, &path, 1, &mut changed, 0)?;
-    Some(changed)
+    let mut cx = Refresh { tpl, data, path: &path, changed: false, bytes_left: &mut live.bytes_left, left_out: live.pictures_left_out };
+    walk(&mut live.root, &mut cx, 1, 0)?;
+    Some(cx.changed)
 }
 
 /// The data tree of a document's datasets packet.

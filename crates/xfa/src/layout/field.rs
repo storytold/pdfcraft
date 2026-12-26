@@ -124,8 +124,51 @@ impl Layouter<'_> {
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
-            // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            // Shown as text, not as a field, but still bound to the data: the data's value wins
+            // over the template's default, and a date or time shows in the field's pattern as its
+            // widget would show it, and a list shows the label of the item its saved value names.
+            // Other kinds keep the template's value: an image field's data is the picture drawn
+            // above, and a password's data must not be drawn in the clear.
+            // A nameless or `match="none"` field takes no part in data binding: its text is the
+            // template's.
+            // A list's saved values, one per line, shown as the labels of the items they name.
+            let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
+            // A time's pattern, as its widget would show it: the display picture's, else the one
+            // it is typed in.
+            let time = crate::data::is_time_field(f)
+                .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
+            let data_value = f
+                .draws_data_as_text()
+                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
+                .flatten()
+                .filter(|t| !t.trim().is_empty())
+                .map(|v| match f.ui {
+                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
+                    // The display picture (`<format>`) says how the page shows a date; the
+                    // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                        &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
+                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                    )),
+                    Ui::ChoiceList => Value::Text(labels(&v)),
+                    _ => Value::Text(v.to_string()),
+                });
+            // A list's default is a saved value, shown by its label. A time default is
+            // canonical, shown in the time's pattern. A date default is already canonical,
+            // so it takes the display picture directly, without the data picture.
+            let shown_default = match (&data_value, &f.value) {
+                (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
+                (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
+                (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
+                    .display_picture
+                    .as_deref()
+                    .or(f.picture.as_deref())
+                    .and_then(crate::data::date_letters)
+                    .map(|pattern| Value::Text(canonical_date_in(v, &pattern))),
+                _ => None,
+            };
+            let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
+            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
@@ -338,7 +381,7 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
 
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
 /// `pattern`; anything else as it is.
-fn canonical_date_in(v: &str, pattern: &str) -> String {
+pub(super) fn canonical_date_in(v: &str, pattern: &str) -> String {
     match ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(v, p)) {
         Some(iso) => iso_to_pattern(&iso, pattern),
         None => v.to_string(),
