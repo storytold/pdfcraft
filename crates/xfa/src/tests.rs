@@ -5638,6 +5638,7 @@ fn legacy_traversal_skips_inherited_next_but_keeps_direct_links() {
     };
     let modern = order("2.8", "", "");
     let legacy = order("2.7", "", "");
+    assert_eq!(order("1.0", "", ""), legacy);
     assert_eq!(modern, ["group[0].a[0]", "c[0]", "e[0]", "b[0]", "d[0]"]);
     assert_eq!(legacy, ["group[0].a[0]", "b[0]", "c[0]", "e[0]", "d[0]"]);
     let on = "v2.7-traversalOrder:1";

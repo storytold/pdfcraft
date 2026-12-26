@@ -158,7 +158,7 @@ impl<'t> Tree<'t> {
             place: 0,
             at: (y, x),
             first: c.traversal.first.as_deref(),
-            next: c.traversal.next.as_deref().filter(|_| !self.tpl.legacy_traversal || !class.is_container()),
+            next: c.traversal.next.as_deref().filter(|_| !self.tpl.legacy_traversal || !matches!(class, Class::Subform | Class::Area)),
             shown,
             stop: None,
         });

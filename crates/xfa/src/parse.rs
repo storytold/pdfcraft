@@ -1352,9 +1352,10 @@ fn legacy_traversal(xml: &str, root: XmlNode, template: XmlNode) -> bool {
         return value;
     }
     let old = |uri: &str| {
-        uri.strip_prefix("http://www.xfa.org/schema/xfa-template/2.")
-            .and_then(|v| v.trim_end_matches('/').parse::<u32>().ok())
-            .is_some_and(|minor| minor <= 7)
+        uri.strip_prefix("http://www.xfa.org/schema/xfa-template/")
+            .and_then(|v| v.trim_end_matches('/').split_once('.'))
+            .and_then(|(major, minor)| Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)))
+            .is_some_and(|(major, minor)| major == 1 || (major == 2 && minor <= 7))
     };
     // The DOM omits processing instructions. Read only the original template
     // packet and only instructions directly inside its root, before expansion.
