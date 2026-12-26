@@ -64,7 +64,10 @@ that warning and keeps the existing layout and accepted widget values.
   or Variable Content", p. 43); a field caption's paragraph
   is still the one around the field.
 - **PDF** (`pdf::write_form`): pages with content streams in the standard 14 fonts (Arial and
-  friends → Helvetica, Courier New → Courier, serif faces → Times; nothing is embedded), JPEG
+  friends → Helvetica, Courier New → Courier, serif faces → Times; the template's
+  own font programs are not embedded; Thai, and the Latin, Greek and Cyrillic letters WinAnsi
+  lacks such as `č`, `ř` and `ů`, are drawn beside them from the Thai and bundled Inter faces,
+  regular weight, whose glyph outlines are embedded as Type 3 fonts), JPEG
   XObjects, and widgets: text (multi-line, max length, alignment), date (Acrobat's `AFDate`
   format action from the display picture, keystroke action from the edit picture), check boxes and radio groups (from
   `exclGroup`), push buttons with Reset / Print / Save As / URI actions recognised from their

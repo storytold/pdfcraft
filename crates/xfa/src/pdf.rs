@@ -11,7 +11,7 @@ use pdfcraft_fonts::{literal, win_ansi};
 use crate::XfaError;
 use crate::layout::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetKind};
 use crate::model::Rect;
-use crate::text::{Face, Family, Span};
+use crate::text::{Face, Family, Span, shaped_pieces};
 
 mod common;
 mod strip;
@@ -720,28 +720,31 @@ impl Emitter<'_> {
         r
     }
 
-    /// The page's Thai text, drawn shaped as Type 3 glyphs from the Thai face beside the standard
-    /// font that draws the rest, as PdfCraft's own text is: each text step's pieces, the fonts
-    /// that show them (one set for the page) and those fonts as page resources. A glyph that
-    /// can't be read leaves the document as it was and the Thai to the standard font (`?`).
-    fn thai_text(&mut self, steps: &[Step]) -> (BTreeMap<usize, Vec<Piece>>, ShapedFonts, Dict) {
-        let mut thai: BTreeMap<usize, Vec<Piece>> = BTreeMap::new();
+    /// The page's text the standard fonts can't draw, drawn shaped as Type 3 glyphs beside the
+    /// standard font that draws the rest, as PdfCraft's own text and form fields are: its Thai
+    /// from the Thai face, and the Latin, Greek and Cyrillic letters WinAnsi lacks (`č`, `ř`)
+    /// from the bundled Inter face ([`shaped_pieces`]). Returns each such text step's pieces, the
+    /// fonts that show them (one set for the page) and those fonts as page resources. A glyph
+    /// that can't be read leaves the document as it was and the text to the standard font (`?`).
+    fn shaped_text(&mut self, steps: &[Step]) -> (BTreeMap<usize, Vec<Piece>>, ShapedFonts, Dict) {
+        let mut shaped: BTreeMap<usize, Vec<Piece>> = BTreeMap::new();
         for (i, step) in steps.iter().enumerate() {
             if let Some(Item::Text(s)) = step.item().map(bare)
-                && s.text.chars().any(shaped_text::is_thai)
-                && let Ok(pieces) = shaped_text::thai_pieces(&s.text)
+                && let Some(pieces) = shaped_pieces(&s.text)
             {
-                thai.insert(i, pieces);
+                shaped.insert(i, pieces);
             }
         }
         let mut fonts = Dict::new();
-        if thai.is_empty() {
-            return (thai, ShapedFonts::default(), fonts);
+        if shaped.is_empty() {
+            return (shaped, ShapedFonts::default(), fonts);
         }
+        let thai = shaped_text::clusters(shaped.values().map(Vec::as_slice)).any(|c| c.script == pdfcraft_fonts::ShapedScript::Thai);
         let doc = &mut self.doc;
-        let clusters = shaped_text::clusters(thai.values().map(Vec::as_slice));
-        match ShapedFonts::new(clusters, pdfcraft_fonts::shaped_glyph, &Dict::new(), &mut fonts, "PCTh", &mut |o| Object::Ref(doc.add(o))) {
-            Ok(shaped) => (thai, shaped, fonts),
+        let clusters = shaped_text::clusters(shaped.values().map(Vec::as_slice));
+        let prefix = if thai { "PCTh" } else { "PCLa" };
+        match ShapedFonts::new(clusters, pdfcraft_fonts::shaped_glyph, &Dict::new(), &mut fonts, prefix, &mut |o| Object::Ref(doc.add(o))) {
+            Ok(fonts_for) => (shaped, fonts_for, fonts),
             Err(_) => (BTreeMap::new(), ShapedFonts::default(), Dict::new()),
         }
     }
@@ -762,7 +765,7 @@ impl Emitter<'_> {
         // The link the text before ended in, which a next piece of it on the line widens.
         let mut last_link: Option<LinkPiece> = None;
         let steps = steps(&page.items);
-        let (thai, shaped, thai_fonts) = self.thai_text(&steps);
+        let (pieces_of, shaped, shaped_fonts) = self.shaped_text(&steps);
         let mut turn = None;
         for (i, step) in steps.iter().enumerate() {
             let item = match step {
@@ -840,10 +843,10 @@ impl Emitter<'_> {
                     );
                 }
                 Item::Text(s) => {
-                    // The form's own text, set in the standard fonts and its Thai shaped: what
-                    // neither draws is shown as `?` and reported once (the layout goes on), never
-                    // silently.
-                    let pieces = thai.get(&i);
+                    // The form's own text, set in the standard fonts with what they lack shaped
+                    // from the Thai and Inter faces: what none draws is shown as `?` and reported
+                    // once (the layout goes on), never silently.
+                    let pieces = pieces_of.get(&i);
                     if let Some(c) = undrawable(s, pieces) {
                         const PREFIX: &str = "some of the form's text has characters the standard fonts can't draw";
                         if !self.warnings.iter().any(|w| w.starts_with(PREFIX)) {
@@ -891,7 +894,7 @@ impl Emitter<'_> {
         for (name, base) in fonts {
             font_dict.set(name.as_bytes().to_vec(), standard_font(base));
         }
-        for (name, font) in thai_fonts.iter() {
+        for (name, font) in shaped_fonts.iter() {
             font_dict.set(name.clone(), font.clone());
         }
         let mut res = Dict::new();
@@ -1039,7 +1042,7 @@ fn bare(item: &Item) -> &Item {
 }
 
 /// The first character of span `s` that is drawn as `?`: one the standard fonts can't draw, in
-/// the text left to them when its Thai is drawn shaped (`pieces`).
+/// the text left to them when the rest is drawn shaped (`pieces`).
 fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
     match pieces {
         Some(pieces) => pieces.iter().find_map(|p| match p {
@@ -1050,8 +1053,8 @@ fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
     }
 }
 
-/// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, its
-/// Thai in the shaped fonts.
+/// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, what
+/// that font lacks in the shaped fonts.
 fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<Piece>>, shaped: &ShapedFonts, h: f64) {
     // Horizontal scaling is text state, which outlives the text object: a condensed span gets a
     // graphics state of its own, so the next isn't.

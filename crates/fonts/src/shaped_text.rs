@@ -20,10 +20,11 @@ pub fn is_thai(c: char) -> bool {
     matches!(u32::from(c), 0x0E00..=0x0E7F)
 }
 
-/// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
-/// face splits over it: a line never breaks before one, so a mark stays on its letter.
+/// Characters drawn on the one before them: Thai vowel signs and tone marks, Sara Am, which the
+/// face splits over its consonant, and the combining diacritical marks [`fallback_pieces`] draws
+/// with their letter (`e` + U+030C). A line never breaks before one, so a mark stays on its letter.
 pub fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
+    is_mark(c) || matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
 }
 
 /// Why Thai text can't be drawn, for a message an agent or user can act on.
@@ -692,6 +693,7 @@ mod tests {
     fn thai_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
         assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
         assert!(joins_previous('\u{0E49}') && joins_previous('\u{0E33}') && !joins_previous('ก') && !joins_previous('a'));
+        assert!(joins_previous('\u{030C}') && !joins_previous('ě'), "a combining caron joins its letter, a composed letter stands alone");
         assert_eq!((first_undrawable("Café\nпривет"), thai_refusal("Café"), thai_reach("Hg")), (Some('п'), None, None));
         if crate::document_thai_font().is_none() {
             assert_eq!(thai_pieces("น้ำ 1"), Err(GlyphError::NoFont));
