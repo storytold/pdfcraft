@@ -2199,6 +2199,40 @@ fn fdf_export_preserves_metadata_with_stale_type_references() {
 }
 
 #[test]
+fn csv_first_header_is_not_mistaken_for_a_file_prefix() {
+    for (name, header) in [
+        ("< 18 years", "\"< 18 years\""),
+        ("  < 18 years", "\"  < 18 years\""),
+        ("%FDF response", "\"%FDF response\""),
+        ("%PDF-format", "\"%PDF-format\""),
+        ("<18, \"years\">", "\"<18, \"\"years\"\">\""),
+        ("Age", "Age"),
+    ] {
+        let mut src = one_field_named(name, "yes");
+        // Only the first header can resemble a file prefix. A later header and a value stay ordinary CSV.
+        add_field(&mut src, 0, [50.0, 650.0, 250.0, 670.0], &NewField::Text { multiline: false }, Some("< 65 years")).unwrap();
+        set_value(&mut src, "< 65 years", &FieldValue::Text("< 65".into())).unwrap();
+        let bytes = write_full(&src, &SaveOptions::default()).unwrap();
+        let row = data_values(&bytes).unwrap();
+        for csv in [export_data(&src, Format::Csv), merge_csv(&[row])] {
+            assert_eq!(csv, format!("{header},< 65 years\nyes,< 65\n"));
+            // A file-level UTF-8 byte order mark does not change which field the CSV names.
+            for csv in [&csv, &format!("\u{feff}{csv}")] {
+                let mut dst = Document::open(Arc::new(bytes.clone())).unwrap();
+                for field in [name, "< 65 years"] {
+                    set_value(&mut dst, field, &FieldValue::Text("replaced".into())).unwrap();
+                }
+                let report = import(&mut dst, csv.as_bytes()).unwrap();
+                assert_eq!(report.fields, 2);
+                assert!(report.rejected.is_empty(), "{report:?}");
+                let reopened = Document::open(Arc::new(write_full(&dst, &SaveOptions::default()).unwrap())).unwrap();
+                assert_eq!(values(&reopened), values(&src));
+            }
+        }
+    }
+}
+
+#[test]
 fn csv_headers_with_tabs_survive_export_import_and_save() {
     for name in ["First\tName", "\tName", "Name\t", "Name\t\"quoted\"", "Name\nwith\ta tab"] {
         let mut source = one_field();

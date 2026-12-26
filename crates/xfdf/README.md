@@ -62,10 +62,12 @@ Plain AcroForm XML imports retain all direct text around comments and processing
 including CDATA and character references. Nested-element and XFA interpretation are unchanged.
 
 CSV export and spreadsheet merging quote tabs, and import distinguishes quoted tabs from TSV
-delimiters without changing field identities. Automatic detection of externally authored, ambiguous
-tables remains heuristic. Both write a cell that a spreadsheet would run as a formula (`=` or `@`,
-or `+` or `-` when it isn't a plain number) with a leading `'`; CSV import takes off the `'` that
-export added, so exported data imports back unchanged.
+delimiters without changing field identities. They also quote a first field name that would be
+mistaken for a file prefix, such as `< 18 years`, `%FDF response` or `%PDF-format`.
+Automatic detection of externally authored, ambiguous tables remains heuristic. Both write a cell
+that a spreadsheet would run as a formula (`=` or `@`, or `+` or `-` when it isn't a plain number)
+with a leading `'`; CSV import takes off the `'` that export added, so exported data imports back
+unchanged.
 
 Import replaces comments with the same `/NM` (and drops the replaced comment's pop-up), keeps the
 appearance the file carries or draws one where PdfCraft can, and sets values through the form's own checks (formats,
