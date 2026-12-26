@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::persist::window_files::WindowFiles;
+
 /// Window chrome, reopening, theme and the grids' zoom.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -277,6 +280,48 @@ impl Settings for PdfCraftSettings {
     const PORTABLE_DIR: &'static str = "PdfCraftData";
 }
 
+/// `into` with every value that differs between `before` and `after` set to `after`'s; its other values stay.
+pub(crate) fn carry_changes(before: &PdfCraftSettings, after: &PdfCraftSettings, into: &PdfCraftSettings) -> PdfCraftSettings {
+    use serde_json::{Value, to_value};
+    fn carry(before: &Value, after: &Value, into: &mut Value, tables: usize) {
+        match (before, after, into) {
+            (Value::Object(before), Value::Object(after), Value::Object(into)) if tables > 0 => {
+                for (key, value) in after {
+                    if let (Some(old), Some(slot)) = (before.get(key), into.get_mut(key)) {
+                        carry(old, value, slot, tables - 1);
+                    }
+                }
+            }
+            (before, after, into) if before != after => *into = after.clone(),
+            _ => {}
+        }
+    }
+    let carried = || -> serde_json::Result<PdfCraftSettings> {
+        let mut result = to_value(into)?;
+        // The sections, then each section's values.
+        carry(&to_value(before)?, &to_value(after)?, &mut result, 2);
+        serde_json::from_value(result)
+    };
+    carried().unwrap_or_else(|_| after.clone())
+}
+
+/// `loaded` with every value it lacks taken from `app`. `pad_coordinates` stays as loaded: it says how the signatures
+/// beside it are stored, so it must be written with them.
+pub(crate) fn with_defaults(loaded: &PdfCraftSettings, app: &PdfCraftSettings) -> PdfCraftSettings {
+    let filled = || -> serde_json::Result<PdfCraftSettings> {
+        let (mut result, app) = (serde_json::to_value(loaded)?, serde_json::to_value(app)?);
+        for (key, section) in result.as_object_mut().into_iter().flatten() {
+            for (name, value) in section.as_object_mut().into_iter().flatten().filter(|(_, value)| value.is_null()) {
+                *value = app[key.as_str()][name.as_str()].clone();
+            }
+        }
+        serde_json::from_value(result)
+    };
+    let mut filled = filled().unwrap_or_else(|_| loaded.clone());
+    filled.signature.pad_coordinates = loaded.signature.pad_coordinates;
+    filled
+}
+
 /// The settings store the app reads its preferences from and writes them to.
 pub type Store = craft::settings::SettingsStore<PdfCraftSettings>;
 
@@ -351,7 +396,8 @@ pub fn open() -> Store {
             Some(dir) => craft::settings::Location::Dir(dir.clone()),
             None => craft::settings::Location::Memory,
         };
-        if is_nightly() { craft::settings::OpenOptions::new(location) } else { craft::settings::OpenOptions::new(location).legacy(legacy_files()) }
+        let options = craft::settings::OpenOptions::new(location).files(std::sync::Arc::new(WindowFiles::default()));
+        if is_nightly() { options } else { options.legacy(legacy_files()) }
     };
     #[cfg(target_arch = "wasm32")]
     let options = craft::settings::OpenOptions::new(craft::settings::Location::Dir(PathBuf::from(PdfCraftSettings::APP_ID)))

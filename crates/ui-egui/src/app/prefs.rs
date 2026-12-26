@@ -104,18 +104,6 @@ impl PdfCraftApp {
         }
     }
 
-    /// Hands the preferences to the settings store and writes them if they changed. A write that
-    /// fails is logged: the preferences stay in the app and the next save tries again.
-    pub(crate) fn save_settings(&mut self) {
-        let snapshot = self.settings_snapshot();
-        if let Some(store) = self.settings.as_mut() {
-            store.set(snapshot);
-            if let Err(e) = store.flush() {
-                log::warn!("the preferences could not be written: {e}");
-            }
-        }
-    }
-
     /// The app-wide reading-colours preference: sets it and applies it to every open document,
     /// not just the active one (Preferences ▸ Reading colours, Acrobat's Replace Document
     /// Colors). A document the change actually touches re-renders.
@@ -256,7 +244,7 @@ impl PdfCraftApp {
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
             trusted: Some(trusted),
-            custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
+            custom_stamps: self.settings_save.stamps_text(&self.custom_stamps),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
             javascript: Some(self.session.javascript()),
         };
@@ -273,11 +261,6 @@ impl PdfCraftApp {
         // Kept only while the preference is on.
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
         PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
-    }
-
-    /// Hands the app the settings store it saves the preferences to from now on (the launch opens it).
-    pub fn attach_settings(&mut self, store: settings::Store) {
-        self.settings = Some(store);
     }
 
     /// Applies settings the store or an import produced. A value that is absent keeps what the app
