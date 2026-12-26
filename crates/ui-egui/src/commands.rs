@@ -403,6 +403,9 @@ impl PdfCraftApp {
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         if spec.id.starts_with("colour.") && self.active.is_some() && self.tool_colour().is_none() {
+            if self.active.is_some_and(|i| self.views.get(i).is_some_and(|v| v.organize)) {
+                return tl!("Leave Organize Pages first").to_string();
+            }
             return tl!("Choose a comment tool or Fill & Sign text first").to_string();
         }
         match spec.needs {

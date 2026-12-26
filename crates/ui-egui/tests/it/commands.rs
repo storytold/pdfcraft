@@ -269,6 +269,10 @@ fn tool_colours_follow_the_slot_across_tools_and_settings() {
     assert!(next.execute("colour.use.4"));
     assert_eq!(next.state().comment_prefs.style(CommentTool::Underline).color, ink);
     assert_eq!(next.state().comment_prefs.style(CommentTool::Ink).color, ink);
+    assert!(next.execute("page.organize"));
+    assert!(!next.execute("colour.use.1"));
+    next.run_steps(2);
+    assert!(support::shown_notice(&next).unwrap().contains("Organize Pages"));
 }
 
 /// A disabled command says why. The first two have a chord, which is pressed as a user would; the
