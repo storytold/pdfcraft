@@ -369,6 +369,21 @@ impl PropBudget {
         }
     }
 
+    /// Whether an element tagged `tag` fits (charged: it and its tag), else the cut noted.
+    fn element(&mut self, tag: &str) -> bool {
+        match self.bytes.checked_sub(tag.len()) {
+            Some(left) if self.elements > 0 => {
+                self.elements -= 1;
+                self.bytes = left;
+                true
+            }
+            _ => {
+                self.cut = true;
+                false
+            }
+        }
+    }
+
     /// The attributes of `n`, to [`MAX_PROP_ATTRS`] and while the bytes last.
     fn attrs(&mut self, n: XmlNode) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -1418,7 +1433,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, &mut warnings);
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1464,12 +1479,83 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// The property elements and bytes of tags, attribute names, values and text that `p` and what it
+/// holds take from an object's budget in [`parse_props`] (`list`: `p` is an `<items>` kept as a
+/// list, whose entries are not charged; a `script`'s text is not charged either).
+fn prop_charge(p: &Prop, list: bool) -> (usize, usize) {
+    let attrs: usize = p.attrs.iter().map(|(k, v)| k.len().saturating_add(v.len())).sum();
+    let text = if p.tag == "script" { 0 } else { p.text.as_deref().map_or(0, str::len) };
+    let (mut elements, mut bytes) = (1usize, p.tag.len().saturating_add(attrs).saturating_add(text));
+    if !list {
+        for c in &p.children {
+            let (e, b) = prop_charge(c, false);
+            elements = elements.saturating_add(e);
+            bytes = bytes.saturating_add(b);
+        }
+    }
+    (elements, bytes)
+}
+
+/// Give the caption a saved form packet restores to the properties scripts read too
+/// (`caption.value.text`), so they see the label the form shows and not the template's. The text
+/// is kept as the template's captions are: trimmed, and charged to the object's budget
+/// ([`MAX_OBJECT_PROPS`] elements, [`MAX_OBJECT_PROP_BYTES`] bytes, all properties together) in
+/// place of the content it replaces. What the budget has no room for is left out and
+/// [`PROPS_CUT_WARNING`] added once: the `text` element when no element is left for it, its text
+/// when empty or past the bytes left (the caption is still shown). A template caption the
+/// properties left out stays out.
+fn set_caption_prop(props: &mut std::sync::Arc<Props>, text: &str, warnings: &mut Vec<String>) {
+    let Some(caption) = props.elements.iter().position(|p| p.tag == "caption") else { return };
+    // What the properties take now, less what the restored text replaces.
+    let (mut elements, mut bytes) = (0usize, props.attrs.iter().map(|(k, v)| k.len().saturating_add(v.len())).sum::<usize>());
+    let mut lists = 0usize;
+    for p in &props.elements {
+        let list = p.tag == "items" && lists < MAX_ITEM_LISTS;
+        lists += usize::from(list);
+        let (e, b) = prop_charge(p, list);
+        elements = elements.saturating_add(e);
+        bytes = bytes.saturating_add(b);
+    }
+    let value = props.elements[caption].children.iter().find(|p| p.tag == "value");
+    for c in value.map_or(&[][..], |v| &v.children[..]) {
+        let (e, b) = prop_charge(c, false);
+        elements = elements.saturating_sub(e);
+        bytes = bytes.saturating_sub(b);
+    }
+    let mut b = PropBudget { elements: MAX_OBJECT_PROPS.saturating_sub(elements), bytes: MAX_OBJECT_PROP_BYTES.saturating_sub(bytes), cut: false };
+    // The label is the value's one content element: rich text or an image gives way to it.
+    let fits_value = value.is_some() || b.element("value");
+    let mut kept = Vec::new();
+    if fits_value && b.element("text") {
+        let text = text.trim();
+        let mut t = Prop { tag: "text".into(), attrs: Vec::new(), text: None, children: Vec::new() };
+        if !text.is_empty() {
+            t.text = b.text(text).map(std::sync::Arc::from);
+        }
+        kept.push(t);
+    }
+    if b.cut && !warnings.iter().any(|w| w == PROPS_CUT_WARNING) {
+        warnings.push(PROPS_CUT_WARNING.into());
+    }
+    if !fits_value {
+        return;
+    }
+    let props = std::sync::Arc::make_mut(props);
+    let caption = &mut props.elements[caption];
+    match caption.children.iter_mut().find(|p| p.tag == "value") {
+        Some(value) => value.children = kept,
+        None => caption.children.push(Prop { tag: "value".into(), attrs: Vec::new(), text: None, children: kept }),
+    }
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
-/// before the form was saved, which is restored on opening. Objects are matched by
+/// and the caption it gave a field before the form was saved, which are restored on opening
+/// (a caption in the properties scripts read too, within the object's property budget, a cut
+/// added to `warnings`). Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, warnings: &mut Vec<String>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1493,13 +1579,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1);
+                apply_saved_state(&mut s.children, c, depth + 1, warnings);
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1);
+                apply_saved_state(&mut a.children, c, depth + 1, warnings);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1509,9 +1595,11 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                     f.access = a;
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.
-                let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text")).and_then(|t| t.text());
+                let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text"));
                 if let (Some(caption), Some(text)) = (f.caption.as_mut(), text) {
-                    caption.value = Value::Text(text.to_string());
+                    let text = text_of(text);
+                    set_caption_prop(&mut f.common.props, &text, warnings);
+                    caption.value = Value::Text(text);
                 }
             }
             Node::Draw(d) => {
