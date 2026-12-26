@@ -80,7 +80,8 @@ impl PdfCraftApp {
         // each time the dialog opens: ISO 32000-2 Table 147 initialises them per document when the print dialog opens
         // (NumCopies, "typically 1"; PrintPageRange). The choices that describe how this computer prints (two-sided,
         // grayscale, collate, sizing, Comments & forms, a booklet's binding) carry over, and are remembered across
-        // restarts (#2001). Reverse pages starts over too, then takes the printer's own choice below.
+        // restarts (#2001), unless Preferences disables remembering sizing. Reverse pages starts over too,
+        // then takes the printer's own choice below.
         let fresh = PrintDraft::default();
         self.print_draft = PrintDraft {
             copies: fresh.copies,
@@ -118,6 +119,10 @@ impl PdfCraftApp {
             custom_new: None,
             ..keep
         };
+        if !self.print_draft.remember_scale {
+            self.print_draft.size = fresh.size;
+            self.print_draft.custom_scale = fresh.custom_scale;
+        }
         if changed {
             self.print_draft.change_printer_papers();
             self.print_draft.apply_setup();

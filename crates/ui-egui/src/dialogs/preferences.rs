@@ -234,6 +234,7 @@ struct PrefsDraft {
     controls_top: bool,
     animation: MotionChoice,
     reopen_last_session: bool,
+    remember_print_scale: bool,
     restore_last_view: bool,
     reload_changed_files: bool,
     update_check_at_start: bool,
@@ -279,6 +280,7 @@ impl PrefsDraft {
             controls_top: app.rail_controls_top,
             animation: app.animation_effects,
             reopen_last_session: app.reopen_last_session,
+            remember_print_scale: app.print_draft.remember_scale,
             restore_last_view: app.restore_last_view,
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
@@ -327,6 +329,7 @@ impl PrefsDraft {
             controls_top: false,
             animation: MotionChoice::System,
             reopen_last_session: false,
+            remember_print_scale: true,
             restore_last_view: true,
             reload_changed_files: true,
             update_check_at_start: true,
@@ -678,6 +681,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
+            ("general.remember_print_scale", PrefValue::Bool(v)) => d.remember_print_scale = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
@@ -829,6 +833,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.controls_top = fresh.controls_top;
                 d.animation = fresh.animation;
                 d.reopen_last_session = fresh.reopen_last_session;
+                d.remember_print_scale = fresh.remember_print_scale;
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
@@ -939,6 +944,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;
+        self.app.print_draft.remember_scale = d.remember_print_scale;
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
@@ -1043,6 +1049,10 @@ impl Prefs<'_> {
             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
         }
+        rows.push(
+            RowSpec::new("general.remember_print_scale", tl!("Remember print scaling between jobs"), RowKind::Bool(d.remember_print_scale))
+                .help(tl!("When off, each new print job starts with Fit and 100% custom scale.")),
+        );
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
         // Viewer chrome only: validation and the Signatures panel are the same either way (#4221).
         rows.push(RowSpec::new(

@@ -957,6 +957,52 @@ mod tests {
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn print_scaling_can_be_limited_to_each_job() {
+        let open = |saved: &str| {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.printer_source = Some(Arc::new(Vec::new));
+            app.apply_settings(&crate::settings::import_json(saved).0);
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            app.open_print();
+            app
+        };
+        let mut app = open(r#"{"print":{"remember_scale":false,"size":"custom","custom_scale":80,"grayscale":true}}"#);
+        assert_eq!(app.print_draft.size, SizeMode::Fit);
+        assert_eq!(app.print_draft.custom_scale, 100.0);
+        assert!(app.print_draft.grayscale);
+
+        let d = &mut app.print_draft;
+        d.printer = Some("Office".into());
+        d.size = SizeMode::Custom(80.0);
+        d.custom_scale = 80.0;
+        d.duplex = Some(spool::Duplex::LongEdge);
+        d.remember_setup();
+        d.size = SizeMode::Actual;
+        d.duplex = None;
+        d.apply_setup();
+        assert_eq!(d.size, SizeMode::Actual, "changing printers keeps this job's choice");
+        assert_eq!(d.duplex, Some(spool::Duplex::LongEdge));
+
+        let saved = serde_json::to_string(&app.settings_snapshot()).unwrap();
+        app.open_print();
+        assert_eq!(app.print_draft.size, SizeMode::Fit);
+        assert_eq!(app.print_draft.custom_scale, 100.0);
+        let mut restarted = open(&saved);
+        assert!(!restarted.print_draft.remember_scale);
+        assert_eq!(restarted.print_draft.size, SizeMode::Fit);
+        assert_eq!(restarted.print_draft.custom_scale, 100.0);
+        assert!(restarted.print_draft.grayscale);
+
+        restarted.set_option(&egui::Context::default(), "remember_print_scale", "true").unwrap();
+        let d = &mut restarted.print_draft;
+        d.printer = Some("Office".into());
+        d.apply_setup();
+        assert_eq!(d.size, SizeMode::Fit, "the one-off custom scale was never saved for Office");
+        assert_eq!(d.duplex, Some(spool::Duplex::LongEdge));
+    }
+
     /// A two-sided read holds the spooler's provider lock for every printer, so Properties waits on
     /// it even when the printer picked has no paper read or job of its own; the wait ends with the read.
     #[cfg(not(target_arch = "wasm32"))]

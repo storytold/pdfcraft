@@ -177,8 +177,9 @@ impl PdfCraftApp {
             duplex: Some(print_names::duplex(d.duplex).to_string()),
             grayscale: Some(d.grayscale),
             collate: Some(d.collate),
-            custom_scale: Some(d.custom_scale),
-            size: Some(print_names::size_mode(d.size).to_string()),
+            remember_scale: Some(d.remember_scale),
+            custom_scale: d.remember_scale.then_some(d.custom_scale),
+            size: d.remember_scale.then(|| print_names::size_mode(d.size).to_string()),
             comments_forms: Some(print_names::content(d.content).to_string()),
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
@@ -471,11 +472,19 @@ impl PdfCraftApp {
         if let Some(on) = p.collate {
             draft.collate = on;
         }
-        if let Some(scale) = p.custom_scale.filter(|s| print_ui::CUSTOM_SCALE.contains(s)) {
-            draft.custom_scale = scale;
+        if let Some(on) = p.remember_scale {
+            draft.remember_scale = on;
         }
-        if let Some(size) = p.size.as_deref().and_then(|name| print_names::parse_size_mode(name, draft.custom_scale)) {
-            draft.size = size;
+        if draft.remember_scale {
+            if let Some(scale) = p.custom_scale.filter(|s| print_ui::CUSTOM_SCALE.contains(s)) {
+                draft.custom_scale = scale;
+            }
+            if let Some(size) = p.size.as_deref().and_then(|name| print_names::parse_size_mode(name, draft.custom_scale)) {
+                draft.size = size;
+            }
+        } else {
+            draft.size = pdfcraft_engine::print::SizeMode::Fit;
+            draft.custom_scale = 100.0;
         }
         if let Some(content) = p.comments_forms.as_deref().and_then(print_names::parse_content) {
             draft.content = content;

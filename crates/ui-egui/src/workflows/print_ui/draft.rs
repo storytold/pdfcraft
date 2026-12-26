@@ -63,6 +63,8 @@ pub struct PrintDraft {
     pub handling: Handling,
     pub size: SizeMode,
     pub custom_scale: f64,
+    /// Whether sizing carries over to another print job.
+    pub remember_scale: bool,
     pub per_sheet: usize,
     /// Pages per sheet: Custom, `cols` across by `rows` down instead of `per_sheet`.
     pub custom_grid: bool,
@@ -152,6 +154,7 @@ impl Default for PrintDraft {
             handling: Handling::Size,
             size: SizeMode::Fit,
             custom_scale: 100.0,
+            remember_scale: true,
             per_sheet: 2,
             custom_grid: false,
             cols: 2,
@@ -424,14 +427,13 @@ impl PrintDraft {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
-        // By name, so a custom paper is found again however the list changes.
-        let setup = PrinterSetup {
-            paper: self.paper_name_at(paper).to_string(),
-            size: self.size,
-            custom_scale: self.custom_scale,
-            duplex: self.duplex,
-            reverse: self.reverse,
+        let (size, custom_scale) = if self.remember_scale {
+            (self.size, self.custom_scale)
+        } else {
+            self.setups.iter().find(|(name, _)| *name == printer).map_or((SizeMode::Fit, 100.0), |(_, setup)| (setup.size, setup.custom_scale))
         };
+        // By name, so a custom paper is found again however the list changes.
+        let setup = PrinterSetup { paper: self.paper_name_at(paper).to_string(), size, custom_scale, duplex: self.duplex, reverse: self.reverse };
         setups::record(&mut self.setups, &printer, setup);
     }
 
@@ -445,8 +447,10 @@ impl PrintDraft {
         self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
-        self.size = setup.size;
-        self.custom_scale = setup.custom_scale;
+        if self.remember_scale {
+            self.size = setup.size;
+            self.custom_scale = setup.custom_scale;
+        }
         self.duplex = setup.duplex;
         if let Some(paper) = self.paper_index(&setup.paper) {
             if self.handling == Handling::Label {
