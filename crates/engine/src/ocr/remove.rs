@@ -36,6 +36,9 @@ pub struct PageResult {
 pub const REFUSED_WHY: &str = "its content could not all be read, or some of its invisible text is drawn together with text that shows, is marked with a replacement text, \
                                or sits in content that cannot be rewritten whole, so taking it off could change the page";
 
+/// The wordings above that reach a person, for the translation gaps report.
+pub const WORDINGS: &[&str] = &[REFUSED_WHY];
+
 /// What [`Session::remove_recognized_text`] did, page by page in page order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoveReport {
