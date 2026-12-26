@@ -2,7 +2,7 @@ use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text, num_text};
 use super::{
     CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendant_instances, instances, reset_names, resolve_som,
+    SomNames, TOO_DEEP, XfaEffect, child_named, clip, descendant_instances, instances, reset_names, resolve_som,
 };
 
 impl Interp<'_> {
@@ -278,7 +278,14 @@ impl Interp<'_> {
                 }
                 "resetdata" => {
                     let list = self.arg_str(args, 0)?;
-                    self.h.push(XfaEffect::ResetData(reset_names(&list)));
+                    // Relative indexes are worked out from the object the script runs on.
+                    let current = self.h.nodes.get(self.h.current).map(|n| n.som.to_string()).unwrap_or_default();
+                    if let Some(names) = reset_names(&list, &current) {
+                        // More index patterns than the engine matches is an error here, where
+                        // the script calls it, as for `xfa.host.resetData`.
+                        SomNames::new(&names, "").map_err(|e| format!("resetData: {e}"))?;
+                        self.h.push(XfaEffect::ResetData(names));
+                    }
                     Ok(Val::Null)
                 }
                 "print" => {
