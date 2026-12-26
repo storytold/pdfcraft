@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use std::sync::Arc;
 
 fn blank() -> Vec<u8> {
-    let mut session = pdfcraft_engine::Session::new();
+    let session = pdfcraft_engine::Session::new();
     let blank = session.create_blank(200.0, 300.0, 1).expect("a blank page");
     blank.as_ref().clone()
 }
