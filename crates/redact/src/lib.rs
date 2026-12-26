@@ -612,8 +612,9 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
 
 /// Keep only `area` of page `page` (0-based) and remove everything not wholly inside it from the
 /// page's content, however far away it is: glyphs, pictures and paths, in forms too. A shading is
-/// clipped to the area and a picture that crosses its edge loses the pixels outside. The outline
-/// of a clip some of the area shows through stays as it is. Annotations are not looked at: flatten
+/// clipped to the area, a picture that crosses its edge loses the pixels outside, and a path that
+/// crosses it is cut there (a fill exactly, a stroke at its centreline, a clip to the area); one
+/// that can't be cut safely is removed whole. Annotations are not looked at: flatten
 /// or remove them first. No box is drawn.
 ///
 /// The [`Snapshot`] holds what was about to be removed, for [`Snapshot::prove`].

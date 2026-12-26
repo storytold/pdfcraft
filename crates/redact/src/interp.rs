@@ -26,6 +26,7 @@ use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ImageBudget, MAX_PAGE
 use crate::{RedactError, Report, image, page_streams, tags};
 use pdfcraft_fonts::pdf::Metrics;
 
+mod cutpath;
 pub(crate) mod keep;
 mod layers;
 mod prune;
@@ -460,6 +461,12 @@ struct Glyph {
     rects: Vec<usize>,
 }
 
+/// Whether `op` fills and whether it strokes.
+fn paint_kinds(op: &Op) -> (bool, bool) {
+    let o = op.op.as_slice();
+    (matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"), matches!(o, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*"))
+}
+
 /// Record the patterns an operator paints with, so [`prune_patterns`] keeps them. Only path
 /// painting knows exactly what it draws and whether the paint survived; text, images and forms
 /// are recorded as they are met, which can keep a pattern whose paint was in fact all redacted,
@@ -848,9 +855,18 @@ impl Walk {
         let pending = std::mem::take(&mut self.pending);
         let (body, op, pending) = match scope.keep.filter(|_| scope.mode == Mode::Apply) {
             Some(keep) => {
-                let path = keep::Painted { op, body, pending, outline: path_box, reach: bbox, clips };
-                let Some(kept) = keep::cut_path(keep, path, scope.report, piece) else { return };
-                (kept.body, kept.op, kept.pending)
+                let painter = op.clone();
+                let path = keep::Painted { op, body, pending, reach: bbox, clips };
+                match keep::cut_path(keep, &self.gs.ctm, path, scope.report, piece) {
+                    keep::Cut::Intact(kept) => (kept.body, kept.op, kept.pending),
+                    keep::Cut::Rewritten => {
+                        // The paint survives in pieces, so the patterns it draws with are in use.
+                        let (fills, strokes) = paint_kinds(&painter);
+                        uses_patterns(&mut self.out, &self.gs, fills, strokes);
+                        return;
+                    }
+                    keep::Cut::Removed => return,
+                }
             }
             None => (body, op, pending),
         };
@@ -858,9 +874,7 @@ impl Walk {
         if !hit {
             // The paint survives, so the pattern it draws with is still in use. `n` paints
             // nothing, so it uses none. A hit path is removed whole (F-008), pattern and all.
-            let o = op.op.as_slice();
-            let strokes = matches!(o, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-            let fills = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+            let (fills, strokes) = paint_kinds(&op);
             uses_patterns(&mut self.out, &self.gs, fills, strokes);
             piece.ops.extend(body);
             piece.ops.extend(pending);

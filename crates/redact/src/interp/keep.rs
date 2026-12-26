@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use pdfcraft_content::{Matrix, Op, contains, num, overlaps};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object};
 
-use super::{MAX_DEPTH, Mode, Piece, Scope, Walk, process, res_dict};
+use super::{MAX_DEPTH, Mode, Piece, Scope, Walk, cutpath, process, res_dict};
 use crate::{RedactError, Report};
 
 /// How far the cut strips reach. What an image draws past this can't be cleared pixel by pixel.
@@ -99,38 +99,49 @@ pub(super) struct Painted {
     pub(super) body: Vec<Op>,
     /// State operators met inside the path, which outlive it.
     pub(super) pending: Vec<Op>,
-    /// The path as constructed.
-    pub(super) outline: Option<[f64; 4]>,
     /// What painting it covers.
     pub(super) reach: Option<[f64; 4]>,
     pub(super) clips: bool,
 }
 
-/// Writes what is left of a path that isn't wholly inside `keep`; gives the path back when it
-/// stays as it is. Its paint is removed whole. A clip it sets stays when some of the area shows
-/// through it, and becomes an empty clip otherwise.
-pub(super) fn cut_path(keep: [f64; 4], path: Painted, report: &mut Report, piece: &mut Piece) -> Option<Painted> {
-    let paints = !path.op.is("n");
-    let clipped_out = path.clips && path.outline.is_some_and(|b| apart(keep, b));
-    let only_clips = path.clips && !paints;
-    if !path.reach.is_some_and(|b| leaves(keep, b)) || (only_clips && !clipped_out) {
-        return Some(path);
+/// What became of a path met while keeping an area.
+pub(super) enum Cut {
+    /// Nothing of it is outside: it stays as it is.
+    Intact(Painted),
+    /// The part inside was written in its place.
+    Rewritten,
+    /// It could not be cut safely, so its paint was removed whole.
+    Removed,
+}
+
+/// Writes what is left of a path that isn't wholly inside `keep`: the part of each fill and
+/// stroke inside, and a clip cut to the area. A path that can't be cut safely loses its paint,
+/// and a clip it sets becomes an empty clip.
+pub(super) fn cut_path(keep: [f64; 4], ctm: &Matrix, path: Painted, report: &mut Report, piece: &mut Piece) -> Cut {
+    if !path.reach.is_some_and(|b| leaves(keep, b)) {
+        return Cut::Intact(path);
+    }
+    let cut = cutpath::cut(keep, ctm, &path.body, &path.op, path.clips);
+    if let Some(cut) = cut {
+        if !cut.changed {
+            return Cut::Intact(path);
+        }
+        piece.changed = true;
+        report.paths_clipped += 1;
+        piece.ops.extend(path.pending);
+        piece.ops.extend(cut.ops);
+        return Cut::Rewritten;
     }
     piece.changed = true;
-    if paints {
-        report.paths_removed += 1;
-    }
+    report.paths_removed += 1;
     piece.ops.extend(path.pending);
-    if clipped_out {
-        // Moving without drawing gives the clip no area; the outline itself was outside.
+    if path.clips {
+        // Moving without drawing gives the clip no area, so nothing it limited is drawn.
         piece.ops.push(Op::new("m", vec![num(0.0); 2]));
         piece.ops.push(Op::new("W", vec![]));
         piece.ops.push(Op::new("n", vec![]));
-    } else if path.clips {
-        piece.ops.extend(path.body);
-        piece.ops.push(Op::new("n", vec![]));
     }
-    None
+    Cut::Removed
 }
 
 /// The clip to `keep`, in the user space of `ctm`; `None` when the space has no inverse, so

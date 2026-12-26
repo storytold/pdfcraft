@@ -524,6 +524,34 @@ pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: 
     }
 }
 
+/// Most usage rules read from one configuration.
+const MAX_RULES: usize = 1_000;
+
+/// The layers an `/AS` rule for the View event turns off through their `/Usage /View /ViewState`
+/// (§8.11.4.4). A copy carries no rules, so what they did has to be written into its lists.
+fn view_hidden(src: &Document, config: &Dict) -> Vec<Object> {
+    let array = |o: Option<&Object>| o.map(|v| src.resolve(v)).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let mut out = Vec::new();
+    for rule in array(config.get(b"AS")).iter().take(MAX_RULES) {
+        let Some(rule) = src.resolve(rule).as_dict().cloned() else { continue };
+        let views = array(rule.get(b"Category")).iter().any(|c| src.resolve(c).as_name() == Some(b"View".as_slice()));
+        if !views || rule.name(b"Event") != Some(b"View".as_slice()) {
+            continue;
+        }
+        for layer in array(rule.get(b"OCGs")) {
+            let state = layer.as_ref().and_then(|r| src.get(r).as_dict().cloned()).and_then(|l| {
+                let usage = l.get(b"Usage").map(|u| src.resolve(u)).and_then(|u| u.as_dict().cloned())?;
+                let view = usage.get(b"View").map(|v| src.resolve(v)).and_then(|v| v.as_dict().cloned())?;
+                view.name(b"ViewState").map(<[u8]>::to_vec)
+            });
+            if state.as_deref() == Some(b"OFF".as_slice()) {
+                out.push(layer);
+            }
+        }
+    }
+    out
+}
+
 /// Register copied optional content groups in the destination's `/OCProperties`, keeping each
 /// layer's default visibility from the source.
 pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRef, ObjRef)]) -> Result<(), OrganizeError> {
@@ -541,7 +569,8 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
     let (src_on, src_off) = (src_list(b"ON"), src_list(b"OFF"));
     // With `/BaseState /OFF`, a layer is hidden unless `/ON` lists it (§8.11.4.3, Table 101).
     let base_off = src_config.get(b"BaseState").map(|b| src.resolve(b)).is_some_and(|b| b.as_name() == Some(b"OFF".as_slice()));
-    let hidden = |r: &Object| src_off.contains(r) || (base_off && !src_on.contains(r));
+    let by_rule = view_hidden(src, &src_config);
+    let hidden = |r: &Object| src_off.contains(r) || by_rule.contains(r) || (base_off && !src_on.contains(r));
     let root = dst.root().ok_or(OrganizeError::NoPageTree)?;
     let catalog = dst.get(root).as_dict().cloned().ok_or(OrganizeError::NoPageTree)?;
     let (props_ref, mut props) = match catalog.get(b"OCProperties") {
