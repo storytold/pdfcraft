@@ -244,3 +244,21 @@ fn a_set_line_spacing_keeps_every_row_below_the_one_before() {
     let steps: Vec<f64> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
     assert!(close(&steps, &[11.0, 16.0, 5.0]), "every row below the one before: {rows:?}");
 }
+
+/// A smaller size scales the kept paragraph gaps with the line step: 20 pt rows 32, 24 and 24 pt
+/// apart, rewritten in another family at 5 pt, step 8, 6 and 6. The signed gap at its full source
+/// value (24 - 32) would put the lower rows on one baseline, and at 4 pt above each other.
+#[test]
+fn a_smaller_size_scales_every_kept_row_step() {
+    let source = "BT /F1 20 Tf 72 700 Td (One) Tj 0 -32 Td (Two) Tj 0 -24 Td (Three) Tj 0 -24 Td (Four) Tj ET";
+    for (size, want) in [(10.0, [16.0, 12.0, 12.0]), (5.0, [8.0, 6.0, 6.0]), (4.0, [6.4, 4.8, 4.8])] {
+        let mut doc = page(source);
+        let style = text::BlockStyle { size: Some(size), ..single(None) };
+        text::rewrite_block(&mut doc, 0, 0, Some("One\nTwo\nThree\nFour"), &style).unwrap();
+        let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+        let baseline = |row: &str| lines.iter().find(|l| l.text.contains(row)).expect(row).frame_origin().1;
+        let rows = [baseline("One"), baseline("Two"), baseline("Three"), baseline("Four")];
+        let steps: Vec<f64> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
+        assert!(close(&steps, &want), "{size} pt: {rows:?}");
+    }
+}

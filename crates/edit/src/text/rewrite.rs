@@ -437,7 +437,7 @@ fn paragraph_gaps(
     text: &str,
     starts: &[Option<usize>],
     style: &BlockStyle,
-    (k, size): (f64, f64),
+    (k, size, old_size): (f64, f64, f64),
 ) -> Result<Vec<f64>, EditError> {
     match style.paragraph_spacing {
         Some(p) if p.is_finite() => {
@@ -462,7 +462,9 @@ fn paragraph_gaps(
     // step means nothing: only the space a row had beyond the ordinary step is kept, never less.
     let gap = |row: usize| match style.line_spacing {
         Some(_) => existing_gap(b, lines, source_row_step(b, lines, size * k * 1.5), row),
-        None => kept_gap(b, lines, row),
+        // Scaled with the size, as `line_lead` scales the step it corrects: a smaller size keeps
+        // every row's step in proportion and never stacks rows on one baseline.
+        None => kept_gap(b, lines, row) * size / old_size,
     };
     Ok(starts
         .iter()
@@ -1323,7 +1325,7 @@ pub(crate) fn rewrite_block_from(
         &mut fonts_res,
     )?;
     let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
-    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
+    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size, old_size))?;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is
