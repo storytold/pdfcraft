@@ -252,6 +252,10 @@ mod tests {
         for c in ['中', 'あ', 'Ω', 'č', 'ă', '☃', '😀'] {
             assert!(!win_ansi_encodable(c), "{c:?}");
         }
+        assert!(win_ansi_encodable('\u{00D8}'), "Ø is WinAnsi 0xD8");
+        assert_eq!(win_ansi("Ø"), [0xD8]);
+        assert!(!win_ansi_encodable('\u{2300}'), "the math diameter sign is not WinAnsi");
+        assert_eq!(win_ansi("⌀"), [b'?']);
         assert_eq!(first_non_win_ansi("Café — 5€"), None);
         assert_eq!(first_non_win_ansi("Dvořák"), Some('ř'));
         // Line breaks are laid out, not drawn; other controls would be written as `?`.
