@@ -12952,6 +12952,8 @@ fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_
     assert!(refused(s.sign(id, &digital_id, opts())), "an edit is not a save");
     assert!(refused(s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa)), "signing with a timestamp");
     assert!(refused(s.timestamp_document(id, &UnaskedTsa, String::new())), "a document timestamp");
+    assert!(refused(s.timestamp_request(id).map(Arc::new)), "a request for a document timestamp");
+    assert!(refused(s.attach_timestamp(id, b"any reply")), "attaching a document timestamp");
     let saved = s.save_bytes(id).unwrap();
     s.check_save(id, &saved).unwrap();
     s.mark_saved(id, saved, None).unwrap();
@@ -12960,6 +12962,7 @@ fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_
     let tid = t.open("signed.pdf", None, signed, None).unwrap();
     assert!(t.get(tid).unwrap().is_signed());
     assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+    assert!(s.timestamp_request(id).is_ok(), "saved, the request is made");
     // Saved, the timestamp paths go as far as asking the authority.
     for stamped in [s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa), s.timestamp_document(id, &UnaskedTsa, String::new())] {
         match stamped {
