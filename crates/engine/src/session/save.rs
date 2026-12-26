@@ -45,8 +45,8 @@ impl Session {
         self.rewrite_bytes(id, write_full)
     }
 
-    /// A full rewrite laid out for Fast Web View (a linearized file, ISO 32000-2 Annex F), as
-    /// [`Self::save_full_bytes`] refuses it (a signed document). The file has classic
+    /// A full rewrite laid out for Fast Web View (a linearized file, ISO 32000-2 Annex F). A signed
+    /// document is refused, as for [`Self::save_full_bytes`]. The file has classic
     /// cross-reference tables and no object streams. Check the bytes with [`Self::check_save`]
     /// before writing them and call `mark_saved` after: a later Save appends to them, and the
     /// update no longer reads as linearized.
@@ -69,7 +69,7 @@ impl Session {
         guard(|| write(&cos, &opts)).map_err(EditError::Write)?.map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
-    /// Check that `bytes`, from [`Self::save_bytes`] or [`Self::save_full_bytes`], reopen as this
+    /// Check that `bytes`, from [`Self::save_bytes`], [`Self::save_full_bytes`] or [`Self::save_linearized_bytes`], reopen as this
     /// document before they are written (#1698): [`Self::mark_saved`] only finds out after the
     /// file has been replaced. Same error as `mark_saved`.
     pub fn check_save(&self, id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), EditError> {
