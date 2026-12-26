@@ -12771,6 +12771,29 @@ fn an_office_export_doesnt_call_an_unreadable_picture_truncated() {
     assert_eq!(truncated, Vec::<usize>::new());
 }
 
+/// A page whose pictures can't be read (it draws more than the reader's limit) is exported without
+/// them and listed as cut short, as a page past the image budget is (#9988).
+#[test]
+fn an_office_export_lists_a_page_whose_pictures_cant_be_read() {
+    let draws = "/Im1 Do ".repeat(100_001);
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >> endobj\n\
+        4 0 obj << /Length {} >> stream\n{draws}\nendstream endobj\n\
+        5 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream\n0\nendstream endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF",
+        draws.len()
+    );
+    let mut s = Session::new();
+    let id = s.open("many.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let (pages, truncated) = doc.export_pages_checked(true, 1 << 30);
+    assert!(pages[0].images.is_empty());
+    assert_eq!(truncated, [0]);
+    assert_eq!(doc.export_pages_checked(false, 1 << 30).1, Vec::<usize>::new(), "without pictures nothing is left out");
+}
+
 /// Copy Image takes a JBIG2 picture as its pixels and as a PNG file, behind another filter
 /// (ASCIIHexDecode) too: Export's decoding, through `ImageBudget::decode`.
 #[test]

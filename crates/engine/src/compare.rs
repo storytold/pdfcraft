@@ -514,8 +514,12 @@ impl crate::Document {
                     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
                 };
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
-                let forms_unread = reading.truncated;
+                // A page whose text or pictures can't be read is exported without them, and listed as cut short.
+                let (reading, text_unread) = match pdfcraft_edit::reading_blocks_checked(cos, i) {
+                    Ok(reading) => (reading, false),
+                    Err(_) => (Default::default(), true),
+                };
+                let forms_unread = reading.truncated || text_unread;
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -537,8 +541,9 @@ impl crate::Document {
                         }
                     })
                     .collect();
-                let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
-                let mut over_budget = false;
+                let placed = if images { pdfcraft_edit::reading_images(cos, i) } else { Ok(Vec::new()) };
+                let mut over_budget = placed.is_err();
+                let placed = placed.unwrap_or_default();
                 let images = placed
                     .iter()
                     .filter_map(|im| {
