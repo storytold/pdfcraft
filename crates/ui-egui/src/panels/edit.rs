@@ -12,7 +12,7 @@ use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::{HeaderAction, HeaderStrength, Panel, Section};
-use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
 
@@ -183,43 +183,41 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 (StampGroup::SignHere, tl!("Sign Here")),
                 (StampGroup::StandardBusiness, tl!("Standard Business")),
             ];
-            // The kinds in group order, and the headers' keys after every tile's.
-            let mut kinds: Vec<(StampGroup, StampKind)> = Vec::new();
-            let mut groups = Vec::new();
+            // Each collection has its own disclosure state and local selection indices.
             for (n, (group, title)) in titles.iter().enumerate() {
-                let start = kinds.len();
-                kinds.extend(StampKind::ALL.into_iter().filter(|k| k.group() == *group).map(|k| (*group, k)));
-                groups.push(TileGroup::new(1_000_000 + n, start, kinds.len() - start, title.to_uppercase()));
-            }
-            let mut selection = match app.quick_tool {
-                crate::QuickTool::Stamp(current) => kinds.iter().position(|(_, kind)| *kind == current).map(Selection::single).unwrap_or_default(),
-                _ => Selection::default(),
-            };
-            let before = selection.clone();
-            let out = TileGrid::<usize>::new(tl!("Stamps").to_string())
-                .natural_height(true)
-                .justified()
-                // Pictures this high keep every strip, the last of a group included, at one size across the panel.
-                .zoom(craft::ui::tile_grid::GridZoom::Fixed(0.22))
-                .caption(CaptionPlace::None)
-                .select(SelectMode::Single)
-                .selection(Bind::bound(&mut selection))
-                .groups(&groups)
-                .show_items(ui, &Stamps(kinds.len()), &mut |key, _| {
-                    let Some((group, kind)) = kinds.get(*key).copied() else { return Tile::new(String::new()) };
-                    let [r, g, b] = kind.color().map(|v| (v * 255.0) as u8);
-                    let color = egui::Color32::from_rgb(r, g, b);
-                    let (label, by) = (kind.label().to_string(), tl!("By name at time, date").to_string());
-                    Tile::new(label.clone()).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, &by, color))
+                Section::new(title.to_string()).id_salt(("stamp-group", n)).initially_open(false).show(ui, |ui, _| {
+                    let kinds: Vec<(StampGroup, StampKind)> =
+                        StampKind::ALL.into_iter().filter(|k| k.group() == *group).map(|k| (*group, k)).collect();
+                    let mut selection = match app.quick_tool {
+                        crate::QuickTool::Stamp(current) => kinds.iter().position(|(_, kind)| *kind == current).map(Selection::single).unwrap_or_default(),
+                        _ => Selection::default(),
+                    };
+                    let before = selection.clone();
+                    let out = TileGrid::<usize>::new(title.to_string())
+                        .natural_height(true)
+                        .justified()
+                        // Pictures this high keep every strip, the last of a group included, at one size across the panel.
+                        .zoom(craft::ui::tile_grid::GridZoom::Fixed(0.22))
+                        .caption(CaptionPlace::None)
+                        .select(SelectMode::Single)
+                        .selection(Bind::bound(&mut selection))
+                        .show_items(ui, &Stamps(kinds.len()), &mut |key, _| {
+                            let Some((group, kind)) = kinds.get(*key).copied() else { return Tile::new(String::new()) };
+                            let [r, g, b] = kind.color().map(|v| (v * 255.0) as u8);
+                            let color = egui::Color32::from_rgb(r, g, b);
+                            let (label, by) = (kind.label().to_string(), tl!("By name at time, date").to_string());
+                            Tile::new(label.clone()).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, &by, color))
+                        });
+                    let chosen = selection.items.first().copied().filter(|_| selection != before).or_else(|| {
+                        out.response.events.into_iter().rev().find_map(|event| match event {
+                            CollectionEvent::Activate(at) => Some(at),
+                            _ => None,
+                        })
+                    });
+                    if let Some((_, kind)) = chosen.and_then(|at| kinds.get(at)) {
+                        app.quick_tool = crate::QuickTool::Stamp(*kind);
+                    }
                 });
-            let chosen = selection.items.first().copied().filter(|_| selection != before).or_else(|| {
-                out.response.events.into_iter().rev().find_map(|event| match event {
-                    CollectionEvent::Activate(at) => Some(at),
-                    _ => None,
-                })
-            });
-            if let Some((_, kind)) = chosen.and_then(|at| kinds.get(at)) {
-                app.quick_tool = crate::QuickTool::Stamp(*kind);
             }
             crate::stamps_ui::palette_section(app, ui);
         });

@@ -303,7 +303,7 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         _ => Selection::default(),
     };
     let (mut choose, mut remove) = (None, None);
-    Section::fixed(tl!("Custom")).id_salt("custom-stamps").show(ui, |ui, _| {
+    Section::new(tl!("Custom")).initially_open(true).id_salt("custom-stamps").show(ui, |ui, _| {
         let out = List::new(tl!("Custom stamps")).natural_height(true).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(
             ui,
             &rows,
