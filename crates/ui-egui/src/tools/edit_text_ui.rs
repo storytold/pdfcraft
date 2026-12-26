@@ -2036,6 +2036,19 @@ mod tests {
         .clear();
         assert!(sizes.len() >= 3, "a section for each word: {sizes:?}");
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
+
+        // The OCR layer may report a word narrower than the preview font.
+        // Its box is an estimate, so typing must not squeeze the letters together.
+        let (block, lines) = ed.source.as_mut().unwrap();
+        let first = &mut lines[block.lines[0]];
+        first.rect[2] = first.rect[0] + 3.0;
+        ed.extras.char_spacing = 0.5;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let job = editor_job(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, f32::INFINITY);
+            assert!(job.sections.iter().all(|section| section.format.extra_letter_spacing >= 0.5));
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]
