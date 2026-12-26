@@ -57,6 +57,9 @@ pub struct FormNode {
     /// canonical one, as its page shows it. A text mask is not kept while the value is the
     /// field's rich-text default, which its page shows as it is.
     pub display_picture: Option<String>,
+    /// Fields outside an exclusion group: the value is the rich-text default, the data holding
+    /// none. Tells [`refresh_value`] when that changes, whether or not a picture was kept.
+    pub rich_default: bool,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
     pub props: Arc<Props>,
@@ -308,6 +311,7 @@ impl<'a> Walker<'a> {
             index,
             children: Vec::new(),
             display_picture: None,
+            rich_default,
             props: Arc::clone(&f.common.props),
         }
     }
@@ -414,6 +418,7 @@ impl<'a> Walker<'a> {
                             index,
                             children,
                             display_picture: None,
+                            rich_default: false,
                             props: Arc::clone(&sf.common.props),
                         });
                     }
@@ -975,8 +980,10 @@ fn script_display_picture(f: &Field, rich_default: bool) -> Option<String> {
 /// shrinks), so the limit holds after a refresh as after a build. `None`: a node bound there
 /// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
 /// object the template doesn't have), or the new output of a picture does not fit in what is
-/// left, or some picture was left out for want of room and the value, or its output under the
-/// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
+/// left, or a field with a text mask and a rich-text default gains or loses its data (the
+/// pictures a build keeps may then differ), or some picture was left out for want of room and
+/// the value, or its output under the field's own picture (kept or left out), shrinks, so one
+/// may now fit: rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
@@ -1021,16 +1028,14 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             }
             let f = crate::data::template_field(cx.tpl, &c.som)?;
             let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
-            let rich = matches!(f.value, Value::Rich(_));
-            let rich_default = rich && Walker::data_value(cx.tpl, cx.data, &c.som).is_none();
+            let rich_default = matches!(f.value, Value::Rich(_)) && Walker::data_value(cx.tpl, cx.data, &c.som).is_none();
             // A rich default has no text mask and data has one: when the data arrives or goes,
-            // even as the same text, the node's picture is not the one a build would keep.
-            if rich
-                && c.display_picture.is_some() == rich_default
-                && script_display_picture(f, false).is_some_and(|p| p.trim_start().starts_with("text"))
-            {
+            // even as the same text, the pictures a build would keep are not the tree's. A mask
+            // left out for want of room is no such change.
+            if c.rich_default != rich_default && script_display_picture(f, false).is_some_and(|p| p.trim_start().starts_with("text")) {
                 return None;
             }
+            c.rich_default = rich_default;
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).

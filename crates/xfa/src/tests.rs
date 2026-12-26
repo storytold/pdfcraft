@@ -518,6 +518,15 @@ fn text_display_masks_skip_rich_defaults_and_trim_data() {
     let mut live = crate::script::form_tree(&tpl, Some(&bound), &Default::default());
     assert_eq!(shown(&live, 1).as_deref(), Some("B2C 3D4"));
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].b[0]"), None);
+    // A mask left out for want of room is no such change: changed data is refreshed in place.
+    let used =
+        usize::MAX - crate::script::form_tree_with_byte_limit(&tpl, Some(&bound), &Default::default(), &Default::default(), usize::MAX).bytes_left;
+    let mut live = crate::script::form_tree_with_byte_limit(&tpl, Some(&bound), &Default::default(), &Default::default(), used - 1);
+    assert!(live.pictures_left_out && live.root.children[1].display_picture.is_none());
+    let edited = parse_datasets(&xml.replace("</a></form>", "</a><b>C2C3D4</b></form>")).unwrap();
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&edited), "form[0].b[0]"), Some(true));
+    // Removing the data still rebuilds: the default needs no mask, so later pictures may fit.
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].b[0]"), None);
 }
 
 #[test]
