@@ -208,7 +208,7 @@ struct PendingOpen {
     after_open: Option<pdfcraft_render::RemoteDestination>,
     recovered: Option<craft::platform::autosave::RecoveryEntry>,
     then: Option<&'static str>,
-    display_override: Option<(craft::pages::PageDisplay, bool)>,
+    display_override: Option<state::LaunchView>,
     /// An answer taken from the queue and kept back for later (a password prompt waiting for an
     /// earlier file's password retry).
     ready: Option<open_worker::ResultKind>,
@@ -223,6 +223,8 @@ struct PendingOpen {
 struct PendingDestination {
     doc: DocId,
     name: String,
+    /// A launch with a zoom asked for it: the place is shown at the view's zoom, not the destination's own.
+    keep_zoom: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -557,6 +559,7 @@ pub struct PdfCraftApp {
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
     #[cfg(not(target_arch = "wasm32"))]
     launch_layout: Option<(craft::pages::PageDisplay, bool)>,
+    /// The last successful launch open, which an explicit layout goes to once all launch files settle.
     #[cfg(not(target_arch = "wasm32"))]
     launch_display_target: Option<DocId>,
     /// The file picks asked of the host's file service and not answered yet.

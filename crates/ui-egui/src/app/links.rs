@@ -150,7 +150,7 @@ impl PdfCraftApp {
             self.named_destinations.submit(id, craft::host::queue::Priority::VISIBLE, move |_| {
                 pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
             });
-            self.pending_destinations.push(PendingDestination { doc: id, name });
+            self.pending_destinations.push(PendingDestination { doc: id, name, keep_zoom: false });
             None
         }
         #[cfg(target_arch = "wasm32")]
@@ -164,7 +164,11 @@ impl PdfCraftApp {
             let Some(at) = self.pending_destinations.iter().position(|pending| pending.doc == done.key) else { continue };
             let pending = self.pending_destinations.remove(at);
             if let Some(index) = self.views.iter().position(|view| view.id == pending.doc) {
+                let kept = pending.keep_zoom.then(|| (self.views[index].fit(), self.views[index].zoom()));
                 self.show_destination_at(index, found_destination(done.result, pending.name));
+                if let Some((fit, zoom)) = kept {
+                    self.views[index].keep_zoom_at_destination(fit, zoom);
+                }
             }
         }
     }

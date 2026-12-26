@@ -144,13 +144,69 @@ impl Arguments {
     }
 }
 
-pub(super) fn open_files(app: &mut PdfCraftApp, files: &[String], two_paged: bool) {
-    for path in files {
-        if two_paged {
-            // The per-file override wins over initial view without changing saved defaults.
-            app.open_path_with_display(path, PageDisplay::TwoUp, false);
+/// Open the requested documents and apply their options before the first window frame.
+pub(super) fn open_requested(app: &mut PdfCraftApp, ctx: &egui::Context, args: Arguments) {
+    let Arguments { files, mut options, create_images, combine, two_paged, skipped, .. } = args;
+    let defer_layout = !files.is_empty() && !create_images && (!combine || two_paged);
+    if create_images {
+        // As for an image that can't be read: the import stops, rather than making a PDF
+        // without the image.
+        if !skipped.is_empty() {
+            app.notify_fmt("Couldn't read {name}: {e}", &[("name", &skipped.join(", ")), ("e", "the name is not UTF-8")]);
+        } else if let Err(e) = app.begin_image_import_paths(ctx, &files) {
+            app.notify(e);
+        }
+    } else if combine {
+        app.reopen_last_files(&[]);
+        app.combine_paths(ctx, &files);
+    } else {
+        // With the preference on, last session's files come back first; files named on
+        // the command line open after them, in front (#442).
+        app.reopen_last_files(&files);
+        open_files(app, &files, two_paged, &mut options);
+    }
+    // An update that failed after the last session closed (#5546). Only the Windows update
+    // helper records one, and only Windows builds take craft-update. After the files open, so
+    // a file error shows with it instead of replacing it.
+    #[cfg(windows)]
+    if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
+        crate::notify_failed_update(app, &paths);
+    }
+    for (k, v) in options {
+        let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(ctx, &k, &v) };
+        if let Err(e) = result {
+            log::warn!("--{k} {v}: {e}");
+        }
+    }
+    if !create_images && !skipped.is_empty() {
+        app.notify_fmt("Left out because the name is not UTF-8, so PdfCraft can't use it: {names}", &[("names", &skipped.join(", "))]);
+    }
+}
+
+pub(super) fn open_files(app: &mut PdfCraftApp, files: &[String], two_paged: bool, options: &mut Vec<(String, String)>) {
+    if files.is_empty() {
+        return;
+    }
+    // The views do not exist yet. Keep --zoom with the launch, not a restored tab or a saved default.
+    let mut zoom = None;
+    options.retain(|(key, value)| {
+        if key != "zoom" {
+            return true;
+        }
+        if let Some(factor) = pdfcraft_ui_egui::DocView::parse_zoom_percent(value) {
+            zoom = Some(factor);
         } else {
-            app.open_path(path);
+            log::warn!("--zoom {value}: zoom must be a percentage above 0");
+        }
+        false
+    });
+    let display = two_paged.then_some((PageDisplay::TwoUp, false));
+    let has_layout = options.iter().any(|(key, value)| key == "layout" && craft::pages::parse_display_token(value).is_some());
+    for path in files {
+        if has_layout {
+            app.open_launch_path_for_layout(path, display, zoom);
+        } else {
+            app.open_launch_path(path, display, zoom);
         }
     }
 }
@@ -187,7 +243,7 @@ pub(crate) fn shown(app: PdfCraftApp) -> egui_kittest::Harness<'static, PdfCraft
 /// Opens `files` as a launch does, then runs the frames that take the opened documents.
 #[cfg(test)]
 pub(crate) fn launch(h: &mut egui_kittest::Harness<'static, PdfCraftApp>, files: &[String], two_paged: bool) {
-    open_files(h.state_mut(), files, two_paged);
+    open_files(h.state_mut(), files, two_paged, &mut Vec::new());
     h.run_steps(2);
 }
 
@@ -293,6 +349,176 @@ mod tests {
     }
 
     #[test]
+    fn launch_zoom_waits_for_the_requested_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-zoom-{}.pdf", std::process::id()));
+        std::fs::write(&path, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf")).unwrap();
+        let mut args = parse(&["--zoom", "100", path.to_str().unwrap()]);
+        let mut app = test_app();
+        open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+        assert!(app.views.is_empty(), "the document is still being prepared");
+        for (key, value) in args.options {
+            app.set_option(&egui::Context::default(), &key, &value).unwrap();
+        }
+        let mut h = shown(app);
+        h.run_steps(2);
+        let view = &h.state().views[0];
+        assert_eq!(view.fit(), craft::pages::Fit::None);
+        assert_eq!(view.zoom(), 1.0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Our two blank pages, with a real cross-reference table and an optional opening destination.
+    fn launch_pdf(action: &str) -> String {
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut entries = String::new();
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1200 1600] /Resources << >> >>";
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {action} >>");
+        let pages = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>";
+        for (i, object) in [catalog.as_str(), pages, page, page].iter().enumerate() {
+            entries.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        format!("{pdf}xref\n0 5\n0000000000 65535 f \n{entries}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+    }
+
+    #[test]
+    fn launch_zoom_keeps_the_opening_rectangle_centred() {
+        use craft::pages::Fit;
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-fitr-{}.pdf", std::process::id()));
+        for (fitr, defaults) in [(false, false), (true, true), (true, false)] {
+            let action = if fitr { "/OpenAction [4 0 R /FitR 650 420 850 620]" } else { "" };
+            std::fs::write(&path, launch_pdf(action)).unwrap();
+            for explicit in [false, true] {
+                let file = path.to_str().unwrap();
+                let mut args = if explicit { parse(&["--zoom", "100", file]) } else { parse(&[file]) };
+                let mut app = test_app();
+                app.always_default_view = defaults;
+                open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+                assert!(args.options.is_empty());
+                let mut h = shown(app);
+                h.run_steps(4);
+                let view = &h.state().views[0];
+                let page = usize::from(fitr);
+                assert_eq!(view.current(), page);
+                let rect = view.page_screen_rect(page).expect("opening page on screen");
+                let window = view.viewport_rect();
+                // The rectangle's centre is (750, 520) in PDF user space, measured from the bottom.
+                let centre = rect.min + egui::vec2(rect.width() * 750.0 / 1200.0, rect.height() * 1080.0 / 1600.0);
+                if fitr && !defaults {
+                    assert!(centre.distance(window.center()) < 2.0, "{centre:?} vs {window:?}");
+                    if !explicit {
+                        assert!(view.zoom() > 1.0, "the opening rectangle is fitted");
+                    }
+                } else {
+                    assert!(window.y_range().contains(rect.top()), "page top visible: {rect:?} vs {window:?}");
+                    if !explicit {
+                        assert_eq!(view.fit(), Fit::Width);
+                    }
+                }
+                if explicit {
+                    assert_eq!((view.fit(), view.zoom()), (Fit::None, 1.0));
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A file of the last session named at launch opens once, after the restored ones and in front, however the launch
+    /// spells it (#442, #3425).
+    #[test]
+    fn a_restored_file_named_at_launch_opens_last_and_in_front() {
+        use craft::platform::session::{Session, SessionDocument};
+        let dir = std::env::temp_dir().join(format!("pdfcraft-launch-restored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ["a.pdf", "b.pdf", "c.pdf"].map(|name| {
+            let path = dir.join(name);
+            std::fs::write(&path, launch_pdf("")).unwrap();
+            path.to_str().unwrap().to_owned()
+        });
+        let named = &files[0];
+        let dotted = dir.join(".").join("a.pdf").to_str().unwrap().to_owned();
+        // A local file URI has three slashes before a Windows drive letter and no backslashes.
+        let uri = if cfg!(windows) { format!("file:///{}", named.replace('\\', "/")) } else { format!("file://{named}") };
+        let spellings =
+            [(named.clone(), 0), (format!("{named}#page=2"), 1), (dotted.clone(), 0), (format!("{dotted}#page=2"), 1), (format!("{uri}#page=2"), 1)];
+        // The launch file was a background tab, or the one in front.
+        for front in [2, 0] {
+            for (spelling, page) in &spellings {
+                let mut args = parse(&["--two-paged", "--zoom", "100", spelling]);
+                let mut app = test_app();
+                app.reopen_last_session = true;
+                let documents = files.iter().map(|path| SessionDocument { path: path.clone(), ..Default::default() }).collect();
+                app.last_session = Session { documents, active: Some(files[front].clone()) };
+                app.reopen_last_files(&args.files);
+                open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+                let mut h = shown(app);
+                h.run_steps(4);
+                let app = h.state();
+                let names: Vec<_> = app.views.iter().map(|v| app.session.get(v.id).unwrap().name.as_str()).collect();
+                assert_eq!(names, ["b.pdf", "c.pdf", "a.pdf"], "{spelling}, front {front}");
+                assert_eq!(app.active, Some(2), "{spelling}, front {front}: the launch file is in front");
+                let view = &app.views[2];
+                assert_eq!((view.current(), view.zoom(), view.view.display), (*page, 1.0, PageDisplay::TwoUp), "{spelling}, front {front}");
+                for view in &app.views[..2] {
+                    assert_eq!(view.view.display, PageDisplay::Single, "{spelling}, front {front}: restored tabs keep their display");
+                    assert_eq!(view.fit(), craft::pages::Fit::Width, "{spelling}, front {front}: restored tabs keep their fit");
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file that is open already and named with a destination that has a zoom of its own: the launch zoom is the one
+    /// that stays, whichever of the two is settled first.
+    #[test]
+    fn launch_zoom_follows_a_named_destination_of_an_open_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-launch-named-{}.pdf", std::process::id()));
+        std::fs::write(&path, launch_pdf("/Names << /Dests << /Names [(chap) [4 0 R /XYZ 0 800 2]] >> >>")).unwrap();
+        let file = path.to_str().unwrap();
+        let mut args = parse(&["--zoom", "100", &format!("{file}#nameddest=chap")]);
+        let mut h = shown(test_app());
+        h.state_mut().open_path(file);
+        h.run_steps(3);
+        assert_eq!(h.state().views.len(), 1);
+        open_files(h.state_mut(), &args.files, args.two_paged, &mut args.options);
+        h.run_steps(4);
+        let view = &h.state().views[0];
+        assert_eq!(view.current(), 1, "the named destination is shown");
+        assert_eq!((view.fit(), view.zoom()), (craft::pages::Fit::None, 1.0));
+        // The destination's point (800 up the page) is still at the top of the window, at the launch zoom.
+        let rect = view.page_screen_rect(1).expect("the destination page on screen");
+        let point = rect.top() + rect.height() * 0.5;
+        assert!((point - view.viewport_rect().top()).abs() < 2.0, "{rect:?} vs {:?}", view.viewport_rect());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn launch_zoom_changes_every_launch_file_and_no_restored_one() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-multi-zoom-{}.pdf", std::process::id()));
+        let second = path.with_extension("second.pdf");
+        let bytes = include_bytes!("../../../crates/ui-egui/tests/data/form.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&second, bytes).unwrap();
+        let mut args = parse(&["--two-paged", path.to_str().unwrap(), "--zoom", "125%", second.to_str().unwrap()]);
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "restored.pdf", None, bytes.to_vec()).unwrap();
+        app.set_option(&ctx, "zoom", "75").unwrap();
+        open_files(&mut app, &args.files, args.two_paged, &mut args.options);
+        assert!(args.options.is_empty());
+        let mut h = shown(app);
+        h.run_steps(2);
+        let app = h.state();
+        assert_eq!(app.views[0].zoom(), 0.75);
+        assert_eq!(app.views[1].zoom(), 1.25);
+        assert_eq!(app.views[2].view.display, PageDisplay::TwoUp);
+        assert_eq!(app.views[2].zoom(), 1.25);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(second).unwrap();
+    }
+
+    #[test]
     fn startup_override_is_per_file_and_does_not_persist() {
         use std::io::Write as _;
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -339,6 +565,98 @@ mod tests {
         }
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(second_path).unwrap();
+    }
+
+    #[test]
+    fn explicit_layout_at_startup_reaches_named_files_without_two_paged() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-startup-layout-{}.pdf", std::process::id()));
+        std::fs::write(&path, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf")).unwrap();
+        let second_path = path.with_extension("second.pdf");
+        std::fs::copy(&path, &second_path).unwrap();
+        let names = [path.to_str().unwrap(), second_path.to_str().unwrap()];
+        for prefix in [&["--layout", "single"][..], &["--two-paged", "--layout", "single"][..], &["--layout", "single", "--two-paged"][..]] {
+            for (count, restored, launch_zoom) in [(1, false, false), (2, true, false), (2, true, true)] {
+                let zoom = if launch_zoom { &["--zoom", "125"][..] } else { &[][..] };
+                let args =
+                    Arguments::parse(prefix.iter().copied().chain(zoom.iter().copied()).chain(names.iter().take(count).copied()).map(str::to_owned));
+                let two_paged = args.two_paged;
+                let ctx = egui::Context::default();
+                let mut app = test_app();
+                app.reopen_last_session = false;
+                app.set_option(&ctx, "default-layout", "continuous").unwrap();
+                if restored {
+                    app.open_bytes(&ctx, "restored.pdf", None, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf").to_vec()).unwrap();
+                    app.set_option(&ctx, "zoom", "75").unwrap();
+                }
+                // This is the entry app_creator calls, while the named files are still queued.
+                open_requested(&mut app, &ctx, args);
+                let mut h = shown(app);
+                h.run_steps(2);
+                let app = h.state();
+                let first = usize::from(restored);
+                let last = first + count - 1;
+                assert_eq!(app.views.len(), count + first);
+                assert_eq!(app.active, Some(last));
+                assert_eq!(app.views[last].view.display, PageDisplay::Single);
+                assert!(!app.views[last].view.continuous, "{prefix:?}, {count} files: explicit layout reaches the last launch file");
+                if restored {
+                    assert!(app.views[0].view.continuous);
+                    assert_eq!(app.views[0].zoom(), 0.75);
+                }
+                for view in app.views.iter().skip(first).take(count - 1) {
+                    assert_eq!(view.view.display, if two_paged { PageDisplay::TwoUp } else { PageDisplay::Single });
+                    assert_eq!(view.view.continuous, !two_paged);
+                }
+                if launch_zoom {
+                    for view in app.views.iter().skip(first) {
+                        assert_eq!(view.zoom(), 1.25);
+                    }
+                }
+                assert_eq!(saved_display(app), PageDisplay::Single);
+                assert!(app.view_defaults.continuous);
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(second_path).unwrap();
+    }
+
+    #[test]
+    fn image_and_combine_startup_do_not_defer_layout_to_a_later_pdf() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-startup-non-document-{}.pdf", std::process::id()));
+        std::fs::write(&path, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf")).unwrap();
+        for create_images in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            app.reopen_last_session = false;
+            app.set_option(&ctx, "default-layout", "continuous").unwrap();
+            app.open_bytes(&ctx, "existing.pdf", None, include_bytes!("../../../crates/ui-egui/tests/data/form.pdf").to_vec()).unwrap();
+            open_requested(
+                &mut app,
+                &ctx,
+                Arguments {
+                    files: vec![path.to_str().unwrap().into()],
+                    options: vec![("layout".into(), "single".into())],
+                    create_images,
+                    combine: !create_images,
+                    // An unreadable image name must stop the import before any PDF is made.
+                    skipped: if create_images { vec!["unreadable image".into()] } else { Vec::new() },
+                    ..Default::default()
+                },
+            );
+            assert_eq!(app.views.len(), 1);
+            if create_images {
+                assert!(!app.views[0].view.continuous, "image import keeps immediate view-option handling");
+            } else {
+                assert!(app.combine_showing());
+                assert!(app.views[0].view.continuous);
+            }
+            app.open_launch_path(path.to_str().unwrap(), None, Some(1.25));
+            let mut h = shown(app);
+            h.run_steps(2);
+            assert_eq!(h.state().views.len(), 2);
+            assert!(h.state().views[1].view.continuous, "a later PDF must not inherit the tool launch's layout");
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

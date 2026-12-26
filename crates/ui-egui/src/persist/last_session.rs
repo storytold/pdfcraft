@@ -92,9 +92,11 @@ impl PdfCraftApp {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
+            // A launch file may carry open parameters (`a.pdf#page=2`): the file they are for is the one to skip.
+            let file = |path: &String| pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()).map(|(file, _)| file);
             let skip: Vec<String> = skip
                 .iter()
-                .cloned()
+                .map(|path| file(path).unwrap_or_else(|| path.clone()))
                 .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
                 .collect();
             let is_open = |path: &str| {
