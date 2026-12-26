@@ -50,7 +50,11 @@ fn whole_date(clause: &str) -> Option<String> {
     let letters = date_letters(clause)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
-    (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)
+    // A year, month or day shown twice (`YYMM-DD-MM`) can't be read back unambiguously, and its
+    // text can look like an ISO date that then reads as another date, so it holds no date.
+    let count = |any: &[&str]| tokens.iter().filter(|t| any.contains(&t.as_str())).count();
+    let once = count(&["yyyy", "yy"]) == 1 && count(&["mm", "m", "mmm", "mmmm"]) == 1 && count(&["dd", "d"]) == 1;
+    (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"]) && once).then_some(letters)
 }
 
 /// A date as the data holds it, written in `data_pattern` (the field's data picture), read as

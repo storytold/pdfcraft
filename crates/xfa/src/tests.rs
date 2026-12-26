@@ -1975,6 +1975,21 @@ fn iso_fallback_is_not_reread_through_later_alternatives() {
     assert_eq!(data_to_iso("260102", patterns), "2026-01-02");
 }
 
+/// A bind picture that shows a year, month or day twice can't be read back unambiguously, so it
+/// holds no date and the field's data keeps ISO dates, which read as they were written.
+#[test]
+fn a_bind_picture_repeating_a_date_part_keeps_iso_data() {
+    use crate::data::{data_date_letters, data_to_iso, iso_to_data, template_field};
+    let xml = bound_date_template("<form><page><due>2030-05-06</due></page></form>").replace("date{YYYYMMDD}", "date{YYMM-DD-MM}|date{YYYY/MM/DD}");
+    let (tpl, _) = parse(&xml).unwrap();
+    let field = template_field(&tpl, "form[0].page[0].due[0]").unwrap();
+    let patterns = data_date_letters(field);
+    assert_eq!(patterns, None);
+    let written = iso_to_data("2030-05-06".into(), patterns.as_deref());
+    assert_eq!(written, "2030-05-06");
+    assert_eq!(data_to_iso(&written, patterns.as_deref()), "2030-05-06");
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]
