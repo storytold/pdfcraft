@@ -82,19 +82,21 @@ struct Walk<'a, 'i> {
 
 impl<'a, 'i> Walk<'a, 'i> {
     fn css_costs(&mut self, css: &[(Slot, &'a str)]) -> Costs {
-        let mut costs = Costs::default();
+        // The cascade gives an element one winner per property, so each slot costs its largest target.
+        let mut most: HashMap<Slot, u64> = HashMap::new();
         for (slot, id) in css {
-            let Some(target) = self.ids.get(id).copied() else { continue };
+            let Some(target) = self.ids.get(id).copied().filter(|t| !is_gradient(*t)) else { continue };
             let n = self.size(target, 0).map_or(u64::MAX, |s| s.n);
-            let sum = match slot {
-                Slot::MarkerStart | Slot::MarkerEnd => &mut costs.start_end,
-                Slot::MarkerMid => &mut costs.mid,
-                Slot::Fill | Slot::Stroke => &mut costs.paint,
-                Slot::Mask | Slot::Clip | Slot::Filter => &mut costs.once,
-            };
-            *sum = sum.saturating_add(n);
+            let top = most.entry(*slot).or_insert(0);
+            *top = (*top).max(n);
         }
-        costs
+        let of = |slots: &[Slot]| slots.iter().fold(0u64, |sum, s| sum.saturating_add(most.get(s).copied().unwrap_or(0)));
+        Costs {
+            start_end: of(&[Slot::MarkerStart, Slot::MarkerEnd]),
+            mid: of(&[Slot::MarkerMid]),
+            paint: of(&[Slot::Fill, Slot::Stroke]),
+            once: of(&[Slot::Mask, Slot::Clip, Slot::Filter]),
+        }
     }
 
     /// Every XML node under `node`, which usvg scans for each `<use>` that names it.
@@ -137,7 +139,7 @@ impl<'a, 'i> Walk<'a, 'i> {
 
     /// The elements a reference to `id` adds, `times` over.
     fn ref_cost(&mut self, id: &str, times: u64, depth: usize) -> Option<u64> {
-        let Some(target) = self.ids.get(id).copied() else { return Some(0) };
+        let Some(target) = self.ids.get(id).copied().filter(|t| !is_gradient(*t)) else { return Some(0) };
         Some(self.size(target, depth.saturating_add(1))?.n.saturating_mul(times))
     }
 
@@ -189,7 +191,7 @@ impl<'a, 'i> Walk<'a, 'i> {
             }
         }
         total.n = total.n.saturating_add(self.reference_cost(node, depth)?);
-        if node.tag_name().name() == "use" && in_svg(node) {
+        if matches!(node.tag_name().name(), "use" | "feImage") && in_svg(node) {
             total = self.add_use(node, total, depth)?;
         }
         self.open.remove(&node.id());
@@ -227,4 +229,9 @@ impl<'a, 'i> Walk<'a, 'i> {
         }
         Some(total)
     }
+}
+
+/// A gradient is shared by every shape that paints with it; only patterns are copied per use.
+fn is_gradient(node: Node<'_, '_>) -> bool {
+    matches!(node.tag_name().name(), "linearGradient" | "radialGradient")
 }
