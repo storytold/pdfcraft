@@ -257,7 +257,9 @@ impl Automation {
         let path = self.resolve(a.str("path")?, false)?;
         let bytes = read_input_within(&path, pdfcraft_engine::EMF_MAX_INPUT_BYTES as u64)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertEmfPage { at, name, bytes: Arc::new(bytes) })
+        let bytes = Arc::new(bytes);
+        let out = self.apply(a, Edit::InsertEmfPage { at, name, bytes: bytes.clone() })?;
+        Ok(crate::content::with_emf_warning(out, &bytes))
     }
 
     pub(crate) fn insert_file(&mut self, a: &Args) -> Result<Value> {
