@@ -529,6 +529,7 @@ impl ResetTargets {
 /// A generated field as the runner tracks it: kind, value and on state.
 #[derive(Clone)]
 struct FieldInfo {
+    som: Option<String>,
     kind: pdfcraft_forms::FieldKind,
     value: Vec<String>,
     on_state: String,
@@ -556,7 +557,7 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
             } else {
                 Vec::new()
             };
-            (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi, buttons })
+            (f.name, FieldInfo { som: som_of(f.obj), kind: f.kind, value: f.value, on_state, multi, buttons })
         })
         .collect()
 }
@@ -815,10 +816,13 @@ impl<'a, 'b> Runner<'a, 'b> {
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
-        let mut text = value.to_string();
+        let bound = pdfcraft_xfa::data::bound_time_script_value(self.tpl, som, value);
+        let mut text = bound.as_ref().map_or_else(|| value.to_string(), |(_, data)| data.clone());
         let mut changed = false;
         for name in &names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
+            let widget_bound = info.som.as_deref().and_then(|som| pdfcraft_xfa::data::bound_time_script_value(self.tpl, som, value));
+            let widget_value = widget_bound.as_ref().map_or(value, |(shown, _)| shown.as_str());
             let new_value: Vec<String> = match info.kind {
                 K::CheckBox => {
                     if pdfcraft_xfa::data::is_on(value, &info.on_state) || value == info.on_state {
@@ -835,17 +839,17 @@ impl<'a, 'b> Runner<'a, 'b> {
                 // read-only); buttons and signatures hold none.
                 K::PushButton | K::Signature => continue,
                 K::List if info.multi => value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
-                _ => vec![value.to_string()],
+                _ => vec![widget_value.to_string()],
             };
             let same = match info.kind {
                 K::CheckBox => info.value.is_empty() == new_value.is_empty(),
                 K::Radio => info.value.first() == new_value.first(),
                 K::List if info.multi => info.value == new_value,
-                _ => info.value.first().map_or(value.is_empty(), |v| v == value),
+                _ => info.value.first().map_or(widget_value.is_empty(), |v| v == widget_value),
             };
             let updated = FieldInfo { value: new_value.clone(), ..info };
-            if primary.as_deref() == Some(name.as_str()) {
-                text = data_text(&updated);
+            if bound.is_none() && primary.as_deref() == Some(name.as_str()) {
+                text = widget_bound.map_or_else(|| data_text(&updated), |(_, data)| data);
             }
             if same {
                 continue;
@@ -989,7 +993,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            let text = pdfcraft_xfa::data::bound_time_default(self.tpl, som).unwrap_or_else(|| data_text(info));
+            self.reset_data(path, text);
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.

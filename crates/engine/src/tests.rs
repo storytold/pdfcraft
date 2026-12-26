@@ -9614,6 +9614,56 @@ fn xfa_time_fields_show_their_picture_and_keep_canonical_times_in_the_data() {
     assert_eq!(value(&s, id2, "at"), vec!["after lunch".to_string()]);
 }
 
+/// A time's data picture may differ from both its edit picture and canonical script value.
+#[test]
+fn xfa_time_bind_pictures_round_trip_for_edits_and_scripts() {
+    let xdp = pdfcraft_xfa::fixtures::time_template("<form><page><start>14.30.45</start><at>15-08-00</at></page></form>")
+        .replace(
+            "<value><time/></value><format>",
+            "<value><time>07:35:19</time></value><bind><picture>time{HH.MM.SS}</picture></bind><format>",
+        )
+        .replace("<value><time/></value></field>", "<value><time/></value><bind><picture>time{MM-HH-SS}</picture></bind></field>")
+        .replace(
+            r#"<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#,
+            r#"<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui>
+              <event activity="change"><script contentType="application/x-javascript">if (this.rawValue == "set") start.rawValue = "16:07:08"; if (this.rawValue == "reset") xfa.host.resetData("start");</script></event>
+            </field><field name="probe" w="2in" h="0.3in"><ui><textEdit/></ui>
+              <calculate><script contentType="application/x-javascript">start.rawValue</script></calculate></field>"#,
+        );
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("bound-times.pdf", None, bytes, None).unwrap();
+    let value = |s: &Session, id, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    let data = |s: &mut Session, id, n: &str| {
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved).unwrap();
+        let d = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        d.text_at(&pdfcraft_xfa::som_to_path(&format!("form[0].page[0].{n}[0]"))).unwrap_or_default().to_string()
+    };
+    assert_eq!(value(&s, id, "start"), ["2:30 PM"]);
+    assert_eq!(value(&s, id, "at"), ["08:15:00"], "the bind's minutes and hours are in the opposite order");
+    assert_eq!(value(&s, id, "probe"), ["14:30:45"], "scripts read the full canonical value");
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("other".into()) }).unwrap();
+    assert_eq!(data(&mut s, id, "start"), "14.30.45", "an unrelated edit keeps the hidden seconds");
+    s.apply(id, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    assert_eq!(data(&mut s, id, "start"), "21.05.00");
+    assert_eq!(value(&s, id, "probe"), ["21:05:00"]);
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("set".into()) }).unwrap();
+    assert_eq!(value(&s, id, "start"), ["4:07 PM"]);
+    assert_eq!(data(&mut s, id, "start"), "16.07.08", "a script's canonical assignment uses the bind picture");
+    assert_eq!(value(&s, id, "probe"), ["16:07:08"]);
+    let saved = s.save_bytes(id).unwrap();
+    let id2 = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(value(&s, id2, "start"), ["4:07 PM"]);
+    s.apply(id2, Edit::ResetForm { names: Some(vec!["start".into()]) }).unwrap();
+    assert_eq!(value(&s, id2, "start"), ["7:35 AM"]);
+    assert_eq!(data(&mut s, id2, "start"), "07.35.19", "reset restores seconds the widget does not display");
+    s.apply(id2, Edit::SetFieldValue { name: "start".into(), value: FieldValue::Text("9:05 PM".into()) }).unwrap();
+    s.apply(id2, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("reset".into()) }).unwrap();
+    assert_eq!(value(&s, id2, "start"), ["7:35 AM"]);
+    assert_eq!(data(&mut s, id2, "start"), "07.35.19", "a scripted reset also restores seconds");
+}
+
 /// A time widget's appearance and saved XFA data retain text its time picture cannot read.
 #[test]
 fn an_xfa_time_field_draws_unrecognized_text_without_turning_it_into_midnight() {

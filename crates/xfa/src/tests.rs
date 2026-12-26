@@ -1804,6 +1804,24 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+#[test]
+fn bound_times_use_the_display_picture_in_drawn_and_embedded_fields() {
+    let xdp = crate::fixtures::time_template("<form><page><start>14.30.45</start><at>15-08-00</at></page></form>")
+        .replace(r#"name="start""#, r#"name="start" id="boundTime" presence="hidden""#)
+        .replace("<value><time/></value><format>", "<value><time/></value><bind><picture>time{HH.MM.SS}</picture></bind><format>")
+        .replace(r#"name="at""#, r#"name="at" access="nonInteractive""#)
+        .replace("<value><time/></value></field>", "<value><time/></value><bind><picture>time{MM-HH-SS}</picture></bind></field>")
+        .replace(
+            r#"<field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#,
+            r##"<draw name="note" w="3in" h="0.5in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>Starts <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#boundTime"/></p></body></exData></value></draw>"##,
+        );
+    let form = layout_xml(&xdp).unwrap();
+    let drawn = texts(&form.pages[0]).join(" ");
+    assert!(drawn.contains("2:30 PM"), "floating field: {drawn}");
+    assert!(drawn.contains("08:15:00"), "non-interactive field: {drawn}");
+    assert_eq!(formatted_value("time{h:MM A}", "14:30:45").as_deref(), Some("2:30 PM"));
+}
+
 /// A date field's data picture (`<bind><picture>`) is how its value is written in the data:
 /// `due` keeps `20261018` there and shows `10/18/2026`. The stored text used to be shown as it
 /// was, because the data was taken to hold ISO dates only.

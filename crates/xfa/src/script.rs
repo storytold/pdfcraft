@@ -301,9 +301,14 @@ impl Walker<'_> {
 
     /// A value the data holds as scripts read it: a date the field's data picture writes in
     /// another form (`20261018`) is the ISO date (`2026-10-18`) another viewer gives scripts as
-    /// `rawValue`. Other values, and dates that don't match the picture, are as they are.
+    /// `rawValue`. Bound times likewise become canonical; values that do not match a supported
+    /// picture remain as supplied.
     fn as_scripts_read(f: &Field, v: &str) -> String {
-        crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref())
+        if crate::data::is_time_field(f) {
+            crate::data::data_to_time(v, crate::data::data_time_letters(f).as_deref())
+        } else {
+            crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref())
+        }
     }
 
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
@@ -700,7 +705,7 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
             if matches!(f.ui, crate::model::Ui::Button | crate::model::Ui::Signature | crate::model::Ui::ImageEdit) {
                 return None;
             }
-            Some(f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default())
+            Some(crate::data::bound_time_default_of(f).unwrap_or_else(|| f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default()))
         }
         Node::ExclGroup(g) => Some(
             g.fields
@@ -855,7 +860,7 @@ pub fn embedded_fields(tpl: &Template) -> Vec<(String, String)> {
     crate::data::fields_with_ids(tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, f)| (som, f.value.plain().unwrap_or_default()))
+        .map(|(_, som, f)| (som, crate::data::bound_time_default_of(f).unwrap_or_else(|| f.value.plain().unwrap_or_default())))
         .collect()
 }
 

@@ -1,8 +1,8 @@
 //! XFA time fields (#8411): a time picture clause as an Acrobat time pattern, and a time of day
-//! between its canonical form in the data (`HH:MM:SS`, XFA 3.3 "Canonical Format", p. 1046) and
-//! that pattern.
+//! between its canonical form (`HH:MM:SS`, XFA 3.3 "Canonical Format", p. 1046) and the
+//! widget or bind picture.
 
-use super::Field;
+use super::{Field, Template, template_field};
 use crate::model::Ui;
 use pdfcraft_model::time_picture::time_tokens;
 pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern_is_ambiguous};
@@ -41,11 +41,11 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
     out.chars().any(|c| matches!(c, 'H' | 'h')).then_some(out)
 }
 
-/// Whether `f` holds a time of day: a date-time widget whose value is a `<time/>` or whose edit
-/// or display picture is a time picture.
+/// Whether `f` holds a time of day: a date-time widget whose value is a `<time/>` or whose edit,
+/// display or data picture is a time picture.
 pub(crate) fn is_time_field(f: &Field) -> bool {
     let time_picture = |p: &Option<String>| p.as_deref().is_some_and(is_time_picture);
-    f.ui == Ui::DateTimeEdit && (f.time || time_picture(&f.picture) || time_picture(&f.display_picture))
+    f.ui == Ui::DateTimeEdit && (f.time || time_picture(&f.picture) || time_picture(&f.display_picture) || time_picture(&f.data_picture))
 }
 
 /// Whether the first alternative of `picture` is a time clause alone (`time{…}`), not a date and
@@ -60,6 +60,75 @@ fn is_time_picture(picture: &str) -> bool {
 /// the canonical one.
 pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
+}
+
+/// The pattern shown outside editing: the display picture, else the field's edit pattern.
+pub(crate) fn time_display_pattern(f: &Field) -> String {
+    f.display_picture.as_deref().and_then(time_letters).unwrap_or_else(|| time_pattern(f))
+}
+
+/// The supported time pattern used in a field's data. Without AM/PM a twelve-hour clock cannot
+/// represent the full day, so keep canonical times for such a bind picture.
+pub(crate) fn data_time_letters(f: &Field) -> Option<String> {
+    if !is_time_field(f) {
+        return None;
+    }
+    let pattern = f.data_picture.as_deref().and_then(time_letters)?;
+    (!pattern.contains('h') || pattern.contains("tt")).then_some(pattern)
+}
+
+/// The data pattern of the field at `som`, if the template declares one this supports.
+pub(super) fn data_time_pattern(tpl: Option<&Template>, som: &str) -> Option<String> {
+    tpl.and_then(|t| template_field(t, som)).and_then(data_time_letters)
+}
+
+/// Convert from the data picture to canonical form. A canonical fallback or unmatched text is
+/// kept as supplied. The data picture comes first, since its components may have a different order.
+pub(crate) fn data_to_time(value: &str, data_pattern: Option<&str>) -> String {
+    data_pattern.and_then(|p| pattern_to_canonical(value, p)).unwrap_or_else(|| value.to_string())
+}
+
+/// Write a canonical time in the data picture when it can be read back unchanged. As with dates,
+/// preserve a canonical fallback when a picture drops part of the value. Fractions and zones not
+/// supported by these pictures are kept in the canonical value.
+pub(crate) fn time_to_data(value: &str, data_pattern: Option<&str>) -> String {
+    let Some(pattern) = data_pattern else { return value.to_string() };
+    let Some((h, m, s)) = read_canonical(value) else { return value.to_string() };
+    if value.contains(['.', '+', '-']) || value.trim().ends_with('Z') {
+        return value.to_string();
+    }
+    let canonical = format!("{h:02}:{m:02}:{s:02}");
+    let written = canonical_to_pattern(&canonical, pattern);
+    if pattern_to_canonical(&written, pattern).as_deref() == Some(canonical.as_str()) && !time_pattern_is_ambiguous(&written, pattern) {
+        written
+    } else {
+        value.to_string()
+    }
+}
+
+/// A script assignment to a supported bound time field, as (edit-picture text, data-picture
+/// text). XFA raw values are canonical; also accept a value supplied in the edit or bind picture.
+pub fn bound_time_script_value(tpl: &Template, som: &str, value: &str) -> Option<(String, String)> {
+    let f = template_field(tpl, som)?;
+    let binding = data_time_letters(f)?;
+    let editing = time_pattern(f);
+    let canonical = if read_canonical(value).is_some() {
+        value.to_string()
+    } else {
+        pattern_to_canonical(value, &editing).or_else(|| pattern_to_canonical(value, &binding)).unwrap_or_else(|| value.to_string())
+    };
+    Some((canonical_to_pattern(&canonical, &editing), time_to_data(&canonical, Some(&binding))))
+}
+
+/// A template time's default in its data picture, including seconds hidden by its edit picture.
+pub(crate) fn bound_time_default_of(f: &Field) -> Option<String> {
+    let pattern = data_time_letters(f)?;
+    Some(time_to_data(&f.value.plain().unwrap_or_default(), Some(&pattern)))
+}
+
+/// The value that resetting a time field with a supported bind picture restores in the data.
+pub fn bound_time_default(tpl: &Template, som: &str) -> Option<String> {
+    template_field(tpl, som).and_then(bound_time_default_of)
 }
 
 /// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`, with
@@ -96,8 +165,7 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
 
 /// The canonical time `canonical` shown in `pattern` (`14:30:00` in `h:MM tt` → `2:30 PM`). A
 /// value that isn't a canonical time comes back as it is: XFA keeps input no picture reads
-/// (p. 156), and a data value is read canonically first, whatever order the picture puts its
-/// fields in.
+/// (p. 156). The input here is canonical regardless of the order of the picture's components.
 pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
     let Some((h, m, s)) = read_canonical(canonical) else { return canonical.to_string() };
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
@@ -229,6 +297,25 @@ mod tests {
         }
         // Literal letters aren't numbers: one `S` or `m` beside the seconds and minutes is fine.
         assert_eq!(pattern_to_canonical("09m05S30", "HHmMMSss").as_deref(), Some("09:05:30"));
+    }
+
+    #[test]
+    fn time_bind_pictures_preserve_precision_and_unrecognized_data() {
+        let field = Field { ui: Ui::DateTimeEdit, data_picture: Some("time{MM-HH-SS}".into()), ..Field::default() };
+        assert!(is_time_field(&field));
+        let binding = data_time_letters(&field).unwrap();
+        assert_eq!(data_to_time("15-08-45", Some(&binding)), "08:15:45");
+        assert_eq!(time_to_data("08:15:45", Some(&binding)), "15-08-45");
+        assert_eq!(data_to_time("not a time", Some(&binding)), "not a time");
+        assert_eq!(time_to_data("not a time", Some(&binding)), "not a time");
+        assert_eq!(time_to_data("09:05:00", Some("HH:MM")), "09:05");
+        assert_eq!(time_to_data("09:05:12", Some("HH:MM")), "09:05:12", "the bind picture omits seconds");
+        assert_eq!(data_to_time("09:05:12", Some("HH:MM")), "09:05:12");
+        assert_eq!(time_to_data("09:05:12.250", Some(&binding)), "09:05:12.250", "the bind picture omits fractions");
+        assert_eq!(time_to_data("09:05:12Z", Some(&binding)), "09:05:12Z", "the bind picture omits the zone");
+        assert_eq!(time_to_data("09:05:12Z ", Some(&binding)), "09:05:12Z ");
+        let without_meridiem = Field { data_picture: Some("time{hh:MM}".into()), ..field };
+        assert!(data_time_letters(&without_meridiem).is_none());
     }
 
     #[test]

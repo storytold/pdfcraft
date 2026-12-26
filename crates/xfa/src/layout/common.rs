@@ -9,13 +9,18 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
-        // A date shows in its picture clause, as the field does (p. 221): the display picture,
-        // else the one it is edited in.
-        let date = (f.ui == Ui::DateTimeEdit)
-            .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
-            .flatten()
-            .map(|pattern| (pattern, data_date_letters(f)));
-        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
+        // A date or time shows in its picture clause (p. 221): the display picture, else the
+        // one it is edited in.
+        let picture = if let Some(binding) = crate::data::data_time_letters(f) {
+            let pattern = crate::data::time_display_pattern(f);
+            Some(EmbedPicture::Time(pattern, binding))
+        } else {
+            (f.ui == Ui::DateTimeEdit)
+                .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
+                .flatten()
+                .map(|pattern| EmbedPicture::Date(pattern, data_date_letters(f)))
+        };
+        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture };
         src.value = src.shown(data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -28,15 +33,24 @@ pub(super) struct EmbedSource {
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
-    /// A date field's display pattern and data pattern.
-    date: Option<(String, Option<String>)>,
+    picture: Option<EmbedPicture>,
+}
+
+/// The field's display and data patterns, when its bound value requires conversion.
+enum EmbedPicture {
+    Date(String, Option<String>),
+    Time(String, String),
 }
 
 impl EmbedSource {
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
-        match (data, &self.date) {
-            (Some(v), Some((pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+        match (data, &self.picture) {
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+            (Some(v), Some(EmbedPicture::Time(pattern, data_pattern))) => {
+                crate::data::canonical_to_pattern(&crate::data::data_to_time(&v, Some(data_pattern)), pattern)
+            }
+            (None, Some(EmbedPicture::Time(pattern, _))) => crate::data::canonical_to_pattern(&self.default, pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
@@ -304,11 +318,13 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
 }
 
 /// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
-/// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
-/// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
-/// date: the raw value stands then.
+/// Canonical date or time `raw` shown in its picture (of several alternatives, the first).
+/// `None` for a clause this cannot read or show, or an unmatched raw value.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(pattern) = crate::data::time_letters(picture) {
+        let shown = crate::data::canonical_to_pattern(raw, &pattern);
+        return (shown != raw).then_some(shown);
+    }
     let first = picture.split('|').next()?.trim();
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {

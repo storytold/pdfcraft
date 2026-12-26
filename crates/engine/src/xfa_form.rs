@@ -67,6 +67,30 @@ pub(crate) fn xfa_sync_datasets(
     Ok(r.warnings)
 }
 
+/// Restore a bound XFA time's data-picture default before the normal widget-to-data sync. The
+/// widget's `/DV` may omit seconds that the template's default and bind picture preserve.
+pub(crate) fn reset_bound_time_data(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, names: Option<&[String]>) -> Result<(), EditError> {
+    let Some(tpl) = cx.xfa.as_deref() else { return Ok(()) };
+    let named: Option<std::collections::HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
+    let mut defaults: Vec<_> = pdfcraft_xfa::field_objects_by_som(doc)
+        .into_iter()
+        .filter(|(_, (name, _))| named.as_ref().is_none_or(|names| names.contains(name.as_str())))
+        .filter_map(|(som, (name, _))| {
+            let text = pdfcraft_xfa::data::bound_time_default(tpl, &som)?;
+            let path = pdfcraft_xfa::data_path(tpl, &som);
+            (!path.is_empty()).then_some((name, path, text))
+        })
+        .collect();
+    defaults.sort_unstable();
+    let ops: Vec<_> = defaults.into_iter().map(|(_, path, text)| pdfcraft_xfa::DataOp::Value { path, text }).collect();
+    if !ops.is_empty() {
+        let r = pdfcraft_xfa::write_data_ops(doc, &ops, cx.xfa_datasets).map_err(|e| EditError::Write(e.to_string()))?;
+        cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
+        cx.xfa_out.errors.extend(r.warnings);
+    }
+    Ok(())
+}
+
 /// What a document whose form script ran away is told.
 pub(crate) const XFA_SCRIPTS_OFF: &str =
     "A script of this form ran too long and was abandoned; the form's scripts are off for this document (reopen it to run them again)";
