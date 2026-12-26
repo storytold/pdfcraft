@@ -6224,6 +6224,43 @@ fn overlay_text_takes_its_font_size_colour_alignment_and_repeats() {
     assert!(fonts.contains(b"PCCour") && !fonts.contains(b"PCTimes"));
 }
 
+/// #10757: on a page shown turned, the overlay text reads upright: along the box's width as displayed,
+/// from its left.
+#[test]
+fn overlay_text_reads_upright_on_a_turned_page() {
+    // A box that is 200 wide and 20 high as displayed, in user space.
+    for (rotation, rect) in
+        [(0, [50.0, 100.0, 250.0, 120.0]), (90, [100.0, 50.0, 120.0, 250.0]), (180, [50.0, 100.0, 250.0, 120.0]), (270, [100.0, 50.0, 120.0, 250.0])]
+    {
+        let mut doc = one_page(b"", "", Vec::new());
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), pdfcraft_cos::Object::Int(rotation))).unwrap();
+        let look = pdfcraft_annot::OverlayLook { color: [1.0, 0.0, 0.0], align: 0, ..Default::default() };
+        let shape = Shape::Redact { quads: vec![rect_quad(rect)], overlay: "REDACTED".into(), look };
+        let style = Style::default_for(&shape);
+        add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() }, &Meta::default()).unwrap();
+        apply(&mut doc, None).unwrap();
+        let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+        let mut r = pdfcraft_render::PageRenderer::new(std::sync::Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+        let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() });
+        // The extent of the red text, and the left edge of the black box.
+        let (mut text, mut left) = ([u32::MAX, u32::MAX, 0, 0], u32::MAX);
+        for (i, p) in out.rgba.chunks(4).enumerate() {
+            let (x, y) = (i as u32 % out.width, i as u32 / out.width);
+            if p[0] > 150 && p[1] < 100 {
+                text = [text[0].min(x), text[1].min(y), text[2].max(x), text[3].max(y)];
+            }
+            if p[0] < 50 {
+                left = left.min(x);
+            }
+        }
+        assert!(text[2] > text[0], "/Rotate {rotation}: the text is drawn");
+        let (w, h) = (text[2] - text[0], text[3] - text[1]);
+        assert!(w > 3 * h, "/Rotate {rotation}: the text runs across: {w} x {h}");
+        assert!(text[0] - left < w / 4, "/Rotate {rotation}: aligned to the left as displayed");
+    }
+}
+
 fn repeated_overlay_document(width: f64, height: f64, repeat: bool) -> Document {
     pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -6316,7 +6353,7 @@ fn overlay_extreme_counts_and_invalid_geometry_are_refused_without_large_allocat
         let mut mark = original.clone();
         mark.rects = vec![rect];
         let mut remaining = overlay::MAX_BYTES;
-        assert_eq!(overlay::content(&[&mark], &mut remaining), Err(RedactError::OverlayLimit));
+        assert_eq!(overlay::content(&[&mark], 0, &mut remaining), Err(RedactError::OverlayLimit));
     }
 }
 
@@ -6326,16 +6363,16 @@ fn repeated_overlay_keeps_its_exact_appearance_and_counts_escaped_bytes() {
     let mut mark = marks(&doc).remove(0);
     let expected = b"q 0 0 0 rg\n0 0 20 10 re f\nQ\nq 0 0 20 10 re W n BT 1 0 0 rg /PCHelv 2 Tf 1 0 0 1 1.773 7.9 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 5.5 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 3.1 Tm (X X X X X X X X X) Tj 1 0 0 1 1.773 0.7 Tm (X X X X X X X X X) Tj ET Q\n";
     let mut remaining = expected.len();
-    assert_eq!(overlay::content(&[&mark], &mut remaining).unwrap(), expected);
+    assert_eq!(overlay::content(&[&mark], 0, &mut remaining).unwrap(), expected);
     assert_eq!(remaining, 0);
     mark.overlay = "é(\\)".into();
     let mut remaining = overlay::MAX_BYTES;
-    let encoded = overlay::content(&[&mark], &mut remaining).unwrap();
+    let encoded = overlay::content(&[&mark], 0, &mut remaining).unwrap();
     let escaped = b"\xe9\\(\\\\\\)";
     assert!(encoded.windows(escaped.len()).any(|w| w == escaped));
     assert_eq!(overlay::MAX_BYTES - remaining, encoded.len());
     let mut too_small = encoded.len() - 1;
-    assert_eq!(overlay::content(&[&mark], &mut too_small), Err(RedactError::OverlayLimit));
+    assert_eq!(overlay::content(&[&mark], 0, &mut too_small), Err(RedactError::OverlayLimit));
 }
 
 #[test]
@@ -6350,7 +6387,7 @@ fn repeated_overlay_timing_probe() {
         let mut bytes = Vec::new();
         for _ in 0..20 {
             let mut remaining = overlay::MAX_BYTES;
-            bytes = std::hint::black_box(overlay::content(std::hint::black_box(&refs), &mut remaining).unwrap());
+            bytes = std::hint::black_box(overlay::content(std::hint::black_box(&refs), 0, &mut remaining).unwrap());
         }
         let elapsed = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
         let mut hash = std::collections::hash_map::DefaultHasher::new();
