@@ -28,6 +28,22 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn dirty_writes_report_unavailable_save_state_without_stopping_the_script() {
+    let ev = Event::doc("Console");
+    let out = go(
+        "this.dirty = false; this.dirty = true; event.value = 'continued'; \
+         try { this.dirty; } catch (e) { event.change = String(e); } this.documentFileName;",
+        &ev,
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "continued");
+    assert_eq!(out.console.iter().filter(|message| message.contains("Doc.dirty")).count(), 1);
+    assert!(out.change.contains("Doc.dirty"), "read: {out:?}");
+    assert_eq!(out.result.as_deref(), Some("order.pdf"));
+    assert!(go("this.dirty", &ev).error.is_some_and(|e| e.contains("Doc.dirty")));
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![
