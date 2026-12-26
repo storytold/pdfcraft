@@ -146,8 +146,10 @@ pub struct LinkItem {
 /// lists as [`LinkAction::Other`].
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
-fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
-    o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect())).unwrap_or_default()
+fn nums(doc: &Document, o: Option<&Object>, limit: usize) -> Vec<f64> {
+    o.map(|o| doc.resolve(o))
+        .and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).take(limit).collect()))
+        .unwrap_or_default()
 }
 
 fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> LinkAction {
@@ -190,10 +192,10 @@ fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
     let bs = d.get(b"BS").and_then(|b| doc.resolve(b).as_dict().cloned());
     let width = match &bs {
         Some(b) => b.get(b"W").and_then(Object::as_f64).unwrap_or(1.0),
-        None => nums(doc, d.get(b"Border")).get(2).copied().unwrap_or(1.0),
+        None => nums(doc, d.get(b"Border"), 3).get(2).copied().unwrap_or(1.0),
     };
     let s = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
-    let c = nums(doc, d.get(b"C"));
+    let c = nums(doc, d.get(b"C"), 4);
     LinkStyle {
         visible: width > 0.0,
         color: if c.len() == 3 { [c[0], c[1], c[2]] } else { [0.0, 0.0, 1.0] },
@@ -209,39 +211,74 @@ fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
     }
 }
 
-/// Every link in the document.
-pub fn list(doc: &Document) -> Vec<LinkItem> {
-    let Ok(pages) = page_refs(doc) else { return Vec::new() };
-    let mut out = Vec::new();
+/// A link's position and appearance, without reading its action or destination.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkMetadata {
+    pub page: usize,
+    pub rect: [f64; 4],
+    pub style: LinkStyle,
+}
+
+/// Visit link dictionaries once, in page order, sharing rectangle parsing and deduplication.
+fn visit_links(
+    doc: &Document,
+    mut remaining: usize,
+    mut visit: impl FnMut(&[ObjRef], usize, usize, Option<ObjRef>, &Dict, [f64; 4]) -> Result<(), AnnotError>,
+) -> Result<(), AnnotError> {
+    let pages = page_refs(doc)?;
     let mut seen = std::collections::HashSet::new();
-    let mut uri_budget = MAX_URI_BYTES;
     for (pi, p) in pages.iter().enumerate() {
-        for (k, a) in annots(doc, *p).iter().enumerate() {
+        let page = doc.get(*p);
+        let Some(a) = page.as_dict().and_then(|d| d.get(b"Annots")) else { continue };
+        let resolved = a.as_array().is_none().then(|| doc.resolve(a));
+        let Some(entries) = a.as_array().or_else(|| resolved.as_deref().and_then(Object::as_array)) else { continue };
+        remaining = remaining.checked_sub(entries.len()).ok_or_else(|| AnnotError::Invalid("too many annotation entries to list links".into()))?;
+        for (k, a) in entries.iter().enumerate() {
             // One annotation object listed under several entries or pages is one link.
             if let Some(r) = a.as_ref()
                 && !seen.insert(r)
             {
                 continue;
             }
-            let Some(d) = doc.resolve(a).as_dict().cloned() else { continue };
+            let object = doc.resolve(a);
+            let Some(d) = object.as_dict() else { continue };
             if d.name(b"Subtype") != Some(b"Link") {
                 continue;
             }
-            let r = nums(doc, d.get(b"Rect"));
+            let r = nums(doc, d.get(b"Rect"), 5);
             if r.len() != 4 {
                 continue;
             }
-            out.push(LinkItem {
-                page: pi,
-                index: k,
-                obj: a.as_ref(),
-                rect: [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])],
-                action: action_of(doc, &d, &pages, &mut uri_budget),
-                style: style_of(doc, &d),
-            });
+            let rect = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+            visit(&pages, pi, k, a.as_ref(), d, rect)?;
         }
     }
+    Ok(())
+}
+
+/// Every link in the document.
+pub fn list(doc: &Document) -> Vec<LinkItem> {
+    let mut out = Vec::new();
+    let mut uri_budget = MAX_URI_BYTES;
+    let _ = visit_links(doc, usize::MAX, |pages, page, index, obj, d, rect| {
+        out.push(LinkItem { page, index, obj, rect, action: action_of(doc, d, pages, &mut uri_budget), style: style_of(doc, d) });
+        Ok(())
+    });
     out
+}
+
+/// List link metadata within the caller's entry and result limits. Refuse an incomplete
+/// snapshot instead of silently returning only its prefix. This never reads link actions.
+pub fn metadata(doc: &Document, max_entries: usize, max_links: usize) -> Result<Vec<LinkMetadata>, AnnotError> {
+    let mut out = Vec::new();
+    visit_links(doc, max_entries, |_, page, _, _, d, rect| {
+        if out.len() == max_links {
+            return Err(AnnotError::Invalid("too many links to read their metadata".into()));
+        }
+        out.push(LinkMetadata { page, rect, style: style_of(doc, d) });
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 fn write_style(d: &mut Dict, s: &LinkStyle) {

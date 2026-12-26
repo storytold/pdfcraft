@@ -3414,6 +3414,12 @@ fn link_listing_skips_repeated_refs_and_caps_web_address_text() {
     let all = links::list(&doc);
     assert_eq!(all.iter().filter(|l| l.obj == Some(ObjRef::new(4, 0))).count(), 1);
     assert_eq!(all.len(), 301, "every distinct link is still listed");
+    let metadata = links::metadata(&doc, 1300, 301).unwrap();
+    assert_eq!(metadata.len(), 301);
+    assert_eq!(metadata[0].rect, all[0].rect);
+    assert_eq!(metadata[0].style, all[0].style);
+    assert!(links::metadata(&doc, 1299, 301).is_err(), "entry limits must refuse a partial snapshot");
+    assert!(links::metadata(&doc, 1300, 300).is_err(), "result limits must refuse a partial snapshot");
     let kept: usize = all.iter().map(|l| if let links::LinkAction::Uri(u) = &l.action { u.len() } else { 0 }).sum();
     assert!(kept <= links::MAX_URI_BYTES, "{kept} bytes of web addresses kept");
     assert!(matches!(&all[0].action, links::LinkAction::Uri(u) if u.len() == 64 << 10));

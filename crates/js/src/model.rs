@@ -166,6 +166,16 @@ impl Event {
     }
 }
 
+/// Read-only link geometry and appearance in the PDF's default user space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkInfo {
+    pub page: usize,
+    pub rect: [f64; 4],
+    pub border_color: [f64; 3],
+    pub border_width: f64,
+    pub highlight_mode: &'static str,
+}
+
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
@@ -183,6 +193,9 @@ pub struct DocInfo {
     pub page_boxes: Vec<[[f64; 4]; 5]>,
     /// Clockwise page rotations, normalized to 0, 90, 180 or 270 degrees.
     pub page_rotations: Vec<i64>,
+    pub links: std::sync::Arc<[LinkInfo]>,
+    /// A refused or failed link snapshot, reported if a script asks for links.
+    pub link_error: Option<String>,
     /// The document has an XFA form, so scripts see `xfa_installed`.
     pub xfa: bool,
     /// The page templates, with whether each is hidden (`this.templates`, #1429).

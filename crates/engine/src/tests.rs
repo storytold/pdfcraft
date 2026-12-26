@@ -6004,6 +6004,30 @@ fn split_by_size_and_bookmarks_and_page_filters() {
     assert_eq!(filter_pages(info, &all, PageParity::Odd, PageOrientation::Portrait), [0, 2, 4]);
 }
 
+#[test]
+fn script_link_queries_read_current_rotated_link_metadata() {
+    let (mut s, id) = session_with(2);
+    let style = LinkStyle { visible: true, color: [0.25, 0.5, 0.75], width: 3.0, highlight: LinkHighlight::Outline, ..Default::default() };
+    for (page, rect, style) in [
+        (0, [10.0, 20.0, 40.0, 50.0], style),
+        (0, [100.0, 100.0, 150.0, 150.0], LinkStyle::default()),
+        (1, [10.0, 20.0, 40.0, 50.0], LinkStyle::default()),
+    ] {
+        s.apply(id, Edit::AddLink { page, rect, action: LinkAction::Page { page: 1, zoom: LinkZoom::FitPage }, style }).unwrap();
+    }
+    let out = s.run_javascript(id, "var a=getLinks(0,[0,60,60,0]); JSON.stringify([a.length,a[0].rect,a[0].borderColor,a[0].borderWidth,a[0].highlightMode,getLinks(1).length]);", None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some(r#"[1,[10,50,40,20],["RGB",0.25,0.5,0.75],3,"Outline",1]"#));
+    assert!(out.changed.is_empty());
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let out =
+        s.run_javascript(id, "var b=getLinks(0,[0,200,60,150]); JSON.stringify([b.length,b[0].rect,getLinks(0,[0,60,60,0]).length]);", None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("[1,[20,190,50,160],0]"));
+    s.apply(id, Edit::RemoveLinks { pages: Some(vec![0]) }).unwrap();
+    assert_eq!(s.run_javascript(id, "JSON.stringify([getLinks(0).length,getLinks(1).length]);", None).unwrap().result.as_deref(), Some("[0,1]"));
+}
+
 /// A zoomed link follows its target page, not its number: deleting a page before the target keeps
 /// the link on that page at its zoom. Deleting the target page drops the link's destination, as
 /// for any link to a deleted page, and undo brings it back with its zoom.

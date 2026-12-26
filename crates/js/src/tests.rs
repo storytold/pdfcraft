@@ -170,6 +170,32 @@ fn get_page_box_rejects_unknown_boxes_and_invalid_pages() {
 }
 
 #[test]
+fn link_queries_reject_bad_arguments_and_report_refused_snapshots() {
+    let mut document = doc();
+    document.link_error = Some("link metadata exceeded its limit".into());
+    let ev = Event::doc("Test");
+    let out = run("getLinks(0)", &ev, &document, &[], &[], Limits::default());
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("link metadata exceeded its limit")));
+    document.link_error = None;
+    for script in [
+        "getLinks(-1)",
+        "getLinks(1.5)",
+        "getLinks(3)",
+        "getLinks('0')",
+        "getLinks(0,[0,1,2])",
+        "getLinks(0,[0,1,2,Infinity])",
+        "getLinks(0,[0,1,2,'3'])",
+    ] {
+        let out = run(script, &ev, &document, &[], &[], Limits::default());
+        assert!(out.error.is_some(), "{script}");
+        assert!(out.changed.is_empty());
+    }
+    let out = run("getLinks(0).length", &ev, &document, &[], &[], Limits::default());
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("0"));
+}
+
+#[test]
 fn numbers_with_leading_zeros_stay_text() {
     let o = go("event.value = typeof getField('zip').value + ':' + typeof getField('qty').value;", &Event::field("Calculate", "total", ""));
     assert_eq!(o.value, "string:number");
@@ -608,6 +634,7 @@ fn app_alert_titles_are_clipped_and_charged() {
     let mut h = Host {
         event_name: "Open".into(),
         icons: Vec::new(),
+        link_objects: 0,
         objects: Default::default(),
         field_keys: Default::default(),
         fields: Arc::new(Vec::new()),

@@ -573,6 +573,22 @@ impl JsRunner {
         let pages = pdfcraft_model::pages(cos);
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
+        let (links, link_error) = match pdfcraft_annot::links::metadata(cos, 100_000, 4_096) {
+            Ok(links) => {
+                let links: Vec<_> = links
+                    .into_iter()
+                    .map(|link| pdfcraft_js::LinkInfo {
+                        page: link.page,
+                        rect: link.rect,
+                        border_color: link.style.color.map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 }),
+                        border_width: if link.style.visible && link.style.width.is_finite() { link.style.width } else { 0.0 },
+                        highlight_mode: link.style.highlight.label(),
+                    })
+                    .collect();
+                (std::sync::Arc::from(links), None)
+            }
+            Err(err) => (Default::default(), Some(err.to_string())),
+        };
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
@@ -580,6 +596,8 @@ impl JsRunner {
             info: info(cos),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
+            links,
+            link_error,
             xfa,
             templates,
             zoom: 100.0,
