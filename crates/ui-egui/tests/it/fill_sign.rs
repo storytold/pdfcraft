@@ -106,11 +106,13 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
     h.query_all_by_role_and_label(egui::accesskit::Role::Button, command).next().unwrap_or_else(|| panic!("no toolbar slot named {command:?}"))
 }
 
-/// The row of the Fill & Sign slot's flyout that runs `command` (its label).
+/// The row of the Fill & Sign slot's flyout that runs `command` (its label). A row whose command
+/// carries a check state is a check item.
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 
@@ -240,6 +242,122 @@ fn clicking_elsewhere_with_add_text_keeps_the_typed_text() {
     let v = items(&h);
     assert_eq!(v, vec![("FreeText".to_string(), Some("\nAda\nLovelace\n".to_string()))]);
     assert!(h.state().views[0].session.fill_text.as_ref().is_some_and(|t| t.text.is_empty()), "a new, empty box is open");
+}
+
+/// Inject a finite but out-of-bounds border colour: the UI can draw it, while the real
+/// annotation validator refuses it. Both commits below still come from real pointer input.
+fn refused_text_placement(start_another: bool) -> (Harness<'static, PdfCraftApp>, pdfcraft_ui_egui::fill_sign::TypeBox) {
+    refused_text_placement_in(harness(), start_another)
+}
+
+fn refused_text_placement_in(
+    mut h: Harness<'static, PdfCraftApp>,
+    start_another: bool,
+) -> (Harness<'static, PdfCraftApp>, pdfcraft_ui_egui::fill_sign::TypeBox) {
+    {
+        let app = h.state_mut();
+        app.fill_text_size = 18.0;
+        app.fill_text_color = [0.2, 0.4, 0.6];
+        app.fill_text_border = 1.5;
+        app.fill_text_border_color = Some([0.6, 0.2, 0.3]);
+        app.fill_text_border_shape = pdfcraft_engine::BorderShape::Oval;
+    }
+    assert!(h.execute("sign.fill.text"));
+    click(&mut h, 50.0, 300.0);
+    h.event(egui::Event::Text(" \nKeep this\n\nfor retry\n ".into()));
+    h.run_steps(2);
+    let draft = {
+        let draft = h.state_mut().views[0].session.fill_text.as_mut().unwrap();
+        draft.border.color = Some([10_000_001.0, 0.2, 0.3]);
+        draft.clone()
+    };
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().bytes.clone();
+    if start_another {
+        click(&mut h, 50.0, 150.0);
+    } else {
+        commit_typed_text(&mut h);
+    }
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("invalid style")), "the engine refused the real placement");
+    assert!(items(&h).is_empty());
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.bytes, before);
+    assert!(doc.can_undo().is_none() && !doc.dirty, "failure adds no undo step or document change");
+    let mut kept = h.state().views[0].session.fill_text.as_ref().expect("the refused draft remains editable").clone();
+    kept.focus = draft.focus; // Focus requests are consumed by the following UI pass.
+    assert_eq!(kept, draft, "text, page, position, size, colour and border survive");
+    h.get_by_label("Text to place");
+    (h, draft)
+}
+
+fn retry_refused_text(start_another: bool) {
+    let shots = std::env::var_os("PDFCRAFT_FILL_SIGN_DRAFT_SHOTS").is_some();
+    let _gpu = shots.then(gpu);
+    let (mut h, draft) = refused_text_placement(start_another);
+    if shots {
+        let name = if start_another { "pdfcraft-7724-new-box.png" } else { "pdfcraft-7724-click-away.png" };
+        h.render().unwrap().save(std::env::temp_dir().join(name)).unwrap();
+    }
+    h.state_mut().views[0].session.fill_text.as_mut().unwrap().border.color = Some([0.6, 0.2, 0.3]);
+    h.run_steps(2);
+    commit_typed_text(&mut h);
+    assert!(h.state().views[0].session.fill_text.is_none(), "success clears the submitted draft");
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some(draft.text.clone()))], "retry creates exactly one annotation");
+    h.run_steps(4);
+    assert_eq!(items(&h).len(), 1, "later frames do not place the draft again");
+    let id = h.state().views[0].id;
+    let props = h.state().session.get(id).unwrap().comment_props(draft.page, 0).unwrap();
+    assert_eq!(
+        (props.font_size, props.width, props.border_color, props.border_shape),
+        (Some(draft.size), Some(draft.border.width), Some([0.6, 0.2, 0.3]), Some(draft.border.shape))
+    );
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations[0].color, Some(draft.color.map(|v| v as f32)));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert!(items(&h).is_empty());
+    assert!(h.state().session.get(id).unwrap().can_undo().is_none(), "placement was one undo step");
+    assert!(h.execute("edit.redo"));
+    h.run_steps(2);
+    assert_eq!(items(&h), [("FreeText".to_owned(), Some(draft.text))]);
+}
+
+#[test]
+fn failed_fill_text_click_away_keeps_the_draft_for_retry() {
+    retry_refused_text(false);
+}
+
+#[test]
+fn failed_fill_text_new_box_keeps_the_draft_for_retry() {
+    retry_refused_text(true);
+}
+
+#[test]
+fn failed_fill_text_placement_can_be_cancelled() {
+    let (mut h, _) = refused_text_placement(true);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().views[0].session.fill_text.is_none(), "Escape intentionally discards the refused draft");
+    assert!(items(&h).is_empty());
+}
+
+#[test]
+fn failed_fill_text_placement_still_blocks_save_without_losing_text() {
+    let path = std::path::PathBuf::from(format!("/pdfcraft-refused-fill-text-{}.pdf", std::process::id()));
+    let files = Arc::new(ScriptedFiles::new());
+    let (mut h, draft) = refused_text_placement_in(harness_saving(&files, &path), false);
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().save_active(&ctx, SaveTarget::InPlace));
+    let mut kept = h.state().views[0].session.fill_text.as_ref().unwrap().clone();
+    kept.focus = draft.focus;
+    assert_eq!(kept, draft, "save-time refusal retains the same complete draft");
+    assert!(files.file(&path).is_none(), "a refused placement cannot be saved as an empty document");
+    assert!(items(&h).is_empty());
+    h.state_mut().views[0].session.fill_text.as_mut().unwrap().border.color = Some([0.6, 0.2, 0.3]);
+    assert!(h.state_mut().save_active(&ctx, SaveTarget::InPlace));
+    assert!(h.state().views[0].session.fill_text.is_none());
+    let saved = files.file(&path).expect("the save wrote the file");
+    let reopened = harness_bytes(&saved);
+    assert_eq!(items(&reopened), [("FreeText".to_owned(), Some(draft.text))], "Save retries the full text, including outer blank lines");
 }
 
 /// Escape steps back out of a Fill & Sign tool as out of a comment tool: the first press closes
@@ -453,6 +571,62 @@ fn the_type_box_text_matches_the_page_zoom_in_a_turned_view() {
             assert!((d - size * zoom).abs() < 0.5, "{rotate}°: drawn at {d}, the page shows it at {}", size * zoom);
         }
     }
+}
+
+/// #10940: text is typed at the size it is placed at, its border too, also on a page whose
+/// `/UserUnit` makes the page's own units larger, in an unturned and a turned view.
+#[test]
+fn text_is_typed_at_the_size_it_is_placed_at_on_a_user_unit_page() {
+    /// The line widths of the frames stroked in the last frame.
+    fn frame_lines(h: &Harness<'static, PdfCraftApp>) -> Vec<f32> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) if r.stroke.width > 0.0 => out.push(r.stroke.width),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+        out
+    }
+    let text = "Ada Lovelace, Countess of Lovelace, wrote this";
+    let mut wrong = Vec::new();
+    for unit in [1, 2] {
+        let fixture = std::str::from_utf8(FIXTURE).unwrap().replace("/Parent 2 0 R >>", &format!("/Parent 2 0 R /UserUnit {unit} >>"));
+        for rotate in ["0", "90"] {
+            let mut h = harness_bytes(fixture.as_bytes());
+            h.set_option("zoom", "100").unwrap();
+            h.set_option("rotate", rotate).unwrap();
+            h.state_mut().fill_text_border = 3.0;
+            h.run_steps(3);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(3);
+            let (typed, lines, editor) = (drawn_sizes(&h, text), frame_lines(&h), type_box_rect(&h));
+            let drawn = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), egui::FontId::proportional(typed[0]), egui::Color32::BLACK).size().x);
+            commit_typed_text(&mut h);
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            let a = doc.info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
+            let props = doc.comment_props(a.page, a.index).unwrap();
+            // Lengths of the placed annotation are in the page's own units: on screen, as the page maps them.
+            let on_screen = |length: f64| at(&h, 0.0, 0.0).distance(at(&h, 0.0, length as f32));
+            let (size, line) = (on_screen(props.font_size.expect("a font size")), on_screen(props.width.expect("a border")));
+            let case = format!("UserUnit {unit}, view {rotate}°");
+            if !typed.iter().all(|d| (d - size).abs() < 0.5) {
+                wrong.push(format!("{case}: typed at {typed:?}, placed at {size}"));
+            }
+            if !lines.iter().any(|w| (w - line).abs() < 0.1) {
+                wrong.push(format!("{case}: no frame {line} wide as placed, only {lines:?}"));
+            }
+            if drawn > editor.width() {
+                wrong.push(format!("{case}: the box is {} wide around text {drawn} wide", editor.width()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "typed unlike it is placed:\n{}", wrong.join("\n"));
 }
 
 /// With a placed text selected, the toolbar shows its own border, also after Comment Properties
@@ -925,6 +1099,72 @@ fn changing_saved_signatures_and_initials_preserves_placed_marks() {
     assert_eq!(again.initials, Some(SavedSig::Typed("GH".into())));
 }
 
+/// Only the primary button draws in the pad: a right-button drag, which is also what a pen's
+/// barrel button held in the air sends, leaves no stroke, and a primary press joining a
+/// right-button drag starts a stroke of its own where it pressed.
+#[test]
+fn only_the_primary_button_draws_in_the_signature_pad() {
+    let mut h = harness();
+    assert!(h.execute("sign.fill.signature"));
+    h.run_steps(2);
+    h.get_all_by_label("Draw").last().unwrap().click();
+    h.run_steps(2);
+    let pad = h.get_by_role_and_label(egui::accesskit::Role::Image, "Draw").rect();
+    let start = pos2(pad.left() + pad.width() * 0.1, pad.center().y);
+    let step = pad.width() * 0.1;
+    let button = |h: &mut Harness<'static, PdfCraftApp>, pos: Pos2, button: egui::PointerButton, pressed: bool| {
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    };
+    let stroke = |h: &mut Harness<'static, PdfCraftApp>, which: egui::PointerButton| {
+        h.hover_at(start);
+        h.run_steps(1);
+        button(h, start, which, true);
+        for k in 1..=6 {
+            h.hover_at(start + egui::vec2(k as f32 * step, if k % 2 == 0 { -20.0 } else { 20.0 }));
+            h.run_steps(1);
+        }
+        button(h, start + egui::vec2(6.0 * step, 0.0), which, false);
+        h.run_steps(1);
+    };
+    stroke(&mut h, egui::PointerButton::Secondary);
+    assert!(!can_apply(&h), "a right-button drag draws nothing");
+    stroke(&mut h, egui::PointerButton::Primary);
+    assert!(can_apply(&h), "a primary drag draws");
+
+    // The right button goes down first; the primary press joins it further along.
+    let joined = start + egui::vec2(2.0 * step, -30.0);
+    h.hover_at(start);
+    h.run_steps(1);
+    button(&mut h, start, egui::PointerButton::Secondary, true);
+    h.hover_at(joined);
+    h.run_steps(1);
+    button(&mut h, joined, egui::PointerButton::Primary, true);
+    for k in 1..=4 {
+        h.hover_at(joined + egui::vec2(k as f32 * step, 0.0));
+        h.run_steps(1);
+    }
+    let end = joined + egui::vec2(4.0 * step, 0.0);
+    button(&mut h, end, egui::PointerButton::Primary, false);
+    button(&mut h, end, egui::PointerButton::Secondary, false);
+    h.run_steps(1);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let strokes = match &h.state().signature {
+        Some(SavedSig::Drawn(strokes)) => strokes.clone(),
+        other => panic!("the Draw tab saves strokes, not {other:?}"),
+    };
+    assert_eq!(strokes.len(), 2, "one stroke per primary drag: {strokes:?}");
+    assert!(strokes.iter().all(|s| s.len() > 1), "both strokes are visible: {strokes:?}");
+    // Pad x is normalised to its width: the joined stroke begins where the primary button went
+    // down, not where the right button did.
+    let first_x = |s: &[[f32; 2]]| s.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    assert!(
+        first_x(&strokes[1]) > first_x(&strokes[0]) + 0.5 * (joined.x - start.x) / pad.width(),
+        "the joined stroke starts at the primary press: {strokes:?}"
+    );
+}
+
 #[test]
 fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     let mut h = harness();
@@ -961,7 +1201,9 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
     h.hover_at(h.get_by_label("Use initials").rect().center());
     h.run_steps(2);
-    h.get_by_label("Remove saved initials").click();
+    // The initials card runs past the panel's fold, and a part cut off there reports no bounds to
+    // click, so the button is pressed the way assistive tech does
+    h.get_by_label("Remove saved initials").click_accesskit();
     h.run_steps(3);
     assert_eq!(h.state().initials, None);
     h.get_by_label("Add initials").click();
@@ -2042,7 +2284,13 @@ fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32,
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
-    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point());
+    craft::ui::canvas::ViewCommands::FitOnScreen.apply(
+        &mut view,
+        &target,
+        None,
+        h.ctx.pixels_per_point(),
+        &craft::behavior::canvas::ZoomScheme::PHOTOSHOP,
+    );
     let to_screen = |p: (f32, f32)| view.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.0), f64::from(p.1)));
     let (a, b) = (to_screen(from), to_screen(to));
     h.hover_at(a);
@@ -2295,7 +2543,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     // The save after the answer doesn't ask twice in a row, but the failed one left the signature
     // unsaved: the next save asks again.
     // The refused file stays refused, so the retry is a Save As, answered with a file that writes.
-    files.queue(Picked::Paths(vec![good.clone()]));
+    files.queue(Picked::Saved { path: good.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::As), "asks again");
     h.run_steps(2);
@@ -2591,7 +2839,10 @@ fn mode_tab(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rect {
 /// Scroll the page until `what` lies across every mode bar tab.
 fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&Harness<'static, PdfCraftApp>) -> egui::Rect) {
     let page = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
-    let y = what(h).center().y - page(h).top();
+    // Where `what` is before the scroll: once it lies under the tabs the platform reports the part of it the canvas
+    // cuts off with no bounds, so its place there is its place now moved with the page.
+    let (first, first_top) = (what(h), page(h).top());
+    let y = first.center().y - first_top;
     let tabs = mode_tab(h, "Convert").center().y;
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
     h.run_steps(4);
@@ -2599,7 +2850,7 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     let fraction = f64::from((top - (tabs - y)) / page(h).height());
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
-    let under = what(h);
+    let under = first.translate(egui::vec2(0.0, page(h).top() - first_top));
     for label in ["All tools", "Edit", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");
@@ -2795,10 +3046,10 @@ fn typing_a_fill_text_size_that_rounds_to_the_stored_one_adds_no_undo_step() {
         h.key_press(egui::Key::Enter);
         h.run_steps(4);
     };
-    type_size(&mut h, "36.1234");
+    type_size(&mut h, &crate::support::typed_decimal(36.1234, 4));
     let resized = placed_height(&h, "Round me");
     assert!(resized > height, "the first size applies: {height} -> {resized}");
-    type_size(&mut h, "36.1231");
+    type_size(&mut h, &crate::support::typed_decimal(36.1231, 4));
     assert_eq!(h.state().fill_text_size, 36.1231);
     h.execute("edit.undo");
     h.run_steps(3);
@@ -2841,18 +3092,8 @@ fn commit_typed_text(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
 }
 
-fn fill_input(h: &mut Harness<'static, PdfCraftApp>, events: impl IntoIterator<Item = egui::Event>) {
-    h.input_mut().events.extend(events);
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
-    *h.input_mut() = raw;
-    h.step();
-    h.run_steps(2);
-}
-
 fn fill_key(h: &mut Harness<'static, PdfCraftApp>, key: egui::Key) {
-    fill_input(
+    crate::support::input::native_input(
         h,
         [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }),
     );
@@ -2872,10 +3113,10 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
         Some("\n"),
         "Enter inserts a newline and keeps the editor open"
     );
-    fill_input(&mut h, [egui::Event::Text("Ada".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Ada".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Enter);
-    fill_input(&mut h, [egui::Event::Text("Lovelace".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Lovelace".into())]);
     fill_key(&mut h, egui::Key::Enter);
     let text = "\nAda\n\nLovelace\n";
     assert_eq!(h.state().views[0].session.fill_text.as_ref().unwrap().text, text);
@@ -2920,7 +3161,7 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     };
     let before = unchanged(&h);
     click(&mut h, 50.0, 180.0);
-    fill_input(&mut h, [egui::Event::Text("Cancel me".into())]);
+    crate::support::input::native_input(&mut h, [egui::Event::Text("Cancel me".into())]);
     fill_key(&mut h, egui::Key::Enter);
     fill_key(&mut h, egui::Key::Escape);
     assert!(h.state().views[0].session.fill_text.is_none());

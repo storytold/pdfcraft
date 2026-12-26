@@ -1,7 +1,8 @@
 use craft::behavior::{IconId, Selection};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
-    Bind, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
+    Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Trigger, clicked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -9,7 +10,7 @@ use craft::ui::list::{ListRow, RowInk, ThumbAspect};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
-use craft::ui::sections::{HeaderAction, HeaderCommand, Panel, Section};
+use craft::ui::sections::{HeaderAction, HeaderStrength, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
@@ -23,7 +24,7 @@ const EDIT_CONTENT_SHOWN: usize = 5;
 /// Other options: the tools Acrobat's Edit panel links to.
 const EDIT_OTHER_TOOLS: [&str; 3] = ["combine", "redact", "form"];
 
-/// Edit a PDF, laid out as Acrobat's Edit panel: the title with Preferences and Close; Format text
+/// Edit a PDF, laid out as Acrobat's Edit panel under the dock's header (its title, Back and Close): Format text
 /// while text is being edited or added; Modify page as a row of icon buttons and Organize pages;
 /// Add content with the rarer items under More; and Other options, the neighbouring tools.
 /// Edit text & images itself is on the floating toolbar, and on from the moment Edit opens.
@@ -33,16 +34,8 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
     let item = |command: &str| items().find(|i| i.command == command);
     let mut run = None;
     let mut tool = None;
-    // Back to All tools only when Edit was opened from there; the Edit tab is its own way back.
-    let from_all_tools = app.mode != crate::Mode::Edit;
-    // "Edit" under the Edit tab, as Acrobat titles it; the tool's own name from All tools.
-    let title = if from_all_tools { tl!(g.label) } else { tl!("Edit") }.to_string();
-    let mut commands = Vec::new();
-    if from_all_tools {
-        commands.push(HeaderCommand::new(IconId::new("chevron_left"), "tools.all"));
-    }
-    commands.push(HeaderCommand::new(IconId::new("settings"), "app.preferences"));
-    let shown = Panel::new(title).titled().commands(commands).actions([HeaderAction::Close]).show(ui, |ui, _| {
+    // The dock already insets its body. Keep that gutter and give the sections their own vertical gap.
+    Stack::new().label(tl!(g.label).to_string()).fill().pad(Pad::Tight).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
         // Several objects selected: how many, and how to move them. Acrobat's panel has no idle hint.
         let count =
             app.active_ids().filter(|_| app.quick_tool == crate::QuickTool::EditText).map_or(0, |(i, _)| app.views[i].session.objects.count());
@@ -53,7 +46,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
         // Format text at the top while text is selected or being added.
         format_section(app, ui);
 
-        Section::fixed(tl!("Modify page").to_string()).show(ui, |ui, _| {
+        Section::fixed(tl!("Modify page").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 for i in EDIT_PAGE_BUTTONS.iter().filter_map(|c| item(c)) {
                     // Enabled as the command itself is: a document that forbids page assembly refuses these.
@@ -73,7 +66,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
 
-        Section::fixed(tl!("Add content").to_string()).show(ui, |ui, _| {
+        Section::fixed(tl!("Add content").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             let content: Vec<_> = g
                 .sections
                 .iter()
@@ -101,7 +94,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
 
-        Section::fixed(tl!("Other options").to_string()).show(ui, |ui, _| {
+        Section::fixed(tl!("Other options").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             for other in EDIT_OTHER_TOOLS.iter().filter_map(|id| catalog::group(id)) {
                 if clicked(&tool_row(ui, other.icon, tl!(other.label), other.availability, false)) {
                     tool = Some(other.id);
@@ -109,9 +102,6 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
     });
-    if shown.output.closed.is_some() || shown.output.action == Some(HeaderAction::Close) {
-        app.set_left_open(false);
-    }
     if let Some(id) = tool {
         app.select_tool(ui.ctx(), id);
     }
@@ -205,7 +195,7 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 _ => Selection::default(),
             };
             let before = selection.clone();
-            let _ = TileGrid::<usize>::new(tl!("Stamps").to_string())
+            let out = TileGrid::<usize>::new(tl!("Stamps").to_string())
                 .natural_height(true)
                 .justified()
                 // Pictures this high keep every strip, the last of a group included, at one size across the panel.
@@ -221,10 +211,13 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     let (label, by) = (kind.label().to_string(), tl!("By name at time, date").to_string());
                     Tile::new(label.clone()).thumb(ThumbAspect::new(6, 1), move |cx, rect| paint_chip(cx, rect, group, &label, &by, color))
                 });
-            if selection != before
-                && let Some(&at) = selection.items.first()
-                && let Some((_, kind)) = kinds.get(at)
-            {
+            let chosen = selection.items.first().copied().filter(|_| selection != before).or_else(|| {
+                out.response.events.into_iter().rev().find_map(|event| match event {
+                    CollectionEvent::Activate(at) => Some(at),
+                    _ => None,
+                })
+            });
+            if let Some((_, kind)) = chosen.and_then(|at| kinds.get(at)) {
                 app.quick_tool = crate::QuickTool::Stamp(*kind);
             }
             crate::stamps_ui::palette_section(app, ui);
@@ -394,17 +387,39 @@ impl PdfCraftApp {
         let text = raw_text.trim_end().to_string();
         let Some(item) = item.filter(|_| !text.trim().is_empty() && !blocked) else { return };
         let aligns = pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);
+        // Typing the page doesn't have yet goes in first, in the style the item has, as its own step, so Undo takes
+        // back the restyle alone (#9549). Its rows keep the alignments from before the restyle, carried over to the
+        // typed text. A font the restyle brings may be what the typed characters need: then both go in as one step.
+        let typing = (text != committed.text && next_style.font_resource == committed.font_resource).then(|| pdfcraft_engine::AddedText {
+            text: text.clone(),
+            rect,
+            aligns: pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &committed.aligns),
+            ..committed.clone()
+        });
+        let typed = typing.is_some();
+        let before = match typing {
+            Some(typing) => {
+                let edit = pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(typing.clone()) };
+                if !self.apply_edit(ctx, edit) {
+                    return;
+                }
+                typing
+            }
+            None => committed,
+        };
         let updated = pdfcraft_engine::AddedText { text, rect, aligns, ..next_style };
-        if updated == committed {
-            return;
-        }
-        if self.apply_edit(
-            ctx,
-            pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(updated.clone()) },
-        ) && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
+        // A restyle that changes nothing (the colour the text had) adds no step, after the typing either.
+        let written = if updated == before {
+            typed.then_some(before)
+        } else {
+            let edit = pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(updated.clone()) };
+            self.apply_edit(ctx, edit).then_some(updated)
+        };
+        if let Some(now) = written
+            && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
             // What the page has now. The aligns stay those of the text in the box.
-            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
+            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..now };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
@@ -414,8 +429,39 @@ impl PdfCraftApp {
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
-        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
-        if self.apply_edit(ctx, edit) {
+        // Typing the page doesn't have yet goes in first, as its own step, so Undo takes back the format alone (#9549).
+        let typed = match ed.typing_style() {
+            Some(style) => {
+                let typing = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+                if !self.apply_edit(ctx, typing) {
+                    self.views[index].session.line_editor = Some(ed);
+                    return;
+                }
+                // The format names the paragraph by its place: it must still hold the typed text there (its words:
+                // the page breaks the rows where they fit, so its breaks can differ from the box's). Typing can make
+                // more than one paragraph of it (a new list row starts one): then the typing step is taken back, and
+                // typing and format go in as one step, as before.
+                let id = self.views[index].id;
+                let kept = self
+                    .session
+                    .get(id)
+                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
+                    .unwrap_or(false);
+                if kept {
+                    ed.typing_applied();
+                } else if self.session.undo(id).is_err() {
+                    self.views[index].session.line_editor = Some(ed);
+                    return;
+                }
+                kept
+            }
+            None => false,
+        };
+        let style = ed.style();
+        // A format that changed nothing (the colour the text had) adds no step after the typing.
+        let unchanged = typed && style == pdfcraft_engine::BlockStyle::default();
+        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+        if unchanged || self.apply_edit(ctx, edit) {
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
                 && let Some(block) = doc.text_blocks(ed.page).get(ed.block)
