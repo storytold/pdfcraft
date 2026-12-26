@@ -73,12 +73,15 @@ pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_e
                     "courier" => Ok(pdfcraft_engine::FontFamily::Courier),
                     _ => Err(Args::wrong("font", "helvetica, times or courier")),
                 })
-                .transpose()?
-                .map(|f| -> Result<_> { Ok((f, a.opt_bool("bold")?.unwrap_or(false), a.opt_bool("italic")?.unwrap_or(false))) })
                 .transpose()?;
+            let (bold, italic) = (a.opt_bool("bold")?, a.opt_bool("italic")?);
+            // With a family, unset flags mean regular; without one they keep the source's (#7275).
+            let family = family.map(|f| (f, bold.unwrap_or(false), italic.unwrap_or(false)));
             Ok(pdfcraft_engine::RangeStyle {
                 range: start..end,
                 family,
+                bold: if family.is_none() { bold } else { None },
+                italic: if family.is_none() { italic } else { None },
                 resource: a.opt_str("font_resource")?.map(str::to_owned),
                 size: a.opt_num("size")?,
                 color: a.opt_str("color")?.map(comments::parse_color).transpose()?,
@@ -346,6 +349,8 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
         "links": i.links.iter().map(|l| json!({
             "page": page1(l.page), "rect": view_rect(i, l.page, l.rect),
             "target": link_target(i, &l.target),
+            // The actions its /Next entries chain after it (ISO 32000-2 §12.6.2), in order.
+            "next": l.next.iter().map(|t| link_target(i, t)).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "layers": i.layers.iter().map(|l| json!({ "name": l.name, "visible": l.visible, "initial": l.initial })).collect::<Vec<_>>(),
         // The Layers panel's rows, the default configuration's /Order (ISO 32000-2 Table 99): a
@@ -435,7 +440,8 @@ fn outline(i: &pdfcraft_render::DocInfo, items: &[pdfcraft_render::OutlineItem])
 }
 
 /// Where a link goes, or what a bookmark's action does: a 1-based page, a web address, layer
-/// changes, another PDF, or the name of an action that isn't run.
+/// changes, another PDF, a named, hide or reset-form action, or the name of an action that isn't
+/// run.
 fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarget) -> Value {
     // A remote page number is the file's, however large.
     let page1 = |p: usize| p.saturating_add(1);
@@ -478,6 +484,10 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "new_window": new_window,
         }),
         pdfcraft_render::LinkTarget::Other(o) => json!({ "other": o }),
+        // `menu`, as `form_fields` spells a button's named action (`link_list`'s `named` is a flag).
+        pdfcraft_render::LinkTarget::Named(n) => json!({ "menu": n }),
+        pdfcraft_render::LinkTarget::Hide { fields, hide } => json!({ if *hide { "hide" } else { "show" }: fields }),
+        pdfcraft_render::LinkTarget::ResetForm { fields, exclude } => json!({ "reset_form": fields, "exclude": exclude }),
     }
 }
 
