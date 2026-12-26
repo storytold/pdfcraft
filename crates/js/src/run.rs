@@ -1,9 +1,7 @@
 use super::globals::{event_object, install};
 use super::host::{Host, Shared, host, text};
 use super::model::{DocInfo, Event, FieldState, Limits, Outcome};
-use super::{
-    Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, Source, js_string,
-};
+use super::{Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, js_string};
 
 /// Longest script, in bytes.
 pub(crate) const MAX_SCRIPT_BYTES: usize = 256 * 1024;
@@ -312,7 +310,7 @@ pub(crate) fn run_in_context(
             // An initializer that throws or reaches a VM limit must not block later scripts.
             // Definitions it made before the error stay available to field scripts (#3940).
             for &(i, d) in setup.doc_scripts {
-                if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+                if let Err(e) = crate::interrupt::eval(ctx, d) {
                     doc_errors.push((i, doc_error(i, &e)));
                 }
             }
@@ -320,7 +318,7 @@ pub(crate) fn run_in_context(
         let (ev, value_store) = bind_event(ctx, event)?;
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
-            None => ctx.eval(Source::from_bytes(script))?,
+            None => crate::interrupt::eval(ctx, script)?,
         };
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);

@@ -78,7 +78,7 @@ mod native {
     use crate::interaction::{InteractiveEvent, MAX_PROMPTS, Prompt};
     use crate::xfa::{ENGINE_START_LIMIT, XfaDoc, XfaOutcome};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Longest a script waits for the user to answer one message box, as an AcroForm script's
     /// prompt waits; then it gets the buttons' safe default.
@@ -98,6 +98,8 @@ mod native {
     struct Worker {
         to: Sender<Box<Script>>,
         from: Receiver<Reply>,
+        /// Set when the script is given up on: it stops at its next step and the thread ends.
+        stop: Arc<AtomicBool>,
     }
 
     /// The scripts of one event, run on one thread.
@@ -150,6 +152,8 @@ mod native {
                 let (reply, from) = channel::<Reply>();
                 let doc = self.doc.clone();
                 let asking = self.prompts.is_some();
+                let stop = Arc::new(AtomicBool::new(false));
+                let stopping = stop.clone();
                 let spawned = std::thread::Builder::new().name("pdfcraft-xfa-session".into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
                     // The scripts' questions reach the session (which passes them on and stops
                     // the clock while the user answers) through the reply channel. The host is
@@ -169,6 +173,7 @@ mod native {
                             crate::interaction::set_host(Some(questions));
                         }
                     }
+                    crate::interrupt::set_stop(Some(stopping));
                     crate::xfa::warm_up();
                     // The caller is gone when a send fails: nothing to report then.
                     let _ = reply.send(Reply::Ready);
@@ -190,7 +195,7 @@ mod native {
                     }
                     Err(RecvTimeoutError::Disconnected) => return Err("the script engine stopped with an internal error".into()),
                 }
-                self.worker = Some(Worker { to, from });
+                self.worker = Some(Worker { to, from, stop });
             }
             self.worker.as_mut().ok_or_else(|| "the script engine is not running".into())
         }
@@ -263,8 +268,10 @@ mod native {
                         } else {
                             format!("the script engine took longer than {:.0} s to start", start_limit.as_secs_f64())
                         };
+                        // The script stops at its next step; dropping the sender then ends the
+                        // thread's loop.
+                        worker.stop.store(true, Ordering::SeqCst);
                         self.dead = Some(why.clone());
-                        // Dropping the sender ends the thread's loop once the script is done.
                         self.worker = None;
                         return abandoned(why);
                     }

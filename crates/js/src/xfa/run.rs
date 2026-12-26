@@ -73,7 +73,11 @@ pub(crate) fn run_within_limits(
         let failed = |why: String| XfaOutcome { error: Some(why), ..Default::default() };
         let abandoned = |why: String| XfaOutcome { error: Some(why), abandoned: true, ..Default::default() };
         let (tx, rx) = std::sync::mpsc::channel();
+        // Set when the caller stops waiting: the script then stops at its next step.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
         let spawned = std::thread::Builder::new().name(name.into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
+            crate::interrupt::set_stop(Some(stopping));
             // The receiver is gone when the caller stopped waiting: nothing to report then.
             let started = tx.clone();
             let outcome = script(&move || {
@@ -99,9 +103,11 @@ pub(crate) fn run_within_limits(
                     }
                 }
                 Err(RecvTimeoutError::Timeout) if running => {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
                     return abandoned(format!("the script ran longer than {:.1} s and was abandoned", timeout.as_secs_f64()));
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
                     return abandoned(format!("the script engine took longer than {:.0} s to start", start_limit.as_secs_f64()));
                 }
                 Err(RecvTimeoutError::Disconnected) => return failed("the script stopped with an internal error".into()),
@@ -155,7 +161,7 @@ pub(crate) fn run_here(
         ctx.register_global_property(js_string!("__xfa_src"), s(script), Attribute::CONFIGURABLE)?;
         // Direct eval inside a function called on the node: `this` is the node and the
         // completion value is the script's last expression (what a calculate script yields).
-        let r = ctx.eval(Source::from_bytes(b"(function () { return eval(__xfa_src); }).call(__xfa_this)"))?;
+        let r = crate::interrupt::eval(&mut ctx, b"(function () { return eval(__xfa_src); }).call(__xfa_this)")?;
         if !r.is_undefined() {
             // Best effort: a value that can't be made text (a symbol, say) is no failure.
             out.result = Some(text(&r, &mut ctx).unwrap_or_default());

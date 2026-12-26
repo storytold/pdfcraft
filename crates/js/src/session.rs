@@ -416,6 +416,8 @@ pub struct ScriptSession {
     reset_realm: bool,
     busy: Arc<std::sync::atomic::AtomicBool>,
     worker_lifetime: std::sync::Weak<()>,
+    /// Set when the worker is given up on: its script then stops at its next step.
+    stop: Arc<std::sync::atomic::AtomicBool>,
     instances: FieldInstances,
     icon_epoch: u64,
     icon_versions: Arc<std::collections::BTreeMap<u64, u64>>,
@@ -443,12 +445,15 @@ impl ScriptSession {
             let lifetime = Arc::new(());
             self.worker_lifetime = Arc::downgrade(&lifetime);
             let executing = self.executing.clone();
+            self.stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = self.stop.clone();
             std::thread::Builder::new()
                 .name("pdfcraft-document-js".into())
                 .stack_size(crate::run::DOCUMENT_WORKER_STACK)
                 .spawn(move || {
                     let _lifetime = lifetime;
                     let _permit = permit;
+                    crate::interrupt::set_stop(Some(stop));
                     let mut realm = Realm::new();
                     while let Ok(WorkerJob { request, reset_realm, reply }) = rx.recv() {
                         if reset_realm {
@@ -532,6 +537,8 @@ impl ScriptSession {
     }
     /// Detach the old worker and retain its lifetime so it still occupies this document's slot.
     pub fn retire_timed_out_worker(&mut self) {
+        // The script is told to stop at its next step, so the worker exits and frees its slot.
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.sender = None;
         self.acknowledge_completion();
     }
