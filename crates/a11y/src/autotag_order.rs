@@ -302,6 +302,25 @@ mod tests {
     }
 
     #[test]
+    fn a_table_across_both_columns_is_read_as_one_unit_after_them() {
+        // Two columns of prose, drawn row by row, and below them a table whose two cells per row sit
+        // one under each column (three rows against fifteen lines of prose, within the share a gutter allows). Read cell by cell down each column, the table would be split.
+        let cells = [("Apple", "12"), ("Pear", "7"), ("Plum", "30")];
+        let mut content = interleaved(15);
+        for (i, (name, count)) in cells.iter().enumerate() {
+            let y = 400.0 - 14.0 * i as f64;
+            content.push_str(&line("F1", 10.0, 72.0, y, name));
+            content.push_str(&line("F1", 10.0, 330.0, y, count));
+        }
+        let mut doc = page(&content);
+        autotag_text(&mut doc).unwrap();
+        let kinds: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind == "P" || t.kind == "TD").collect();
+        let order: Vec<String> = kinds.iter().map(|t| tag_content(&doc, t.object).unwrap().into_iter().map(|c| c.text).collect::<String>()).collect();
+        let table: Vec<String> = cells.iter().flat_map(|(a, b)| [a.to_string(), b.to_string()]).collect();
+        assert_eq!(order, [column("Left", 15), column("Right", 15), table].concat());
+    }
+
+    #[test]
     fn two_columns_drawn_row_by_row_read_down_the_left_column_first() {
         let order = read(&interleaved(6));
         assert_eq!(order, [column("Left", 6), column("Right", 6)].concat());
