@@ -1,5 +1,5 @@
 //! The unit lengths are shown in: page sizes (Document Properties, Print) and the margins typed
-//! in Header & Footer and Set Page Boxes. Preferences ▸ Documents and view ▸ Units.
+//! in Header & Footer and Set Page Boxes. Preferences ▸ Documents and view ▸ Units, or a right-click on a ruler.
 
 use serde::{Deserialize, Serialize};
 

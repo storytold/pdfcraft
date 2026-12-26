@@ -3,7 +3,7 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT as _, Queryable};
 use std::sync::{Arc, Mutex};
 
 use craft::host::{Host, Picked, ScriptedFiles, Wake};
@@ -3409,6 +3409,65 @@ fn rulers_toggle_reserves_space_and_reports_state() {
     let restored = h.state().views[0].viewport_rect();
     assert!((restored.min.x - before.min.x).abs() < 0.5 && (restored.min.y - before.min.y).abs() < 0.5);
     assert!((restored.width() - before.width()).abs() < 0.5 && (restored.height() - before.height()).abs() < 0.5);
+}
+
+/// The names of the menus on screen.
+fn open_menus(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    h.query_all_by_role(egui::accesskit::Role::Menu).filter_map(|menu| menu.accesskit_node().label()).collect()
+}
+
+/// A press and release at `pos`, in passes of their own.
+fn press_and_release(h: &mut Harness<'static, PdfCraftApp>, button: egui::PointerButton, pos: egui::Pos2) {
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+        h.run_steps(2);
+    }
+}
+
+/// A right-click on either ruler or the corner opens the units with the current one checked, and the one picked is
+/// the app's unit, in each pane of split view.
+#[test]
+fn a_right_click_on_a_ruler_picks_the_unit() {
+    use egui::PointerButton::{Primary, Secondary};
+    use egui::accesskit::{Role, Toggled};
+    use pdfcraft_ui_egui::canvas::rulers::RULER_THICKNESS;
+    use pdfcraft_ui_egui::units::Unit;
+    let mut h = harness();
+    // The toolbar floats over the corner.
+    pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &json!({ "panel": "toolbar", "open": false })).unwrap();
+    assert!(h.execute("view.rulers") && h.execute("view.split"));
+    h.run_steps(4);
+    let rows = |h: &Harness<'static, PdfCraftApp>| -> Vec<(String, bool)> {
+        let row = |n: egui_kittest::Node<'_>| (n.accesskit_node().label().unwrap_or_default(), n.accesskit_node().toggled() == Some(Toggled::True));
+        h.query_all_by_role(Role::MenuItemRadio).map(row).collect()
+    };
+    let areas: Vec<egui::Rect> = h.state().views.iter().map(|v| v.viewport_rect()).filter(egui::Rect::is_positive).collect();
+    assert_eq!(areas.len(), 2, "both panes show a document");
+    for area in areas {
+        let half = RULER_THICKNESS / 2.0;
+        let (top, left) = (egui::pos2(area.center().x, area.top() - half), egui::pos2(area.left() - half, area.center().y));
+        for (at, unit) in [(top, Unit::Centimetres), (left, Unit::Points), (egui::pos2(left.x, top.y), Unit::Millimetres)] {
+            press_and_release(&mut h, Primary, at);
+            assert_eq!(open_menus(&h), Vec::<String>::new(), "a left click opens nothing");
+            let before = h.state().units;
+            press_and_release(&mut h, Secondary, at);
+            assert_eq!(open_menus(&h), ["Units"], "the ruler's menu alone at {at:?}");
+            assert_eq!(rows(&h), Unit::ALL.map(|u| (u.label().to_string(), u == before)));
+            h.get_by_role_and_label(Role::MenuItemRadio, unit.label()).click();
+            h.run_steps(3);
+            assert_eq!(h.state().units, unit);
+            assert_eq!(open_menus(&h), Vec::<String>::new(), "a pick closes the menu");
+            let mut restarted = crate::control::new_app();
+            restarted.apply_settings(&h.state().settings_snapshot());
+            assert_eq!(restarted.units, unit, "the unit is saved with the settings");
+        }
+        press_and_release(&mut h, Secondary, area.center());
+        assert_eq!(open_menus(&h), ["Page"], "the page keeps its own menu");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
 }
 
 /// The see-through fills painted inside `page` this frame, with their colour, groups of shapes included.

@@ -2312,6 +2312,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    let mut picked_unit = None;
     if let Some(outer) = ruler_outer {
         let pointer =
             if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
@@ -2327,6 +2328,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             app.units,
             pointer,
         );
+        if unobstructed {
+            picked_unit = ui.push_id(view_key, |ui| rulers::unit_menu(ui, outer, rect, app.units)).inner;
+        }
     }
     // Addresses written as plain text are found once per text layer that has arrived; the link parts read them.
     if app.text_links {
@@ -2441,6 +2445,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         Some(comments::CanvasAction::CopyImage(p, i)) => image_action = Some(crate::edit_text_ui::ImageAction::Copy(p, i)),
         Some(comments::CanvasAction::CopyImageFile(p, i)) => image_action = Some(crate::edit_text_ui::ImageAction::CopyFile(p, i)),
         None => {}
+    }
+    // The app-wide unit of Preferences, kept with the other settings.
+    if let Some(unit) = picked_unit {
+        app.units = unit;
     }
     if let Some(why) = refused {
         app.notify_error(why);

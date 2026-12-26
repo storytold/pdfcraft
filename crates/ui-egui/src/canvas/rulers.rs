@@ -5,8 +5,12 @@
 //! pointer is elsewhere), in the page's displayed orientation. Units follow the app's measurement-units
 //! preference (`crate::units::Unit`). Ticks use nice 1 / 2 / 5 × 10^n intervals chosen from the active
 //! zoom so labels never overlap, and are hard-capped per frame so degenerate inputs cannot stall rendering.
+//! A right-click on a ruler opens a menu of the units.
 
 use craft::pages::ui::PlacedPage;
+use craft::ui::contract::Entry;
+use craft::ui::contract::overlay::Trigger;
+use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Env;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, pos2};
 
@@ -253,10 +257,22 @@ fn token_color([r, g, b, a]: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// The menu a right-click on either strip or the corner opens, the current unit marked. Returns the unit picked.
+///
+/// The strips only sense hover, so primary presses, drags and the wheel over them go where they would without a menu.
+pub(super) fn unit_menu(ui: &mut egui::Ui, outer: Rect, page_rect: Rect, units: Unit) -> Option<Unit> {
+    let top = Rect::from_min_max(outer.min, pos2(outer.max.x, page_rect.min.y));
+    let left = Rect::from_min_max(pos2(outer.min.x, page_rect.min.y), pos2(page_rect.min.x, outer.max.y));
+    let id = ui.scope_id().with("ruler-units");
+    let [top, left] = [("top", top), ("left", left)].map(|(side, strip)| ui.interact(strip, id.with(side), egui::Sense::hover()));
+    let entries = Unit::ALL.map(|unit| Entry::new(unit, unit.label()).checked(unit == units));
+    Menu::context(tl!("Units"), &top).opened_by(&left, Trigger::Context).values().pick(ui, &entries).picked
+}
+
 /// Draws the top and left rulers and corner unit indicator inside the reserved strips of `outer`
 /// outside `page_rect`.
 ///
-/// Never claims the cursor or takes presses. Draws short cursor marks on both rulers only while
+/// Never claims the cursor or takes presses ([`unit_menu`] is the rulers' right-click). Draws short cursor marks on both rulers only while
 /// `pointer` is over a placed page.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(

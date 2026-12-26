@@ -1640,8 +1640,9 @@ evidence = [
     "crates/ui-egui/src/canvas/rulers.rs::tick_cap_bounds_output_on_dense_ranges",
     "crates/ui-egui/src/canvas/rulers.rs::degenerate_inputs_do_not_panic_or_loop",
     "crates/ui-egui/tests/it/viewer.rs::rulers_toggle_reserves_space_and_reports_state",
+    "crates/ui-egui/tests/it/viewer.rs::a_right_click_on_a_ruler_picks_the_unit",
 ]
-notes = "View ▸ Show/Hide ▸ Rulers (Ctrl+R / ⌘R): horizontal and vertical rulers reserved along the top and left of the page area in the configured measurement units, anchored to the page under the pointer (or current page) in its displayed orientation, with zoom-adaptive 1/2/5 intervals, capped ticks, cursor marks while hovering a page, persistence, and control channel support"
+notes = "View ▸ Show/Hide ▸ Rulers (Ctrl+R / ⌘R): horizontal and vertical rulers reserved along the top and left of the page area in the configured measurement units, anchored to the page under the pointer (or current page) in its displayed orientation, with zoom-adaptive 1/2/5 intervals, capped ticks, cursor marks while hovering a page, persistence, and control channel support. A right-click on a ruler or the corner picks the measurement units (mm, cm, in, pt), the same preference as in Preferences"
 
 [[feature]]
 id = "view.grid"
