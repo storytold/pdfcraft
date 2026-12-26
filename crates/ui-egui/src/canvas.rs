@@ -1997,16 +1997,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // and `PageViewOutput` cannot be built outside its crate.
     // The Search panel closed: its search moves to the find bar.
     let search_open = app.right() == Some(crate::RightPanel::Search);
-    let listed = search_open && app.active == Some(index);
-    if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut()) {
-        if f.in_panel && !search_open {
-            f.in_panel = false;
-        }
-        // The panel's list starts at its top again when it next shows (closed, or another tab's list shown): the
-        // result the list was last scrolled to is forgotten.
-        if !listed {
-            f.revealed = None;
-        }
+    if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut())
+        && f.in_panel
+        && !search_open
+    {
+        f.in_panel = false;
     }
     if close_requested_tab(ui.ctx(), app, index) {
         return None;

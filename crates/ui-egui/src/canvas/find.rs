@@ -2,7 +2,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::Align;
 use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
-use craft::text::find::{FindMatches, FindOptions};
+use craft::text::find::{FindMatch, FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::runtime::{focus, keys};
@@ -48,7 +48,8 @@ pub struct Revealed {
     pub query: String,
     pub whole_word: bool,
     pub match_case: bool,
-    pub current: Option<usize>,
+    /// The match itself, not its index, which moves when an earlier page's matches arrive.
+    pub current: Option<FindMatch>,
 }
 
 impl Find {

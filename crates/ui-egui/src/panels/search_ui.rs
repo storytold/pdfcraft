@@ -117,18 +117,28 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let results = Results { rows, at };
     let current = find.matches.current().map(|i| Selection::single(Hit::Match(i))).unwrap_or_default();
     // The list keeps its scroll between passes, so a new search (or a new current match) asks it once to show the
-    // current match, or the first row when there is none; the reader's own scrolling is left alone otherwise.
+    // current match; the reader's own scrolling is left alone otherwise. A new search with no listed current match
+    // shows the first row.
     let shown = Revealed {
         query: find.case_query.clone(),
         whole_word: find.options.whole_word,
         match_case: find.options.match_case,
-        current: find.matches.current(),
+        current: find.matches.current_match().cloned(),
     };
+    let new_search = find
+        .revealed
+        .as_ref()
+        .is_none_or(|last| (&last.query, last.whole_word, last.match_case) != (&shown.query, shown.whole_word, shown.match_case));
     let reveal = (find.revealed.as_ref() != Some(&shown))
-        .then(|| shown.current.map(Hit::Match).filter(|key| results.index_of(key).is_some()).or_else(|| results.rows.first().cloned()))
+        .then(|| {
+            let listed = find.matches.current().map(Hit::Match).filter(|key| results.index_of(key).is_some());
+            listed.or_else(|| results.rows.first().filter(|_| new_search).cloned())
+        })
         .flatten();
     let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut list = List::<Hit>::new(tl!("Search results").to_string())
+        // Each view's list keeps its own scroll: one tab's results never open where another's were left.
+        .id_salt(view.pane.key)
         .select(SelectMode::Single)
         .selection(Bind::given(current))
         // The dock clips the panel. Let the list scroll below the fixed query and options.
