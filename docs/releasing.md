@@ -104,7 +104,10 @@ The release workflow sets `macos-split-build: true`, so each architecture is com
 - **Notarization:** the app is zipped and sent with `xcrun notarytool submit --wait`, the ticket is
   stapled, and the result is checked with `codesign --verify`, `stapler validate` and `spctl`. The
   app ships on a drag-to-Applications DMG, which is signed and notarized too.
-  Its Finder window (background, icon size and positions) comes from
+  `packaging/macos/verify.sh` then repeats the ArtCraft Launcher checks: every architecture must
+  pass `codesign --verify --check-notarization -R=notarized`, and Apple's live ticket must still
+  list every slice CDHash. A stapled ticket can stay complete after the live ticket drops a slice.
+  The DMG Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `PdfCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
 - **CLI:** `pdfcraft-cli` is signed and notarized as a zip. A bare executable can't hold a stapled
