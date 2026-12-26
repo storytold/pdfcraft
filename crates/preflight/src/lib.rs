@@ -214,6 +214,9 @@ pub const WORDINGS: &[&str] = &[
     "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
     "Some content could not be read for device colour",
+    // Permissions and signatures.
+    "The permissions dictionary holds {}: only UR3 and DocMDP are allowed",
+    "With DocMDP permissions, a signature reference dictionary holds {}",
     // Pages, actions, annotations and fields.
     "Page {} has additional actions",
     "A {} action isn't allowed",
@@ -681,6 +684,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     check_xmp_packets(&objs, &located_issue);
     check_output_intent(doc, &objs, &mut issue);
     check_catalog_actions(doc, &mut issue);
+    check_permissions(doc, level, &objs, &mut issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
     // Each annotation's page: the first page that lists it.
@@ -908,6 +912,190 @@ fn check_output_intent(
             }
         }
         None => {}
+    }
+}
+
+/// The keys a permissions dictionary may hold (ISO 32000-2 12.8.6, Table 263).
+const PERMISSIONS: &[&[u8]] = &[b"UR3", b"DocMDP"];
+
+/// The signature reference entries PDF/A forbids when the document has DocMDP permissions: the
+/// object digest entries of ISO 32000-1 12.8.1, Table 253.
+const DIGEST_ENTRIES: &[&[u8]] = &[b"DigestLocation", b"DigestMethod", b"DigestValue"];
+
+/// What a field's parent chain gives for an inheritable attribute: the nearest non-null value and the
+/// field that holds it.
+type Inherited = Option<(std::sync::Arc<Object>, ObjRef)>;
+
+/// The inheritable attribute `key` of the field `d` (ISO 32000-2 12.7.4.1, Table 226): its own value,
+/// else the nearest parent's, a null value being no value (7.3.7). The second item is the parent that
+/// holds it, `None` when `d` does. A parent's answer is kept in `memo` and shared, not copied, so that
+/// each parent is read once however many fields share the chain, and a large direct value a parent
+/// holds is copied once, not once for each child and each parent between; a cycle of parents gives
+/// nothing.
+fn inherited_attribute(
+    doc: &Document,
+    key: &[u8],
+    d: &Dict,
+    memo: &mut std::collections::HashMap<ObjRef, Inherited>,
+) -> Option<(std::sync::Arc<Object>, Option<ObjRef>)> {
+    // A direct value is tested in place: `resolve` would copy it.
+    let own = |field: &Dict| {
+        field
+            .get(key)
+            .filter(|v| match v {
+                Object::Null => false,
+                Object::Ref(_) => !matches!(*doc.resolve(v), Object::Null),
+                _ => true,
+            })
+            .map(|v| std::sync::Arc::new(v.clone()))
+    };
+    if let Some(v) = own(d) {
+        return Some((v, None));
+    }
+    let mut chain = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let parent_of = |field: &Dict| if let Some(Object::Ref(r)) = field.get(b"Parent") { Some(*r) } else { None };
+    let mut parent = parent_of(d);
+    let found: Inherited = loop {
+        let Some(r) = parent else { break None };
+        if let Some(held) = memo.get(&r) {
+            break held.clone();
+        }
+        if !seen.insert(r) {
+            break None;
+        }
+        chain.push(r);
+        let field = doc.get(r);
+        let Some(field) = field.as_dict() else { break None };
+        if let Some(v) = own(field) {
+            break Some((v, r));
+        }
+        parent = parent_of(field);
+    };
+    for r in chain {
+        memo.insert(r, found.clone());
+    }
+    found.map(|(v, owner)| (v, Some(owner)))
+}
+
+/// Whether `v` leads to something not yet in `seen`: a direct object always does; a reference is
+/// followed hop by hop (an object may be nothing but a reference to another) and marks each object on
+/// the way, so that aliases of one object lead to it once, and a loop of references to none.
+fn first_visit(doc: &Document, v: &Object, seen: &mut std::collections::HashSet<ObjRef>) -> bool {
+    let mut next = if let Object::Ref(r) = v { Some(*r) } else { None };
+    while let Some(r) = next {
+        if !seen.insert(r) {
+            return false;
+        }
+        next = if let Object::Ref(n) = &*doc.get(r) { Some(*n) } else { None };
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The signature reference dictionaries [`check_permissions`] has read.
+    static SIGNATURE_REFERENCES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 6.1.12: the catalog's permissions dictionary holds no keys but `UR3` and `DocMDP`, and when it
+/// holds `DocMDP` no signature's reference dictionaries hold `DigestLocation`, `DigestMethod` or
+/// `DigestValue`. An entry whose value is null is no entry (ISO 32000-2 7.3.7). The signatures are
+/// the dictionaries of type `Sig` among the document's objects, those the permissions dictionary
+/// holds and the values of signature fields, held directly or by reference; a field's type and
+/// value may be inherited from its parents (12.7.4.1, Table 226), however far up, each parent read
+/// once. Each signature, reference array and reference dictionary held by reference is read once,
+/// however many fields or signatures, or references to them (aliases included), hold it. PDF/A-4
+/// numbers its own permissions rule differently (ISO 19005-4 6.1.11), so this one is for PDF/A-2 and PDF/A-3.
+fn check_permissions(
+    doc: &Document,
+    level: Level,
+    objs: &[(ObjRef, std::sync::Arc<Object>)],
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
+    if level.part() > 3 {
+        return;
+    }
+    let Some(perms) = catalog(doc).get(b"Perms").map(|p| doc.resolve(p)) else { return };
+    let Some(perms) = perms.as_dict() else { return };
+    let present = |v: &Object| !matches!(*doc.resolve(v), Object::Null);
+    let others: Vec<String> = perms
+        .iter()
+        .filter(|(k, v)| !PERMISSIONS.contains(&k.as_slice()) && present(v))
+        .map(|(k, _)| String::from_utf8_lossy(k).into_owned())
+        .collect();
+    if !others.is_empty() {
+        issue("6.1.12", "The permissions dictionary holds {}: only UR3 and DocMDP are allowed", Some(others.join(", ")), None, false);
+    }
+    if !perms.get(b"DocMDP").is_some_and(present) {
+        return;
+    }
+    // The signatures, each indirect one once: a reference is followed hop by hop, so the aliases of
+    // one signature (references to references) lead to it once.
+    let mut seen = std::collections::HashSet::new();
+    let mut signatures: Vec<std::sync::Arc<Object>> = Vec::new();
+    let mut add = |mut held: std::sync::Arc<Object>| {
+        while let Object::Ref(r) = &*held {
+            if !seen.insert(*r) {
+                return;
+            }
+            held = doc.get(*r);
+        }
+        signatures.push(held);
+    };
+    for (_, v) in perms.iter() {
+        add(std::sync::Arc::new(v.clone()));
+    }
+    // A field's type and value are inheritable (12.7.4.1, Table 226): each is the nearest one among
+    // the field and its parents, read once for each field.
+    let mut types = std::collections::HashMap::new();
+    let mut values = std::collections::HashMap::new();
+    // The fields whose own inherited value was added, so that its children don't add it again.
+    let mut owners = std::collections::HashSet::new();
+    for (r, o) in objs {
+        let Some(d) = dict_of(o) else { continue };
+        if d.name(b"Type") == Some(b"Sig") {
+            add(std::sync::Arc::new(Object::Ref(*r)));
+        } else if inherited_attribute(doc, b"FT", d, &mut types).is_some_and(|(ft, _)| match &*ft {
+            // A direct type is read in place: `resolve` would copy it.
+            Object::Ref(_) => matches!(doc.resolve(&ft).as_name(), Some(n) if n == b"Sig"),
+            direct => matches!(direct.as_name(), Some(n) if n == b"Sig"),
+        }) && let Some((v, owner)) = inherited_attribute(doc, b"V", d, &mut values)
+            && !owner.is_some_and(|owner| !owners.insert(owner))
+        {
+            add(v);
+        }
+    }
+    let mut found: Vec<&[u8]> = Vec::new();
+    let mut read = std::collections::HashSet::new();
+    'signatures: for signature in &signatures {
+        let Some(references) = signature.as_dict().and_then(|s| s.get(b"Reference")) else { continue };
+        if !first_visit(doc, references, &mut read) {
+            continue;
+        }
+        let references = doc.resolve(references);
+        for reference in references.as_array().into_iter().flatten() {
+            if !first_visit(doc, reference, &mut read) {
+                continue;
+            }
+            #[cfg(test)]
+            SIGNATURE_REFERENCES_READ.with(|n| n.set(n.get() + 1));
+            let reference = doc.resolve(reference);
+            let Some(reference) = reference.as_dict() else { continue };
+            for key in DIGEST_ENTRIES {
+                // A null digest entry, direct or by reference, is no entry (7.3.7).
+                if reference.get(key).is_some_and(present) && !found.contains(key) {
+                    found.push(key);
+                }
+            }
+            if found.len() == DIGEST_ENTRIES.len() {
+                break 'signatures;
+            }
+        }
+    }
+    if !found.is_empty() {
+        let keys: Vec<String> = found.iter().map(|k| String::from_utf8_lossy(k).into_owned()).collect();
+        issue("6.1.12", "With DocMDP permissions, a signature reference dictionary holds {}", Some(keys.join(", ")), None, false);
     }
 }
 
