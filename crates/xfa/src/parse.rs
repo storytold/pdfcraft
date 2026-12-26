@@ -1397,7 +1397,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1448,7 +1448,7 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, restore_text: bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1472,13 +1472,15 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1);
+                // One template draw is shared by all instances. A saved value for one row
+                // must not replace the text of the others.
+                apply_saved_state(&mut s.children, c, depth + 1, restore_text && s.occur.max == Some(1));
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1);
+                apply_saved_state(&mut a.children, c, depth + 1, restore_text);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1496,6 +1498,15 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
             Node::Draw(d) => {
                 if let Some(p) = presence {
                     d.common.presence = p;
+                }
+                // Only an automatic restore (XFA 3.3 p. 849) replaces a draw's text. A saved
+                // empty text clears it, whereas an absent value leaves the template alone.
+                if restore_text
+                    && c.tag_name().name() == "draw"
+                    && matches!(d.value, Value::Text(_) | Value::Empty)
+                    && let Some(text) = child(c, "value").and_then(|v| child(v, "text"))
+                {
+                    d.value = Value::Text(text_of(text));
                 }
             }
             Node::ExclGroup(g) => {
