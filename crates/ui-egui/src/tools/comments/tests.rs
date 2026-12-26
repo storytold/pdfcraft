@@ -61,6 +61,8 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
         fill_sign: false,
         no_rotate,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     };
@@ -99,6 +101,8 @@ fn listed(page: usize, index: usize, contents: &str, parent: Option<(usize, usiz
         fill_sign: false,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     }
@@ -200,6 +204,8 @@ fn annotation(subtype: &str, contents: Option<&str>, fill_sign: bool) -> Annotat
         fill_sign,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     }
@@ -416,17 +422,18 @@ fn markup_comment_markers_stay_inside_turned_and_zoomed_pages() {
                 // comment as hovering its marked text.
                 let top = Annotation { index: 1, ..a.clone() };
                 let both = with(vec![top, a.clone()]);
-                let markers = bridge::markers(&both, &map, side);
+                let annotations = bridge::annotations(&both, &map, QuickTool::Select, true);
+                let markers = bridge::markers(&map, &annotations, side);
                 let (_, marker) = *markers.last().expect("commented markup has a marker");
                 let inside = screen(&map, 0, marker);
                 assert!(xf.rect.contains_rect(inside), "page/view rotation {page_rotation}/{rotation}, zoom {zoom}, anchor {rect:?}: {inside:?}");
-                let annotations = bridge::annotations(&both, &map, QuickTool::Select, true);
                 let picked = pick_at(&annotations, marker.center(), tolerance_of(&map), side, &markers);
                 assert_eq!(picked.map(|id| bridge::key_of(id).1), Some(1));
+                let marked = |a: Annotation| bridge::markers(&map, &bridge::annotations(&with(vec![a]), &map, QuickTool::Select, true), side);
                 let plain = Annotation { contents: None, ..a.clone() };
-                assert!(bridge::markers(&with(vec![plain]), &map, side).is_empty(), "plain markup has no marker");
+                assert!(marked(plain).is_empty(), "plain markup has no marker");
                 let off = Annotation { quads: vec![[1000.0, 1010.0, 1010.0, 1010.0, 1000.0, 1000.0, 1010.0, 1000.0]], ..a };
-                assert!(bridge::markers(&with(vec![off]), &map, side).is_empty(), "off-page markup stays off the page");
+                assert!(marked(off).is_empty(), "off-page markup stays off the page");
             }
         }
     }
@@ -539,6 +546,8 @@ fn a_replace_text_group_makes_replace_text_defaults() {
         fill_sign: false,
         no_rotate: false,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     };
@@ -561,16 +570,17 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     let map = page_map(&placed, &info, 0);
     let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     let tolerance = map.doc_len(SLOP);
+    let reach = bridge::Reach { slop: SLOP, on: SLOP, near: SLOP };
     let side = icon_side(&map);
     let over = Point::new(100.0, 100.0);
     let annotations = bridge::annotations(&info, &map, QuickTool::Select, true);
-    let markers = bridge::markers(&info, &map, side);
+    let markers = bridge::markers(&map, &annotations, side);
     let at = map.to_page(0, over).expect("the page is placed");
     assert_eq!(pick_at(&annotations, at, tolerance, side, &markers), Some(bridge::id_of(0, 0)), "the highlight a press there selects");
     // PLAN: the outline shape itself is the overlay's `HoverOutline` (pdf-comments-w8); a request to w8 for an `overlay` helper
     // the test can compare against the part's annotation. The part registered at the pointer is asserted here.
     let parts =
-        |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, tolerance, side, false);
+        |view: &DocView, pointer| bridge::parts(&info, &map, &prefs, QuickTool::Select, pointer, &view.session.comments.tool, reach, side, false);
     assert_eq!(parts(&view, Some(over)).len(), 1, "one part for the comment under the pointer");
     assert!(parts(&view, None).is_empty(), "no pointer, no part");
     assert!(parts(&view, Some(Point::new(5.0, 5.0))).is_empty(), "nor where nothing would take the press");
@@ -578,6 +588,61 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     // (the handles are what is there), and a drag on it still passes to the tool.
     view.session.comments.select_only((0, 0));
     assert_eq!(parts(&view, Some(over)).len(), 1, "the selected comment is still pressed and tipped where it is");
+}
+
+/// Where a selected comment's handle and another comment's line both lie under the pointer, the pointer shows the selected
+/// comment, whose handle the framework's press takes first.
+#[test]
+fn a_selected_comment_shows_at_its_handle_over_another_comments_line() {
+    let page = PageInfo { width: 200.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
+    let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), rot: 0, pw: 200.0, ph: 200.0 };
+    let square = Annotation { rect: [50.0, 50.0, 150.0, 150.0], ..annotation("Square", None, false) };
+    let line =
+        Annotation { index: 1, rect: [145.0, 147.0, 198.0, 149.0], points: vec![[145.0, 148.0], [198.0, 148.0]], ..annotation("Line", None, false) };
+    let info = DocInfo { pages: vec![page], annotations: vec![square, line], ..Default::default() };
+    let placed = [placed_page(&xf, 1.0)];
+    let map = page_map(&placed, &info, 0);
+    let all = bridge::annotations(&info, &map, QuickTool::Select, true);
+    let reach = bridge::Reach { slop: SLOP, on: SLOP, near: SLOP * 2.0 };
+    // On the line, just under the square's top right corner.
+    let at = map.to_doc(0, [150.0, 148.0]);
+    let taken = |selected: &[craft::review::AnnotationId]| {
+        let tolerance = map.doc_len(reach.at(&map, &all, selected, at, icon_side(&map)));
+        bridge::pick(&all, selected, at, tolerance, icon_side(&map), &[])
+    };
+    assert_eq!(taken(&[]), Some(bridge::id_of(0, 1)), "the line");
+    assert_eq!(taken(&[bridge::id_of(0, 0)]), Some(bridge::id_of(0, 0)), "the selected square, by its corner");
+}
+
+/// Beside a highlight the text is what a press takes, so nothing is picked there past the slop; a line is, also when a
+/// highlight lies as near. A line's width reaches no farther than its box, however wide a file says it is.
+#[test]
+fn a_highlight_is_picked_on_itself_and_a_line_a_little_beside_it() {
+    let page = PageInfo { width: 200.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
+    let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), rot: 0, pw: 200.0, ph: 200.0 };
+    let highlight = Annotation {
+        rect: [20.0, 100.0, 120.0, 112.0],
+        quads: vec![[20.0, 112.0, 120.0, 112.0, 20.0, 100.0, 120.0, 100.0]],
+        ..annotation("Highlight", None, false)
+    };
+    let line = Annotation { index: 1, rect: [20.0, 40.0, 60.0, 42.0], points: vec![[20.0, 41.0], [60.0, 41.0]], ..annotation("Line", None, false) };
+    let wide = Annotation { line_width: 1.0e6, ..line.clone() };
+    let placed = [placed_page(&xf, 1.0)];
+    let reach = bridge::Reach { slop: SLOP, on: SLOP + 1.0, near: SLOP * 2.0 };
+    let taken = |annotations: Vec<Annotation>, at: [f64; 2]| {
+        let info = DocInfo { pages: vec![page.clone()], annotations, ..Default::default() };
+        let map = page_map(&placed, &info, 0);
+        let all = bridge::annotations(&info, &map, QuickTool::Select, true);
+        let at = map.to_doc(0, at);
+        let tolerance = map.doc_len(reach.at(&map, &all, &[], at, icon_side(&map)));
+        bridge::pick(&all, &[], at, tolerance, icon_side(&map), &[]).map(|id| bridge::key_of(id).1)
+    };
+    let slop = f64::from(SLOP);
+    for (off, expected) in [(0.0, Some(0)), (slop - 0.5, Some(0)), (slop + 0.5, None), (slop * 1.5, None)] {
+        assert_eq!(taken(vec![highlight.clone(), line.clone()], [70.0, 100.0 - off]), expected, "{off} below the highlight");
+    }
+    assert_eq!(taken(vec![highlight.clone(), line], [40.0, 41.5 + slop * 1.5]), Some(1), "beside the line");
+    assert_eq!(taken(vec![highlight, wide], [150.0, 180.0]), None, "far from a line said to be a million points wide");
 }
 
 /// A silent transform error would carry into every saved comment: the user point survives the trip through the document

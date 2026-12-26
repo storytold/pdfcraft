@@ -173,6 +173,37 @@ fn spend_remote(target: LinkTarget, budget: &mut usize) -> Option<LinkTarget> {
 }
 
 impl<'a> Inspector<'a> {
+    /// An ink drawing's strokes as they are picked; none once `budget` is spent.
+    fn pick_strokes(&self, list: &[Object], budget: &mut pdfcraft_geom::ink::PickBudget) -> Vec<Vec<[f32; 2]>> {
+        let mut out = Vec::new();
+        for stroke in list {
+            let entries = match self.resolve(stroke) {
+                Object::Array(entries) => entries.as_slice(),
+                _ => &[],
+            };
+            match budget.stroke(entries.len(), entries.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from))) {
+                Some(points) if points.is_empty() => {}
+                Some(points) => out.push(points),
+                None => return Vec::new(),
+            }
+        }
+        out
+    }
+
+    /// The width a comment's lines are drawn with, each value also through a reference. Keep in step with
+    /// `pdfcraft_annot::summaries`.
+    fn border_width(&self, d: &Dictionary) -> f32 {
+        let number = |o: &Object| self.resolve(o).as_float().ok();
+        let width = match d.get(b"BS").map(|o| self.resolve(o)) {
+            Ok(Object::Dictionary(style)) => style.get(b"W").ok().and_then(number),
+            _ => match d.get(b"Border").map(|o| self.resolve(o)) {
+                Ok(Object::Array(border)) => border.get(2).and_then(number),
+                _ => None,
+            },
+        };
+        width.filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(1.0)
+    }
+
     /// Whether an annotation is a Fill & Sign mark. Keep in step with
     /// `pdfcraft_annot::is_fill_sign`, which the engine's comment list uses.
     fn is_fill_sign(&self, d: &Dictionary, subtype: &str) -> bool {
@@ -227,6 +258,8 @@ impl<'a> Inspector<'a> {
             }
         }
         let mut kept = 0usize;
+        // Ink strokes only serve the pointer, so they have a budget of their own: no comment goes unlisted for them.
+        let mut ink = pdfcraft_geom::ink::PickBudget::default();
         // Once the comment budget is spent, comments are no longer built, but links and attachments
         // are still listed.
         let mut comments_full = false;
@@ -234,6 +267,12 @@ impl<'a> Inspector<'a> {
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
             let Some(d) = self.dict(a) else { continue };
+            // Read before anything is passed over: after an edit `pdfcraft_annot::summaries` spends the budget on every
+            // drawing, so both run out at the same one.
+            let strokes = match d.get(b"InkList").map(|o| self.resolve(o)) {
+                Ok(Object::Array(list)) if self.name(d, b"Subtype").as_deref() == Some("Ink") => self.pick_strokes(list, &mut ink),
+                _ => Vec::new(),
+            };
             // An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166):
             // a font or other dictionary a page lists among its annotations isn't one, and neither is
             // one whose `/Type` isn't a name at all. A null or dangling `/Type` counts as absent
@@ -331,6 +370,7 @@ impl<'a> Inspector<'a> {
                 Some((lead, text_box)) if subtype == "FreeText" => (lead, Some(text_box)),
                 _ => (points, None),
             };
+            let line_width = self.border_width(d);
             // Only the comment's own pop-up: a pop-up annotation whose /Parent, if any, is a
             // reference to this comment (keep in step with `pdfcraft_annot::summaries`).
             let own = self.resolved_id(a);
@@ -378,6 +418,8 @@ impl<'a> Inspector<'a> {
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),
                 points,
+                strokes,
+                line_width,
                 text_box,
                 popup,
             };

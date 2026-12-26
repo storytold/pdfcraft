@@ -11627,6 +11627,62 @@ fn shown(s: &Session, id: DocId, page: usize) -> pdfcraft_render::RenderedPage {
     }
 }
 
+/// Strokes are read up to a budget. A dictionary that opening passes over takes its share as it does after an edit, so
+/// the drawings after it keep, or go without, their strokes alike.
+#[test]
+fn an_entry_that_is_no_annotation_spends_the_ink_budget_alike() {
+    let long = "0 ".repeat(1 << 20);
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >> endobj
+4 0 obj << /Type /Font /Subtype /Ink /Rect [0 0 9 9] /InkList [{}] >> endobj
+5 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [[30 30 100 110]] >> endobj
+6 0 obj [{long}] endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        "6 0 R ".repeat(20)
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("ink.pdf", None, Arc::new(pdf.into_bytes()), None).expect("opens");
+    let strokes = |s: &Session| s.get(id).unwrap().info.annotations.iter().find(|a| a.index == 1).map(|a| a.strokes.clone()).unwrap();
+    let opened = strokes(&s);
+    s.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "seen".into() }).expect("applies");
+    assert_eq!(strokes(&s), opened);
+}
+
+/// An ink drawing is picked by its strokes and line width: the list read when the file opens and the one read after a
+/// comment edit give the same ones.
+#[test]
+fn ink_strokes_are_listed_alike_on_opening_and_after_an_edit() {
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [6 0 R [40 40 40.2 40 (x)]] /BS 7 0 R >> endobj
+5 0 obj << /Type /Annot /Subtype /Line /Rect [20 20 180 120] /L [20 20 180 120] /Border [0 0 8 0 R] >> endobj
+6 0 obj [30 30 100 110 170 30] endobj
+7 0 obj << /W 4 >> endobj
+8 0 obj 3 endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("ink.pdf", None, Arc::new(pdf.to_vec()), None).expect("opens");
+    let listed = |s: &Session| {
+        let mut all: Vec<_> = s.get(id).unwrap().info.annotations.iter().map(|a| (a.index, a.strokes.clone(), a.line_width)).collect();
+        all.sort_by_key(|(index, ..)| *index);
+        all
+    };
+    let opened = listed(&s);
+    let [(0, ink, ink_width), (1, line, line_width)] = &opened[..] else { panic!("{opened:?}") };
+    let ends: Vec<_> = ink.iter().map(|s| (s[0], s[s.len() - 1])).collect();
+    assert_eq!(ends, [([30.0, 30.0], [170.0, 30.0]), ([40.0, 40.0], [40.2, 40.0])], "each stroke from end to end");
+    assert_eq!((*ink_width, line.len(), *line_width), (4.0, 0, 3.0));
+    s.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "seen".into() }).expect("applies");
+    assert_eq!(listed(&s), opened);
+}
+
 /// #260 (page 7): comments without an appearance stream, here a FreeText box (`/C` background,
 /// blue `/DA` text) and an Ink stroke, weren't drawn. The page view now draws them from
 /// appearances made for display only; the working file and what Save writes stay as they were.

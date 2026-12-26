@@ -1518,6 +1518,80 @@ fn comments_are_selected_moved_and_deleted_with_the_select_tool() {
     assert_eq!(comments(&h).len(), 1);
 }
 
+/// Every drawn comment is picked on its line and a little beside it, by a click and by a drag alike, and an open one
+/// not in the empty part of its box.
+#[test]
+fn drawn_comments_are_picked_on_their_line_and_a_little_beside_it() {
+    // The tool, the drag that draws it, and a point on its line with the way off it.
+    let cases = [
+        ("ink", (40.0, 100.0), (140.0, 40.0), (90.0, 70.0)),
+        ("line", (40.0, 100.0), (140.0, 40.0), (90.0, 70.0)),
+        ("arrow", (40.0, 100.0), (140.0, 40.0), (90.0, 70.0)),
+        ("square", (40.0, 100.0), (140.0, 40.0), (90.0, 100.0)),
+        ("circle", (40.0, 100.0), (140.0, 40.0), (90.0, 100.0)),
+    ];
+    for (tool, from, to, on) in cases {
+        let mut h = visible_page_harness(move |app| app.set_option(&egui::Context::default(), "quick", tool).unwrap());
+        drag_pt(&mut h, from, to);
+        assert_eq!(comments(&h).len(), 1, "{tool}: drawn");
+        h.set_option("quick", "select").unwrap();
+        let on = at(&h, on.0, on.1);
+        let beside = on + egui::vec2(0.0, -6.0);
+        for (what, p) in [("on the line", on), ("beside it", beside)] {
+            click_pt(&mut h, (250.0, 20.0));
+            assert!(h.state().views[0].session.comments.selection().is_empty(), "{tool}: nothing selected");
+            click(&mut h, p);
+            assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)], "{tool}: a click {what}");
+            click_pt(&mut h, (250.0, 20.0));
+            let before = comments(&h)[0].rect;
+            drag(&mut h, p, p + egui::vec2(60.0, 0.0));
+            let after = comments(&h)[0].rect;
+            assert!(after[0] - before[0] > 5.0, "{tool}: a drag {what} moves it, {before:?} to {after:?}");
+            undo(&mut h);
+            h.run_steps(3);
+        }
+        if matches!(tool, "ink" | "line" | "arrow") {
+            click_pt(&mut h, (250.0, 20.0));
+            click_pt(&mut h, (60.0, 50.0));
+            assert!(h.state().views[0].session.comments.selection().is_empty(), "{tool}: the empty corner of its box is the page's");
+        }
+    }
+}
+
+/// Between two lines, each a little away, a click and a drag take the nearer one, whichever was drawn last.
+#[test]
+fn of_two_lines_near_the_pointer_the_nearer_is_taken() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "line").unwrap());
+    let per_point = at(&h, 0.0, 1.0).y - at(&h, 0.0, 0.0).y;
+    let gap = 13.5 / per_point;
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 100.0));
+    drag_pt(&mut h, (40.0, 100.0 + gap), (140.0, 100.0 + gap));
+    assert_eq!(comments(&h).len(), 2);
+    h.set_option("quick", "select").unwrap();
+    let first = at(&h, 90.0, 100.0);
+    for (off, taken) in [(6.0, 0), (7.5, 1)] {
+        click_pt(&mut h, (250.0, 20.0));
+        click(&mut h, first + egui::vec2(0.0, off));
+        assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, taken)], "{off} below the first");
+    }
+}
+
+/// A thick pen mark is picked anywhere on the ink it shows, at any zoom.
+#[test]
+fn a_thick_stroke_is_picked_across_its_width() {
+    let mut h = visible_page_harness(|app| {
+        app.comment_prefs.set_width(pdfcraft_ui_egui::comments::CommentTool::Ink, 12.0);
+        app.set_option(&egui::Context::default(), "quick", "ink").unwrap();
+    });
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 100.0));
+    h.set_option("quick", "select").unwrap();
+    click_pt(&mut h, (250.0, 20.0));
+    let edge = at(&h, 90.0, 105.0);
+    assert!(edge.distance(at(&h, 90.0, 100.0)) > 9.0, "farther from the middle than the reach alone");
+    click(&mut h, edge);
+    assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)]);
+}
+
 /// A line's ends have handles: dragging one with the Select tool changes the line's length and
 /// angle (Shift holds it level or plumb with the other end), as one undo step. The line tool keeps
 /// drawing from an end: a new line starts there rather than dragging the one just drawn.
