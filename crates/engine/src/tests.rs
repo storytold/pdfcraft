@@ -2877,6 +2877,28 @@ fn rect_comment(page: usize, rect: [f64; 4]) -> Edit {
 }
 
 #[test]
+fn javascript_lists_comments_and_finds_names_only_on_the_requested_page() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, rect_comment(1, [80., 80., 120., 120.])).unwrap();
+    let script = r#"
+        var note = this.getAnnots({nPage: 1})[0];
+        var found = this.getAnnot(1,note.name);
+        [getAnnots().length, getAnnots(0) === null, getAnnot(0,note.name) === null,
+         found.type, found.page, found.author, found.contents, found.rect.join(",")].join("/")
+    "#;
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("1/true/true/Square/1/Reviewer/Look here/80,80,120,120"));
+    s.apply(id, Edit::ReplyToAnnotation { page: 1, index: 0, text: "Done".into(), author: "Ada".into() }).unwrap();
+    let out = s.run_javascript(id, "var list=getAnnots(1); getAnnot({nPage:1,cName:list[1].inReplyTo}).name === list[0].name", None).unwrap();
+    assert_eq!(out.result.as_deref(), Some("true"));
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, "getAnnots().length", None).unwrap().result.as_deref(), Some("1"));
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, "getAnnots() === null", None).unwrap().result.as_deref(), Some("true"));
+}
+
+#[test]
 fn comments_are_added_drawn_threaded_and_undone() {
     let (mut s, id) = session_with(2);
     assert_eq!(pixel(&s, id, 1, 100, 100), [255, 255, 255, 255]);
