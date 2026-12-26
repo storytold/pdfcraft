@@ -3,7 +3,7 @@
 
 use crate::support::{self, AppHarness as _};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
 fn pdf_name(n: &str) -> String {
@@ -12,14 +12,21 @@ fn pdf_name(n: &str) -> String {
 
 fn pdf(spots: &[&str]) -> Vec<u8> {
     let spaces: String = spots.iter().enumerate().map(|(i, n)| format!("/S{i} [/Separation /{} /DeviceCMYK 5 0 R] ", pdf_name(n))).collect();
-    let content: String = (0..spots.len()).map(|i| format!("/S{i} cs 1 scn {} 0 40 40 re f ", i * 50)).collect();
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+    build(&spaces, spots.len(), "", "", &[])
+}
+
+/// A page painting with `count` colour spaces `/S0`.., defined by `spaces`, with extra catalog and
+/// page entries and extra objects numbered from 6.
+fn build(spaces: &str, count: usize, catalog: &str, page: &str, more: &[String]) -> Vec<u8> {
+    let content: String = (0..count).map(|i| format!("/S{i} cs 1 scn {} 0 40 40 re f ", i * 50)).collect();
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog}>>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 200] >>".to_owned(),
-        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << {spaces}>> >> >>"),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page}/Resources << /ColorSpace << {spaces}>> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
     ];
+    objs.extend_from_slice(more);
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -33,6 +40,29 @@ fn pdf(spots: &[&str]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// A document whose only signature field is signed.
+fn signed_pdf(spots: &[&str]) -> Vec<u8> {
+    let spaces: String = spots.iter().enumerate().map(|(i, n)| format!("/S{i} [/Separation /{} /DeviceCMYK 5 0 R] ", pdf_name(n))).collect();
+    let field = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 7 0 R /Rect [20 20 180 60] /P 3 0 R >>".to_owned();
+    let sig = "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 1] /Contents <00> >>".to_owned();
+    build(&spaces, spots.len(), "/AcroForm << /Fields [6 0 R] >> ", "/Annots [6 0 R] ", &[field, sig])
+}
+
+/// A document that opens with only printing allowed.
+fn restricted_pdf(spots: &[&str]) -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf(spots))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b0100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
 }
 
 fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
@@ -123,6 +153,68 @@ fn another_document_opened_under_the_dialog_closes_it_without_changing_either() 
     let first = h.state().views[0].id;
     assert!(h.state().session.get(first).unwrap().can_undo().is_none());
     assert_eq!(h.state().session.get(first).and_then(|d| d.inks()).map(|l| l.inks.len()), Some(1));
+}
+
+fn apply_is_off(h: &Harness<'static, PdfCraftApp>) -> bool {
+    h.get_by_label("Apply").accesskit_node().is_disabled()
+}
+
+#[test]
+fn a_signed_document_keeps_apply_off_and_says_why() {
+    let mut h = harness(signed_pdf(&["Gold", "Navy"]));
+    let id = h.state().views[0].id;
+    assert!(h.state().session.get(id).unwrap().is_signed(), "the fixture is signed");
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    h.get_by_label("The document is signed. A change that needs the file rewritten is refused, and nothing is changed.");
+    choose(&mut h, "Gold", "Print as Black");
+    assert!(apply_is_off(&h), "a signed document can't be applied");
+    assert!(h.state().session.get(id).unwrap().can_undo().is_none());
+}
+
+#[test]
+fn a_document_that_forbids_modification_cannot_open_the_ink_manager() {
+    let mut h = harness(restricted_pdf(&["Gold", "Navy"]));
+    let id = h.state().views[0].id;
+    assert!(!h.state().session.get(id).unwrap().allows_modification(), "the fixture forbids modification");
+    assert!(!h.execute("prepress.ink_manager"), "the command is unavailable");
+    h.run_steps(3);
+    assert!(h.state().dialogs.is_empty(), "no dialog opened");
+    assert!(h.state().session.get(id).unwrap().can_undo().is_none());
+}
+
+#[test]
+fn all_and_none_are_never_offered_as_spot_inks() {
+    // /Separation /All and a DeviceN naming /All and /None are not inks to convert or alias.
+    let spaces = "/S0 [/Separation /All /DeviceCMYK 5 0 R] /S1 [/DeviceN [/Gold /None /All] /DeviceCMYK 5 0 R] ";
+    let mut h = harness(build(spaces, 2, "", "", &[]));
+    let id = h.state().views[0].id;
+    assert_eq!(names(&h), vec!["Gold".to_owned()], "only the real ink is listed");
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    h.get_by_label("Prints as, Gold");
+    assert!(h.query_by_label("Prints as, All").is_none() && h.query_by_label("Prints as, None").is_none());
+    choose(&mut h, "Gold", "Print as Black");
+    assert!(h.query_by_label("Print as All").is_none() && h.query_by_label("Print as None").is_none());
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Ink Manager"));
+}
+
+#[test]
+fn a_conversion_the_engine_refuses_says_why_instead_of_nothing_needed_changing() {
+    // Gold shares its DeviceN space with Silver, so converting Gold alone is refused.
+    let spaces = "/S0 [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] ";
+    let mut h = harness(build(spaces, 1, "", "", &[]));
+    let id = h.state().views[0].id;
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Convert to process colour");
+    h.get_by_label("Apply").click();
+    h.run_steps(4);
+    assert!(h.state().session.get(id).unwrap().can_undo().is_none(), "nothing changed");
+    let notice = support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("Gold was not converted") && notice.contains("Silver"), "the refusal is named: {notice:?}");
 }
 
 /// Renders the dialog for review when `PDFCRAFT_INK_SHOTS` names a folder; otherwise a no-op.

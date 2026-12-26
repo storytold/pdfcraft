@@ -140,6 +140,21 @@ fn explain(e: &InkChoiceError) -> String {
     }
 }
 
+/// What the conversion left alone, for a notice; `None` when it left nothing. The engine's reason is shown as it
+/// gives it.
+fn left_alone(refused: &[pdfcraft_engine::SpotRefusal]) -> Option<String> {
+    let first = refused.first()?;
+    let others = refused.len().saturating_sub(1);
+    let ink = first.ink.as_str();
+    let why = first.reason.as_str();
+    Some(match (ink.is_empty(), others) {
+        (true, 0) => crate::i18n::fmt(tl!("Not converted: {why}"), &[("why", why)]),
+        (true, n) => crate::i18n::fmt(tl!("Not converted: {why} (and {n} more)"), &[("why", why), ("n", &n.to_string())]),
+        (false, 0) => crate::i18n::fmt(tl!("{ink} was not converted: {why}"), &[("ink", ink), ("why", why)]),
+        (false, n) => crate::i18n::fmt(tl!("{ink} was not converted: {why} (and {n} more)"), &[("ink", ink), ("why", why), ("n", &n.to_string())]),
+    })
+}
+
 /// The inks `name` may print as: every other listed ink, then the process inks not yet listed.
 fn targets(list: &InkList, name: &str) -> Vec<String> {
     let mut out: Vec<String> = list.inks.iter().filter(|i| i.name != name).map(|i| i.name.clone()).collect();
@@ -366,14 +381,21 @@ impl PdfCraftApp {
                 return;
             }
         };
+        let left = left_alone(&plan.refused);
         let Some(edit) = plan.edit.clone() else {
-            self.notify_tr("Nothing needed changing: no colour space uses those inks.");
+            match left {
+                Some(why) => self.notify(why),
+                None => self.notify_tr("Nothing needed changing: no colour space uses those inks."),
+            }
             return;
         };
         if self.apply_edit(ctx, edit) {
             let aliased = plan.aliases.len().to_string();
             let converted = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
             self.notify_fmt("Ink Manager: {a} aliased, {c} converted to process colour", &[("a", &aliased), ("c", &converted)]);
+            if let Some(why) = left {
+                self.notify(why);
+            }
         }
     }
 }

@@ -121,3 +121,57 @@ fn refused_choices_change_nothing() {
     assert!(matches!(e, EditError::Invalid(_)), "{e:?}");
     assert_eq!(names(&s, id), before);
 }
+
+fn pdf_with_spaces(spaces: &str) -> Vec<u8> {
+    let o = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << {spaces} >> >> >>"),
+        "<< /Length 54 >>\nstream\n/A cs 1 scn 0 0 50 50 re f /B cs 1 scn 60 0 50 50 re f\nendstream".to_owned(),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in o.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", o.len() + 1).as_bytes());
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", o.len() + 1).as_bytes());
+    out
+}
+
+fn open_spaces(spaces: &str) -> (Session, DocId) {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("n.pdf", None, Arc::new(pdf_with_spaces(spaces)), None).expect("opens");
+    (s, id)
+}
+
+#[test]
+fn all_and_none_are_not_inks_to_convert_or_alias() {
+    let (s, id) = open_spaces("/A [/Separation /All /DeviceCMYK 5 0 R] /B [/DeviceN [/Gold /None /All] /DeviceCMYK 5 0 R]");
+    assert_eq!(names(&s, id), vec!["Gold".to_owned()], "only the real ink is listed");
+    let convert = InkChoices { aliases: Vec::new(), convert: vec!["All".into()] };
+    assert_eq!(s.plan_ink_choices(id, &convert), Err(EditError::Invalid("the document names no ink All".into())));
+    let alias = aliases(&[("Gold", "None")]);
+    assert!(matches!(s.plan_ink_choices(id, &alias), Err(EditError::Invalid(why)) if why.contains("no such ink")));
+}
+
+#[test]
+fn a_devicen_ink_converts_only_with_the_inks_it_shares_a_space_with() {
+    let (mut s, id) = open_spaces("/A [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] /B [/Separation /Navy /DeviceCMYK 5 0 R]");
+    assert_eq!(names(&s, id), vec!["Gold".to_owned(), "Navy".to_owned(), "Silver".to_owned()]);
+    // Converting one ink of a two-ink space is refused, with the reason, and is no edit at all.
+    let plan = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] }).expect("plans");
+    assert!(plan.edit.is_none(), "{plan:?}");
+    assert!(plan.refused.iter().any(|r| r.ink == "Gold" && r.reason.contains("Silver")), "{:?}", plan.refused);
+    // Printing it as another ink still works, inside the space.
+    let plan = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")])).expect("plans");
+    s.apply(id, plan.edit.expect("an edit")).expect("applies");
+    let after = names(&s, id);
+    assert!(!after.iter().any(|n| n == "Gold") && after.iter().any(|n| n == "Silver"), "{after:?}");
+}
