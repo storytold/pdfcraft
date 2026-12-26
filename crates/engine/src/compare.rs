@@ -450,6 +450,10 @@ pub struct OfficeExport {
     /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
     pub truncated_pages: Vec<usize>,
+    /// No page gave the export any text, or a picture in a format that keeps pictures: the file
+    /// holds nothing of the document. Markdown leaves pictures out, so a scan without a text
+    /// layer exports empty there.
+    pub empty: bool,
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -584,6 +588,7 @@ impl crate::Document {
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
         // Markdown leaves pictures out.
         let (pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        let empty = pages.iter().all(|page| page.blocks.is_empty() && page.images.is_empty());
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         // Word and HTML name the document's language (`/Lang`), so spelling is checked in it.
         let language = self.initial_view().language;
@@ -601,7 +606,7 @@ impl crate::Document {
             }
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages }
+        OfficeExport { bytes, truncated_pages, empty }
     }
 }
 

@@ -10539,6 +10539,22 @@ fn image_samples_are_png_predicted_through_tools() {
     assert!(matches!(refused, ToolError::InvalidArgs(_)), "{refused:?}");
 }
 
+/// A scan without a text layer exports nothing to Markdown, which leaves pictures out: the result
+/// says so. Word keeps the picture, so its export of the same scan isn't empty.
+#[test]
+fn exporting_a_scan_to_markdown_warns_that_it_has_no_text() {
+    let dir = workdir("office-scan");
+    std::fs::write(dir.join("scan.pdf"), scanned_page()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "scan.pdf" }))["doc"].as_u64().unwrap();
+    let md = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "scan.md" }));
+    assert_eq!(md["empty"], json!(true), "{md}");
+    assert!(md["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{md}");
+    let docx = ok(&mut a, "doc_export_office", json!({ "doc": doc, "path": "scan.docx" }));
+    assert_eq!(docx["empty"], json!(false), "{docx}");
+    assert!(docx.get("warnings").is_none(), "{docx}");
+}
+
 /// A one-page PDF drawing a 1-bit scan of text (glyph strokes with ragged edges, as a scanner
 /// leaves them) of 1000 × 400 samples, stored with Flate.
 fn scanned_page() -> Vec<u8> {

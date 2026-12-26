@@ -308,6 +308,53 @@ fn export_to_word_html_and_rtf() {
     }
 }
 
+/// #1595: File ▸ Export ▸ Markdown… writes the document as Markdown. The file is named without an
+/// extension, so only the command can make it Markdown: the asterisks are escaped, not emphasis,
+/// and no other format's markup is there.
+#[test]
+fn export_to_markdown_writes_markdown() {
+    let (md, _) = export_markdown(Session::new().create_from_text("t", "Exported *words*").unwrap().to_vec());
+    let md = String::from_utf8(md.expect("the Markdown was written")).unwrap();
+    assert!(md.contains(r"Exported \*words\*"), "{md:?}");
+    assert!(!md.contains('<') && !md.starts_with("{\\rtf"), "{md:?}");
+}
+
+/// A scan without a text layer exports nothing to Markdown, which leaves pictures out. The file is
+/// still written, and the notice says more than where it went, unlike for a document with text.
+#[test]
+fn export_to_markdown_of_a_scan_says_it_has_no_text() {
+    let mut s = Session::new();
+    let text = s.create_from_text("t", "Scanned words").unwrap();
+    let id = s.open("t.pdf", None, text.clone(), None).unwrap();
+    let png = pdfcraft_engine::export::Exporter::new(s.get(id).unwrap()).png(0, 72.0).unwrap();
+    let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec();
+    let (_, with_text) = export_markdown(text.to_vec());
+    let (written, scanned) = export_markdown(scan);
+    assert!(written.is_some(), "the scan's Markdown was written");
+    assert!(with_text.contains("/out/exported") && scanned.contains("/out/exported"), "{with_text:?} {scanned:?}");
+    assert_ne!(scanned, with_text);
+}
+
+/// Runs File ▸ Export ▸ Markdown… on `doc`, the picker answering a path without an extension:
+/// the file written there, if any, and the notice shown.
+fn export_markdown(doc: Vec<u8>) -> (Option<Vec<u8>>, String) {
+    let out = std::path::PathBuf::from("/out/exported");
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![out.clone()])]));
+    let app_files = files.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::app_with_files(app_files);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "e.pdf", None, doc).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("export.markdown"));
+    // The picker's answer is taken on a later frame.
+    h.run_steps(3);
+    (files.file(&out), crate::support::shown_notice(&h).unwrap_or_default())
+}
+
 /// Two documents of two pages each: the first page is the same, the second differs.
 fn two_page_versions() -> (Vec<u8>, Vec<u8>) {
     let lines = |last: &str| (1..=70).map(|n| format!("Clause {n} of the agreement stands.")).chain([last.to_owned()]).collect::<Vec<_>>().join("\n");

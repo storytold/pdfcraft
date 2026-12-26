@@ -858,7 +858,7 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
-        let bytes = doc.export_office(format);
+        let pdfcraft_engine::compare::OfficeExport { bytes, empty, .. } = doc.export_office_checked(format);
         let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
@@ -871,6 +871,12 @@ impl PdfCraftApp {
                 app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
+                // A scan without a text layer exports nothing to Markdown; saying only where the
+                // file went would pass an empty file off as the document.
+                Ok(_) if empty => app.notify_fmt(
+                    "Exported to {path}, but the document has no text to export. If its pages are scanned, run Recognize text first.",
+                    &[("path", &path.display().to_string())],
+                ),
                 Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
             }
