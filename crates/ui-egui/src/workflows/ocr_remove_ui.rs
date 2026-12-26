@@ -64,6 +64,12 @@ impl Counts {
     }
 }
 
+/// What was counted for `pages`, when it still holds: the document is at the state it was counted
+/// in (`counted_at` is its state now, if it is still open) and every chosen page was read.
+fn reusable(counts: &Counts, generation: u64, counted_at: Option<u64>, pages: &[usize]) -> Option<RemoveReport> {
+    (counted_at == Some(generation)).then(|| counts.report(pages)).flatten()
+}
+
 /// What a chosen set of pages holds, for the dialog's summary and the result notice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Tally {
@@ -265,7 +271,8 @@ impl PdfCraftApp {
         }
         // What the dialog counted stands while the document is as it was then; otherwise (or when
         // some chosen page was not read) the pages are read again.
-        let counted = self.session.get(id).filter(|d| d.content_generation() == generation).and_then(|_| counts.lock().ok()?.report(&pages));
+        let now = self.session.get(id).map(|d| d.content_generation());
+        let counted = counts.lock().ok().and_then(|c| reusable(&c, generation, now, &pages));
         let planned = match counted {
             Some(report) => self.session.check_remove_allowed(id).map(|()| {
                 let edit = report.edit();
@@ -350,6 +357,16 @@ mod tests {
         assert!(!refused.off_reason().contains("There is no recognized text"), "text that must stay is not no text");
         assert!(Tally::default().off_reason().contains("There is no recognized text"));
         assert!(Tally { pending: 2, ..refused }.off_reason().contains("counted"));
+    }
+
+    #[test]
+    fn the_count_is_reused_only_for_the_state_it_was_made_in_and_pages_all_read() {
+        let counts = counted(&[Some(PageOutcome::Refused), None, Some(PageOutcome::Removed { this_app: false })]);
+        let used = reusable(&counts, 7, Some(7), &[2, 0]).expect("same state, pages read");
+        assert_eq!(used.pages.iter().map(|p| p.page).collect::<Vec<_>>(), [0, 2]);
+        assert!(reusable(&counts, 7, Some(8), &[0]).is_none(), "the document changed since");
+        assert!(reusable(&counts, 7, None, &[0]).is_none(), "the document is gone");
+        assert!(reusable(&counts, 7, Some(7), &[0, 1]).is_none(), "page 2 was not read");
     }
 
     #[test]
