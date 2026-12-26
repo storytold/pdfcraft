@@ -563,6 +563,7 @@ fn removed_text_kept_for_the_metadata_check_is_bounded_per_document() {
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),
+        mask_groups: Vec::new(),
     };
     let rects = [[5.0, 99.0, 200.0, 102.0]];
     let kept = |a: &Applying| a.removed_text.iter().map(String::len).sum::<usize>();
@@ -3866,7 +3867,7 @@ fn the_pages_check_does_not_follow_a_form_with_resources_of_its_own() {
         stream(image, b"p"),
     ]);
     let mut xo = Dict::from_iter([(b"FmOwn".to_vec(), Object::Ref(ObjRef::new(3, 0))), (b"Im1".to_vec(), Object::Ref(ObjRef::new(5, 0)))]);
-    crate::interp::prune(&doc, &mut pdfcraft_cos::DecodeBudget::page(), &mut xo, &[b"Im1".to_vec()], &[b"/FmOwn Do".to_vec()]).unwrap();
+    crate::interp::prune(&doc, &mut pdfcraft_cos::DecodeBudget::page(), &mut xo, &Dict::new(), &[b"Im1".to_vec()], &[b"/FmOwn Do".to_vec()]).unwrap();
     assert!(!xo.contains(b"Im1") && xo.contains(b"FmOwn"), "{xo:?}");
 }
 
@@ -7198,6 +7199,7 @@ mod metadata_matching;
 mod operands_from_the_end;
 mod property_retirement;
 mod refusal_pages;
+mod soft_mask;
 mod surviving_references;
 mod text_state;
 mod unparsed;

@@ -674,6 +674,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         removed_appearances: HashSet::new(),
         appearance_scan_limit: false,
         pruned_patterns: Vec::new(),
+        mask_groups: Vec::new(),
     };
     for &(pi, page_marks) in &groups {
         let page = pdfcraft_model::pages(doc).swap_remove(pi);
@@ -696,6 +697,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         mut removed_appearances,
         mut appearance_scan_limit,
         pruned_patterns,
+        mask_groups,
         ..
     } = applying;
 
@@ -842,6 +844,21 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // An original soft-mask group stays only for a page that may still draw it: held from
+    // anywhere else (a kept annotation's appearance that lists its state, say), a full save would
+    // write what was removed from it (#7884).
+    if !mask_groups.is_empty() {
+        let reachable = pdfcraft_cos::reachable_objects(doc)?;
+        let held: HashSet<u32> = mask_groups.iter().map(|g| g.num).filter(|g| reachable.contains(g)).collect();
+        if !held.is_empty() {
+            let drawn = interp::groups_pages_draw(doc);
+            if held.iter().any(|g| !drawn.contains(g)) {
+                return Err(RedactError::Refused(
+                    "a soft mask's group the redaction changed is also held by something the pages don't draw from (an annotation's appearance that lists its graphics state, for example), so a saved file would keep the text or image removed from it; nothing was changed".into(),
+                ));
+            }
+        }
+    }
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -927,6 +944,8 @@ struct Applying {
     appearance_scan_limit: bool,
     /// Pattern objects pruned from a page's resources, which page-tree nodes may still name.
     pruned_patterns: Vec<ObjRef>,
+    /// Original soft-mask groups the rewrite replaced, on any page (#7884).
+    mask_groups: Vec<ObjRef>,
 }
 
 /// Whether a stream's `/PCHeaderFooter` entry `v` records the same header and footer as one of
@@ -944,14 +963,16 @@ fn redact_page_content(
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
 ) -> Result<(), RedactError> {
-    let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
+    let Applying {
+        report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, mask_groups, ..
+    } = applying;
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
     let (out, mut budget) = {
-        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
+        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room).with_page_box(page.crop(doc));
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
@@ -982,6 +1003,7 @@ fn redact_page_content(
         return Err(RedactError::Unreadable(pi + 1));
     }
     doomed_xobjects.extend_from_slice(&out.doomed);
+    mask_groups.extend_from_slice(&out.mask_groups);
     retired_properties.extend(out.retired_properties);
     let mut new_list = list.clone();
     let mut changed = false;
@@ -1050,7 +1072,13 @@ fn redact_page_content(
                     _ => Ok(Vec::new()),
                 })
                 .collect::<Result<_, _>>()?;
-            interp::prune(doc, &mut budget, &mut xo, &out.replaced, &page_content)?;
+            // A soft mask's group the page still selects draws through these too when it has no
+            // /Resources of its own, the rewritten groups' states included.
+            let mut states = interp::res_dict(doc, &res, b"ExtGState");
+            for (n, state) in &out.ext_gstates {
+                states.set(n.clone(), state.clone());
+            }
+            interp::prune(doc, &mut budget, &mut xo, &states, &out.replaced, &page_content)?;
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
         let (_, cleaned_data) = page_streams(
@@ -1062,6 +1090,9 @@ fn redact_page_content(
             },
             pi,
         )?;
+        // The ExtGState copies whose soft-mask group was rewritten, in place of the originals.
+        let states = interp::Replaced { added: &out.ext_gstates, names: &out.replaced_gstates, originals: &HashSet::new() };
+        interp::install_ext_gstates(doc, &mut budget, &mut res, &states, &cleaned_data)?;
         // A pattern this page selected but no surviving paint draws leaves its resources, so
         // its cell -- a content stream this pass does not enter -- cannot stay in the file.
         // A Type 3 glyph without resources paints with patterns nobody tracked: keep them all.

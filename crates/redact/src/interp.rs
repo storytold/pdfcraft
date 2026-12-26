@@ -31,7 +31,9 @@ mod prune;
 
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
-pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
+pub(crate) use prune::{
+    groups_pages_draw, prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn,
+};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -117,6 +119,8 @@ struct Gs {
     /// names up in this scope's resources (ISO 32000-2 §9.6.4), so a shown glyph may paint with
     /// any of this scope's patterns.
     type3_inherits: bool,
+    /// No font has been selected since the content began (`Tf`, or a graphics state's `/Font`).
+    no_font: bool,
 }
 
 /// What processing a scope produced.
@@ -134,6 +138,21 @@ pub(crate) struct Output {
     /// dictionaries may name them too (an inherited or shared /Resources, or the caller's when a
     /// form has none of its own): [`unlink_doomed`] removes those entries.
     pub doomed: Vec<ObjRef>,
+    /// New ExtGStates the rewritten content selects: copies of one whose soft mask's group was
+    /// rewritten (#7884), as (resource name, state).
+    pub ext_gstates: Vec<(Vec<u8>, Object)>,
+    /// The ExtGState names a `gs` now selects a copy in place of: the original's group still holds
+    /// what was removed, so the caller drops it where nothing else selects it.
+    pub replaced_gstates: Vec<Vec<u8>>,
+    /// The original soft-mask groups this scope, or a form drawn from it, rewrote. Only a page
+    /// that still draws one may keep it: [`groups_pages_draw`].
+    pub mask_groups: Vec<ObjRef>,
+    /// Verifying: the form a `Do` names, here or in a form drawn from here, lies under a mark but
+    /// can't be read (it doesn't decode, or is nested too deep), so apply would drop it unread. A
+    /// `Do` needs nothing more, as what is dropped can't remain; in a soft mask's group nothing
+    /// unread is dropped, as that would change the mask, and apply refuses the page, so the
+    /// group's walk counts this as what may remain (#7884).
+    pub unread_form: bool,
     /// Pattern resource names a painting operator that survived the rewrite still uses. A name
     /// this scope saw selected but never painted with afterwards is pruned from the page's
     /// `/Resources /Pattern`, so a cell whose only drawing was redacted does not stay in the
@@ -219,6 +238,19 @@ pub(crate) struct Scope<'a> {
     shown: usize,
     used_names: Vec<Vec<u8>>,
     depth: usize,
+    /// Walking a soft mask's group: an image in it that can't be cleared refuses the page instead
+    /// of going, as removing it would change the mask, and so what it lets paint, everywhere it
+    /// reaches, not only under the mark (#7884).
+    in_mask: bool,
+    /// The page's visible box (its crop box) in default user space, when known: nothing drawn
+    /// outside it shows.
+    page_box: Option<[f64; 4]>,
+    /// Walking a soft mask's group: where what it draws can change what shows, the page's visible
+    /// box within the group's `/BBox` (and those of the groups it is nested in), when known.
+    mask_shows: Option<[f64; 4]>,
+    /// How many more pieces this walk may cut soft masks' rectangles into, and how much more work
+    /// it may spend cutting them ([`CutRoom`]).
+    cut_room: CutRoom,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
     /// level.
@@ -252,8 +284,19 @@ impl<'a> Scope<'a> {
             gs_fonts: HashMap::new(),
             used_names: Vec::new(),
             depth: 0,
+            in_mask: false,
+            page_box: None,
+            mask_shows: None,
+            cut_room: CutRoom { pieces: MAX_CUT_PIECES, work: MAX_CUT_WORK },
             budget,
         }
+    }
+
+    /// The page's visible box, `[x0 y0 x1 y1]` in default user space: an image in a soft mask's
+    /// group that reaches past a mark only off the page goes as one under the mark would.
+    pub fn with_page_box(mut self, page_box: [f64; 4]) -> Self {
+        self.page_box = Some(page_box);
+        self
     }
 
     /// What is left of the page's allowance once the content is walked, for the cleanups after it
@@ -318,6 +361,20 @@ impl<'a> Scope<'a> {
         self.rects.iter().any(|r| contains(*r, b, 0.01))
     }
 
+    /// Whether an image, or a path in a soft mask's group, with bounds `b` lies under a mark
+    /// everywhere removing it would change what shows. In a soft mask's group that is only the part
+    /// of it that can show: outside the page or the group's box, the mask is the same with it or
+    /// without it. Elsewhere the whole of it counts.
+    fn paint_covered(&self, b: [f64; 4]) -> bool {
+        let Some(s) = self.mask_shows else { return self.covered(b) };
+        if !b.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let c = [b[0].max(s[0]), b[1].max(s[1]), b[2].min(s[2]), b[3].min(s[3])];
+        // Nothing of it can show at all, or what can is under a mark.
+        c[0] >= c[2] || c[1] >= c[3] || self.covered(c)
+    }
+
     /// Which regions a glyph box counts as under? Any real overlap does (more than a fifth of
     /// the glyph or a point, whichever is less, in both directions), so neighbours that only
     /// touch an edge survive while partly covered glyphs go. Degenerate boxes (zero-size text)
@@ -348,7 +405,7 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
+pub(crate) fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 
@@ -456,27 +513,34 @@ fn uses_patterns(out: &mut Output, gs: &Gs, fills: bool, strokes: bool) {
 
 /// Process a scope's content streams (state flows from one stream to the next).
 pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, ctm: Matrix) -> Output {
-    let gs = Gs {
-        ctm,
-        font: Rc::new(Metrics::fallback()),
-        vertical: false,
-        size: 0.0,
-        char_spacing: 0.0,
-        word_spacing: 0.0,
-        render_mode: 0,
-        scale: 1.0,
-        leading: 0.0,
-        rise: 0.0,
-        glyph_shift: None,
-        line_width: 1.0,
-        miter_limit: 10.0,
-        line_join: 0,
-        line_cap: 0,
-        fill_pattern: None,
-        stroke_pattern: None,
-        type3_inherits: false,
-    };
-    process_from(doc, scope, streams, resources, gs)
+    process_from(doc, scope, streams, resources, Gs::initial(ctm))
+}
+
+impl Gs {
+    /// The graphics state a page's content starts with, at `ctm`.
+    fn initial(ctm: Matrix) -> Self {
+        Self {
+            ctm,
+            font: Rc::new(Metrics::fallback()),
+            vertical: false,
+            size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            render_mode: 0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            glyph_shift: None,
+            line_width: 1.0,
+            miter_limit: 10.0,
+            line_join: 0,
+            line_cap: 0,
+            fill_pattern: None,
+            stroke_pattern: None,
+            type3_inherits: false,
+            no_font: true,
+        }
+    }
 }
 
 /// [`process`] from graphics state `gs`: a form XObject starts with its caller's, text state
@@ -650,6 +714,7 @@ impl Walk {
         }
         if !self.path.is_empty() && matches!(o, b"w" | b"M" | b"j" | b"J" | b"d" | b"gs") {
             self.graphics_state(doc, scope, &op);
+            let op = if op.is("gs") { self.soft_mask(doc, scope, resources, op, piece) } else { op };
             self.pending.push(op);
             return;
         }
@@ -681,7 +746,11 @@ impl Walk {
             self.clip = false;
         }
         let kept = match o {
-            b"q" | b"Q" | b"cm" | b"Tf" | b"gs" | b"w" | b"M" | b"j" | b"J" => {
+            b"gs" => {
+                self.graphics_state(doc, scope, &op);
+                Some(self.soft_mask(doc, scope, resources, op, piece))
+            }
+            b"q" | b"Q" | b"cm" | b"Tf" | b"w" | b"M" | b"j" | b"J" => {
                 self.graphics_state(doc, scope, &op);
                 Some(op)
             }
@@ -825,9 +894,49 @@ impl Walk {
             return;
         }
         let b = bbox.unwrap_or_default();
+        // In a soft mask's group the path shapes the mask wherever it reaches: removed whole, it
+        // would change what the mask lets paint outside the mark too, so the page is refused
+        // unless all of it that can show is under a mark, as for an image there (#7884).
+        if scope.in_mask && !scope.paint_covered(b) {
+            // A fill of rectangles is cut instead: what of it lies under a mark goes, and the
+            // rest keeps shaping the mask as before.
+            let cut = if clips { None } else { cut_rectangles(&body, &op.op, &self.gs.ctm, scope.rects, &mut scope.cut_room) };
+            let Some(cut) = cut else {
+                self.out.error.get_or_insert(RedactError::Refused(
+                    "a path in a soft mask's group reaches past a mark and isn't a filled rectangle that can be cut around it (or the page's cuts would make too many pieces or take too much work, or pieces its operands can't write close enough to the mark); removing it would change the mask outside the mark".into(),
+                ));
+                piece.ops.extend(body);
+                piece.ops.extend(pending);
+                piece.ops.push(op);
+                return;
+            };
+            // No rectangle of it comes near a mark: it stays as written.
+            let Some(pieces) = cut else {
+                uses_patterns(&mut self.out, &self.gs, true, false);
+                piece.ops.extend(body);
+                piece.ops.extend(pending);
+                piece.ops.push(op);
+                return;
+            };
+            piece.changed = true;
+            scope.report.paths_removed += 1;
+            if pieces.is_empty() {
+                piece.ops.extend(pending);
+            } else {
+                // What is left still paints, with whatever pattern it did.
+                uses_patterns(&mut self.out, &self.gs, true, false);
+                piece.ops.extend(pieces);
+                piece.ops.extend(pending);
+                piece.ops.push(op);
+            }
+            return;
+        }
         piece.changed = true;
         scope.report.paths_removed += 1;
-        if scope.covered(path_box.unwrap_or(b)) && clips {
+        // In a soft mask's group only the part that can show had to be under a mark: there too
+        // the clip lets nothing through that shows anywhere else, and the paint after it must stay
+        // hidden outside the mark as it was (#7884).
+        if clips && (scope.in_mask || scope.covered(path_box.unwrap_or(b))) {
             // Everything this clip lets through is under a mark, so an empty clip hides the same
             // content. The original outline is confidential and must not stay in the stream.
             piece.ops.extend(pending);
@@ -890,6 +999,7 @@ impl Walk {
                     op.last_name().and_then(|n| extgstate_font(doc, scope, &self.ext_gstates, n, &self.fallback))
                 {
                     (self.gs.font, self.gs.vertical, self.gs.size, self.gs.glyph_shift) = (font, vertical, size, glyph_shift);
+                    self.gs.no_font = false;
                     // As for `Tf`: a Type 3 font without /Resources paints through this scope's.
                     self.gs.type3_inherits = op.last_name().is_some_and(|n| extgstate_type3_inherits(doc, &self.ext_gstates, n));
                 }
@@ -909,6 +1019,7 @@ impl Walk {
         // is ignored, not read in their place.
         self.gs.size = op.nums::<1>().map_or(self.gs.size, |[size]| size);
         let Some(name) = op.operands.len().checked_sub(2).and_then(|i| op.name(i)) else { return };
+        self.gs.no_font = false;
         (self.gs.font, self.gs.vertical, self.gs.type3_inherits, self.gs.glyph_shift) = match scope.fonts.get(name) {
             Some(f) => f.clone(),
             None => {
@@ -1008,6 +1119,20 @@ impl Walk {
         {
             self.out.vertical = true;
         }
+        // A soft mask's group starts with no font, and shows nothing until it selects one. A
+        // viewer that lets the group inherit the page's font draws such text where it can't be
+        // told: under a mark, apply refuses the page and verifying counts it (#7884).
+        if scope.in_mask && self.gs.no_font && !scope.rects.is_empty() && items.iter().any(|o| matches!(o, Object::String(s) if !s.bytes.is_empty()))
+        {
+            if scope.mode == Mode::Apply {
+                self.out.error.get_or_insert(RedactError::Refused(
+                    "a soft mask's group under a mark shows text before selecting a font, so where it lands can't be told".into(),
+                ));
+            } else {
+                self.out.residue += 1;
+            }
+            return Some(op);
+        }
         if self.gs.font.codespaces_dropped
             && scope.mode == Mode::Apply
             && scope.hidden_text.is_none()
@@ -1043,15 +1168,24 @@ impl Walk {
         None
     }
 
-    /// An inline image under a region is removed (or counted, when verifying).
+    /// An inline image under a region is removed (or counted, when verifying). In a soft mask's
+    /// group, one that reaches past the marks where it can show refuses the page instead, as an
+    /// image XObject that can't be cleared does: removing it would change the mask there (#7884).
     fn inline_image(gs: &Gs, scope: &mut Scope<'_>, out: &mut Output, op: Op, piece: &mut Piece) -> Option<Op> {
         // An image mask paints with the fill colour, pattern included.
         uses_patterns(out, gs, true, false);
-        if !scope.hits(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+        let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
+        if !scope.hits(b) {
             return Some(op);
         }
         if scope.mode == Mode::Verify {
             out.residue += 1;
+            return Some(op);
+        }
+        if scope.in_mask && !scope.paint_covered(b) {
+            out.error = Some(RedactError::Refused(
+                "an inline image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark".into(),
+            ));
             return Some(op);
         }
         scope.report.images_removed += 1;
@@ -1081,6 +1215,128 @@ impl Walk {
         piece.ops.extend(new);
         None
     }
+
+    /// `gs` with an ExtGState whose soft mask has a group (`/SMask /G`): the group is a form drawn
+    /// in the coordinates in force at the `gs` (ISO 32000-2 §11.6.5.2), and what it draws shows
+    /// through what the mask lets paint, text included (#7884). It is walked as a form drawn here
+    /// would be, so verification counts what of it lies under a mark, and apply points the
+    /// operator at a copy of the ExtGState whose group is the rewritten copy, leaving the original
+    /// for other pages and placements. A group apply can't read would go, which would leave the
+    /// mask without its group, and an image in it that can't be cleared would go too, changing the
+    /// mask far outside the mark; the page is refused instead.
+    fn soft_mask(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, mut op: Op, piece: &mut Piece) -> Op {
+        // Sanitizing walks for hidden content of its own; only the marks are looked for here.
+        if scope.everywhere() || scope.rects.is_empty() {
+            return op;
+        }
+        let Some(name) = op.last_name().map(<[u8]>::to_vec) else { return op };
+        let Some(state) = self.ext_gstates.get(&name).and_then(|s| doc.resolve(s).as_dict().cloned()) else { return op };
+        let Some(mut mask) = state.get(b"SMask").and_then(|m| doc.resolve(m).as_dict().cloned()) else { return op };
+        let Some(named) = mask.get(b"G").and_then(Object::as_ref) else { return op };
+        // The group may be named through objects that are nothing but a reference to the next, as
+        // the renderer follows them. One past the hops followed isn't drawn, but its content stays
+        // in the file unread: apply refuses the page, and verifying counts it.
+        let Some(group) = prune::referent(doc, named) else {
+            if scope.mode == Mode::Apply {
+                self.out.error.get_or_insert(RedactError::Refused(
+                    "a soft mask's group is named through too many references to be read, so what it draws can't be removed".into(),
+                ));
+            } else {
+                self.out.residue += 1;
+            }
+            return op;
+        };
+        // The group drawn under a name of its own, so the form walk reads it as any `Do` it meets.
+        const GROUP: &[u8] = b"PCSoftMaskGroup";
+        let mut held = Dict::new();
+        held.set(GROUP.to_vec(), Object::Ref(group));
+        let draw = Op::new("Do", vec![Object::Name(GROUP.to_vec())]);
+        let mut inner = Output::default();
+        let shows = mask_shows(doc, group, &self.gs.ctm, scope.mask_shows.or(scope.page_box));
+        let outer = (std::mem::replace(&mut scope.in_mask, true), std::mem::replace(&mut scope.mask_shows, shows));
+        // Unlike a form drawn with `Do`, the group starts from the initial graphics state, text
+        // state included, at the CTM in force at the `gs`, as the renderer draws it: text rise or
+        // spacing set on the page before the `gs` doesn't move the group's text.
+        let walked = xobject(doc, scope, &draw, &Gs::initial(self.gs.ctm), resources, &mut held, &mut inner);
+        (scope.in_mask, scope.mask_shows) = outer;
+        // What the walk found, as for a form; the new XObject name is not this scope's.
+        self.out.residue += inner.residue;
+        self.out.vertical |= inner.vertical;
+        self.out.dropped_codes |= inner.dropped_codes;
+        self.out.ambiguous |= inner.ambiguous;
+        self.out.unparsed |= inner.unparsed;
+        self.out.keeps_all_patterns |= inner.keeps_all_patterns;
+        self.out.patterns_painted.extend(inner.patterns_painted);
+        self.out.doomed.extend(inner.doomed);
+        self.out.mask_groups.extend(inner.mask_groups);
+        self.out.retired_properties.extend(inner.retired_properties);
+        self.out.tag_changes.extend(inner.tag_changes);
+        self.out.error = inner.error.or(self.out.error.take());
+        // A group under a mark that can't be read refuses the page below; verifying, it may remain.
+        if inner.unread_form {
+            self.out.residue += 1;
+        }
+        // Untouched: no mark meets the group, nothing in it changed, or only verifying.
+        let Some(drawn) = walked else { return op };
+        let Some(rewritten) = drawn.as_ref().and_then(Op::last_name).and_then(|n| held.get(n)).and_then(Object::as_ref) else {
+            self.out
+                .error
+                .get_or_insert(RedactError::Refused("a soft mask's group under a mark can't be read, so what it draws can't be removed".into()));
+            return op;
+        };
+        mask.set(b"G".to_vec(), Object::Ref(rewritten));
+        self.out.mask_groups.push(group);
+        let mut copy = state;
+        copy.set(b"SMask".to_vec(), Object::Dict(mask));
+        let fresh = fresh_name(scope, &self.ext_gstates);
+        self.ext_gstates.set(fresh.clone(), Object::Dict(copy.clone()));
+        self.out.ext_gstates.push((fresh.clone(), Object::Dict(copy)));
+        self.out.replaced_gstates.push(name);
+        if let Some(last) = op.operands.last_mut() {
+            *last = Object::Name(fresh);
+        }
+        piece.changed = true;
+        op
+    }
+}
+
+/// What a rewrite replaced among the ExtGStates of one scope (#7884).
+pub(crate) struct Replaced<'a> {
+    /// The copies it made, whose soft mask's group is the rewritten one, as (name, state).
+    pub added: &'a [(Vec<u8>, Object)],
+    /// The names a `gs` now selects a copy in place of.
+    pub names: &'a [Vec<u8>],
+    /// Original groups and forms the rewrite replaced: a state any of them is the soft mask's group
+    /// of goes too, under whatever name, when nothing selects it.
+    pub originals: &'a HashSet<ObjRef>,
+}
+
+/// Lists in `res` the ExtGState copies a rewrite made, and drops the originals they replaced, and
+/// any other state whose soft mask's group is one of `originals`, that `content`, and the forms
+/// without resources of their own it draws, no longer select: an original's soft-mask group still
+/// holds what was removed (#7884), and a full save keeps whatever is still listed.
+pub(crate) fn install_ext_gstates(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    res: &mut Dict,
+    replaced: &Replaced<'_>,
+    content: &[Vec<u8>],
+) -> Result<(), RedactError> {
+    let masked = res_dict(doc, res, b"ExtGState").iter().any(|(_, v)| prune::masks_with(doc, v, replaced.originals));
+    if replaced.added.is_empty() && !masked {
+        return Ok(());
+    }
+    let selected = prune::selected_states(doc, budget, res, content)?;
+    let mut states = res_dict(doc, res, b"ExtGState");
+    for (name, state) in replaced.added {
+        states.set(name.clone(), state.clone());
+    }
+    for name in replaced.names.iter().filter(|n| !selected.contains(*n)) {
+        states.remove(name);
+    }
+    res.set(b"ExtGState".to_vec(), Object::Dict(states));
+    prune::drop_doomed_states(doc, res, replaced.originals, &selected);
+    Ok(())
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
@@ -1297,8 +1553,8 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
 
 /// The content of form `s` (named `name`, object `r`) for [`xobject`], or what `xobject` returns
 /// for a form it can't read: Apply refuses the page once the page's budget is spent and drops a
-/// form that won't decode; the scans count a form past the budget, and the hidden-information
-/// scans one that won't decode as well.
+/// form that won't decode (refusing the page instead in a soft mask's group); the scans count a
+/// form past the budget, and the hidden-information scans one that won't decode as well.
 fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: ObjRef, out: &mut Output) -> Result<Vec<u8>, Option<Option<Op>>> {
     // Strict, like page content: a Form read only in part counts as undecodable. With its
     // `/DecodeParms` given by reference too, as the cleanups after the walk read it: read
@@ -1328,6 +1584,11 @@ fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: 
             }
             Err(None)
         }
+        // Dropped from a soft mask's group, it would change the mask outside the mark too (#7884).
+        Err(_) if scope.mode == Mode::Apply && scope.in_mask => {
+            out.error = Some(unread_in_mask());
+            Err(None)
+        }
         Err(_) if scope.mode == Mode::Apply => {
             scope.report.forms_removed += 1;
             scope.removed_cut = true;
@@ -1338,12 +1599,237 @@ fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: 
         Err(_) => {
             // Apply drops an undecodable Form while sanitizing. Count it during Verify
             // so a zero-count preflight cannot leave its potentially hidden bytes behind.
+            // A soft mask's group that draws it counts it too, however deep (#7884).
+            out.unread_form = !scope.everywhere();
             if scope.everywhere() {
                 scope.layer_blocks += 1;
             }
             Err(None)
         }
     }
+}
+
+/// The most rectangles one page's walk cuts soft masks' paths into ([`cut_rectangles`]), all its
+/// paths together, so the pieces written stay bounded however many paths a group fills.
+const MAX_CUT_PIECES: usize = 4096;
+
+/// The most pieces one page's walk looks at while cutting soft masks' paths ([`subtract`]), all
+/// its paths together: a fill the marks cover between them writes no piece, but cutting it around
+/// each mark in turn still takes work.
+const MAX_CUT_WORK: usize = 1 << 22;
+
+/// What one page's walk has left for cutting soft masks' paths: pieces to write
+/// ([`MAX_CUT_PIECES`]) and pieces to look at ([`MAX_CUT_WORK`]).
+struct CutRoom {
+    pieces: usize,
+    work: usize,
+}
+
+/// The widest margin, in points on the page, [`cut_rectangles`] grows the marks by on either axis
+/// to keep its rounded pieces out of them: a CTM that magnifies a rectangle's operands more than
+/// about 5,000 times would make it drop more than this of the fill outside the marks.
+const MAX_CUT_MARGIN: f64 = 1.0;
+
+/// A path in a soft mask's group cut along the marks (#7884): the path construction that draws
+/// what of it lies outside every mark, for its painting operator `paint` to fill as before, or
+/// `Some(None)` when no rectangle of it comes near a mark and it stays as written.
+/// Only a fill of rectangles (`re`) drawn where the CTM keeps the axes is cut: each that comes
+/// near a mark becomes the axis-aligned pieces of it the marks leave, in the path's own space,
+/// each drawn the same way round as the rectangle was; the rest stay as written. The marks are
+/// grown on each page axis by a margin the operands' rounding along it (`num`, a ten-thousandth
+/// in the path's space) can't cross, each edge of a piece is rounded once so neighbouring pieces
+/// share it, and each piece is measured again as written. Anything else is `None`: a line or
+/// curve, a stroke, a rotated or skewed CTM, a rectangle with no area near a mark (a viewer may
+/// paint it as a hairline), one whose box isn't finite, a margin past [`MAX_CUT_MARGIN`], a
+/// piece that rounds to nothing as written, a piece that would still meet a mark, rectangles
+/// whose overlaps the fill would not paint once (an even-odd fill of more than one, or a nonzero
+/// fill of rectangles drawn opposite ways round, which cancel), or pieces or work past what `room`
+/// has left.
+fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], room: &mut CutRoom) -> Option<Option<Vec<Op>>> {
+    if !matches!(paint, b"f" | b"F" | b"f*") {
+        return None;
+    }
+    let m = ctm.0;
+    let keeps_axes = (m[1] == 0.0 && m[2] == 0.0 && m[0] != 0.0 && m[3] != 0.0) || (m[0] == 0.0 && m[3] == 0.0 && m[1] != 0.0 && m[2] != 0.0);
+    if !keeps_axes || !m.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let back = ctm.invert()?;
+    // A margin on each page axis the rounding of the pieces' operands can't cross back into a
+    // mark: the operand that moves page x is scaled by `m[0]` (or `m[2]` when the axes swap), and
+    // the one that moves page y by `m[3]` (or `m[1]`).
+    let (mx, my) = (1e-3 + 2e-4 * m[0].abs().max(m[2].abs()), 1e-3 + 2e-4 * m[1].abs().max(m[3].abs()));
+    let marks: Vec<[f64; 4]> = marks.iter().map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]).collect();
+    let grown: Vec<[f64; 4]> = marks.iter().map(|r| [r[0] - mx, r[1] - my, r[2] + mx, r[3] + my]).collect();
+    // What meets half the margin is cut; what doesn't, nothing of the cut would reach.
+    let near = |b: [f64; 4]| {
+        let (hx, hy) = (mx / 2.0, my / 2.0);
+        marks.iter().any(|r| b[0] <= r[2] + hx && r[0] - hx <= b[2] && b[1] <= r[3] + hy && r[1] - hy <= b[3])
+    };
+    let rounded = |v: f64| num(v).as_f64().unwrap_or(v);
+    let mut out = Vec::with_capacity(body.len());
+    let mut turns = HashSet::new();
+    let mut areas = 0;
+    let mut cut = false;
+    for op in body {
+        if !op.is("re") {
+            return None;
+        }
+        let [x, y, w, h] = op.nums::<4>()?;
+        let b = ctm.bbox([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]);
+        if ![x, y, w, h].iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
+        if w * h != 0.0 {
+            turns.insert(w * h > 0.0);
+            areas += 1;
+        }
+        if !near(b) {
+            out.push(op.clone());
+            continue;
+        }
+        // Past a point, the cut would drop that much of the fill outside the marks to clear them.
+        if w * h == 0.0 || mx > MAX_CUT_MARGIN || my > MAX_CUT_MARGIN {
+            return None;
+        }
+        cut = true;
+        for p in subtract(b, &grown, room)? {
+            let u = back.bbox(p);
+            // Each edge rounded once, so neighbouring pieces write the same edge and no seam
+            // opens between them.
+            let (x0, y0, x1, y1) = (rounded(u[0]), rounded(u[1]), rounded(u[2]), rounded(u[3]));
+            if x1 <= x0 || y1 <= y0 {
+                // Thinner than the operands can say, though it covers some of the page outside
+                // the marks: dropping it would change the mask there.
+                return None;
+            }
+            let written = ctm.bbox([x0, y0, x1, y1]);
+            if marks.iter().any(|r| written[0].max(r[0]) < written[2].min(r[2]) && written[1].max(r[1]) < written[3].min(r[3])) {
+                return None;
+            }
+            room.pieces = room.pieces.checked_sub(1)?;
+            // The way round `re` drew it, so the nonzero rule counts the pieces as it did.
+            let (y, h) = if w * h > 0.0 { (y0, y1 - y0) } else { (y1, y0 - y1) };
+            out.push(Op::new("re", vec![num(x0), num(y), num(x1 - x0), num(h)]));
+        }
+    }
+    if turns.len() > 1 || paint == b"f*" && areas > 1 {
+        return None;
+    }
+    Some(cut.then_some(out))
+}
+
+/// What of rectangle `r` lies outside every one of `marks`, as at most `room.pieces` disjoint
+/// rectangles, each piece looked at charged to `room.work` (`None` past either).
+fn subtract(r: [f64; 4], marks: &[[f64; 4]], room: &mut CutRoom) -> Option<Vec<[f64; 4]>> {
+    let limit = room.pieces;
+    let mut left = vec![r];
+    for m in marks {
+        let mut next = Vec::with_capacity(left.len());
+        for a in left {
+            room.work = room.work.checked_sub(1)?;
+            if m[0] >= a[2] || m[2] <= a[0] || m[1] >= a[3] || m[3] <= a[1] {
+                next.push(a);
+                continue;
+            }
+            let (y0, y1) = (a[1].max(m[1]), a[3].min(m[3]));
+            let parts = [[a[0], a[1], a[2], m[1]], [a[0], m[3], a[2], a[3]], [a[0], y0, m[0], y1], [m[2], y0, a[2], y1]];
+            next.extend(parts.into_iter().filter(|p| p[2] > p[0] && p[3] > p[1]));
+            if next.len() > limit {
+                return None;
+            }
+        }
+        left = next;
+    }
+    Some(left)
+}
+
+/// Where a soft mask's `group`, drawn at `ctm`, can change what shows: `outer` (the page's visible
+/// box, or the region of the group it is nested in) within the group's `/BBox`, outside which the
+/// mask is its backdrop whatever the group draws. A `/Matrix` or `/BBox` that can't be read leaves
+/// `outer`; `None` when neither is known.
+fn mask_shows(doc: &Document, group: ObjRef, ctm: &Matrix, outer: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    let obj = doc.get(group);
+    let own = match &*obj {
+        Object::Stream(s) => match (crate::verify::matrix_of(doc, &s.dict), crate::verify::bbox_of(doc, &s.dict)) {
+            (Ok(m), Ok(Some(b))) => Some(m.then(ctm).bbox(b)),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (outer, own) {
+        (Some(a), Some(b)) => Some([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `Do` of an image, with the same return value as [`xobject`].
+fn image_xobject(
+    doc: &mut Document,
+    scope: &mut Scope<'_>,
+    r: ObjRef,
+    name: Vec<u8>,
+    gs: &Gs,
+    xobjects: &mut Dict,
+    out: &mut Output,
+) -> Option<Option<Op>> {
+    let obj = doc.get(r);
+    let Object::Stream(s) = &*obj else { return None };
+    let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
+    if !scope.hits(b) || scope.mode == Mode::Verify {
+        return None;
+    }
+    if scope.paint_covered(b) {
+        scope.report.images_removed += 1;
+        out.replaced.push(name);
+        out.doomed.push(r);
+        return Some(None);
+    }
+    match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
+        Ok(None) => None,
+        // In a soft mask's group a cleared sample shapes the mask wherever it lies: one that
+        // reaches past a mark would change it outside the mark too (#7884).
+        Ok(Some(_)) if scope.in_mask && !image::cleared_samples_within(doc, s, &gs.ctm, scope.rects, |b| scope.paint_covered(b)) => {
+            out.error = Some(RedactError::Refused(
+                "an image in a soft mask's group reaches past a mark, and clearing the samples under it would change the mask outside the mark"
+                    .into(),
+            ));
+            None
+        }
+        Ok(Some(new)) => {
+            let nr = doc.add(Object::Stream(new));
+            let n = fresh_name(scope, xobjects);
+            xobjects.set(n.clone(), Object::Ref(nr));
+            out.xobjects.push((n.clone(), nr));
+            out.replaced.push(name);
+            out.doomed.push(r);
+            scope.report.images_cleared += 1;
+            Some(Some(Op::new("Do", vec![Object::Name(n)])))
+        }
+        // In a soft mask's group the image shapes the mask wherever it lies, so dropping
+        // it would change what the mask lets paint far outside the mark (#7884).
+        Err(()) if scope.in_mask => {
+            out.error = Some(RedactError::Refused(
+                "an image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark".into(),
+            ));
+            None
+        }
+        Err(()) => {
+            scope.report.images_removed += 1;
+            out.replaced.push(name);
+            out.doomed.push(r);
+            Some(None)
+        }
+    }
+}
+
+/// Apply met an XObject under a mark that it can't read (too deep, undecodable, or of no subtype
+/// it reads) in a soft mask's group, or as the group itself: dropping it would change the mask,
+/// and so what it lets paint, outside the mark too, so the page is refused instead (#7884).
+fn unread_in_mask() -> RedactError {
+    RedactError::Refused(
+        "an XObject in a soft mask's group under a mark can't be read, and removing it would change the mask outside the mark".into(),
+    )
 }
 
 /// `Do`: `None` = leave the operator alone; `Some(None)` = drop it; `Some(Some(op))` = replace it.
@@ -1375,37 +1861,7 @@ fn xobject(
             out.doomed.push(r);
             Some(None)
         }
-        Some(b"Image") => {
-            let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
-            if !scope.hits(b) || scope.mode == Mode::Verify {
-                return None;
-            }
-            if scope.covered(b) {
-                scope.report.images_removed += 1;
-                out.replaced.push(name);
-                out.doomed.push(r);
-                return Some(None);
-            }
-            match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
-                Ok(None) => None,
-                Ok(Some(new)) => {
-                    let nr = doc.add(Object::Stream(new));
-                    let n = fresh_name(scope, xobjects);
-                    xobjects.set(n.clone(), Object::Ref(nr));
-                    out.xobjects.push((n.clone(), nr));
-                    out.replaced.push(name);
-                    out.doomed.push(r);
-                    scope.report.images_cleared += 1;
-                    Some(Some(Op::new("Do", vec![Object::Name(n)])))
-                }
-                Err(()) => {
-                    scope.report.images_removed += 1;
-                    out.replaced.push(name);
-                    out.doomed.push(r);
-                    Some(None)
-                }
-            }
-        }
+        Some(b"Image") => image_xobject(doc, scope, r, name, gs, xobjects, out),
         Some(b"Form") => {
             // Read as the proof reads it, entries by reference included: read as the identity, a
             // form moved onto a mark would be tested against the wrong place and never walked.
@@ -1449,9 +1905,14 @@ fn xobject(
                 if scope.mode == Mode::Verify {
                     // Sanitization removes a Form it cannot enter, so the verification scan
                     // must count that conservative removal or it may decide to skip the pass.
+                    out.unread_form = !scope.everywhere();
                     if scope.everywhere() {
                         scope.layer_blocks += 1;
                     }
+                    return None;
+                }
+                if scope.in_mask {
+                    out.error = Some(unread_in_mask());
                     return None;
                 }
                 scope.report.forms_removed += 1;
@@ -1479,7 +1940,11 @@ fn xobject(
             out.dropped_codes |= inner.dropped_codes;
             out.ambiguous |= inner.ambiguous;
             out.unparsed |= inner.unparsed;
+            // A form this one draws can't be read: a soft mask's group that draws this one counts
+            // it, however deep (#7884).
+            out.unread_form |= inner.unread_form;
             out.doomed.extend_from_slice(&inner.doomed);
+            out.mask_groups.extend(inner.mask_groups);
             out.retired_properties.extend(inner.retired_properties);
             // A Type 3 glyph without resources shown inside the form may paint with the page's
             // patterns (the renderer resolves its names there), whether or not the form has
@@ -1536,6 +2001,15 @@ fn xobject(
                     out.error = Some(error);
                     return None;
                 }
+                // Without /Resources of its own the form is given a copy of its caller's, which may
+                // list the state whose soft mask's group is this very form, or another original
+                // this walk replaced (#7884): the copy must not keep the original reachable.
+                let originals: HashSet<ObjRef> = inner.doomed.iter().copied().chain([r]).collect();
+                let states = Replaced { added: &inner.ext_gstates, names: &inner.replaced_gstates, originals: &originals };
+                if let Err(error) = install_ext_gstates(doc, &mut scope.budget, &mut cleaned_res, &states, content) {
+                    out.error = Some(error);
+                    return None;
+                }
                 // No page: annotation appearances draw through a page's resources, never through a
                 // form's. The form's own soft masks are still counted.
                 if let Err(error) = crate::type3::prune_type3_from_resources(doc, &mut scope.budget, &mut cleaned_res, content, None) {
@@ -1583,6 +2057,10 @@ fn xobject(
             }
             if scope.mode == Mode::Verify {
                 out.residue += 1;
+                return None;
+            }
+            if scope.in_mask {
+                out.error = Some(unread_in_mask());
                 return None;
             }
             scope.report.forms_removed += 1;
