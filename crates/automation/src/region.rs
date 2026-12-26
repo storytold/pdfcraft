@@ -18,7 +18,11 @@ impl Automation {
         let rect: Option<Vec<f64>> = a.get("rect").and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect());
         let rect = rect.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
         let path = self.resolve(a.str("path")?, true)?;
-        if self.doc(a)?.path.as_deref().is_some_and(|own| std::path::Path::new(own) == path) {
+        // Another spelling (letter case, a link) can name the same file; one not there yet cannot.
+        let is_path = |own: &str| {
+            std::path::Path::new(own) == path || matches!((std::fs::canonicalize(own), std::fs::canonicalize(&path)), (Ok(x), Ok(y)) if x == y)
+        };
+        if self.doc(a)?.path.as_deref().is_some_and(is_path) {
             return Err(ToolError::InvalidArgs(
                 "path is the open document's own file, and the area would replace the whole of it: give another path".into(),
             ));

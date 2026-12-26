@@ -139,6 +139,23 @@ fn the_area_draws_as_it_did_on_the_page_and_the_source_is_unchanged() {
 }
 
 #[test]
+fn an_area_does_not_replace_the_open_document_under_any_name() {
+    let dir = workdir("own");
+    // Unconfined, a path is used as it was given: where letter case does not matter, or a folder
+    // is named and left again, another name is the same file.
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let mut free = Automation::new();
+    let opened = dir.join("in.pdf");
+    let doc = ok(&mut free, "doc_open", json!({ "path": opened }))["doc"].as_u64().unwrap();
+    for name in [opened.clone(), dir.join("IN.PDF"), dir.join("sub").join("..").join("in.pdf")].into_iter().filter(|n| n.exists()) {
+        let own = free.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": name }));
+        assert!(own.is_err(), "{} is the open document's file", name.display());
+        assert!(std::fs::read(&opened).unwrap() == source(), "an area does not replace the open document's file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused() {
     let dir = workdir("refused");
     let mut a = Automation::new().with_root(&dir).unwrap();
@@ -149,8 +166,6 @@ fn a_document_that_forbids_extraction_gives_no_area_and_bad_areas_are_refused() 
         assert!(e.is_err(), "{rect}");
     }
     assert!(!dir.join("bad.pdf").exists(), "a refused area writes nothing");
-    let own = a.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "in.pdf" }));
-    assert!(own.is_err() && std::fs::read(dir.join("in.pdf")).unwrap() == source(), "the open document's file is not replaced by an area of it");
 
     ok(
         &mut a,
