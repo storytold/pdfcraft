@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
@@ -36,9 +36,19 @@ pub(super) struct EmbedSource<'t> {
     /// A date field's display pattern and data pattern.
     date: Option<(String, Option<String>)>,
     /// A list's `value` with its saved values shown as labels, as far as the largest budget an
-    /// embed has asked (the budget is kept with it): made on the first embed, so a long saved
-    /// value is not scanned again for each span that embeds the field.
-    labelled: RefCell<Option<(String, usize)>>,
+    /// embed has asked: made on the first embed, so a long saved value is not scanned again for
+    /// each span that embeds the field (see [`EmbedSource::first_labelled`]).
+    labelled: RefCell<Option<LabelCache>>,
+}
+
+/// A list's labelled value as far as one budget took it.
+struct LabelCache {
+    text: String,
+    /// The budget `text` was made for: `text` is the first bytes of the whole, to a character
+    /// boundary at or below it.
+    budget: usize,
+    /// `text` is the whole of the value as shown, not cut by `budget`.
+    complete: bool,
 }
 
 /// Saved choices in display order. The first matching saved value wins; a saved value with no
@@ -73,8 +83,18 @@ impl<'t> ChoiceLabels<'t> {
         self.substitute(value, max, true)
     }
 
+    /// As [`Self::display`], and whether all of `value` was shown (false when `max` cut it).
+    fn display_checked(&self, value: &str, max: usize) -> (String, bool) {
+        self.substitute_checked(value, max, true)
+    }
+
     /// At most `max` bytes. Bound expansion while substituting long labels.
     fn substitute(&self, value: &str, max: usize, keep_ends: bool) -> String {
+        self.substitute_checked(value, max, keep_ends).0
+    }
+
+    /// [`Self::substitute`], and whether it reached the end of `value`.
+    fn substitute_checked(&self, value: &str, max: usize, keep_ends: bool) -> (String, bool) {
         // Appends at most what `max` leaves of `s`; false when `s` was cut.
         fn push(out: &mut String, s: &str, max: usize) -> bool {
             let part = crate::text::prefix(s, max.saturating_sub(out.len()));
@@ -82,9 +102,11 @@ impl<'t> ChoiceLabels<'t> {
             part.len() == s.len()
         }
         let mut out = String::new();
+        let mut done = true;
         let mut rows = value.split_inclusive('\n').peekable();
         while let Some(raw) = rows.next() {
             if out.len() >= max {
+                done = false;
                 break;
             }
             let code = raw.strip_suffix('\n').map_or(raw, |c| c.strip_suffix('\r').unwrap_or(c));
@@ -95,37 +117,59 @@ impl<'t> ChoiceLabels<'t> {
                 None => push(&mut out, code, max) && (!more || push(&mut out, "\n", max)),
             };
             if !whole {
+                done = false;
                 break;
             }
         }
-        out
+        (out, done)
     }
 }
 
 impl EmbedSource<'_> {
     /// The first instance's value as a list shows it, cut to `max` bytes; `None` for a field
     /// that is not a list with saved values. What is kept is no more than the largest `max`
-    /// asked so far: a later ask for more than a cut result holds makes it again.
-    pub(super) fn first_labelled(&self, max: usize) -> Option<String> {
+    /// asked so far, and all the fields' kept results together take at most
+    /// [`super::MAX_LABEL_CACHE`] bytes (`retained` counts them): past that the result is made
+    /// for this ask only. A cut result is made again for an ask beyond the budget it was made for.
+    pub(super) fn first_labelled(&self, max: usize, retained: &Cell<usize>) -> Option<String> {
         let labels = self.labels.as_ref()?;
         let max = max.min(crate::text::MAX_EMBEDDED);
         let mut kept = self.labelled.borrow_mut();
-        // A result shorter than the budget it was made for was not cut.
-        let enough = kept.as_ref().is_some_and(|(all, budget)| max <= all.len() || all.len() < *budget);
-        if !enough {
-            *kept = Some((labels.display(&self.value, max), max));
+        // What was made for a budget of `budget` bytes holds every byte an ask of `max <= budget`
+        // can take; a cut result can be shorter than its budget (a character did not fit).
+        if let Some(k) = kept.as_ref().filter(|k| k.complete || max <= k.budget) {
+            return Some(crate::text::prefix(&k.text, max).to_string());
         }
-        kept.as_ref().map(|(all, _)| crate::text::prefix(all, max).to_string())
+        let (text, complete) = labels.display_checked(&self.value, max);
+        let old = kept.as_ref().map_or(0, |k| k.text.len());
+        let total = retained.get().saturating_sub(old).saturating_add(text.len());
+        if total > super::MAX_LABEL_CACHE {
+            return Some(text);
+        }
+        retained.set(total);
+        let out = text.clone();
+        *kept = Some(LabelCache { text, budget: max, complete });
+        Some(out)
     }
 
     /// The value the data holds at `path` for this field, unless it is blank: a list's saved
     /// values keep their spaces (they may be part of a saved value; [`ChoiceLabels`] tries them
-    /// as written first), only the line endings around them go; any other value is trimmed.
+    /// as written first), only the blank lines around them and the line ending after the last
+    /// go; any other value is trimmed.
     pub(super) fn data_value(&self, data: Option<&DataNode>, path: &DataPath) -> Option<String> {
         if self.labels.is_none() {
             return data_value(data, path);
         }
-        data.and_then(|d| d.value_at(path)).filter(|t| !t.trim().is_empty()).map(|t| t.trim_matches(['\r', '\n']).to_string())
+        let all = data.and_then(|d| d.value_at(path))?;
+        let (mut start, mut end, mut at) = (None, 0, 0);
+        for line in all.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                start.get_or_insert(at);
+                end = at + line.trim_end_matches(['\r', '\n']).len();
+            }
+            at += line.len();
+        }
+        all.get(start?..end).map(str::to_string)
     }
 
     /// What the field shows for the data's value `data` (the default without one).

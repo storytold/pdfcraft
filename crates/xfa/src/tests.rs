@@ -368,6 +368,26 @@ fn embedded_choice_matches_a_saved_value_with_spaces_from_the_data() {
     assert!(rendered.contains("Spaced") && !rendered.contains("Plain"), "{rendered}");
 }
 
+/// Indented data puts blank lines and spaces around a saved value: the pick is the value, and
+/// the line of spaces after it is no pick (here it would show the label of the blank saved value).
+#[test]
+fn embedded_choice_ignores_blank_lines_around_the_data_value() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Red</text><text>Choose one</text></items><items save="1"><text>R</text><text></text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>
+  R
+  </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Red") && !rendered.contains("Choose one"), "{rendered}");
+}
+
 /// Rendered text of one embedded choice field with the given saved values and template default.
 fn embedded_choice_text(save: &str, default: &str) -> String {
     let xml = format!(
