@@ -283,8 +283,8 @@ impl Files for Reported {
     }
 }
 
-/// Picks `path`, reported as `(is_file, len)`, and waits for a message containing `refusal`.
-fn refuses_picked_path(path: PathBuf, is_file: bool, len: u64, refusal: &str) {
+/// The output preview open, with a picker that answers `path`, reported as `(is_file, len)`.
+fn harness_on_path(path: PathBuf, is_file: bool, len: u64) -> Harness<'static, PdfCraftApp> {
     let files = Arc::new(Reported(ScriptedFiles::answering(vec![Picked::Paths(vec![path])]), is_file, len));
     let document = fixture();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
@@ -298,6 +298,12 @@ fn refuses_picked_path(path: PathBuf, is_file: bool, len: u64, refusal: &str) {
     h.run_steps(6);
     assert!(h.execute("prepress.output_preview"));
     wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
+    h
+}
+
+/// Picks `path` and waits for a message containing `refusal`.
+fn refuses_picked_path(path: PathBuf, is_file: bool, len: u64, refusal: &str) {
+    let mut h = harness_on_path(path, is_file, len);
     h.get_by_label("Load simulation profile…").click();
     wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains(refusal).next().is_some());
 }
@@ -308,16 +314,21 @@ fn output_preview_refuses_an_oversized_profile_without_reading_it() {
 }
 
 #[test]
-fn output_preview_bounds_the_read_of_a_profile_that_grew_after_its_size_was_read() {
-    let path = std::env::temp_dir().join(format!("pdfcraft-grown-profile-{}.icc", std::process::id()));
-    std::fs::write(&path, vec![0u8; pdfcraft_render::MAX_PROFILE_BYTES + 1024]).unwrap();
-    refuses_picked_path(path.clone(), true, 512, "larger than 16 MB");
-    std::fs::remove_file(path).unwrap();
+fn output_preview_refuses_a_picked_path_that_is_not_a_regular_file() {
+    refuses_picked_path(PathBuf::from("/picked/device.icc"), false, 0, "not a regular file");
 }
 
 #[test]
-fn output_preview_refuses_a_picked_path_that_is_not_a_regular_file() {
-    refuses_picked_path(PathBuf::from("/picked/device.icc"), false, 0, "not a regular file");
+fn output_preview_loads_a_profile_from_a_picked_path() {
+    let name = format!("pdfcraft-picked-press-{}.icc", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    let profile = synthetic_icc::cmyk_profile("PdfCraft synthetic press", true);
+    std::fs::write(&path, &profile).unwrap();
+    let mut h = harness_on_path(path.clone(), true, profile.len() as u64);
+    h.get_by_label("Load simulation profile…").click();
+    let shown = format!("Profile file: {name}");
+    wait(&mut h, None, "the profile", |h| count(h, &shown) == 1);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

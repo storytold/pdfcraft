@@ -71,3 +71,17 @@ fn read_capped(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     std::fs::File::open(path)?.take(pdfcraft_render::MAX_PROFILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_capped_stops_one_byte_past_the_limit() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-capped-read-{}.icc", std::process::id()));
+        std::fs::write(&path, vec![0u8; pdfcraft_render::MAX_PROFILE_BYTES + 1024]).unwrap();
+        let read = read_capped(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap().len(), pdfcraft_render::MAX_PROFILE_BYTES + 1);
+    }
+}
