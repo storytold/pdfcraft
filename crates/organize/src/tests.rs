@@ -2116,6 +2116,47 @@ fn inserting_a_file_brings_its_bookmarks_under_one_named_after_it() {
     assert!(!catalog(&host).contains(b"Outlines"));
 }
 
+/// A bookmark to a web address or another file still opens it after its file is combined or inserted.
+/// Nothing else comes with it: no page its action names, no embedded file, no script.
+#[test]
+fn combined_and_inserted_bookmarks_keep_their_web_and_file_actions() {
+    let src = outline_with(&[
+        "<< /Title (Site) /Parent 3 0 R /Next 6 0 R /Dest null /A 10 0 R >>",
+        "<< /Title (Annex) /Parent 3 0 R /Next 7 0 R /A << /S /GoToR /F 12 0 R /D [1 /Fit] >> >>",
+        "<< /Title (Stray) /Parent 3 0 R /Next 8 0 R /A << /S /GoToR /F (other.pdf) /D [4 0 R /Fit] /Extra 4 0 R >> >>",
+        "<< /Title (Script) /Parent 3 0 R /Next 9 0 R /A 11 0 R >>",
+        "<< /Title (Here) /Parent 3 0 R /A << /S /GoTo /D [4 0 R /Fit] >> >>",
+        "<< /S /URI /URI (https://example.com/) /Next 11 0 R >>",
+        "<< /S /JavaScript /JS (app.alert\\(1\\)) >>",
+        "<< /Type /Filespec /F (annex.pdf) /EF << /F 4 0 R >> >>",
+    ]);
+    let mut host = open(fixture());
+    insert_file_pages(&mut host, &src, "S", &[0], 1, FieldConflicts::Rename).unwrap();
+    let combined = combine(&[("S", &src)]).unwrap();
+    let grouped = crate::combine_grouped(&[(0, "S", &src, None)]).unwrap();
+    for out in [full_roundtrip(&combined), full_roundtrip(&grouped), save_and_reopen(&host)] {
+        let marks = bookmarks(&out);
+        let action = |title: &str| {
+            let item = out.get(marks.iter().find(|b| b.title == title).unwrap().obj);
+            item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+        };
+        let site = action("Site").expect("the web address stays");
+        assert_eq!(site.get(b"URI").and_then(|u| u.as_string()).map(|u| u.to_text()).as_deref(), Some("https://example.com/"));
+        assert!(!site.contains(b"Next"), "the script chained after it doesn't come along");
+        let annex = action("Annex").expect("the link to the other file stays");
+        assert!(annex.contains(b"D"), "with its place there");
+        let file = annex.get(b"F").and_then(|f| f.as_dict()).expect("its file is named");
+        assert!(!file.contains(b"EF"), "an embedded file stays behind");
+        assert_eq!(file.get(b"F").and_then(|f| f.as_string()).map(|f| f.to_text()).as_deref(), Some("annex.pdf"));
+        let stray = action("Stray").expect("a link to a file with an unusable place stays");
+        assert!(stray.contains(b"F") && !stray.contains(b"D"));
+        assert!(action("Script").is_none());
+        let page_objects = out.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"))).count();
+        assert_eq!(page_objects, page_count(&out).unwrap(), "no page came along with an action");
+        assert!(marks.iter().find(|b| b.title == "Here").unwrap().page.is_some(), "a bookmark to a page still goes there");
+    }
+}
+
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,
 /// named (resolved), and a GoTo action's.
 #[test]

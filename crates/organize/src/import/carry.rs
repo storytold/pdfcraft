@@ -98,13 +98,14 @@ pub(super) struct Mark {
 }
 
 /// One of a source's bookmarks, read and ready to write: its title, colour and flags, its destination
-/// in the result (`None` when the page it points at was not copied), whether it is open, and its own
-/// bookmarks.
+/// in the result (`None` when the page it points at was not copied), its action when it opens a web
+/// address or another file (see [`outside_action`]), whether it is open, and its own bookmarks.
 pub(super) struct OutlineNode {
     title: Option<Object>,
     colour: Option<Object>,
     flags: Option<Object>,
     dest: Option<Object>,
+    action: Option<Object>,
     open: bool,
     children: Vec<OutlineNode>,
 }
@@ -126,6 +127,63 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
     // Of some of the pages, only the bookmarks that lead to a copied page and those above them:
     // the others would carry their titles along into a file without their pages.
     if whole { outline } else { kept_bookmarks(outline) }
+}
+
+/// A bookmark's action when it opens a web address (URI) or another file (GoToR), rebuilt from plain
+/// values only, so it refers to nothing in `src` and brings no page, embedded file or chained action
+/// along. Other actions stay behind: GoToE, Launch, Named, SetOCGState, scripts, form actions and
+/// those without a type. So does one that can't be read.
+fn outside_action(src: &Document, action: &Object) -> Option<Object> {
+    const ACTION: [&[u8]; 4] = [b"S", b"URI", b"IsMap", b"NewWindow"];
+    const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
+    let action = src.resolve(action);
+    let action = action.as_dict()?;
+    let mut out = plain_entries(src, action, &ACTION);
+    let remote = match out.name(b"S")? {
+        b"URI" => false,
+        b"GoToR" => true,
+        _ => return None,
+    };
+    if remote {
+        let file = src.resolve(action.get(b"F")?);
+        let file = match file.as_dict() {
+            Some(spec) => Object::Dict(plain_entries(src, spec, &FILE)),
+            None => plain(src, &file)?,
+        };
+        out.set(b"F".to_vec(), file);
+        // Without a usable place the file still opens.
+        if let Some(dest) = action.get(b"D").and_then(|d| remote_dest(src, d)) {
+            out.set(b"D".to_vec(), dest);
+        }
+    }
+    Some(Object::Dict(out))
+}
+
+/// Where a GoToR goes in its file: a name, or an array of a page number, a type and at most four
+/// numbers. `None` for one that names a page object, which could only be a page of `src`.
+fn remote_dest(src: &Document, dest: &Object) -> Option<Object> {
+    let dest = src.resolve(dest);
+    match dest.as_array() {
+        Some(a) => a.iter().take(6).map(|v| plain(src, v)).collect::<Option<Vec<_>>>().map(Object::Array),
+        None => plain(src, &dest),
+    }
+}
+
+/// The entries `keys` of `d` whose values are plain (see [`plain`]).
+fn plain_entries(src: &Document, d: &Dict, keys: &[&[u8]]) -> Dict {
+    let mut out = Dict::new();
+    for key in keys {
+        if let Some(v) = d.get(key).and_then(|v| plain(src, v)) {
+            out.set(key.to_vec(), v);
+        }
+    }
+    out
+}
+
+/// `value`, resolved, unless it is an array, a dictionary or a stream.
+fn plain(src: &Document, value: &Object) -> Option<Object> {
+    let value = src.resolve(value);
+    (!matches!(*value, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_))).then(|| value.as_ref().clone())
 }
 
 /// `nodes` without the bookmarks whose page was not copied (no destination left), unless a bookmark
@@ -166,9 +224,10 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
             is_goto.then(|| a.get(b"D").cloned()).flatten()
         });
         let dest = target.and_then(|t| m.map_dest(&t));
+        let action = item.get(b"A").filter(|_| dest.is_none()).and_then(|a| outside_action(m.src, a));
         let open = item.get(b"Count").and_then(|c| m.src.resolve(c).as_int()).is_some_and(|c| c > 0);
         let children = outline_level(m, item.reference(b"First"), depth + 1, budget);
-        made.push(OutlineNode { title, colour, flags, dest, open, children });
+        made.push(OutlineNode { title, colour, flags, dest, action, open, children });
     }
     made
 }
@@ -196,6 +255,9 @@ pub(super) fn write_outline_level(
         }
         if let Some(dest) = &node.dest {
             d.set(b"Dest".to_vec(), dest.clone());
+        }
+        if let Some(action) = &node.action {
+            d.set(b"A".to_vec(), action.clone());
         }
         d.set(b"Parent".to_vec(), Object::Ref(parent));
         if let Some(prev) = made.last() {
