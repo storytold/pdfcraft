@@ -1,34 +1,103 @@
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_encoding, latin_width, norm, shaped_layout, text_rect, thai_error,
+    wrapped,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
-    Content, Dict, Document, EditError, GlyphError, GlyphOutline, Object, PdfString, ShapedScript, align_code, literal, matrix_number, n,
+    Content, Dict, Document, EditError, GlyphError, GlyphOutline, Object, PdfString, ShapedScript, Stream, align_code, literal, matrix_number, n,
     shaped_glyph, win_ansi,
 };
+use pdfcraft_fonts::LatinEncoding;
 use pdfcraft_fonts::shaped_text::{self, ShapedFonts};
 
-fn standard_font(t: &AddedText) -> Dict {
+/// The standard font dict `t` is drawn with, but for the `/ToUnicode` a `latin` encoding also
+/// needs ([`latin_font`] adds it). With `latin` ([`latin_encoding`], #2098) the Central European
+/// letters get codes of their own through `/Differences`, and the font carries their widths by
+/// code: a widely used viewer takes neither widths nor text from the glyph names, so it drew the
+/// letters on top of one another and copied them without their accents (review on #3076).
+fn standard_font(t: &AddedText, latin: Option<&LatinEncoding>) -> Dict {
     let mut font = Dict::new();
     font.set(b"Type".to_vec(), Object::name("Font"));
     font.set(b"Subtype".to_vec(), Object::name("Type1"));
     font.set(b"BaseFont".to_vec(), Object::name(t.family.base_font(t.bold, t.italic)));
-    if t.family != Family::Courier || !t.text.is_ascii() {
+    if let Some(e) = latin {
+        let mut differences = Vec::new();
+        for (code, glyph) in e.differences() {
+            differences.push(Object::Int(i64::from(code)));
+            differences.push(Object::name(glyph));
+        }
+        let mut encoding = Dict::new();
+        encoding.set(b"Type".to_vec(), Object::name("Encoding"));
+        encoding.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        encoding.set(b"Differences".to_vec(), Object::Array(differences));
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+        font.set(b"FirstChar".to_vec(), Object::Int(0));
+        font.set(b"LastChar".to_vec(), Object::Int(255));
+        let face = t.family.std14(t.bold, t.italic);
+        font.set(b"Widths".to_vec(), Object::Array(e.widths(face).into_iter().map(Object::Real).collect()));
+    } else if t.family != Family::Courier || !t.text.is_ascii() {
         font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
     }
     font
 }
 
-fn font_name(doc: &Document, t: &AddedText, taken: &Dict) -> String {
-    let base = format!("PCF{}", t.family.base_font(t.bold, t.italic).replace('-', ""));
-    let font = standard_font(t);
+/// [`standard_font`] with its `/ToUnicode` CMap added to `doc` when `latin` needs one.
+fn latin_font(doc: &mut Document, t: &AddedText, latin: Option<&LatinEncoding>) -> Dict {
+    let mut font = standard_font(t, latin);
+    if let Some(e) = latin {
+        let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), e.to_unicode().as_bytes())));
+        font.set(b"ToUnicode".to_vec(), Object::Ref(cmap));
+    }
+    font
+}
+
+/// Whether `found` (a value on the page, perhaps indirect) is `want`, a value we would write:
+/// numbers alike whatever their type (a width written `278` reads back as an integer), arrays
+/// and dictionaries entry by entry, `depth` levels deep at most.
+fn same_value(doc: &Document, found: &Object, want: &Object, depth: u8) -> bool {
+    let Some(depth) = depth.checked_sub(1) else { return false };
+    let found = doc.resolve(found);
+    match (&*found, want) {
+        (Object::Dict(f), Object::Dict(w)) => {
+            f.len() == w.len() && w.iter().all(|(key, value)| f.get(key).is_some_and(|v| same_value(doc, v, value, depth)))
+        }
+        (Object::Array(f), Object::Array(w)) => f.len() == w.len() && f.iter().zip(w).all(|(v, value)| same_value(doc, v, value, depth)),
+        (f, w) => match (f.as_f64(), w.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+            _ => f == w,
+        },
+    }
+}
+
+/// The resource name for `t`'s standard font (`latin`: its encoding, see [`latin_encoding`]): a
+/// name already on the page (`taken`) when that font is the one we would write, else a free one.
+fn font_name(doc: &Document, t: &AddedText, latin: Option<&LatinEncoding>, taken: &Dict) -> String {
+    let face = format!("PCF{}", t.family.base_font(t.bold, t.italic).replace('-', ""));
+    // Each set of Central European letters has a font entry of its own, so items with other
+    // letters never redraw one another's codes (#2098).
+    let base = match latin {
+        Some(e) => format!("{face}L{}", e.tag()),
+        None => face,
+    };
+    let font = standard_font(t, latin);
+    let to_unicode = latin.map(LatinEncoding::to_unicode);
     let mut name = base.clone();
     let mut suffix = 0usize;
     // A PDF may already use our preferred name for a different font or encoding. Reuse only
     // the exact font we would write, its entries in any order, so repeated edits do not
-    // accumulate new resources.
-    let same =
-        |f: &Object| doc.resolve(f).as_dict().is_some_and(|d| d.len() == font.len() && font.iter().all(|(key, value)| d.get(key) == Some(value)));
+    // accumulate new resources. A Latin font's `/ToUnicode` must hold the CMap we would write.
+    let same = |f: &Object| {
+        let resolved = doc.resolve(f);
+        let Some(d) = resolved.as_dict() else { return false };
+        let cmap = match &to_unicode {
+            None => d.get(b"ToUnicode").is_none(),
+            Some(want) => d.get(b"ToUnicode").is_some_and(
+                |c| matches!(&*doc.resolve(c), Object::Stream(s) if s.decoded_within(64 * 1024).is_ok_and(|b| b[..] == *want.as_bytes())),
+            ),
+        };
+        let own = d.iter().filter(|(key, _)| key.as_slice() != b"ToUnicode").count();
+        cmap && own == font.len() && font.iter().all(|(key, value)| d.get(key).is_some_and(|v| same_value(doc, v, value, 4)))
+    };
     while taken.get(name.as_bytes()).is_some_and(|f| !same(f)) {
         suffix = suffix.saturating_add(1);
         name = format!("{base}{suffix}");
@@ -84,7 +153,9 @@ pub(super) fn draw_laid_shaped(
     outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>,
 ) -> Result<(), EditError> {
     let r = text_rect(t);
-    let latin = font_name(doc, t, taken);
+    // Shaped text has a letter the standard fonts lack, so it never has a Latin encoding: its
+    // Latin runs are WinAnsi, or drawn with the bundled Inter face below.
+    let latin = font_name(doc, t, None, taken);
     let shaped =
         ShapedFonts::new(shaped_text::clusters(laid.iter().map(|(_, _, _, pieces, _)| pieces.as_slice())), outline, taken, fonts, "PCAr", &mut |o| {
             Object::Ref(doc.add(o))
@@ -250,11 +321,17 @@ pub(super) struct DrawnItem {
     pub custom_rect: Option<[f64; 4]>,
 }
 
-/// Whether `t` has a character the standard font (WinAnsi) can't draw, which the bundled Inter
-/// face draws: the text is set in the embedded face, as `doc_create` does. Arabic, Hebrew and
-/// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
+/// Whether `t` has a character its standard font can't draw, which the bundled Inter face draws:
+/// the text is set in the embedded face, as `doc_create` does. The Central European letters the
+/// chosen face carries stay in that face ([`latin_encoding`], #2098), so this is Greek, Cyrillic,
+/// the comma-below letters, those letters in Courier, or more of them than codes to spare, and the
+/// whole text then goes to the Inter face. Arabic, Hebrew and Thai go to their own shaped face (or
+/// are drawn as `?` when it's missing), not the Inter face.
 fn needs_inter_face(t: &AddedText) -> bool {
-    t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    latin_encoding(t).is_none()
+        && t.text
+            .chars()
+            .any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
 }
 
 /// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
@@ -415,13 +492,15 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 out.extend_from_slice(b"Q\n");
                 return Ok(DrawnItem { stream: out, resources: res, custom_rect: Some(r) });
             }
-            let name = font_name(doc, t, taken);
-            let font = standard_font(t);
+            // Central European letters (č ć đ ł ő …) the standard fonts have but WinAnsi has no
+            // code for get codes of their own in `/Differences` (#2098), drawn in the chosen face.
+            let latin = latin_encoding(t);
+            let name = font_name(doc, t, latin.as_ref(), taken);
             let mut fonts = Dict::new();
             // Reusing a matching name must preserve its existing indirect reference as well
             // as its appearance. Only new names need a resource entry in the merge.
             if !taken.contains(name.as_bytes()) {
-                fonts.set(name.clone().into_bytes(), Object::Dict(font));
+                fonts.set(name.clone().into_bytes(), Object::Dict(latin_font(doc, t, latin.as_ref())));
             }
             let face_or_new = |has: fn(char) -> bool, face: bool| t.text.chars().any(has) && (face || !existing);
             if t.text.chars().any(is_thai)
@@ -451,7 +530,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 // Justified: word spacing makes every line of a paragraph but its last fill the box.
                 let (x, tw) = placed(t, r, &paragraphs, i, w, line.matches(' ').count(), false);
                 out.extend(format!("1 0 0 1 {} {} Tm {} Tw ", n(x), n(y), n(tw)).bytes());
-                out.extend(literal(&win_ansi(line)));
+                out.extend(literal(&latin.as_ref().map_or_else(|| win_ansi(line), |e| e.encode(line))));
                 out.extend_from_slice(b" Tj\n");
             }
             out.extend_from_slice(b"ET\n");
