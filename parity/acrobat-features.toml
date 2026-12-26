@@ -5929,8 +5929,8 @@ milestone = "M8"
 status = "shipped"
 commands = ["redact.pages"]
 tools = ["redact_mark"]
-evidence = ["crates/ui-egui/tests/it/redact.rs::marking_applying_and_clearing"]
-notes = "Mark Page Range: current page or a range"
+evidence = ["crates/ui-egui/tests/it/redact.rs::redact_footer_keeps_room_for_both_actions_when_the_count_appears", "crates/ui-egui/tests/it/redact.rs::marking_applying_and_clearing"]
+notes = "Mark Page Range: current page or a range. The mark count and actions wrap in the Redact panel footer."
 
 [[feature]]
 id = "protect.search-and-redact"
