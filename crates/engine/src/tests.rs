@@ -7592,6 +7592,24 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn calculation_source_tracks_the_edited_field() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "var src = event.source; console.println(src === null ? 'none' :
+        [src.name, src.value, src === getField(src.name), event.target.name].join('|')); event.value = 1;";
+    s.apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some(script.into()) }).unwrap();
+    let _ = s.take_js_output(id);
+    for (name, value, expected) in [("qty", "4", "qty|4|true|total"), ("price", "12", "price|12|true|total")] {
+        s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(value.into()) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{out:?}");
+        assert_eq!(out.console, [expected]);
+    }
+    let out = s.run_javascript(id, "calculateNow()", None).unwrap();
+    assert_eq!(out.console, ["none"]);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]

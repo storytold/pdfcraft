@@ -131,6 +131,8 @@ pub struct Event {
     pub kind: String,
     /// The field the event is for.
     pub target: Option<String>,
+    /// The field whose edit started this Calculate pass, if there was a single source.
+    pub source: Option<String>,
     /// Identity for an unambiguous event.target, even with duplicate field names.
     pub target_id: Option<u64>,
     pub value: String,
@@ -146,6 +148,7 @@ impl Event {
             kind: "Field".into(),
             target: Some(target.into()),
             target_id: None,
+            source: None,
             value: value.into(),
             change: String::new(),
             will_commit: true,
@@ -159,6 +162,7 @@ impl Event {
             kind: "Doc".into(),
             target: None,
             target_id: None,
+            source: None,
             value: String::new(),
             change: String::new(),
             will_commit: false,

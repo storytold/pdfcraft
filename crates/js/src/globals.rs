@@ -751,5 +751,9 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .property(js_string!("modifier"), false, Attribute::all())
         .property(js_string!("shift"), false, Attribute::all())
         .build();
+    if e.kind == "Field" && e.name == "Calculate" {
+        let source = e.source.as_deref().map_or_else(JsValue::null, |name| crate::document::field_object(ctx, name).into());
+        event.create_data_property_or_throw(js_string!("source"), source, ctx)?;
+    }
     Ok((event, store))
 }

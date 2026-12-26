@@ -470,6 +470,8 @@ pub struct JsRunner {
     pub(crate) callbacks_touched_realm: bool,
     #[cfg(not(target_arch = "wasm32"))]
     callback_started: Option<std::time::Instant>,
+    /// Set only for the duration of a single field edit, including its calculation pass.
+    calculation_source: Option<String>,
     /// Source/order cache for this edit only; each callback still snapshots current field values.
     calculations: Option<Vec<(usize, String)>>,
     // Cache at most 4,096 field identities in the current edit. Entries only survive value-only
@@ -481,6 +483,27 @@ pub struct JsRunner {
 }
 
 impl JsRunner {
+    pub(crate) fn set_field_value(
+        &mut self,
+        doc: &mut pdfcraft_cos::Document,
+        name: &str,
+        value: &pdfcraft_forms::FieldValue,
+    ) -> Result<(), pdfcraft_forms::FormError> {
+        self.calculation_source = Some(name.to_owned());
+        let result = pdfcraft_forms::set_value_with(doc, name, value, self);
+        self.calculation_source = None;
+        result
+    }
+
+    fn field_event(&self, event: FieldEvent, target: &Field, value: &str) -> pdfcraft_js::Event {
+        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
+        ev.target_id = Some(field_object_id(target.obj));
+        if event == FieldEvent::Calculate {
+            ev.source.clone_from(&self.calculation_source);
+        }
+        ev
+    }
+
     pub(crate) fn invalidate_field_snapshots(&mut self) {
         self.snapshot_fields.clear();
         self.last_snapshot = None;
@@ -604,6 +627,7 @@ impl JsRunner {
             callback_started: None,
             runtime: Default::default(),
             calculations: None,
+            calculation_source: None,
             snapshot_fields: Default::default(),
             last_snapshot: None,
         }
@@ -677,8 +701,7 @@ impl Scripts for JsRunner {
             return unchanged();
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
-        ev.target_id = Some((u64::from(target.obj.num) << 16) | u64::from(target.obj.generation));
+        let ev = self.field_event(event, target, value);
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields)).clone();
         let job = pdfcraft_js::session::Job {
             script: script.into(),
@@ -760,8 +783,7 @@ impl Scripts for JsRunner {
             return None;
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
-        ev.target_id = Some(field_object_id(target.obj));
+        let ev = self.field_event(event, target, value);
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
         #[cfg(target_arch = "wasm32")]
         let o = pdfcraft_js::with_english_printd(true, || {

@@ -930,7 +930,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetFieldValue { name, value } => {
             let mut set = |doc: &mut pdfcraft_cos::Document, value: &FieldValue| match cx.js.as_mut() {
-                Some(js) => pdfcraft_forms::set_value_with(doc, name, value, js),
+                Some(js) => js.set_field_value(doc, name, value),
                 None => pdfcraft_forms::set_value(doc, name, value),
             };
             // A date typed by another of an XFA date field's patterns is kept in the first, before
