@@ -282,6 +282,10 @@ Use the `tab_key` returned by `tabs`. It stays with the tab when other tabs move
 You can also pass a listed path, for example `tab.close "path=/work/meeting notes.pdf"`.
 If two tabs show the same path, select one by its key. A dirty document or an uncommitted
 field edit returns an error so the script can leave the save decision to the user.
-Closing the last clean tab leaves the window open. To read a rebuilt PDF from disk, close its
-clean tab and call `open "path=/work/meeting notes.pdf"` on the same channel. The path must
-be within the configured read root.
+Closing the last clean tab leaves the window open. To read a rebuilt PDF from disk, close
+every tab showing that document, including split views. Stop if any close is refused. Then
+call `open "path=/work/meeting notes.pdf"` on the same channel. If a view remains open,
+`open` focuses it without rereading the file.
+
+Agent-managed connections limit `open` to the configured read root. An explicit `--control`
+launch does not apply the agent folder restrictions.
