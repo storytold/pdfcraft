@@ -112,6 +112,8 @@ pub(crate) struct Target<'b> {
     pub(crate) depth: &'b mut [f64],
     /// Pixel centres the fills may still test.
     pub(crate) work: u64,
+    /// Per channel, in 0..=1, added to each shaded colour: a scheme's ambient term.
+    pub(crate) ambient: [f64; 3],
 }
 
 impl Target<'_> {
@@ -156,7 +158,7 @@ impl Target<'_> {
                 } else {
                     [0, 1, 2].map(|j| mix(&|c| at(c.shade, j)))
                 };
-                self.blend(i, key, shaded(colour, shade));
+                self.blend(i, key, shaded(colour, shade, self.ambient));
             }
         }
         Ok(())
@@ -211,9 +213,10 @@ pub(crate) fn channel(v: f64) -> u8 {
     v.round().clamp(0.0, 255.0) as u8
 }
 
-/// `colour`'s RGB scaled channel by channel by `shade`, saturating at 255; alpha kept.
-fn shaded([r, g, b, a]: [u8; 4], [sr, sg, sb]: [f64; 3]) -> [u8; 4] {
-    let [r, g, b] = [(r, sr), (g, sg), (b, sb)].map(|(v, s)| channel(f64::from(v) * s));
+/// `colour`'s RGB scaled channel by channel by `shade`, plus the `ambient` term of full scale,
+/// saturating at 255; alpha kept.
+fn shaded([r, g, b, a]: [u8; 4], [sr, sg, sb]: [f64; 3], [ar, ag, ab]: [f64; 3]) -> [u8; 4] {
+    let [r, g, b] = [(r, sr, ar), (g, sg, ag), (b, sb, ab)].map(|(v, s, a)| channel(f64::from(v) * s + 255.0 * a));
     [r, g, b, a]
 }
 
@@ -286,7 +289,7 @@ mod tests {
     #[test]
     fn a_pixel_on_an_edge_two_triangles_share_is_blended_once() {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
-        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: u64::MAX };
+        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: u64::MAX, ambient: [0.0; 3] };
         let [a, b, c, d] = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)].map(|(x, y)| corner(x, y, 1.0, 1.0));
         t.fill([a, b, c], [255, 0, 0, 128]).unwrap();
         t.fill([a, c, d], [255, 0, 0, 128]).unwrap();
@@ -299,7 +302,7 @@ mod tests {
     #[test]
     fn a_perspective_shade_is_interpolated_on_the_surface_not_the_screen() {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
-        let mut t = Target { perspective: true, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: u64::MAX };
+        let mut t = Target { perspective: true, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: u64::MAX, ambient: [0.0; 3] };
         // The x = 4 corner is three times as far away as the others, and the only lit one.
         t.fill([corner(0.0, 0.0, 1.0, 0.0), corner(4.0, 0.0, 1.0 / 3.0, 1.0), corner(0.0, 4.0, 1.0, 0.0)], [240, 240, 240, 255]).unwrap();
         // At screen (1.5, 0.5) the weights are 0.5, 0.375, 0.125: on the surface the far corner
@@ -311,7 +314,7 @@ mod tests {
     fn fills_stop_when_the_work_allowance_is_spent() {
         let (mut rgba, mut depth) = (vec![0; 64], vec![f64::NEG_INFINITY; 16]);
         // Each fill's box is the whole 4x4 image: 16 pixel centres.
-        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: 40 };
+        let mut t = Target { perspective: false, width: 4, height: 4, rgba: &mut rgba, depth: &mut depth, work: 40, ambient: [0.0; 3] };
         let tri = [corner(0.0, 0.0, 1.0, 1.0), corner(4.0, 0.0, 1.0, 1.0), corner(0.0, 4.0, 1.0, 1.0)];
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Ok(()));
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Ok(()));
