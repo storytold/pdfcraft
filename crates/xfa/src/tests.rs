@@ -1304,6 +1304,7 @@ fn excessive_rich_tab_counts_are_bounded_without_losing_the_suffix() {
     let Node::Draw(draw) = &tpl.root.children[0] else { panic!("the draw") };
     let text = draw.value.plain().unwrap();
     assert!(text.starts_with("A\t") && text.ends_with('B') && text.len() < xml.len());
+    assert_eq!(text.matches('\t').count(), 64);
 }
 
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
