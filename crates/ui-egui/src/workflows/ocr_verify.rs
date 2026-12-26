@@ -2278,7 +2278,13 @@ mod tests {
     /// it already has text is passed over, unless every page was skipped.
     #[test]
     fn a_finished_run_shows_a_read_page_over_a_skipped_one() {
-        let skipped = |page| OcrPage { already_on_page: 0, page, words: Vec::new(), skipped: Some("has text".into()), notes: Vec::new() };
+        let skipped = |page| OcrPage {
+            already_on_page: 0,
+            page,
+            words: Vec::new(),
+            skipped: Some(pdfcraft_engine::ocr::OcrSkip::PageHasText),
+            notes: Vec::new(),
+        };
         let read = |page| OcrPage { already_on_page: 0, page, words: vec![word("w", Some(95.0))], skipped: None, notes: Vec::new() };
         let mut v = OcrVerify { current: 0, ..Default::default() };
         v.finished(vec![skipped(0), read(1), read(2)], false);

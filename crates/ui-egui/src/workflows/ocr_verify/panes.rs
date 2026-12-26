@@ -102,7 +102,7 @@ pub(super) fn text(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
     let v = &app.ocr_verify;
     let Some(pg) = v.page(v.current) else { return };
     if let Some(why) = &pg.skipped {
-        Text::new(why.clone()).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
+        Text::new(why.reason().to_owned()).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
         return;
     }
     if pg.words.is_empty() {

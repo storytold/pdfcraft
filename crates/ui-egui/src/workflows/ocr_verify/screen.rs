@@ -217,6 +217,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let (mut from, mut to) = (Some(d.from as f64), Some(d.to as f64));
     let mut verified = page_done;
     let engine_before = d.engine;
+    #[cfg(not(target_arch = "wasm32"))]
+    let strategy = d.strategy;
 
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
     // are grouped into rows that each fit, so nothing runs out of the screen.
@@ -228,6 +230,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
         if d.engine != EngineChoice::Ocrs {
             Checkbox::new(Bind::bound(&mut d.disable_dictionaries))
                 .label(tl!("Turn off Tesseract dictionaries"))
+                .enabled(crate::ocr_ui::uses_tesseract(d.engine, strategy))
                 .tooltip(tl!("For technical text, keep the selected language model without matching words to a dictionary. The built-in engine already works this way."))
                 .show(ui);
         }

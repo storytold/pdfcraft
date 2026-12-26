@@ -286,6 +286,16 @@ fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
     })
 }
 
+/// Automatic normally uses the built-in reader first. With no built-in
+/// models, Tesseract itself becomes the primary reader.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn uses_tesseract(engine: EngineChoice, strategy: MergeStrategy) -> bool {
+    use pdfcraft_engine::ocr::engine_unavailable_reason;
+    engine != EngineChoice::Ocrs
+        && engine_unavailable_reason(EngineChoice::Tesseract).is_none()
+        && (engine == EngineChoice::Tesseract || strategy != MergeStrategy::PrimaryOnly || engine_unavailable_reason(EngineChoice::Ocrs).is_some())
+}
+
 /// The values the Recognize Text dialog opens with: the draft's choices, the pages as a range.
 fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     let mut f = DialogFields::new();
@@ -414,12 +424,16 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
         engine_row,
         #[cfg(not(target_arch = "wasm32"))]
-        flag(
-            "disable_dictionaries",
-            tl!("Turn off Tesseract dictionaries"),
-            Some(tl!("For technical text, keep the selected language model without matching words to a dictionary. The built-in engine already works this way.")),
-        )
-        .enabled_when_in("engine", [EngineChoice::Auto.name(), EngineChoice::Tesseract.name()]),
+        {
+            let choice = flag(
+                "disable_dictionaries",
+                tl!("Turn off Tesseract dictionaries"),
+                Some(tl!(
+                    "For technical text, keep the selected language model without matching words to a dictionary. The built-in engine already works this way."
+                )),
+            );
+            if uses_tesseract(engine, parse_strategy(fields.text("strategy").unwrap_or_default())) { choice } else { choice.disabled() }
+        },
         Param::new(
             "strategy",
             tl!("Combine engines"),
@@ -1077,6 +1091,15 @@ impl PdfCraftApp {
                 return;
             }
         };
+        for page in &found {
+            if let Some(pdfcraft_engine::ocr::OcrSkip::Failed(reason)) = &page.skipped {
+                self.notify_error(crate::i18n::fmt(
+                    tl!("Could not recognize text on page {page}: {reason}"),
+                    &[("page", &(page.page + 1).to_string()), ("reason", reason)],
+                ));
+                return;
+            }
+        }
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
@@ -1843,6 +1866,19 @@ mod tests {
             after_edit,
             "nothing was written: the last undoable step is still the edit"
         );
+    }
+
+    #[test]
+    fn a_failed_reading_reports_the_engine_error_instead_of_existing_text() {
+        let mut app = app_with(scan());
+        let id = app.active_ids().unwrap().1;
+        let guard = app.session.ocr_guard(id).unwrap();
+        let mut page = one_word_page(None, Vec::new());
+        page.words.clear();
+        page.skipped = Some(pdfcraft_engine::ocr::OcrSkip::Failed("dictionary option rejected".into()));
+        app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
+        let toast = posted(&mut app);
+        assert!(toast.contains("dictionary option rejected") && !toast.contains("already had text"), "{toast}");
     }
 
     /// A page's notes survive to the result the user sees: the editable output's
