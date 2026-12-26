@@ -705,6 +705,23 @@ impl Field {
             && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 
+    /// The literal a non-interactive text or numeric field shows in place of `value`, when its
+    /// display picture has a `null` clause for a blank value or a `zero` clause for a zero one.
+    /// A blank value (an empty or all-space text, or an empty rich text) counts as missing, and
+    /// the spaces around a number are dropped, as scripts read the value. `None` when no literal
+    /// applies: the value stands then.
+    pub(crate) fn display_literal(&self, value: &Value) -> Option<String> {
+        let picture = self.display_picture.as_deref()?;
+        if self.access != Access::NonInteractive || !matches!(self.ui, Ui::NumericEdit | Ui::TextEdit) {
+            return None;
+        }
+        match value {
+            Value::Text(raw) => crate::picture::display_literal(picture, raw.trim()),
+            Value::Empty | Value::Rich(_) if value.is_empty() => crate::picture::display_literal(picture, ""),
+            _ => None,
+        }
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()

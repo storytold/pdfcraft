@@ -148,6 +148,11 @@ impl Layouter<'_> {
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
+                .map(|raw| {
+                    let value = Value::Text(raw);
+                    f.display_literal(&value).or_else(|| value.plain()).unwrap_or_default()
+                })
+                .or_else(|| f.display_literal(&f.value))
                 .map(|v| match f.ui {
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.

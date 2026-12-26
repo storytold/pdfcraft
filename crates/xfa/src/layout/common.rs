@@ -304,11 +304,14 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
 }
 
 /// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
+/// literal null or zero text, or the ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
 /// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
 /// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
 /// date: the raw value stands then.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if let Some(literal) = crate::picture::display_literal(picture, raw) {
+        return (literal != raw).then_some(literal);
+    }
     let first = picture.split('|').next()?.trim();
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {

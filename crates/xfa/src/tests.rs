@@ -1770,6 +1770,59 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
+#[test]
+fn literal_display_clauses_distinguish_blank_zero_and_small_values() {
+    let picture = "num{zz9}|null{'N/A'}|zero{'Paid | nothing''s due'}";
+    assert_eq!(crate::formatted_value(picture, "").as_deref(), Some("N/A"));
+    assert_eq!(crate::formatted_value(picture, "-0.00").as_deref(), Some("Paid | nothing's due"));
+    for raw in ["0.00001", "1e-500", "0.0.0", "free"] {
+        assert_eq!(crate::formatted_value(picture, raw), None, "{raw}");
+    }
+    assert_eq!(crate::formatted_value("zero{9}", "0"), None);
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><format><picture>null{'Missing'}</picture></format></field>
+ <field name="cost" access="nonInteractive" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal>0</decimal></value>
+  <format><picture>num{zz9}|zero{'Free'}</picture></format></field>
+</subform></template>"#;
+    let form = layout_xml(xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["Missing", "Free"]);
+}
+
+/// A blank template value (spaces, an empty rich text) takes the `null` literal as an empty one
+/// does, and a growable field is measured by the literal it shows, so what follows starts below it.
+#[test]
+fn literal_display_clauses_cover_blank_rich_values_and_field_height() {
+    let head = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>"#;
+    let xml = format!(
+        r#"{head}
+ <field name="blank" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text> </text></value><format><picture>null{{'Spaces'}}</picture></format></field>
+ <field name="rich" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p></p></body></exData></value><format><picture>null{{'Rich'}}</picture></format></field>
+ <field name="padded" access="nonInteractive" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal> 0 </decimal></value><format><picture>zero{{'Zero'}}</picture></format></field>
+</subform></template>"#
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["Spaces", "Rich", "Zero"]);
+
+    let lines = (1..=10).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\n");
+    let after_y = |access: &str, picture: &str| {
+        let xml = format!(
+            r#"{head}
+ <field name="grow" access="{access}" w="2in"><ui><textEdit multiLine="1"/></ui><format><picture>{picture}</picture></format></field>
+ <draw name="after" w="2in" h="0.3in"><value><text>AFTER</text></value></draw>
+</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { s.text.contains("AFTER").then_some(s.baseline) } else { None }).unwrap()
+    };
+    let literal = format!("null{{'{lines}'}}");
+    let plain = after_y("nonInteractive", "null{}");
+    let grown = after_y("nonInteractive", &literal);
+    assert_eq!(after_y("open", &literal), after_y("open", "null{}"));
+    assert!(grown > plain + 60.0, "the following draw starts below the literal's lines: {grown} vs {plain}");
+}
+
 /// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
 /// pattern (the first of several alternatives); other kinds of picture, and values that aren't
 /// ISO dates, leave the raw value.
