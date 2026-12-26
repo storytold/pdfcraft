@@ -377,3 +377,36 @@ as yourself: a release published with the workflow's `GITHUB_TOKEN` fires no `re
 the job fails, rerun it, or run the Release workflow by hand on `release` with `flatpak-oci-tag`
 set to the tag (`v1.2.3`). The staged images expire with the run's artifacts (90 days by default),
 so publish before then, or push to `release` again to rebuild the draft.
+
+### Check that Flatpak sees the published update
+
+For a stable release, keep a test installation from the distribution remote on the
+previous version. Before publishing, run the following in a terminal on that machine.
+Use `scope=--system` for a system installation. Set `arch` to the installed architecture
+if it differs from the host default. Repeat for both x86_64 and aarch64.
+
+```sh
+scope=--user
+arch=$(flatpak --default-arch)
+ref="app/ai.storyteller.pdfcraft/$arch/stable"
+origin=$(flatpak info "$scope" --show-origin "$ref") &&
+    flatpak remote-info "$scope" --show-commit -- "$origin" "$ref"
+```
+
+Record the commit. After the publication job finishes, run the same check again **before
+updating the test installation**. Both readings must come from the same remote and ref.
+A missing origin, an unavailable remote or a failed lookup is inconclusive. A standalone
+bundle without an update remote cannot exercise this path.
+
+If the commit is unchanged, check the versioned and stable tags for that architecture
+and the index served to Flatpak. A successful registry push can leave clients seeing
+the previous release (#6117). Report the architecture, branch, both readings and the
+time of the check. Registry digests and Flatpak commits can use different identifiers.
+
+If the commit changed, confirm which version reached the client. The following updates
+the test copy and runs its bundled CLI. Check the version against the published release.
+
+```sh
+flatpak update "$scope" "$ref" &&
+    flatpak run "$scope" --arch="$arch" --branch=stable --command=pdfcraft-cli ai.storyteller.pdfcraft --version
+```
