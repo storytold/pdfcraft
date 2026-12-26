@@ -14,7 +14,10 @@ pub enum LinkAction {
         zoom: LinkZoom,
     },
     Uri(String),
-    /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
+    /// An authored JavaScript action (`Some(source)`). The geometry index reads its type as
+    /// `None`; existing sources are read separately by the viewer's bounded script inspection.
+    JavaScript(Option<String>),
+    /// Something PdfCraft doesn't edit yet (a named destination, for example): kept as is.
     Other(String),
 }
 
@@ -139,6 +142,8 @@ pub struct LinkItem {
     pub obj: Option<ObjRef>,
     pub rect: [f64; 4],
     pub action: LinkAction,
+    /// A `/Next` entry on the link's effective primary action.
+    pub has_next: bool,
     pub style: LinkStyle,
 }
 
@@ -146,11 +151,14 @@ pub struct LinkItem {
 /// lists as [`LinkAction::Other`].
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
+/// The link script reader and runtime admit at most 256 KiB for one script.
+const MAX_LINK_SCRIPT_BYTES: usize = 256 << 10;
+
 fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect())).unwrap_or_default()
 }
 
-fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> LinkAction {
+fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize) -> (LinkAction, bool) {
     let page_view = |dest: &Object| -> Option<LinkAction> {
         let a = doc.resolve(dest);
         let a = a.as_array()?;
@@ -162,10 +170,11 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
         Some(LinkAction::Page { page, zoom: LinkZoom::of_dest(doc, a) })
     };
     if let Some(dest) = d.get(b"Dest") {
-        return page_view(dest).unwrap_or_else(|| LinkAction::Other("named destination".into()));
+        return (page_view(dest).unwrap_or_else(|| LinkAction::Other("named destination".into())), false);
     }
-    let Some(a) = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { return LinkAction::Other("no action".into()) };
-    match a.name(b"S") {
+    let primary = primary_action(doc, d);
+    let Some(a) = primary.as_deref().and_then(Object::as_dict) else { return (LinkAction::Other("no action".into()), false) };
+    let action = match a.name(b"S") {
         Some(b"URI") => {
             let uri = a.get(b"URI").map(|u| doc.resolve(u));
             let bytes = uri.as_ref().and_then(|u| u.as_string()).map_or(&[][..], |s| &s.bytes[..]);
@@ -181,9 +190,11 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
             }
         }
         Some(b"GoTo") => a.get(b"D").and_then(page_view).unwrap_or_else(|| LinkAction::Other("named destination".into())),
+        Some(b"JavaScript") => LinkAction::JavaScript(None),
         Some(s) => LinkAction::Other(String::from_utf8_lossy(s).into_owned()),
         None => LinkAction::Other("no action".into()),
-    }
+    };
+    (action, a.contains(b"Next"))
 }
 
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
@@ -231,12 +242,14 @@ pub fn list(doc: &Document) -> Vec<LinkItem> {
             if r.len() != 4 {
                 continue;
             }
+            let (action, has_next) = action_of(doc, &d, &pages, &mut uri_budget);
             out.push(LinkItem {
                 page: pi,
                 index: k,
                 obj: a.as_ref(),
                 rect: [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])],
-                action: action_of(doc, &d, &pages, &mut uri_budget),
+                action,
+                has_next,
                 style: style_of(doc, &d),
             });
         }
@@ -292,7 +305,24 @@ fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
     dest.as_array().cloned()
 }
 
+/// `/Dest` takes precedence in the link reader. An ignored `/A` must not become active just
+/// because the author changed the destination.
+fn primary_action(doc: &Document, d: &Dict) -> Option<std::sync::Arc<Object>> {
+    if d.contains(b"Dest") {
+        return None;
+    }
+    Some(doc.resolve(d.get(b"A")?))
+}
+
 fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), AnnotError> {
+    let primary = primary_action(doc, d);
+    let previous = primary.as_deref().and_then(Object::as_dict);
+    let next = previous.and_then(|a| a.get(b"Next"));
+    let keep_next = |act: &mut Dict| {
+        if let Some(next) = next {
+            act.set(b"Next".to_vec(), next.clone());
+        }
+    };
     match a {
         LinkAction::Page { page, zoom } => {
             let target = page_ref(doc, *page)?;
@@ -323,8 +353,18 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             }
             let mut dest = vec![Object::Ref(target)];
             dest.extend(operands);
-            d.remove(b"A");
-            d.set(b"Dest".to_vec(), Object::Array(dest));
+            if next.is_some() {
+                // A direct destination cannot hold a continuation; retain the GoTo action form.
+                let mut act = Dict::new();
+                act.set(b"S".to_vec(), Object::name("GoTo"));
+                act.set(b"D".to_vec(), Object::Array(dest));
+                keep_next(&mut act);
+                d.remove(b"Dest");
+                d.set(b"A".to_vec(), Object::Dict(act));
+            } else {
+                d.remove(b"A");
+                d.set(b"Dest".to_vec(), Object::Array(dest));
+            }
         }
         LinkAction::Uri(u) => {
             let u = u.trim();
@@ -336,9 +376,37 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             act.set(b"S".to_vec(), Object::name("URI"));
             // URIs are 7-bit ASCII strings (§12.6.4.8).
             act.set(b"URI".to_vec(), PdfString::literal(uri_bytes(u)));
+            keep_next(&mut act);
             d.set(b"A".to_vec(), Object::Dict(act));
         }
-        LinkAction::Other(_) => {}
+        LinkAction::JavaScript(Some(source)) => {
+            if source.len() > MAX_LINK_SCRIPT_BYTES {
+                return Err(AnnotError::Invalid("the link script exceeds 256 KiB".into()));
+            }
+            let encoded = PdfString::text(source);
+            if encoded.bytes.len() > MAX_LINK_SCRIPT_BYTES {
+                return Err(AnnotError::Invalid("the encoded link script exceeds 256 KiB".into()));
+            }
+            let existing = previous.filter(|a| a.name(b"S") == Some(b"JavaScript"));
+            if existing.and_then(|a| a.get(b"JS")).map(|js| doc.resolve(js)).is_some_and(|o| o.as_string().is_some_and(|s| s.bytes == encoded.bytes))
+            {
+                return Ok(());
+            }
+            // A new dictionary isolates the primary from any other link sharing the old action.
+            // For an existing JavaScript action its other keys, including /Next, survive.
+            let mut act = Dict::new();
+            if let Some(existing) = existing {
+                for (key, value) in existing.iter().filter(|(key, _)| key.as_slice() != b"JS" && key.as_slice() != b"Next") {
+                    act.set(key.to_vec(), value.clone());
+                }
+            }
+            act.set(b"S".to_vec(), Object::name("JavaScript"));
+            act.set(b"JS".to_vec(), encoded);
+            keep_next(&mut act);
+            d.remove(b"Dest");
+            d.set(b"A".to_vec(), Object::Dict(act));
+        }
+        LinkAction::Other(_) | LinkAction::JavaScript(None) => {}
     }
     Ok(())
 }
@@ -371,8 +439,8 @@ pub fn add(doc: &mut Document, page: usize, rect: [f64; 4], action: &LinkAction,
 /// A link annotation object for page `p`, not yet on the page's `/Annots`.
 fn new_link(doc: &mut Document, p: ObjRef, rect: [f64; 4], action: &LinkAction, style: &LinkStyle) -> Result<ObjRef, AnnotError> {
     let r = checked_rect(rect)?;
-    if matches!(action, LinkAction::Other(_)) {
-        return Err(AnnotError::Invalid("choose a page or a web address".into()));
+    if matches!(action, LinkAction::Other(_) | LinkAction::JavaScript(None)) {
+        return Err(AnnotError::Invalid("choose a page, a web address or a script".into()));
     }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));

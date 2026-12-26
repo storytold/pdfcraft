@@ -53,7 +53,15 @@ impl Automation {
             Some(LinkAction::Page { page, zoom }) => (Some(*page), Some(*zoom)),
             _ => (None, None),
         };
-        match (a.opt_str("url")?, a.opt_int("to_page")?) {
+        let url = a.opt_str("url")?;
+        let page = a.opt_int("to_page")?;
+        if let Some(script) = a.opt_str("javascript")? {
+            if url.is_some() || page.is_some() || zoom.is_some() {
+                return Err(bad("javascript must be the link's only action; omit url, to_page and zoom"));
+            }
+            return Ok(Some(LinkAction::JavaScript(Some(script.to_string()))));
+        }
+        match (url, page) {
             (Some(_), Some(_)) => Err(bad("pass url or to_page, not both")),
             (Some(_), None) if zoom.is_some() => Err(bad("zoom goes with to_page, not url")),
             (Some(u), None) => Ok(Some(LinkAction::Uri(u.to_string()))),
@@ -107,6 +115,9 @@ impl Automation {
                 let rect = crate::view_rect(&doc.info, l.page, l.rect.map(|x| x as f32));
                 let mut v = json!({ "page": l.page + 1, "index": l.index + 1, "rect": rect, "visible": l.style.visible });
                 let link = viewed.get(&(l.page, l.index));
+                if l.has_next {
+                    v["has_next"] = json!(true);
+                }
                 // Where the link is active when that isn't its whole rect: its /QuadPoints
                 // (ISO 32000-2 Table 176), as the bounding box of each quadrilateral.
                 if let Some(link) = link.filter(|k| !k.quads.is_empty()) {
@@ -134,6 +145,13 @@ impl Automation {
                     _ => None,
                 });
                 match (&l.action, target) {
+                    (LinkAction::JavaScript(_), _) => {
+                        if let Some(LinkTarget::JavaScript(source)) = link.map(|t| &t.target) {
+                            v["javascript"] = json!(source);
+                        } else {
+                            v["other"] = json!("JavaScript");
+                        }
+                    }
                     (LinkAction::Uri(u), _) => {
                         v["url"] = json!(u);
                         // A relative address, resolved against the catalog's /URI /Base
@@ -157,7 +175,7 @@ impl Automation {
                         match action {
                             LinkAction::Page { zoom, .. } => v["zoom"] = zoom_value(*zoom),
                             LinkAction::Other(_) => v["named"] = json!(true),
-                            LinkAction::Uri(_) => {}
+                            LinkAction::Uri(_) | LinkAction::JavaScript(_) => {}
                         }
                     }
                     (LinkAction::Page { page, zoom }, None) => {
@@ -305,7 +323,7 @@ impl Automation {
     pub(crate) fn link_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let rect = self.view_rect(a, page)?.ok_or_else(|| bad("link_add needs rect"))?;
-        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url or to_page"))?;
+        let action = self.link_action(a, None)?.ok_or_else(|| bad("pass url, to_page or javascript"))?;
         let style = self.link_style(a, LinkStyle::default())?;
         self.apply(a, Edit::AddLink { page, rect, action, style })
     }

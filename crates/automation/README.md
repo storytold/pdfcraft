@@ -368,6 +368,8 @@ For distinct PDF fields sharing a name, form_fields exposes a document-local int
 
 `form_set_image` accepts the optional document-local `field_id` from `form_fields` alongside the matching `field` name, selecting an exact duplicate-name image button. Omit it for the legacy first-name match. IDs are unsigned 48-bit integers and must be rediscovered after structural edits or reopening.
 
+`link_add` and `link_edit` take `javascript` (source text) as a primary action in place of `url` or `to_page`. `link_list` returns the inspected script when available and `has_next` when the action has a continuation entry. Editing a primary action keeps that continuation. `link_run_javascript` runs the primary script and reports its requests.
+
 ## Reviewing OCR headlessly
 
 `ocr_words {doc, retain_review: true}` reads words without editing the document and returns
