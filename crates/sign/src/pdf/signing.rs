@@ -88,6 +88,8 @@ pub struct SignOptions {
     pub appearance_labels: AppearanceLabels,
     /// A drawing, typed signature or image shown where the large name would be.
     pub graphic: Option<crate::graphic::Graphic>,
+    /// DeviceRGB ink of drawn or typed graphics (`None`: black). Images keep their colours.
+    pub graphic_ink: Option<[f64; 3]>,
 }
 
 /// A document certified "no changes" (DocMDP `/P 1`, ISO 32000-2 §12.8.2.2, Table 257) permits no
@@ -239,6 +241,11 @@ fn sign_inner(
     opts: &SignOptions,
     tsa: Option<&dyn crate::timestamp::TimestampAuthority>,
 ) -> Result<Vec<u8>, SignError> {
+    if let Some(ink) = opts.graphic_ink {
+        let graphic =
+            opts.graphic.as_ref().ok_or_else(|| SignError::Pdf("the signature graphic ink colour needs a drawn or typed graphic".into()))?;
+        graphic.check_ink(ink)?;
+    }
     // A pending security change would make the incremental save a full rewrite that applies
     // or removes protection as it signs (and breaks existing signatures): save it first.
     if doc.encryption_changed() {
@@ -429,6 +436,9 @@ fn sign_inner(
             vec![(wr, rect, turn)]
         }
     };
+    if opts.graphic_ink.is_some() && !widgets.iter().any(|(_, rect, _)| rect[2] - rect[0] > 1.0 && rect[3] - rect[1] > 1.0) {
+        return Err(SignError::Pdf("the signature graphic ink colour needs a visible signature".into()));
+    }
     if opts.field.is_some() {
         doc.update_dict(root, |c| {
             if let Some(Object::Dict(af)) = c.get_mut(b"AcroForm") {
@@ -744,7 +754,11 @@ fn appearance(
         };
         let right_w = (w - right_x - pad).max(1.0);
         if let Some(g) = &opts.graphic {
-            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)], &mut shared.image)?;
+            let area = [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)];
+            let (ops, im) = match opts.graphic_ink {
+                Some(ink) => g.draw_in(doc, area, &mut shared.image, ink)?,
+                None => g.draw(doc, area, &mut shared.image)?,
+            };
             out.extend(ops.bytes());
             image = im;
         }

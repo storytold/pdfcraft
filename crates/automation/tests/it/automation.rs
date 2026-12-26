@@ -9839,6 +9839,52 @@ fn signing_with_an_image_typed_or_drawn_graphic_through_tools() {
     assert!(inked(60, 110), "the strokes are drawn");
 }
 
+#[test]
+fn signing_tool_applies_ink_colour_to_typed_and_drawn_graphics() {
+    let dir = workdir("signature-ink");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Test Signer", "key": "p256", "password": "secret12", "path": "test.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let sign = |a: &mut Automation, rect: [f64; 4], graphic: Value, ink: &str, out: &str| {
+        a.call(
+            "sign_document",
+            &json!({ "doc": doc, "id": "test.p12", "password": "secret12", "page": 1,
+            "rect": rect, "graphic": graphic, "graphic_ink": ink, "out": out }),
+        )
+    };
+    let strokes = json!({ "strokes": [[[0, 0], [0.3, 0.2], [0.6, 0], [1, 0.2]]] });
+    assert!(matches!(sign(&mut a, [20.0, 60.0, 180.0, 110.0], strokes.clone(), "#oops", "bad.pdf"), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(sign(&mut a, [20.0, 60.0, 180.0, 110.0], Value::Null, "blue", "bad.pdf"), Err(ToolError::InvalidArgs(_))));
+    assert!(!dir.join("bad.pdf").exists());
+
+    sign(&mut a, [20.0, 130.0, 180.0, 180.0], json!({ "text": "Ada" }), "#0044FF", "s1.pdf").unwrap();
+    sign(&mut a, [20.0, 60.0, 180.0, 110.0], strokes, "red", "s2.pdf").unwrap();
+    let list = ok(&mut a, "sign_list", json!({ "doc": doc }));
+    assert_eq!(list["count"], 2);
+    assert!(list["signatures"].as_array().unwrap().iter().all(|s| s["status"] == "unknown" && s["visible"] == true));
+    let png = a.call("page_render", &json!({ "doc": doc, "page": 1, "dpi": 72 })).unwrap();
+    let Content::Png { data, width, .. } = &png[0] else { panic!("expected an image") };
+    let (_, _, buf) = decode_rgba(data);
+    let pixel = |x: usize, y: usize| {
+        let at = (y * *width as usize + x) * 4;
+        &buf[at..at + 3]
+    };
+    assert!(
+        (130..180).any(|y| (23..97).any(|x| {
+            let p = pixel(x, y);
+            p[2] > p[0].saturating_add(60) && p[2] > p[1].saturating_add(60)
+        })),
+        "the typed outline has blue ink"
+    );
+    assert!(
+        (60..110).any(|y| (23..97).any(|x| {
+            let p = pixel(x, y);
+            p[0] > p[1].saturating_add(60) && p[0] > p[2].saturating_add(60)
+        })),
+        "the drawn stroke has red ink"
+    );
+}
+
 /// Signing a dynamic form's signature box through sign_document runs its XFA signing scripts only
 /// when asked (run_form_scripts): preSign first, so what it changes is signed, listed field by field,
 /// and postSign after, left as unsaved changes; the result carries their messages. Not asked, they
