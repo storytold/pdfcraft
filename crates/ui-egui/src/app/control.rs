@@ -102,6 +102,10 @@ impl PdfCraftApp {
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
+            ("ask_before_closing_several", _) => {
+                self.ask_before_closing_several = value.parse::<bool>().map_err(|_| "ask_before_closing_several must be true or false")?;
+                self.sync_open_ask_before_closing_several();
+            }
             ("scroll_speed", _) => {
                 self.scroll_speed = scroll_speed::ScrollSpeed::parse(value).ok_or("scroll_speed must be slow, normal, or fast")?;
             }

@@ -199,6 +199,11 @@ or XFA notices, and it does not modify the PDF.
 Secured forms retain their combined form/security notice and field-highlighting controls with
 either reminder preference. Closing that security notice dismisses it only for the current view.
 
+Preferences ▸ **Ask before closing the window when more than one PDF is open** (off by default,
+`ask_before_closing_several`) asks when the window is closed or PdfCraft is quit by its user.
+Unsaved changes ask their own question instead. `ui.quit`, a restart to update and a quit from
+macOS (logging out, Quit in the Dock) do not ask it.
+
 The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|off`; the same
 option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
 reports the persistent choice even with no document open.

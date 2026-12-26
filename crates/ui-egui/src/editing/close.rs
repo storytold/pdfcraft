@@ -156,6 +156,27 @@ impl PdfCraftApp {
         self.run_guard_step(ctx, GuardStep::Ask(first));
     }
 
+    /// Quit as the user asks for it (the Quit command, a window close drawn by the app): with several PDFs open the
+    /// Preferences question may come first.
+    pub(crate) fn user_quit(&mut self, ctx: &egui::Context) {
+        if !self.ask_to_close_several() {
+            self.request_quit(ctx);
+        }
+    }
+
+    /// Asks before closing the window with more than one PDF open, when Preferences say so. Unsaved changes and an OCR
+    /// review ask or hold on their own, so this question stays out of their way. Whether the close waits for it.
+    fn ask_to_close_several(&mut self) -> bool {
+        let count = self.first_views().count();
+        if !self.ask_before_closing_several || count < 2 || self.quitting() || self.work_at_risk() {
+            return false;
+        }
+        if self.prompts.close_several.is_none() {
+            self.ask_close_several(count);
+        }
+        true
+    }
+
     /// Request a normal application exit, preserving every unsaved document until answered.
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
@@ -166,6 +187,7 @@ impl PdfCraftApp {
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
+            self.quit_confirmed = true;
             close_root_window(ctx);
             return true;
         }
@@ -181,6 +203,7 @@ impl PdfCraftApp {
     /// has unsaved changes (text typed into a field counts), with the question asked; otherwise
     /// the window closes and nothing is left to recover.
     pub(crate) fn close_requested(&mut self, ctx: &egui::Context) -> CloseDecision {
+        let confirmed = std::mem::take(&mut self.quit_confirmed);
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;
@@ -194,6 +217,9 @@ impl PdfCraftApp {
             if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.begin_close(ctx, CloseScope::Quit, dirty);
             }
+            return CloseDecision::Hold;
+        }
+        if !confirmed && self.ask_to_close_several() {
             return CloseDecision::Hold;
         }
         self.shutdown_recovery();

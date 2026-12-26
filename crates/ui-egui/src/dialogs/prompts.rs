@@ -25,6 +25,8 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
+    /// The question before closing the window with several PDFs open.
+    pub(crate) close_several: Option<DialogId>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -149,6 +151,23 @@ impl PdfCraftApp {
         self.prompts.delete_pages = Some(self.dialogs.open(prompt));
     }
 
+    /// Asks before closing the window with `count` PDFs open; the box turns the question off in Preferences.
+    pub(crate) fn ask_close_several(&mut self, count: usize) {
+        let message = crate::i18n::trn(
+            crate::i18n::current(),
+            count as u64,
+            "{n} PDF is open. Close it and quit?",
+            "{n} PDFs are open. Close them all and quit?",
+        );
+        let prompt = StandardPrompt::custom(message)
+            .title(tl!("Close all PDFs?"))
+            .button(PromptChoice::Proceed, tl!("Close all"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .dont_show_again()
+            .instance("close-several");
+        self.prompts.close_several = Some(self.dialogs.open(prompt));
+    }
+
     /// One pass over the document prompts: takes each open prompt's answer, cancels a prompt whose question is
     /// gone, then opens the prompts that are pending. An answer is taken once, so a second pass in a frame
     /// applies nothing twice.
@@ -227,6 +246,18 @@ impl PdfCraftApp {
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.delete_pages = None;
                 self.delete_pages_draft = None;
+            }
+        }
+        if let Some(dialog) = self.prompts.close_several
+            && let Some(result) = self.dialogs.take_by_id::<StandardPrompt>(dialog)
+        {
+            self.prompts.close_several = None;
+            if let DialogResult::Ok(answer) = result
+                && answer.choice == PromptChoice::Proceed
+            {
+                self.ask_before_closing_several &= !answer.skip;
+                self.sync_open_ask_before_closing_several();
+                self.request_quit(ctx);
             }
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {

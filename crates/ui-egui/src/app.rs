@@ -392,6 +392,7 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            ask_before_closing_several: false,
             last_update_prompt_day: None,
             at_exit: None,
             #[cfg(target_os = "windows")]
@@ -449,6 +450,7 @@ impl PdfCraftApp {
             os_events: None,
             close_guard: None,
             close_guard_dialog: None,
+            quit_confirmed: false,
             props_session: None,
             summary_sort: Default::default(),
             summarize_dialog: None,

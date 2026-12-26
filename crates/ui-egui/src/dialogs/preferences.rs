@@ -237,6 +237,7 @@ struct PrefsDraft {
     restore_last_view: bool,
     reload_changed_files: bool,
     update_check_at_start: bool,
+    ask_before_closing_several: bool,
     show_secured_notice: bool,
     show_signature_badges: bool,
     recent_limit: usize,
@@ -282,6 +283,7 @@ impl PrefsDraft {
             restore_last_view: app.restore_last_view,
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
+            ask_before_closing_several: app.ask_before_closing_several,
             show_secured_notice: app.show_secured_notice,
             show_signature_badges: app.show_signature_badges,
             recent_limit: app.recent_limit,
@@ -330,6 +332,7 @@ impl PrefsDraft {
             restore_last_view: true,
             reload_changed_files: true,
             update_check_at_start: true,
+            ask_before_closing_several: false,
             show_secured_notice: true,
             show_signature_badges: true,
             recent_limit: crate::RECENT_FILES_DEFAULT,
@@ -396,6 +399,13 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_show_page_boxes(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.show_page_boxes = self.show_page_boxes;
+        }
+    }
+
+    /// Keep "Ask before closing", changed by its own prompt or the control channel, in an open Preferences draft.
+    pub(crate) fn sync_open_ask_before_closing_several(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.ask_before_closing_several = self.ask_before_closing_several;
         }
     }
 
@@ -681,6 +691,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
+            ("general.ask_closing", PrefValue::Bool(v)) => d.ask_before_closing_several = v,
             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
             ("general.signature_badges", PrefValue::Bool(v)) => d.show_signature_badges = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
@@ -832,6 +843,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
+                d.ask_before_closing_several = fresh.ask_before_closing_several;
                 d.show_secured_notice = fresh.show_secured_notice;
                 d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
@@ -942,6 +954,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
+        self.app.ask_before_closing_several = d.ask_before_closing_several;
         self.app.show_secured_notice = d.show_secured_notice;
         self.app.show_signature_badges = d.show_signature_badges;
         self.app.recent_limit = d.recent_limit;
@@ -1042,6 +1055,11 @@ impl Prefs<'_> {
             ));
             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+            rows.push(RowSpec::new(
+                "general.ask_closing",
+                tl!("Ask before closing the window when more than one PDF is open"),
+                RowKind::Bool(d.ask_before_closing_several),
+            ));
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
         // Viewer chrome only: validation and the Signatures panel are the same either way (#4221).

@@ -461,6 +461,36 @@ fn control_quit_preserves_dirty_documents_and_cancel_keeps_them_open() {
     assert!(!close_requested(&h));
 }
 
+/// `ui.set` also reaches an open Preferences window, which would put its own value back otherwise.
+#[test]
+fn control_sets_ask_before_closing_several_while_preferences_is_open() {
+    let (mut h, c) = harness();
+    h.state_mut().open_preferences();
+    h.run_steps(2);
+    for on in [true, false] {
+        ok(&mut h, &c, "ui.set", json!({"key": "ask_before_closing_several", "value": on.to_string()}));
+        h.run_steps(5);
+        assert_eq!(h.state().ask_before_closing_several, on);
+    }
+}
+
+/// `ui.quit` and a quit from the operating system ask about unsaved changes only, never about several open PDFs.
+#[test]
+fn control_quit_does_not_ask_about_several_open_pdfs() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({"key": "ask_before_closing_several", "value": "true"}));
+    assert!(h.state().ask_before_closing_several);
+    let ctx = h.ctx.clone();
+    let blank = h.state().session.create_blank(200.0, 300.0, 1).unwrap();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, blank.to_vec()).unwrap();
+    h.run_steps(2);
+    assert_eq!(ok(&mut h, &c, "ui.quit", json!({})), json!({"quitting": true, "needs_confirmation": false}));
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let held = h.output().viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!held, "the window closes");
+}
+
 #[test]
 fn bookmark_titles_can_be_searched_over_control() {
     let (mut h, c) = harness();

@@ -491,6 +491,8 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Preferences ▸ Ask before closing the window with several PDFs open (off by default).
+    pub ask_before_closing_several: bool,
     /// Local calendar day on which an available update was last shown.
     pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
@@ -620,6 +622,8 @@ pub struct PdfCraftApp {
     pub(crate) close_guard: Option<craft::quit::CloseGuard<DocId>>,
     /// The open `UnsavedChangesDialog` belonging to `close_guard`, kept across a frame panic.
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
+    /// `request_quit` asked for the window's close, which asks no question about several open PDFs.
+    pub(crate) quit_confirmed: bool,
     /// Original values and document revision for the editable Properties tabs.
     pub(crate) props_session: Option<properties_session::Draft>,
     /// Summarize Comments: sort order.
