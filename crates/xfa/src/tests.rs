@@ -4341,6 +4341,36 @@ fn radio_group_caption_beside_choices_takes_only_the_room_they_leave() {
     }
 }
 
+/// Choices that wrap onto rows need room for the widest one only: the question beside three
+/// choices that would not fit in one row keeps its natural strip and is drawn on one line.
+#[test]
+fn radio_group_caption_beside_wrapping_choices_keeps_its_natural_strip() {
+    let choice = |name: &str| format!(r#"<field name="{name}" w="95pt" h="18pt"><ui><checkButton shape="round"/></ui></field>"#);
+    let body = format!(
+        r#"<exclGroup name="pick" layout="lr-tb" w="300pt"><caption placement="left"><font typeface="Courier" size="10pt"/><value><text>Contact</text></value></caption>{}{}{}</exclGroup>"#,
+        choice("A"),
+        choice("B"),
+        choice("C"),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let shown = texts(&form.pages[0]);
+    assert_eq!(shown, ["Contact"], "the question is not broken into pieces");
+}
+
+/// A side question the choices leave less than a glyph's width keeps its natural strip rather than
+/// being broken into letters.
+#[test]
+fn radio_group_caption_beside_choices_that_leave_less_than_a_glyph_is_not_broken_into_letters() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="100pt"><caption placement="{placement}"><font typeface="Courier" size="10pt"/><value><text>Hi</text></value></caption>
+        <field name="Yes" w="97pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        assert_eq!(texts(&form.pages[0]), ["Hi"], "{placement}: the question is drawn whole");
+    }
+}
+
 /// A check box without a width is as wide as its box and caption, at least its minW, not the rest
 /// of its group: two choices side by side in a positioned radio group keep their own boxes.
 #[test]

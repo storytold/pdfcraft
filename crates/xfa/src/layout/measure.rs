@@ -406,8 +406,9 @@ impl Layouter<'_> {
 
     /// Measure the question in the group's font and the surrounding paragraph.
     /// An invisible label still takes space, while a hidden label takes none.
-    /// A side question without a reserve takes the width the choices leave, so that it wraps
-    /// rather than runs under them; `depth` is the group's, for measuring them.
+    /// A side question without a reserve takes the width the choices leave (for choices that
+    /// wrap, what the widest one leaves), so that it wraps rather than runs under them, unless
+    /// that is less than a glyph's width; `depth` is the group's, for measuring them.
     pub(super) fn group_caption<'a>(&self, g: &'a ExclGroup, w: f64, ctx: &Ctx, outer_para: &Para, depth: usize) -> Option<GroupCaption<'a>> {
         let cap = g.caption.as_ref()?;
         if !cap.presence.occupies()
@@ -429,9 +430,22 @@ impl Layouter<'_> {
                     || {
                         // Fields are leaves: measuring these copies caches nothing.
                         let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
-                        let room = w - self.children_width(&nodes, g.layout, w, ctx, depth);
-                        // Choices that fill the width leave nothing to share: keep the question as it was.
-                        natural().min(if room > 0.0 { room } else { w })
+                        let choices = match g.layout {
+                            // Packed choices wrap, so they need only room for the widest one.
+                            Layout::LrTb | Layout::RlTb | Layout::Row => {
+                                let sibs = SomIndices::of(&nodes);
+                                (nodes.iter().enumerate())
+                                    .filter(|(_, k)| k.common().presence.occupies())
+                                    .map(|(i, k)| self.size_at(k, w, ctx, depth + 1, sibs.at(i)).0)
+                                    .fold(0.0, f64::max)
+                                    .min(w)
+                            }
+                            _ => self.children_width(&nodes, g.layout, w, ctx, depth),
+                        };
+                        let room = w - choices;
+                        // Choices that leave less than a glyph's width to the question would break
+                        // it into letters: keep the question as it was.
+                        natural().min(if room >= style.font.size * style.font.h_scale { room } else { w })
                     },
                     |r| r.min(w),
                 );
