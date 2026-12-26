@@ -221,9 +221,28 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.
-pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fields_with_som(tpl).into_iter().filter_map(|(som, f)| Some((f.common.id.as_deref()?, som, f))).collect()
+/// The keys rich text can use for this field. An unindexed dotted path names
+/// the first sibling at each level. Layout then picks the enclosing instance.
+pub(crate) fn embed_keys<'a>(tpl: &'a Template, som: &str, f: &'a Field) -> impl Iterator<Item = &'a str> + use<'a> {
+    let id = f.common.id.as_deref();
+    let named = || {
+        if f.ui == crate::model::Ui::PasswordEdit || f.common.name.is_none() || tpl.embedded.is_empty() {
+            return None;
+        }
+        let relative = match &tpl.root.common.name {
+            Some(root) => som.strip_prefix(root.as_str())?.strip_prefix("[0].")?,
+            None => som,
+        };
+        let mut key = String::from("#som:");
+        for (i, part) in relative.split('.').enumerate() {
+            if i > 0 {
+                key.push('.');
+            }
+            key.push_str(part.strip_suffix("[0]")?);
+        }
+        tpl.embedded.get(&key).map(String::as_str)
+    };
+    id.into_iter().chain(named())
 }
 
 /// Every field, with the SOM path the layout gives it: the root subform's fields under the
