@@ -272,6 +272,11 @@ fn is_content(doc: &Document, s: &Stream) -> bool {
     !image
 }
 
+/// The most `q` levels, and the most graphics-state names set at once, the walk follows; past them
+/// the page is refused rather than the walk's memory growing with the content.
+const MAX_SAVED: usize = 256;
+const MAX_NAMES: usize = 256;
+
 /// A marked-content block that is open: the property list it names, and whether something was
 /// drawn in it.
 struct Block {
@@ -302,7 +307,10 @@ impl State {
         match op.op.as_slice() {
             b"gs" => {
                 if let Some(n) = name.filter(|n| !self.gs.contains(n)) {
-                    self.gs.push(n);
+                    // One past the cap is enough for the walk to see it was passed.
+                    if self.gs.len() <= MAX_NAMES {
+                        self.gs.push(n);
+                    }
                 }
             }
             b"Tf" => self.font = name,
@@ -368,7 +376,12 @@ fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Resul
             b"EMC" => balanced &= blocks.pop().is_some(),
             _ => {
                 match op.op.as_slice() {
-                    b"q" => saved.push(state.clone()),
+                    b"q" => {
+                        if saved.len() >= MAX_SAVED || state.gs.len() > MAX_NAMES {
+                            return Err("the page nests or names more graphics states than can be told apart".into());
+                        }
+                        saved.push(state.clone());
+                    }
                     b"Q" => state = saved.pop().unwrap_or(state),
                     _ => state.set(&op),
                 }

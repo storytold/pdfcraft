@@ -343,9 +343,10 @@ impl Snapshot {
                 }
             }
             for (k, f) in check_geometry(out, &page.dict, &rects, ctx, self.keep) {
-                if let Some(&i) = idx.get(k) {
-                    findings.entry(i).or_default().push(f);
-                }
+                // A finding with no strip of its own (a point past an area that leaves no strip on
+                // that side) still counts, against the first region.
+                let i = idx.get(k).copied().unwrap_or(0);
+                findings.entry(i).or_default().push(f);
             }
         }
         (findings, after)

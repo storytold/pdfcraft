@@ -274,3 +274,13 @@ fn what_only_outside_paint_used_leaves_the_file() {
         assert!(lists(&out, kind, name), "{name} was lost though paint inside uses it");
     }
 }
+
+#[test]
+fn a_page_naming_or_nesting_without_bound_is_refused_not_followed() {
+    let names: String = (0..300).map(|i| format!("/G{i} gs ")).collect();
+    let nest = "q ".repeat(300);
+    for (what, content) in [("many graphics states", format!("{names}q Q 30 90 40 40 re f")), ("deep nesting", format!("{nest}30 90 40 40 re f"))] {
+        let page = page_with(&format!("{MARK} {content}"), "", &[]);
+        assert!(extract_region(&open(page), 0, AREA).is_err(), "{what}: the page was followed without a bound");
+    }
+}
