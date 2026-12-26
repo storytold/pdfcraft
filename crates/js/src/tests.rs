@@ -2057,6 +2057,43 @@ mod xfa_model {
         assert!(o.effects.is_empty(), "{:?}", o.effects);
     }
 
+    /// `$host.resetData` in FormCalc refuses more index patterns than [`MAX_PATTERNS`] where the
+    /// script calls it, as `xfa.host.resetData` does in JavaScript: the script stops with the
+    /// error and asks for no reset. A list at the cap still asks for its reset.
+    #[test]
+    fn formcalc_reset_data_refuses_too_many_index_patterns_at_call_time() {
+        let steps =
+            |mask: usize| (0..6).map(|k| if mask & (1 << k) != 0 { format!("s{k}[0]") } else { format!("s{k}") }).collect::<Vec<_>>().join(".");
+        let names: Vec<String> = (0..=MAX_PATTERNS).map(steps).collect();
+        let (root, fields) = form_with_rows_and_group();
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() };
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        for count in [MAX_PATTERNS, MAX_PATTERNS + 1] {
+            let list = names.get(..count).unwrap_or_default().join(", ");
+            let js = run_xfa(&format!("xfa.host.resetData('{list}'); xfa.host.beep()"), &ev, &doc, &root, Limits::default());
+            let fc = crate::formcalc::run_formcalc(
+                &format!(
+                    "$host.resetData(\"{list}\")
+$host.beep()"
+                ),
+                &ev,
+                &doc,
+                &root,
+                Limits::default(),
+            );
+            for (lang, o) in [("js", &js), ("formcalc", &fc)] {
+                if count > MAX_PATTERNS {
+                    assert!(o.error.as_deref().is_some_and(|e| e.contains("resetData") && e.contains("indexes")), "{lang} {count}: {o:?}");
+                    assert!(o.effects.is_empty(), "{lang} {count}: {:?}", o.effects);
+                } else {
+                    assert_eq!(o.error, None, "{lang} {count}: {o:?}");
+                    let want = vec![XfaEffect::ResetData(names.get(..count).unwrap_or_default().to_vec()), XfaEffect::Beep];
+                    assert_eq!(o.effects, want, "{lang} {count}");
+                }
+            }
+        }
+    }
+
     /// A signed index is relative to the current container's index: `[-1]` the one before, `[+1]`
     /// the one after (XFA 3.3, ch. 3, "Relative Index", p. 120). With no container of that name
     /// around the script, the index it is relative to is 0 ("Inferred Index", p. 119). An index
