@@ -8,8 +8,8 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog};
 use craft::ui::runtime::env::Label;
-use pdfcraft_engine::{DocId, EditError};
 use pdfcraft_engine::ocr::remove::{PageOutcome, REFUSED_WHY};
+use pdfcraft_engine::{DocId, EditError};
 
 use crate::PdfCraftApp;
 use crate::i18n;
