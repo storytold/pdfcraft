@@ -97,6 +97,11 @@ impl Seg {
         std::iter::once(self.first).chain(self.extra.iter().flat_map(|e| e.more.iter().copied()))
     }
 
+    /// Whether any of its glyphs is right-to-left text.
+    pub(super) fn has_rtl(&self, glyphs: &[&TextGlyph]) -> bool {
+        self.runs().filter_map(|r| glyphs.get(r.range())).flatten().any(|g| g.text.chars().any(is_rtl))
+    }
+
     /// Extend `self`'s box and height with `(bbox, h)`. A smaller script (superscript or
     /// subscript) widens the line horizontally without pulling its vertical baseline band up or
     /// down; when a line begins with a script and continues with taller body text, the body text's

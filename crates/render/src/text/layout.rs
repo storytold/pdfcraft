@@ -181,7 +181,9 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 /// 1. *Segments:* consecutive glyphs (content order) on one baseline with no column-sized gap.
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
-///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
+///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`); two lines
+///    of running prose in neighbouring columns are not merged across their gutter, however narrow
+///    (#9148).
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally.
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
 ///    that overlaps it vertically (so columns read left, then right). A column goes on first (#3658):
@@ -327,6 +329,66 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
     keep
 }
 
+/// A line at least this many heights wide is running prose, not a table cell's short label: the
+/// sample's columns are 7.8-12.7 heights wide, while a form's value or a TOC's page number is
+/// about 4.5.
+const PROSE_HEIGHTS: f32 = 6.0;
+
+// Counts neighbour scans in tests, so a cost test can count work instead of timing it.
+#[cfg(test)]
+std::thread_local! {
+    static NEIGHBOUR_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The neighbour scans run on this thread so far (see [`NEIGHBOUR_SCANS`]).
+#[cfg(test)]
+pub(super) fn neighbour_scans() -> usize {
+    NEIGHBOUR_SCANS.with(std::cell::Cell::get)
+}
+
+/// The segments that can make up segment `i`'s column: vertically just above or below it,
+/// overlapping it sideways, and one of the pair at least [`PROSE_HEIGHTS`] of `i`'s heights wide.
+fn column_neighbours(segs: &[Seg], i: usize) -> Vec<usize> {
+    #[cfg(test)]
+    NEIGHBOUR_SCANS.with(|n| n.set(n.get() + 1));
+    let s = &segs[i];
+    let sw = s.bbox[2] - s.bbox[0];
+    (0..segs.len())
+        .filter(|&k| {
+            if k == i {
+                return false;
+            }
+            let o = &segs[k];
+            let ow = o.bbox[2] - o.bbox[0];
+            let vgap = (o.bbox[1] - s.bbox[3]).max(s.bbox[1] - o.bbox[3]);
+            let overlap = o.bbox[2].min(s.bbox[2]) - o.bbox[0].max(s.bbox[0]);
+            vgap > -s.h * 0.5 && vgap < s.h * 1.1 && overlap > ow.min(sw).max(1.0) * 0.3 && ow.max(sw) >= s.h * PROSE_HEIGHTS
+        })
+        .collect()
+}
+
+/// Whether `a` and `b` are both lines of running prose in columns of their own: each has a
+/// neighbour, found on first use in a merge pass and kept in `cache`, that stops before the
+/// other segment, so a heading or footnote reaching across the columns is no column line.
+fn stacked_in_columns(segs: &[Seg], cache: &mut [Option<Vec<usize>>], a: usize, b: usize) -> bool {
+    for i in [a, b] {
+        if cache[i].is_none() {
+            cache[i] = Some(column_neighbours(segs, i));
+        }
+    }
+    let clear = |i: usize, other: &Seg| {
+        let tw = other.bbox[2] - other.bbox[0];
+        cache[i].as_ref().is_some_and(|n| {
+            n.iter().any(|&k| {
+                let o = &segs[k];
+                let ow = o.bbox[2] - o.bbox[0];
+                o.bbox[2].min(other.bbox[2]) - o.bbox[0].max(other.bbox[0]) <= ow.min(tw).max(1.0) * 0.3
+            })
+        })
+    };
+    clear(a, &segs[b]) && clear(b, &segs[a])
+}
+
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
 fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let keep = glyphs_without_redraws(glyphs);
@@ -431,8 +493,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
     let mut merged = true;
+    // Right-to-left segments keep the row merge: block order reads columns left first. Kept in
+    // step with `segs` across passes: a merged segment is right-to-left if either part was.
+    let mut rtl: Vec<bool> = segs.iter().map(|s| s.has_rtl(&glyphs)).collect();
     while merged {
         merged = false;
+        // Neighbours are found on first use in a pass and kept for the rest of it; a pass that
+        // merges ends, so no cached index outlives the segment list it was built from.
+        let mut columns: Vec<Option<Vec<usize>>> = vec![None; segs.len()];
         'outer: for a in 0..segs.len() {
             for b in 0..segs.len() {
                 if a == b {
@@ -440,12 +508,23 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 }
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
+                // The cheap same-baseline test comes first: a pair that fails it never merges, so
+                // it is skipped without the O(N) neighbour scans of `stacked_in_columns`.
+                let same_baseline = (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && sa.barcode == sb.barcode;
+                if !same_baseline {
+                    continue;
+                }
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
+                // Two lines of prose in neighbouring columns do not merge across their gutter,
+                // however narrow it is (#9148); a row of one-line cells still does.
+                let near = gap < h * 1.2;
+                let stacked = near && !rtl[a] && !rtl[b] && stacked_in_columns(&segs, &mut columns, a, b);
+                if (near && !stacked) || sa.padded_towards(sb, h) {
                     let sb = segs.remove(b);
+                    let rb = rtl.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].merge(sb);
+                    rtl[a] |= rb;
                     merged = true;
                     break 'outer;
                 }
@@ -472,8 +551,10 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                     .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
                 if let Some(a) = best_host {
                     let sb = segs.remove(b);
+                    let rb = rtl.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].attach(sb);
+                    rtl[a] |= rb;
                     merged = true;
                 } else {
                     b += 1;
