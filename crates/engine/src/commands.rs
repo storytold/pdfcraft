@@ -281,6 +281,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         )
     },
     c("view.read_mode", "Read mode", VIEW, Some(Shortcut { command: true, shift: false, mac_ctrl: true, key: "H" }), Document, "book-open"),
+    c("view.toggle_hotbar", "Toggle hotbar", VIEW, None, Nothing, "panel-left"),
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
     // a tab's right-click menu also splits right or down with any tab.
     c("view.split", "Split", VIEW, Some(Shortcut::cmd("\\")), Document, "columns-2"),

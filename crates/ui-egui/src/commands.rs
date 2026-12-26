@@ -701,6 +701,10 @@ impl PdfCraftApp {
             }
             "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
+            "view.toggle_hotbar" => {
+                self.hotbar.hidden = !self.hotbar.hidden;
+                self.save_settings();
+            }
             "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
             crate::viewer_prefs::TOGGLE => self.toggle_interface(),
