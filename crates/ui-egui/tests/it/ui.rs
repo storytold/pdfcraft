@@ -944,6 +944,7 @@ fn a_rail_moved_on_home_keeps_the_toolbar_past_the_tools_pane_once_a_document_op
 #[test]
 fn a_toolbar_saved_while_hidden_comes_back_past_the_tools_pane() {
     use egui::accesskit::Role;
+    use pdfcraft_ui_egui::Mode;
     fn open(app: &mut PdfCraftApp) {
         app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
     }
@@ -967,6 +968,11 @@ fn a_toolbar_saved_while_hidden_comes_back_past_the_tools_pane() {
                 open(app);
             });
             h.run_steps(4);
+            if hide == "view.read_mode" {
+                assert_eq!(h.state().mode, Mode::Read);
+                assert!(h.execute("view.read_mode"));
+                h.run_steps(4);
+            }
             let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
             assert!(tools.right() <= bar.left(), "rail {side}, saved after {hide:?}: the toolbar at {bar:?} covers the Tools pane at {tools:?}");
             assert!(
