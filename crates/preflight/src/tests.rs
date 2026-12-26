@@ -1856,6 +1856,180 @@ fn only_fonts_something_draws_with_must_be_embedded() {
     assert_eq!(fonts(&messy()), ["The font Helvetica isn't embedded"]);
 }
 
+/// The 6.2.11.4 findings of `doc`.
+fn font_findings(doc: &Document) -> Vec<String> {
+    verify(doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.11.4").map(|i| i.message).collect()
+}
+
+const INLINE_GARAMOND: &str = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Garamond >> >>";
+
+/// A font dictionary written directly in the resources (#6843) has to be embedded like one named
+/// by reference, and while it isn't, converting doesn't identify the file as PDF/A (#6845).
+#[test]
+fn a_font_written_directly_in_the_resources_must_be_embedded() {
+    let mut doc = drawing("BT /F1 12 Tf 10 10 Td (a) Tj ET", INLINE_GARAMOND, &[]);
+    assert_eq!(font_findings(&doc), ["The font Garamond isn't embedded"]);
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    let left: Vec<_> = r.remaining.iter().filter(|i| i.clause == "6.2.11.4").collect();
+    assert_eq!(left.len(), 1, "{:#?}", r.remaining);
+    assert!(!left[0].fixable);
+    assert_eq!(declared(&doc).pdfa, None);
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"pdfaid:"), "the saved file declares PDF/A");
+
+    // The control: embedded, the same inline font leaves nothing to report.
+    let embedded = "/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /Garamond /FontDescriptor 5 0 R >> >>";
+    let program = ["<< /Type /FontDescriptor /FontName /Garamond /FontFile2 6 0 R >>", "<< /Length1 3 /Length 3 >>\nstream\nttf\nendstream"];
+    let mut doc = drawing("BT /F1 12 Tf 10 10 Td (a) Tj ET", embedded, &program);
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    assert_eq!(declared(&doc).pdfa, Some((2, "B".into())));
+}
+
+/// An inline font nothing selects needn't be embedded: an invisible signature's empty appearance
+/// lists `/Helv`, and a page keeps the `/PCHelv` a mark without text added. That holds beside
+/// another appearance that draws with an embedded font of the same name.
+#[test]
+fn an_inline_font_no_content_selects_need_not_be_embedded() {
+    assert_eq!(font_findings(&drawing("0 0 10 10 re f", INLINE_GARAMOND, &[])), Vec::<String>::new());
+    let helv = "/Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let signature = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] /Resources << /Font << {helv} >> >> /Length 0 >>\nstream\n\nendstream");
+    let field = "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /Helv 7 0 R >> >> /Length 24 >>\nstream\nBT /Helv 9 Tf (a) Tj ET \nendstream";
+    let extra = [
+        signature.as_str(),
+        field,
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Helvetica /FontDescriptor 8 0 R >>",
+        "<< /Type /FontDescriptor /FontName /Helvetica /FontFile2 9 0 R >>",
+        "<< /Length1 3 /Length 3 >>\nstream\nttf\nendstream",
+    ];
+    assert_eq!(font_findings(&drawing("/Fm0 Do /Fm1 Do", "/XObject << /Fm0 5 0 R /Fm1 6 0 R >>", &extra)), Vec::<String>::new());
+}
+
+/// Wherever the content that selects an inline font is, the font is found: in a form XObject, in
+/// one without resources of its own, under inherited or referenced resources, and in the glyphs
+/// of a Type 3 font that is itself inline (whose resources may name fonts by reference too).
+#[test]
+fn an_inline_font_is_found_wherever_content_selects_it() {
+    let text = "BT /F1 12 Tf (a) Tj ET";
+    let stream = |dict: &str, content: &str| format!("<< {dict} /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let garamond = ["The font Garamond isn't embedded"];
+
+    let form = stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {INLINE_GARAMOND} >>"), text);
+    assert_eq!(font_findings(&drawing("/Fm0 Do", "/XObject << /Fm0 5 0 R >>", &[&form])), garamond);
+    let bare = stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", text);
+    assert_eq!(font_findings(&drawing("/Fm0 Do", &format!("/XObject << /Fm0 5 0 R >> {INLINE_GARAMOND}"), &[&bare])), garamond);
+
+    let inherited = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Contents [4 0 R] >>",
+            &stream("", text),
+            "<< /Font 6 0 R >>",
+            "<< /F1 << /Type /Font /Subtype /Type1 /BaseFont /Garamond >> >>",
+        ],
+        "",
+    );
+    assert_eq!(font_findings(&inherited), garamond);
+
+    let glyph = stream("", "9 0 d0 BT /F1 1 Tf (a) Tj /F2 1 Tf (a) Tj ET");
+    let type3 = format!(
+        "/Font << /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 5 0 R >> /Resources << {} >> >> >>",
+        INLINE_GARAMOND.replace("/F1", "/F2 6 0 R /F1")
+    );
+    let mut found = font_findings(&drawing("BT /T3 12 Tf (a) Tj ET", &type3, &[&glyph, "<< /Type /Font /Subtype /Type1 /BaseFont /Caslon >>"]));
+    found.sort();
+    assert_eq!(found, ["The font Caslon isn't embedded", "The font Garamond isn't embedded"]);
+}
+
+/// Content that can't tell which fonts it selects leaves an inline font to be reported: a claim
+/// of PDF/A needs to know it is embedded or unused. Here a stream that doesn't decode, and a page
+/// whose `/Contents` array splits a `Tf` from its operands.
+#[test]
+fn an_inline_font_is_reported_when_content_does_not_say_what_it_selects() {
+    let unreadable = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            &format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {INLINE_GARAMOND} >> >>"),
+            "<< /Filter /NoSuchFilter /Length 4 >>\nstream\nabcd\nendstream",
+        ],
+        "",
+    );
+    assert_eq!(font_findings(&unreadable), ["The font Garamond isn't embedded"]);
+    let split = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            &format!("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Resources << {INLINE_GARAMOND} >> >>"),
+            "<< /Length 9 >>\nstream\nBT /F1 12\nendstream",
+            "<< /Length 12 >>\nstream\nTf (a) Tj ET\nendstream",
+        ],
+        "",
+    );
+    assert_eq!(font_findings(&split), ["The font Garamond isn't embedded"]);
+}
+
+/// Content whose `/DecodeParms` is an object of its own is decoded with them: a PNG predictor left
+/// undone would hide the `Tf`.
+#[test]
+fn an_inline_font_is_found_in_content_with_indirect_decode_parameters() {
+    use std::io::Write as _;
+    let raw = b"BT /F1 12 Tf (a) Tj ET";
+    // PNG Sub predictor, one row: each byte less the one before.
+    let mut row = vec![1u8];
+    row.extend(raw.iter().scan(0u8, |before, b| Some(b.wrapping_sub(std::mem::replace(before, *b)))));
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&row).unwrap();
+    let hex: String = z.finish().unwrap().iter().map(|b| format!("{b:02x}")).collect();
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            &format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {INLINE_GARAMOND} >> >>"),
+            &format!("<< /Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms [null 5 0 R] /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1),
+            &format!("<< /Predictor 12 /Columns {} >>", raw.len()),
+        ],
+        "",
+    );
+    assert_eq!(font_findings(&doc), ["The font Garamond isn't embedded"]);
+}
+
+/// However many pages come first, an inline font on the last one is found.
+#[test]
+fn an_inline_font_after_thousands_of_pages_is_found() {
+    const PAGES: usize = 5000;
+    let kids: String = (0..PAGES).map(|i| format!("{} 0 R ", 5 + i)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {PAGES} /MediaBox [0 0 200 200] >>"),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        "<< /Length 22 >>\nstream\nBT /F1 12 Tf (a) Tj ET\nendstream".to_string(),
+    ];
+    objs.extend((1..PAGES).map(|_| "<< /Type /Page /Parent 2 0 R /Contents 3 0 R /Resources << >> >>".to_string()));
+    objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {INLINE_GARAMOND} >> >>"));
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    assert_eq!(font_findings(&build(&objs, "")), ["The font Garamond isn't embedded"]);
+}
+
+/// Inline Type 3 fonts whose resources lead back to the table that holds them are read once.
+#[test]
+fn inline_type_3_fonts_that_share_their_resources_are_read_once() {
+    let fonts: String = (0..200).map(|i| format!("/T{i} << /Type /Font /Subtype /Type3 /CharProcs << >> /Resources 5 0 R >> ")).collect();
+    let table = format!("<< /Font << {fonts} /F1 << /Type /Font /Subtype /Type1 /BaseFont /Garamond >> >> >>");
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 5 0 R >>",
+            "<< /Length 22 >>\nstream\nBT /F1 12 Tf (a) Tj ET\nendstream",
+            &table,
+        ],
+        "",
+    );
+    assert_eq!(font_findings(&doc), ["The font Garamond isn't embedded"]);
+}
+
 /// PDF/A-2 6.1.2: the file starts with `%PDF-1.0` to `%PDF-1.7` and an end-of-line marker, then a
 /// comment of `%` and four bytes above 127; Save as PDF/A rewrites a header that doesn't.
 #[test]
