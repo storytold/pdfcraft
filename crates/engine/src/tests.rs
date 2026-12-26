@@ -7592,6 +7592,49 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn javascript_inspects_rich_text_flags_without_simulating_styled_writes() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    let mut cos = Document::open(Arc::new(scripted_form())).unwrap();
+    let fields = pdfcraft_forms::fields(&cos);
+    let rich = i64::from(pdfcraft_forms::flags::RICH_TEXT);
+    let price = fields.iter().find(|f| f.name == "price").unwrap();
+    let go = fields.iter().find(|f| f.name == "go").unwrap();
+    cos.update_dict(price.obj, |d| d.set(b"Ff".to_vec(), Object::Int(rich))).unwrap();
+    // Bit 26 has a different meaning for button fields.
+    cos.update_dict(go.obj, |d| d.set(b"Ff".to_vec(), Object::Int(i64::from(go.flags) | rich))).unwrap();
+    let bytes = Arc::new(write_full(&cos, &SaveOptions::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("rich.pdf", None, bytes, None).unwrap();
+    let inspect = "JSON.stringify([getField('price').richText, getField('qty').richText, typeof getField('go').richText])";
+    let out = s.run_javascript(id, inspect, None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some(r#"[true,false,"undefined"]"#));
+    let before = s.get(id).unwrap().can_undo().map(str::to_owned);
+    let serialized = s.run_javascript(id, "JSON.parse(JSON.stringify(getField('price'))).richText", None).unwrap();
+    assert_eq!(serialized.result.as_deref(), Some("true"), "{serialized:?}");
+    let out = s
+        .run_javascript(
+            id,
+            "var f = getField('price'); var errors = []; \
+         for (var code of [() => f.richText = false, () => f.richValue, () => f.richValue = [], () => f.defaultStyle, () => f.defaultStyle = {}]) { \
+             try { code(); } catch (e) { errors.push(e.name + ': ' + e.message); } } \
+         JSON.stringify(errors);",
+            None,
+        )
+        .unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    let errors = out.result.as_deref().unwrap();
+    assert_eq!(errors.matches("NotSupportedError:").count(), 5, "{errors}");
+    for member in ["Field.richText", "Field.richValue", "Field.defaultStyle"] {
+        assert!(errors.contains(member), "{errors}");
+    }
+    assert_eq!(s.get(id).unwrap().can_undo(), before.as_deref());
+    assert_eq!(s.run_javascript(id, inspect, None).unwrap().result.as_deref(), Some(r#"[true,false,"undefined"]"#));
+    let plain = s.run_javascript(id, "typeof getField('qty').richValue", None).unwrap();
+    assert_eq!(plain.result.as_deref(), Some("undefined"));
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]
