@@ -343,8 +343,14 @@ impl Layouter<'_> {
         if !f.grows_with_text() {
             return 0.0;
         }
-        let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        let bound =
+            self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() || f.reset_text.is_some() } else { f.common.name.is_some() });
+        let data = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som)));
+        // A restored note's blank data is a reset to a blank default, not a missing value.
+        let value = match data {
+            Some(v) if f.reset_text.is_some() => Some(v),
+            data => data.filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain()),
+        };
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps

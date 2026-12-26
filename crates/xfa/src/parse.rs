@@ -1574,7 +1574,8 @@ fn saved_note(saved: XmlNode, f: &mut Field) {
         }
     }
     f.reset_text = Some(f.value.plain().unwrap_or_default());
-    f.value = Value::Text(text);
+    // Trimmed as the widget and the scripts read any field's text.
+    f.value = Value::Text(text.trim().to_string());
 }
 
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
@@ -1598,6 +1599,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
             *k - 1
         };
         let same: Vec<usize> = nodes.iter().enumerate().filter(|(_, n)| n.common().name.as_deref() == Some(name)).map(|(i, _)| i).collect();
+        // A name a repeating subform shares with a sibling can't tell which saved record belongs
+        // to which template object, so no note is restored under it.
+        let ambiguous = same.len() > 1 && same.iter().any(|&i| matches!(nodes.get(i), Some(Node::Subform(s)) if s.occur.max != Some(1)));
         // More saved objects of the name than the template has: further instances.
         let Some(target) = same.get(nth).copied().and_then(|i| nodes.get_mut(i)) else { continue };
         let presence = c.attribute("presence").map(|p| Presence::parse(Some(p)));
@@ -1606,13 +1610,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1, auto, single && s.occur.max == Some(1));
+                apply_saved_state(&mut s.children, c, depth + 1, auto, single && !ambiguous && s.occur.max == Some(1));
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1, auto, single);
+                apply_saved_state(&mut a.children, c, depth + 1, auto, single && !ambiguous);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1623,7 +1627,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 }
                 if auto && c.tag_name().name() == "field" {
                     // A shared template must never copy one record's note to every row.
-                    if single {
+                    if single && !ambiguous {
                         saved_note(c, f);
                     }
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);

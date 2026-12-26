@@ -704,12 +704,13 @@ impl Field {
     }
 
     /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
-    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
-    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
-    /// in the clear.
+    /// non-interactive text, numeric, date or list field, or an unbound text field holding a
+    /// restored note (a reset writes its default to the data, which the page then shows). Other
+    /// kinds keep the template's value: an image field's data is drawn as its picture, and a
+    /// password's must not be drawn in the clear.
     pub(crate) fn draws_data_as_text(&self) -> bool {
         self.access == Access::NonInteractive
-            && self.binds_data()
+            && (self.binds_data() || self.reset_text.is_some())
             && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 

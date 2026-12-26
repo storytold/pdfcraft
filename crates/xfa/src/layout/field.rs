@@ -141,7 +141,8 @@ impl Layouter<'_> {
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
-                .filter(|t| !t.trim().is_empty())
+                // A restored note's blank data is a reset to a blank default, not a missing value.
+                .filter(|t| f.reset_text.is_some() || !t.trim().is_empty())
                 .map(|v| match f.ui {
                     Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
@@ -173,8 +174,12 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            // A restored note's blank data is a reset to a blank default, not a missing value.
+            let value = self
+                .data
+                .and_then(|d| d.value_at(&data_path(self.tpl, &som_path())))
+                .filter(|t| f.reset_text.is_some() || !t.trim().is_empty())
+                .or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -204,8 +209,12 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // A restored note's blank data is a reset to a blank default, not a missing value.
+        let data_value: Option<String> = self
+            .data
+            .and_then(|d| d.value_at(&data_path(self.tpl, &som)))
+            .map(|t| t.trim().to_string())
+            .filter(|t| f.reset_text.is_some() || !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.default_plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| if f.reset_text.is_some() { f.value.plain() } else { template_default.clone() });

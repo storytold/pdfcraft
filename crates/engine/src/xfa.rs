@@ -970,7 +970,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(path, text);
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, &som);
+            self.reset_data(path, text, restored);
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
@@ -989,7 +990,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, som);
+            self.reset_data(path, data_text(info), restored);
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
@@ -1013,9 +1015,12 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
-    /// list's picks (`value` elements) are compared as its lines (the write replaces them).
-    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
-        if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+    /// list's picks (`value` elements) are compared as its lines (the write replaces them). A
+    /// field with a restored note (`restored`) has a blank default written too when the data has
+    /// no node, or the note would show again.
+    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String, restored: bool) {
+        let have = self.data.as_ref().and_then(|d| d.value_at(&path));
+        if have.as_deref().unwrap_or_default() != text || (restored && have.is_none()) {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;

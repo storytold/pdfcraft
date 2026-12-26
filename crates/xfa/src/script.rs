@@ -280,7 +280,12 @@ impl<'a> Walker<'a> {
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // A restored note's blank data is a reset to a blank default, not a missing value.
+        let data_value = self
+            .data
+            .and_then(|d| d.value_at(&data_path(self.tpl, &som)))
+            .map(|t| t.trim().to_string())
+            .filter(|t| f.reset_text.is_some() || !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -354,7 +359,9 @@ impl<'a> Walker<'a> {
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // A restored note's blank data is a reset to a blank default, not a missing value.
+        let data_value =
+            data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| f.reset_text.is_some() || !t.is_empty());
         match data_value {
             Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
@@ -753,6 +760,13 @@ pub fn field_objects_by_som(doc: &Document) -> HashMap<String, (String, pdfcraft
     let mut w = Walk { out: HashMap::new(), seen: HashMap::new(), steps: 0 };
     walk_all(doc, fields.as_deref().and_then(Object::as_array).map(Vec::as_slice).unwrap_or_default(), "", &mut w, 0);
     w.out
+}
+
+/// Whether the field at `som` shows a note restored from the form packet in place of its template
+/// text. A reset must then put its default in the data even when that default is blank and the
+/// data has no node, or the restored note would show again.
+pub fn field_has_restored_note(tpl: &Template, som: &str) -> bool {
+    matches!(crate::data::template_object(tpl, som), Some(Node::Field(f)) if f.reset_text.is_some())
 }
 
 /// What a reset gives the field or exclusion group at `som` in the data: its template default
