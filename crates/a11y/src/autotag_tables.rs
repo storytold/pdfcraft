@@ -624,9 +624,9 @@ mod tests {
         // would be the body size and the line a heading.
         let content = [
             "BT /F1 12 Tf 72 740 Td (A line of body text above the table.) Tj ET ".to_string(),
-            row("F1", 700.0, &XS, &["Apples and pears", "12 crates", "Red and green"]),
-            row("F1", 686.0, &XS, &["Pears", "7 crates", "Green and yellow"]),
-            row("F1", 672.0, &XS, &["Plums", "30 crates", "Purple or red"]),
+            row("F1", 700.0, &XS, &["Apples and pears", "12 crates", "Red/green"]),
+            row("F1", 686.0, &XS, &["Pears", "7 crates", "Green/yellow"]),
+            row("F1", 672.0, &XS, &["Plums", "30 crates", "Purple/red"]),
         ]
         .concat();
         let mut doc = page(&content, "");
