@@ -17,7 +17,7 @@ use std::rc::Rc;
 use pdfcraft_content::{Matrix, Op, Pieces, parse, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, PdfString, Stream};
 use pdfcraft_fonts::pdf::Metrics;
-use pdfcraft_fonts::{CraftFont, GlyphError, japanese_glyph_from};
+use pdfcraft_fonts::{EmbeddedFace, GlyphError, japanese_glyph_from};
 
 use crate::EditError;
 
@@ -28,6 +28,11 @@ mod session;
 pub use fallback::strip_subset_tag;
 use regions::{alignment_frame, existing_gap, group_blocks, is_centred, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step};
 pub use session::TextSession;
+
+#[path = "text_containers.rs"]
+mod containers;
+#[path = "text_row_style.rs"]
+mod row_style;
 
 mod blocks;
 mod editor;
@@ -64,7 +69,7 @@ pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, splice,
 };
-pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, text_lines};
+pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
@@ -89,6 +94,9 @@ pub struct TextLine {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font's name or italic angle, not the descriptor's flag alone
+    /// ([`pdfcraft_fonts::pdf::Metrics::slanted`]): what reading counts as an italic face.
+    slanted: bool,
     /// The current fill colour as RGB.
     pub color: [f64; 3],
     /// Whether new text in this font can only be shown by substituting another font (no
@@ -112,6 +120,7 @@ pub struct TextLine {
     scope: Option<usize>,
     /// The layers and graphics state parameters it is drawn in; see [`Paint`].
     paint: Paint,
+    containers: Vec<usize>,
     /// Right-to-left `/ActualText` already supplies typing order; glyph text still needs bidi
     /// recovery. Left-to-right ActualText (e.g. a Latin ligature) joins its line as usual.
     logical_order: bool,
@@ -126,9 +135,11 @@ pub struct TextLine {
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, and whether joining put a space before it. Empty when the line's text was put
-    /// into another order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool)>,
+    /// `ink`, whether joining put a space before it, and its font resource (a line may join
+    /// several resources of one font, #3661). The resource is for the edit's width calibration
+    /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
+    /// order (see [`TextLine::runs`]).
+    runs: Vec<(String, usize, bool, String)>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
@@ -360,11 +371,11 @@ mod tests {
     #[test]
     fn fallback_face_moves_on_when_the_best_face_lacks_a_character() {
         static JPAN: &[&str] = &["Jpan"];
-        let mincho = CraftFont { family: "Mincho", style: "Regular", scripts: JPAN, bytes: b"" };
-        let gothic = CraftFont { family: "Gothic", style: "Regular", scripts: JPAN, bytes: b"" };
+        let mincho = EmbeddedFace { family: "Mincho", style: "Regular", scripts: JPAN, index: 0, bytes: b"", role: None };
+        let gothic = EmbeddedFace { family: "Gothic", style: "Regular", scripts: JPAN, index: 0, bytes: b"", role: None };
         let faces = [&mincho, &gothic];
         // Only the Gothic face has the Cyrillic letter.
-        let has = |face: &CraftFont, ch: char| ch.is_ascii() || face.family == "Gothic";
+        let has = |face: &EmbeddedFace, ch: char| ch.is_ascii() || face.family == "Gothic";
         assert_eq!(fallback_face(&faces, &['a', 'ф'], has).map(|f| f.family), Some("Gothic"));
         // Characters the best face has keep it.
         assert_eq!(fallback_face(&faces, &['a', 'b'], has).map(|f| f.family), Some("Mincho"));
@@ -376,7 +387,7 @@ mod tests {
     #[test]
     fn hebrew_and_japanese_fallback_shards_are_recognized_as_ours() {
         static HEBR: &[&str] = &["Hebr"];
-        let face = CraftFont { family: "FakeHebrew", style: "Regular", scripts: HEBR, bytes: b"" };
+        let face = EmbeddedFace { family: "FakeHebrew", style: "Regular", scripts: HEBR, index: 0, bytes: b"", role: None };
         let glyph = |code, ch| Type3Glyph { code, ch, path: b"0 0 0 0 0 0 d1\nf\n".to_vec(), width: 0.5 };
         let mut doc = Document::new_empty();
         let mut fonts = Dict::new();

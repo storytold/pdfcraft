@@ -2554,6 +2554,167 @@ fn jbig2_globals_are_decoded_within_a_limit_of_their_own() {
     }
 }
 
+#[test]
+fn image_export_resolves_indirect_subtype_dimensions_bpc_and_filters() {
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let subtype_leaf = doc.add(Object::name("Image"));
+        let subtype = doc.add(Object::Ref(subtype_leaf));
+        let width = doc.add(Object::Int(4));
+        let height = doc.add(Object::Int(2));
+        let bpc = doc.add(Object::Int(8));
+        let dct_leaf = doc.add(Object::name("DCTDecode"));
+        let dct = doc.add(Object::Ref(dct_leaf));
+        let filter = doc.add(Object::Array(vec![Object::Ref(dct)]));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        d.set(b"Width".to_vec(), Object::Ref(width));
+        d.set(b"Height".to_vec(), Object::Ref(height));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Ref(bpc));
+        d.set(b"Filter".to_vec(), Object::Ref(filter));
+        Stream::from_raw(d, real_jpeg())
+    });
+    let doc = reopen(&doc);
+    let out = extract_images(&doc, &[0], 0);
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert_eq!(out.images.len(), 1);
+    assert_eq!((out.images[0].extension, out.images[0].width, out.images[0].height), ("jpg", 4, 2));
+    assert_eq!(out.images[0].data, real_jpeg());
+    let (ext, bytes) = image_file(&doc, out.images[0].object).unwrap();
+    assert_eq!((ext, bytes), ("jpg", real_jpeg()));
+
+    // A Flate lossless image and its /SMask with indirect /Filter references decode cleanly.
+    let mut flate_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut flate_doc, |doc| {
+        let flate = doc.add(Object::name("FlateDecode"));
+        let mut md = Dict::new();
+        md.set(b"Type".to_vec(), Object::name("XObject"));
+        md.set(b"Subtype".to_vec(), Object::name("Image"));
+        md.set(b"Width".to_vec(), Object::Int(2));
+        md.set(b"Height".to_vec(), Object::Int(1));
+        md.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        md.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let mut ms = Stream::flate(md, &[64, 192]);
+        ms.dict.set(b"Filter".to_vec(), Object::Ref(flate));
+        let mask_ref = doc.add(Object::Stream(ms));
+
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"SMask".to_vec(), Object::Ref(mask_ref));
+        let mut s = Stream::flate(d, &[255, 0, 0, 0, 255, 0]);
+        s.dict.set(b"Filter".to_vec(), Object::Array(vec![Object::Ref(flate)]));
+        s
+    });
+    let flate_doc = reopen(&flate_doc);
+    let flate_out = extract_images(&flate_doc, &[0], 0);
+    assert!(flate_out.skipped.is_empty(), "{:?}", flate_out.skipped);
+    let decoded = craft_image_codecs::decode(&flate_out.images[0].data).unwrap().to_rgba8();
+    assert_eq!(&decoded[..8], &[255, 0, 0, 64, 0, 255, 0, 192]);
+
+    // An unresolved reference inside a /Filter array is rejected rather than ignored.
+    let mut bad_filter_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut bad_filter_doc, |doc| {
+        let dct = doc.add(Object::name("DCTDecode"));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(4));
+        d.set(b"Height".to_vec(), Object::Int(2));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(999, 0)), Object::Ref(dct)]));
+        Stream::from_raw(d, real_jpeg())
+    });
+    let bad_filter_out = extract_images(&bad_filter_doc, &[0], 0);
+    assert!(bad_filter_out.images.is_empty());
+    assert_eq!(bad_filter_out.skipped.len(), 1);
+
+    // Flate-wrapped JPEGs with indirect filters or indirect filter arrays unwrap to valid JPEGs.
+    for mode in 0..3 {
+        let mut flate_jpg = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut flate_jpg, |doc| {
+            let flate = doc.add(Object::name("FlateDecode"));
+            let dct = doc.add(Object::name("DCTDecode"));
+            let filter = match mode {
+                0 => Object::Array(vec![Object::Ref(flate), Object::name("DCTDecode")]),
+                1 => Object::Array(vec![Object::name("FlateDecode"), Object::Ref(dct)]),
+                _ => {
+                    let arr = doc.add(Object::Array(vec![Object::Ref(flate), Object::Ref(dct)]));
+                    Object::Ref(arr)
+                }
+            };
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Image"));
+            d.set(b"Width".to_vec(), Object::Int(4));
+            d.set(b"Height".to_vec(), Object::Int(2));
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            let mut s = Stream::flate(d, &real_jpeg());
+            s.dict.set(b"Filter".to_vec(), filter);
+            s
+        });
+        let flate_jpg = reopen(&flate_jpg);
+        let out = extract_images(&flate_jpg, &[0], 0);
+        assert!(out.skipped.is_empty(), "mode {mode}: {:?}", out.skipped);
+        assert_eq!(out.images.len(), 1, "mode {mode}");
+        assert_eq!(out.images[0].extension, "jpg", "mode {mode}");
+        assert_eq!(out.images[0].data, real_jpeg(), "mode {mode}: expected raw JPEG bytes");
+    }
+
+    // Indexed image whose lookup table stream uses an indirect /Filter exports cleanly.
+    let mut idx_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut idx_doc, |doc| {
+        let flate = doc.add(Object::name("FlateDecode"));
+        let mut lut = Stream::flate(Dict::new(), &[10, 20, 30, 40, 50, 60]);
+        lut.dict.set(b"Filter".to_vec(), Object::Ref(flate));
+        let lut_ref = doc.add(Object::Stream(lut));
+
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Ref(lut_ref)]));
+        Stream::from_raw(d, vec![0, 1])
+    });
+    let idx_doc = reopen(&idx_doc);
+    let idx_out = extract_images(&idx_doc, &[0], 0);
+    assert!(idx_out.skipped.is_empty(), "{:?}", idx_out.skipped);
+    assert_eq!(idx_out.images.len(), 1);
+    let decoded_idx = craft_image_codecs::decode(&idx_out.images[0].data).unwrap().to_rgba8();
+    assert_eq!(&decoded_idx[..8], &[10, 20, 30, 255, 40, 50, 60, 255]);
+
+    // Deep (> 32-hop) indirect chain on /Mask terminates immediately under doc.resolve's hop cap.
+    let mut deep_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut deep_doc, |doc| {
+        let mut tail = doc.add(Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        for _ in 0..45 {
+            tail = doc.add(Object::Ref(tail));
+        }
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Mask".to_vec(), Object::Ref(tail));
+        Stream::from_raw(d, vec![128])
+    });
+    let deep_doc = reopen(&deep_doc);
+    let deep_out = extract_images(&deep_doc, &[0], 0);
+    assert_eq!(deep_out.images.len(), 1);
+}
+
 /// One allowance for all the images of an export: an image past it is left out, saying so.
 #[test]
 fn jbig2_images_past_the_exports_allowance_are_left_out_with_the_reason() {
@@ -2956,6 +3117,34 @@ fn a_stencil_masks_decode_array_can_hold_references() {
     assert_eq!(export(&format!("[{} 0]", "9".repeat(400))), identity);
 }
 
+/// A chain longer than any decoder takes is refused before its `/DecodeParms` are read: entries
+/// that all name one large dictionary would otherwise be copied once for each filter.
+#[test]
+fn a_filter_chain_longer_than_any_decoder_takes_is_refused_before_its_parameters_are_read() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    let mut doc = Document::new_empty();
+    let mut big = Dict::new();
+    for i in 0..2_000 {
+        big.set(format!("Key{i}").into_bytes(), Object::Int(i));
+    }
+    let big = doc.add(Object::Dict(big));
+    let image = |n: usize| {
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"); n]));
+        d.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Ref(big); n]));
+        Stream::from_raw(d, pdfcraft_filters::encode_flate(&[0x80]))
+    };
+    let long = doc.add(Object::Stream(image(pdfcraft_filters::MAX_CHAIN + 1)));
+    assert!(crate::image_file(&doc, long).is_err());
+    let huge = doc.add(Object::Stream(image(4_000)));
+    assert!(crate::image_file(&doc, huge).is_err());
+}
+
 /// A mask of other proportions than its image is scaled to it, however far apart they are: the
 /// first two shapes asked for 160 GB on the way, in a file of a kilobyte, and that aborted the
 /// process. The third would ask for 10 GB if it went across first, which is why the way round
@@ -3156,4 +3345,107 @@ fn shared_pcx_keeps_version_four_rgb_and_palette_pixels() {
     palette.extend_from_slice(&[0x80, 0x80]);
     assert_eq!(super::pcx("windows.pcx", &palette).unwrap().data, [4, 5, 6]);
     assert!(from_images(&[("windows.pcx".into(), rgb)]).is_ok());
+}
+
+/// A4 in points, as `pdfcraft-print`'s paper table has it (the tools resolve the name there).
+const A4: (f64, f64) = (595.28, 841.89);
+
+#[test]
+fn a_fixed_page_scales_the_image_to_fit_and_centres_it() {
+    // 4 x 2 points at 72 dpi: wider than A4's proportions, so the width is the limit.
+    let fit = ImagePage::fixed(A4, false);
+    let ((pw, ph), (dw, dh, x, y)) = fit.place(4.0, 2.0);
+    assert_eq!((pw, ph), A4, "the sheet keeps the size it was given");
+    assert!((dw - A4.0).abs() < 1e-9, "the wide side fills the page: {dw}");
+    assert!((dh - A4.0 / 2.0).abs() < 1e-9, "and the aspect ratio is kept: {dh}");
+    assert!(x.abs() < 1e-9 && (y - (A4.1 - dh) / 2.0).abs() < 1e-9, "centred: {x}, {y}");
+    // Nothing is ever cropped or stretched.
+    assert!(dw <= pw + 1e-9 && dh <= ph + 1e-9);
+    assert!((dw / dh - 2.0).abs() < 1e-9, "aspect ratio kept");
+
+    // A tall image on the same sheet is limited by the height instead.
+    let (_, (dw, dh, x, y)) = fit.place(2.0, 4.0);
+    assert!((dh - A4.1).abs() < 1e-9 && (dw - A4.1 / 2.0).abs() < 1e-9, "{dw} x {dh}");
+    assert!(y.abs() < 1e-9 && (x - (A4.0 - dw) / 2.0).abs() < 1e-9);
+
+    // An image smaller than the sheet is enlarged to fit it, not left in a corner.
+    let (_, (dw, dh, ..)) = fit.place(10.0, 10.0);
+    assert!((dw - A4.0).abs() < 1e-9 && (dh - A4.0).abs() < 1e-9, "a square fills the narrow side");
+}
+
+#[test]
+fn turning_the_sheet_follows_the_image_but_leaves_a_square_alone() {
+    let turn = ImagePage::fixed(A4, true);
+    // A landscape image turns a portrait sheet; a portrait one leaves it.
+    assert_eq!(turn.place(4.0, 2.0).0, (A4.1, A4.0), "landscape photo, landscape sheet");
+    assert_eq!(turn.place(2.0, 4.0).0, A4, "portrait photo, portrait sheet");
+    // A landscape sheet turns the other way for a portrait image.
+    let landscape = ImagePage::fixed((A4.1, A4.0), true);
+    assert_eq!(landscape.place(2.0, 4.0).0, A4);
+    // A square image is neither, so the sheet is left as asked for.
+    assert_eq!(turn.place(5.0, 5.0).0, A4, "a square never turns the sheet");
+    // Without turning, the sheet is whatever it was given.
+    assert_eq!(ImagePage::fixed(A4, false).place(4.0, 2.0).0, A4);
+}
+
+#[test]
+fn image_pages_sized_by_the_image_are_unchanged() {
+    // The default must still put the page exactly on the image, at the origin.
+    assert_eq!(ImagePage::Image.place(4.0, 2.0), ((4.0, 2.0), (4.0, 2.0, 0.0, 0.0)));
+    assert_eq!(ImagePage::default(), ImagePage::Image);
+    let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
+    let by_image = from_images_with(&images, ImageResolution::Embedded, ImagePage::Image).unwrap();
+    assert_eq!(reopen(&by_image).bytes(), reopen(&from_images(&images).unwrap()).bytes(), "the same file as before");
+}
+
+#[test]
+fn a_set_of_differently_shaped_images_lands_on_one_paper_size() {
+    // #3273: a 4 x 2 and a 3 x 2 image gave pages of two different sizes, neither of them paper.
+    let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
+    let doc = reopen(&from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed(A4, false)).unwrap());
+    let p = pages(&doc);
+    assert_eq!(p.len(), 2);
+    for d in &p {
+        let m = media(d);
+        assert!((m[2] - A4.0).abs() < 0.001 && (m[3] - A4.1).abs() < 0.001, "every page is A4: {m:?}");
+    }
+    // The image is drawn scaled and centred, not at the page's origin.
+    let c = doc.resolve(p[0].get(b"Contents").unwrap());
+    let Object::Stream(s) = &*c else { panic!("expected a content stream") };
+    let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(text.contains("595.280 0 0 297.640 0.000 272.125 cm"), "scaled to the width and centred: {text}");
+
+    // Turning gives the landscape images landscape sheets instead.
+    let doc = reopen(&from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed(A4, true)).unwrap());
+    for d in pages(&doc).iter() {
+        let m = media(d);
+        assert!((m[2] - A4.1).abs() < 0.001 && (m[3] - A4.0).abs() < 0.001, "turned for a wide image: {m:?}");
+    }
+}
+
+#[test]
+fn an_unusable_page_size_is_refused_and_nothing_is_written() {
+    let images = [("photo.png".into(), png_bytes(true))];
+    for size in [(0.0, 100.0), (100.0, 0.0), (2.9, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (20_000.0, 100.0), (-5.0, 100.0)] {
+        let page = ImagePage::fixed(size, true);
+        assert!(matches!(from_images_with(&images, ImageResolution::Embedded, page), Err(CreateError::Invalid(_))), "{size:?}");
+    }
+    // The largest page PDF allows is fine.
+    assert!(from_images_with(&images, ImageResolution::Embedded, ImagePage::fixed((14_400.0, 14_400.0), true)).is_ok());
+}
+
+/// A fixed page is filled by the image whatever its resolution: a tiny image at a high dpi is
+/// enlarged to the sheet, not left small on it. `MAX_SIDE` bounds a page side, which
+/// `ImagePage::check` has already applied, so it must not also cap the fit scale.
+#[test]
+fn a_tiny_high_dpi_image_still_fills_its_fixed_page() {
+    let images = [("photo.png".into(), png_bytes(true))];
+    // 4 x 2 px at 1200 dpi is 0.24 x 0.12 pt: the fit scale is 60000, far past MAX_SIDE.
+    let page = ImagePage::fixed((MAX_SIDE, MAX_SIDE), false);
+    let doc = reopen(&from_images_with(&images, ImageResolution::Dpi(1200.0), page).unwrap());
+    let p = pages(&doc);
+    let c = doc.resolve(p[0].get(b"Contents").unwrap());
+    let Object::Stream(s) = &*c else { panic!("expected a content stream") };
+    let text = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(text.contains("14400.000 0 0 7200.000 0.000 3600.000 cm"), "the image should span the full 14400 pt page: {text}");
 }

@@ -46,7 +46,7 @@ impl Document {
         self.page_images(page).iter().rposition(|i| {
             i.contains(at)
                 && match (i.is_form, i.object) {
-                    (false, Some(_)) => true,
+                    (false, Some(_)) => self.image_shows_at(i, at),
                     (true, Some(form)) => picture_in_form(&editor.cos, form).is_some(),
                     _ => false,
                 }
@@ -62,7 +62,7 @@ impl Document {
     /// for a page that doesn't exist or can't be read.
     pub fn page_pictures_job(&self, page: usize) -> Option<impl FnOnce() -> Vec<PagePicture> + Send + 'static> {
         let cos = self.editor.as_ref()?.cos.clone();
-        Some(move || crate::guard(|| pictures(&cos, page)).unwrap_or_default())
+        Some(move || crate::doc_state::guard_logged("reading page pictures", || pictures(&cos, page)).unwrap_or_default())
     }
 
     /// Copy Image in Original Format: picture `index` on `page` as a file (extension, bytes):

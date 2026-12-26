@@ -157,21 +157,85 @@ impl Document {
         if !self.marks().contains(&kind) {
             return Ok(None);
         }
+        self.unmarked_by(false, |cos| {
+            let n = pdfcraft_model::pages(cos).len();
+            pdfcraft_edit::remove_marks(cos, &(0..n).collect::<Vec<_>>(), kind)
+        })
+    }
+
+    /// The pages under the one header and footer recorded with `old`: without it and without what
+    /// is drawn after it on its pages, with every other mark under it. Update of that header and
+    /// footer puts the new one in its place (#5785), so its preview draws the draft on these and
+    /// [`Self::over_header_footer`] over the draft. `None` when nothing records `old`. Read-only,
+    /// like [`Self::without_marks`].
+    pub fn without_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+        if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
+            return Ok(None);
+        }
+        // A header and footer gone since the dialog read it removes nothing here: the thumbnail is the page.
+        self.unmarked_by(false, |cos| pdfcraft_edit::under_header_footer(cos, old).or(Ok(0)))
+    }
+
+    /// What is drawn after the header and footer recorded with `old` on its pages, alone on
+    /// transparent pages: what Update keeps over the one replacing it. `None` when nothing is.
+    /// Read-only, like [`Self::without_marks`].
+    pub fn over_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+        if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
+            return Ok(None);
+        }
+        self.unmarked_by(true, |cos| pdfcraft_edit::over_header_footer(cos, old))
+    }
+
+    /// A copy of the document with `remove` applied, for the preview, on `transparent` pages:
+    /// `None` when it removed nothing.
+    fn unmarked_by(
+        &self,
+        transparent: bool,
+        remove: impl FnOnce(&mut pdfcraft_cos::Document) -> Result<usize, pdfcraft_edit::EditError>,
+    ) -> Result<Option<UnmarkedPages>, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            let n = pdfcraft_model::pages(&cos).len();
-            if pdfcraft_edit::remove_marks(&mut cos, &(0..n).collect::<Vec<_>>(), kind).map_err(|e| e.to_string())? == 0 {
+            if remove(&mut cos).map_err(|e| e.to_string())? == 0 {
                 return Ok(None);
             }
             let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(Some(UnmarkedPages {
                 bytes,
-                config: self.config.clone(),
+                config: RenderConfig { transparent, ..self.config.clone() },
                 parsed: None,
                 #[cfg(test)]
                 builds: 0,
             }))
+        })?
+    }
+
+    /// Every page on a transparent sheet, as a mark placed behind the page content would find
+    /// it: without the marks of `without` when it names a kind (what Update replaces), and with
+    /// the white backdrops a background replaces taken away when `replace_backdrops`. Clear
+    /// where a page paints nothing, so a preview can draw the mark over white paper and these
+    /// pages over it. Read-only, like [`Self::text_edit_preview`].
+    pub fn pages_on_glass(&self, without: Option<crate::MarkKind>, replace_backdrops: bool) -> Result<UnmarkedPages, String> {
+        guard(|| {
+            let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+            let mut cos = editor.cos.clone();
+            let all: Vec<usize> = (0..pdfcraft_model::pages(&cos).len()).collect();
+            if let Some(kind) = without {
+                pdfcraft_edit::remove_marks(&mut cos, &all, kind).map_err(|e| e.to_string())?;
+            }
+            if replace_backdrops {
+                // A background that paints nothing, added as OK adds one: the backdrops go the same way.
+                let clear = pdfcraft_edit::Background { opacity: 0.0, replace_backdrop: true, ..Default::default() };
+                pdfcraft_edit::add_background(&mut cos, &all, &clear, false).map_err(|e| e.to_string())?;
+            }
+            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            Ok(UnmarkedPages {
+                bytes,
+                config: RenderConfig { transparent: true, ..self.config.clone() },
+                parsed: None,
+                #[cfg(test)]
+                builds: 0,
+            })
         })?
     }
 

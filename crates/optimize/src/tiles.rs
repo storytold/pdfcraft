@@ -13,6 +13,7 @@ use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
 use pdfcraft_filters::Filter;
 
 use crate::images::{self, MAX_PIXELS};
+use crate::pool;
 
 /// Images of more pixels than this are printed from a smaller copy on Windows: every larger image
 /// in #5131 came out at 4,194,304 pixels.
@@ -31,6 +32,17 @@ const TILE: u32 = 2000;
 /// which this can't tell from the image: a faint line one pixel wide, against a seam on paper for
 /// every tiled image on such a driver.
 const OVERLAP: u32 = 1;
+
+/// Each worker can hold a full raw tile while compressing it. Use up to four at once to limit
+/// the working copies on top of the decoded scan and the compressed tiles.
+const MAX_TILE_WORKERS: usize = 4;
+
+/// Decoded bytes, image and mask, that make starting one more worker worth it: one 8-bit grey tile
+/// ([`TILE`]²). In the real scans of #9161, compressing that much took 11 to 62 ms, more than the 7
+/// to 10 ms per image that starting workers and waiting for them cost on a 32-thread Windows
+/// machine. A 1-bit page of about 1 MB, 3 to 5 ms of work in those scans, is then cut on the
+/// calling thread as before, while a colour scan of 23 MB or more still gets all [`MAX_TILE_WORKERS`].
+const BYTES_PER_TILE_WORKER: usize = (TILE as usize) * (TILE as usize);
 
 /// What [`tile_large_images`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -224,23 +236,42 @@ fn tiles(doc: &Document, image: &Stream, budget: &mut ImageBudget) -> Option<Til
         None | Some(Object::Null) => None,
         Some(_) => return None,
     };
-    let mut tiles = Vec::new();
+    let image_dict = tile_dict(doc, &image.dict, dims, samples.bits_per_component);
+    let mask = mask.map(|(stream, samples)| (tile_dict(doc, &stream.dict, dims, samples.bits_per_component), samples));
+
     // Overlapping tiles blend a see-through pixel twice ([`OVERLAP`]).
     let overlap = if soft { 0 } else { OVERLAP };
-    for y in spans(dims.1, overlap) {
-        for x in spans(dims.0, overlap) {
-            let tile = |s: &Stream, samples: &StoredSamples| -> Option<Stream> {
-                let dict = tile_dict(doc, &s.dict, (x.1.saturating_sub(x.0), y.1.saturating_sub(y.0)), samples.bits_per_component);
+    let positions: Vec<_> = spans(dims.1, overlap).flat_map(|y| spans(dims.0, overlap).map(move |x| (x, y))).collect();
+    let bytes = samples.data.len().saturating_add(mask.as_ref().map_or(0, |(_, m)| m.data.len()));
+    let results = pool::map(
+        &positions,
+        tile_workers(bytes, pool::workers(None)),
+        |&(x, y)| {
+            let tile = |dict: &Dict, samples: &StoredSamples| -> Option<Stream> {
+                let mut dict = dict.clone();
+                dict.set("Width", Object::Int(i64::from(x.1.saturating_sub(x.0))));
+                dict.set("Height", Object::Int(i64::from(y.1.saturating_sub(y.0))));
                 Some(Stream::flate(dict, &samples.cut(dims.0, x, y)?))
             };
             let mask_tile = match &mask {
-                Some((m, samples)) => Some(tile(m, samples)?),
+                Some((dict, samples)) => Some(tile(dict, samples)?),
                 None => None,
             };
-            tiles.push(Tile { x, y, image: tile(image, &samples)?, mask: mask_tile });
-        }
-    }
+            Some(Tile { x, y, image: tile(&image_dict, &samples)?, mask: mask_tile })
+        },
+        &mut |_| true,
+    )
+    .ok()?;
+    // Keep the original unless all its tile pairs could be prepared.
+    let tiles = results.into_iter().map(Option::flatten).collect::<Option<_>>()?;
     Some(Tiles { size: dims, tiles, mask_key })
+}
+
+/// Threads to cut an image of `bytes` decoded bytes (its mask's included) with, of `available`:
+/// one per [`BYTES_PER_TILE_WORKER`], at most [`MAX_TILE_WORKERS`]. One means the calling thread
+/// does it all, starting none.
+fn tile_workers(bytes: usize, available: usize) -> usize {
+    (bytes / BYTES_PER_TILE_WORKER).clamp(1, available.clamp(1, MAX_TILE_WORKERS))
 }
 
 /// The dictionary of a tile `w` × `h` of the image whose dictionary is `image`: what paints its
@@ -344,6 +375,15 @@ mod tests {
         assert_eq!(rgb16.cut(2002, (2000, 2002), (0, 1)).unwrap(), rgb16.data[12_000..12_012]);
         // Rows past the data are no tile, not a panic.
         assert_eq!(samples.cut(4004, (0, 8), (1, 3)), None);
+    }
+
+    #[test]
+    fn only_work_worth_a_thread_gets_one() {
+        // A 1-bit A4 page at 600 ppi, about 1 MB decoded: a few ms of work, done where it is.
+        assert_eq!(tile_workers(4960 * 7016 / 8, 8), 1);
+        // The same page in RGB, 104 MB: more than one worker.
+        assert!(tile_workers(4960 * 7016 * 3, 8) > 1);
+        assert_eq!(tile_workers(4960 * 7016 * 3, 1), 1, "never more than available");
     }
 
     #[test]

@@ -111,8 +111,15 @@ impl PageInfo {
     /// A point in view space (points, y down, after `/Rotate`; what the text layer uses) →
     /// PDF user space.
     pub fn view_to_user(&self, x: f32, y: f32) -> [f32; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
-        let (a, b) = (x / self.width.max(1e-3), y / self.height.max(1e-3));
+        let [ux, uy] = self.view_to_user_f64(f64::from(x), f64::from(y));
+        [ux as f32, uy as f32]
+    }
+
+    /// [`Self::view_to_user`] in f64, for maps whose points must come back where they were (a moved comment's
+    /// offset): the f32 page geometry is widened, never rounded again on the way.
+    pub fn view_to_user_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
+        let (a, b) = (x / f64::from(self.width).max(1e-3), y / f64::from(self.height).max(1e-3));
         let (u, v) = match self.rotation {
             90 => (b, 1.0 - a),
             180 => (1.0 - a, 1.0 - b),
@@ -124,7 +131,13 @@ impl PageInfo {
 
     /// PDF user space → view space (the inverse of [`Self::view_to_user`]).
     pub fn user_to_view(&self, x: f32, y: f32) -> [f32; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
+        let [vx, vy] = self.user_to_view_f64(f64::from(x), f64::from(y));
+        [vx as f32, vy as f32]
+    }
+
+    /// [`Self::user_to_view`] in f64 (the inverse of [`Self::view_to_user_f64`]).
+    pub fn user_to_view_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
         let (u, v) = ((x - cx0) / (cx1 - cx0).max(1e-3), (cy1 - y) / (cy1 - cy0).max(1e-3));
         let (a, b) = match self.rotation {
             90 => (1.0 - v, u),
@@ -132,7 +145,7 @@ impl PageInfo {
             270 => (v, 1.0 - u),
             _ => (u, v),
         };
-        [a * self.width, b * self.height]
+        [a * f64::from(self.width), b * f64::from(self.height)]
     }
 
     /// A point as displayed (points from the page's top-left, y down, before any view rotation)
@@ -249,6 +262,15 @@ pub enum LinkTarget {
         destination: RemoteDestination,
         new_window: Option<bool>,
     },
+    /// An embedded Go-To action (ISO 32000-2 §12.6.4.4, Tables 204–205) to a PDF embedded in
+    /// this document: the attachment its target dictionary names as a child (`/R /C`), by its
+    /// `/N` key in the EmbeddedFiles name tree or by its file attachment annotation (`/P`, `/A`),
+    /// and the destination `/D` in it. The caller opens it from this document's bytes.
+    EmbeddedGoTo {
+        source: AttachmentSource,
+        destination: RemoteDestination,
+        new_window: Option<bool>,
+    },
     Other(String),
 }
 
@@ -341,6 +363,8 @@ pub struct Annotation {
     pub author: Option<String>,
     pub contents: Option<String>,
     pub modified: Option<String>,
+    /// The original PDF `/M` value, before user-facing date formatting.
+    pub modified_pdf: Option<String>,
     /// `/NM` of this annotation, and of the one it replies to (`/IRT`).
     pub name: Option<String>,
     pub in_reply_to: Option<String>,
@@ -801,7 +825,12 @@ pub struct Attachment {
     pub description: Option<String>,
     /// Whether the file specification contained `/Desc`, including an empty value.
     pub has_description: bool,
+    /// The file's size in bytes: counted when its stream is stored unfiltered, else the
+    /// `/Params /Size` it declares (ISO 32000-2 §7.11.4), else the stored length.
     pub size: Option<usize>,
+    /// The `/Params /Size` the file declares when it is not the size counted (`size`). Only an
+    /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
+    pub declared_size: Option<usize>,
     pub source: AttachmentSource,
 }
 
@@ -892,6 +921,7 @@ mod review_state_tests {
                 author: Some(author.into()),
                 contents: None,
                 modified: None,
+                modified_pdf: None,
                 name: Some(nm.into()),
                 in_reply_to: irt.map(Into::into),
                 parent: irt.map(|k| (0, specs.iter().position(|s| s.0 == k).unwrap_or(usize::MAX))),
